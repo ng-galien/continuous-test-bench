@@ -5,6 +5,7 @@ import * as z from 'zod';
 import { BenchError } from './common.ts';
 import type { Bench } from './engine.ts';
 import { awaitResponse, replayReply } from './response.ts';
+import { rehearse } from './replay.ts';
 import { agentReplay } from './selection.ts';
 import { actionVocabulary } from './sessions.ts';
 import * as proposals from './proposals.ts';
@@ -158,6 +159,18 @@ export function buildServer(bench: Bench): McpServer {
       const { run, files } = await agentReplay(bench, a.journey, a.agent);
       return Object.assign(replayReply(run, files, a.detail === true, bench.rules), { [denseReply]: a.detail !== true });
     }),
+  );
+
+  register(
+    'rehearse',
+    {
+      title: 'Rejeu d\'essai',
+      description:
+        'Rejoue sans navigateur visible les pas d\'un enregistrement non validé, session ouverte ou proposition en attente, avec des variables neuves, et les compare aux pas enregistrés : ' +
+        'issue (clean, deviations, failed, error), écarts groupés par zone, valeurs ignorées par règle. Aucune exécution, référence ni écart écrits en base. Sert à savoir, avant de proposer, que le parcours se rejoue. Arguments : session ou proposal.',
+      inputSchema: { session: z.string().optional(), proposal: z.number().int().optional() },
+    },
+    guarded((a: any) => rehearse(bench, a)),
   );
 
   register(

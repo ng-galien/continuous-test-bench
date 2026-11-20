@@ -139,6 +139,10 @@ le dernier pas enregistré ; la page et les données restent dans leur état.
 pendant le parcours comprise (la fiche d'un livre dont l'identifiant vient de la base) : au rejeu, c'est l'adresse du pas 3
 du rejeu.
 
+Avant de proposer, `rehearse` (`{"session": "<id>"}`, ou `{"proposal": <numéro>}` pour une proposition en attente)
+rejoue les pas enregistrés sans navigateur visible, avec des variables neuves, et les compare à l'enregistrement : issue,
+écarts groupés, valeurs ignorées par règle. Rien n'est écrit en base : ni exécution, ni référence, ni écart.
+
 Plusieurs pas en un appel : `actions` (une liste) à la place de `action`. L'enregistrement s'arrête au premier pas
 refusé, impossible ou retenu ; `stoppedAt` donne son rang dans la liste, l'action et la raison, `recorded` résume chaque
 pas enregistré et `last` donne le détail du dernier. Pour des libellés avec apostrophe, `ctb mcp <outil> -` lit les

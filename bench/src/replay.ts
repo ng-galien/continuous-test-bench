@@ -8,6 +8,7 @@ import { all, one } from './db.ts';
 import { actionTimeoutAfterCauseMs, describeAction, Tab, type Action } from './browser.ts';
 import { activeReference, BenchError, generateValues, journeyByName, saveStep, sleep, substitute, type ChangedFile } from './common.ts';
 import * as designation from './designation.ts';
+import { groupDeviations, zoneGroups } from './response.ts';
 import type { Bench } from './engine.ts';
 
 const appLog = () => path.join(runDir, 'app.log');
@@ -375,4 +376,89 @@ export async function waitForRestart(b: Bench, superseded: () => string | null, 
     } catch {}
     await sleep(100);
   }
+}
+
+/**
+ * Rejeu d'essai d'un enregistrement non validé (session ouverte ou proposition en attente) : ses pas sont rejoués sans
+ * navigateur visible, avec des variables neuves, et comparés aux pas de l'enregistrement. Aucune exécution, aucune
+ * référence ni aucun écart n'est écrit en base.
+ */
+export async function rehearse(b: Bench, input: { session?: string; proposal?: number }) {
+  if ((input.session === undefined) === (input.proposal === undefined)) throw new BenchError('rehearse : donnez session ou proposal, l\'un des deux.');
+  let journey: string;
+  let captureId: number;
+  let spec: Record<string, { kind: 'unique'; prefix: string }>;
+  if (input.session !== undefined) {
+    const s = b.session(input.session);
+    journey = s.journey;
+    captureId = s.captureId;
+    spec = s.variables;
+  } else {
+    const p = await one<{ journey_name: string; capture_id: number; status: string; definition: { variables: typeof spec } }>(
+      b.pool,
+      'select journey_name, capture_id, status, definition from proposal where id = $1',
+      [input.proposal],
+    );
+    if (!p) throw new BenchError(`Proposition inconnue : ${input.proposal}.`);
+    if (p.status !== 'pending') throw new BenchError(`La proposition ${input.proposal} n'est plus en attente : replay rejoue la référence du parcours.`);
+    journey = p.journey_name;
+    captureId = p.capture_id;
+    spec = p.definition?.variables ?? {};
+  }
+  const recorded = await all<{ ordinal: number; action: Action; measures: Measures }>(
+    b.pool,
+    'select ordinal, action, measures from capture_step where capture_id = $1 and ordinal > 0 order by ordinal',
+    [captureId],
+  );
+  if (!recorded.length) throw new BenchError('Aucun pas enregistré à rejouer.');
+  const recordedVars = (await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [captureId]))?.variables ?? {};
+  const values = generateValues(spec);
+  const t0 = Date.now();
+  const tab = await Tab.open(await headlessBrowser(b));
+  const deviations: any[] = [];
+  const volatile: Record<string, number> = {};
+  const visited: string[] = [];
+  let outcome: 'clean' | 'deviations' | 'failed' | 'error' = 'clean';
+  let error: string | null = null;
+  try {
+    for (const ref of recorded) {
+      const step = await withTimeout(
+        tab.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, lock: b.lock, visited }),
+        stepTimeoutMs,
+      ).catch((e: Error) => {
+        error = `pas ${ref.ordinal} (${describeAction(ref.action)}) : ${e.message}`;
+        return null;
+      });
+      if (!step) {
+        outcome = 'error';
+        break;
+      }
+      visited.push(step.measures.url);
+      const base = { step: ref.ordinal, action: describeAction(ref.action), traceId: step.traceId, changedFunctions: [] };
+      if (step.outcome === 'failed') {
+        deviations.push({ ...base, measure: 'action', class: 'strict', kind: 'impossible', reference: describeAction(ref.action), observed: step.error });
+        outcome = 'failed';
+        break;
+      }
+      const comparison = compareStep(ref.measures, step.measures, b.rules, recordedVars, values);
+      for (const d of [...comparison.deviations, ...checkInvariants(step.measures, b.invariants)]) deviations.push({ ...base, ...d });
+      for (const v of comparison.volatileIgnored) for (const rule of v.rules) volatile[rule] = (volatile[rule] || 0) + 1;
+    }
+  } finally {
+    await withTimeout(tab.close(), 3000).catch(() => {});
+  }
+  if (outcome === 'clean' && deviations.length) outcome = 'deviations';
+  const groups = zoneGroups(groupDeviations(deviations, b.rules)).map(({ ids, traceIds, ...g }: any) => g);
+  return {
+    rehearsal: input.session !== undefined ? { session: input.session } : { proposal: input.proposal },
+    journey,
+    steps: recorded.length,
+    outcome,
+    ...(error ? { error } : {}),
+    durationMs: Date.now() - t0,
+    deviationCount: deviations.length,
+    deviations: groups,
+    ...(Object.keys(volatile).length ? { volatileIgnored: volatile } : {}),
+    note: 'Rejeu d\'essai comparé aux pas enregistrés : aucune exécution, référence ni écart écrits en base.',
+  };
 }
