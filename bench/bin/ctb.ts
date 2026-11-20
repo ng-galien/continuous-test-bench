@@ -47,15 +47,35 @@ async function waitFor(url: string, init: RequestInit | undefined, timeoutMs: nu
   return false;
 }
 
+const serviceEnv = () => ({ ...pgEnv(), CTB_PG_PORT: String(ports.pg), OTLP_TRACES_ENDPOINT: `http://127.0.0.1:${ports.otlp}/v1/traces` });
+
+async function launchBench(env: Record<string, string>) {
+  launch('bench', process.execPath, [path.join(root, 'bench/src/daemon.ts')], root, env);
+  if (!(await waitFor(`http://127.0.0.1:${ports.mcp}/mcp`, { method: 'GET' }, 20000))) throw new Error('le banc ne répond pas : voir .run/bench.log');
+}
+
+async function stopProcess(name: string) {
+  const pid = alive(name);
+  if (pid) {
+    try {
+      process.kill(-pid, 'SIGTERM');
+    } catch {
+      process.kill(pid, 'SIGTERM');
+    }
+    for (let i = 0; i < 50 && alive(name); i++) await sleep(100);
+  }
+  fs.rmSync(pidFile(name), { force: true });
+}
+
 async function up() {
   const t0 = Date.now();
   startCluster();
   const pool = connect();
   await migrate(pool);
   await pool.end();
-  const env = { ...pgEnv(), CTB_PG_PORT: String(ports.pg), OTLP_TRACES_ENDPOINT: `http://127.0.0.1:${ports.otlp}/v1/traces` };
-  if (!alive('bench')) launch('bench', process.execPath, [path.join(root, 'bench/src/daemon.ts')], root, env);
-  if (!(await waitFor(`http://127.0.0.1:${ports.mcp}/mcp`, { method: 'GET' }, 20000))) throw new Error('le banc ne répond pas : voir .run/bench.log');
+  const env = serviceEnv();
+  if (!alive('bench')) await launchBench(env);
+  else if (!(await waitFor(`http://127.0.0.1:${ports.mcp}/mcp`, { method: 'GET' }, 20000))) throw new Error('le banc ne répond pas : voir .run/bench.log');
   const contract = loadContract();
   if (!alive('app')) {
     const appEnv = Object.fromEntries(
@@ -75,20 +95,19 @@ async function up() {
 }
 
 async function down() {
-  for (const name of ['screen', 'app', 'bench']) {
-    const pid = alive(name);
-    if (pid) {
-      try {
-        process.kill(-pid, 'SIGTERM');
-      } catch {
-        process.kill(pid, 'SIGTERM');
-      }
-      for (let i = 0; i < 50 && alive(name); i++) await sleep(100);
-    }
-    fs.rmSync(pidFile(name), { force: true });
-  }
+  for (const name of ['screen', 'app', 'bench']) await stopProcess(name);
   stopCluster();
   console.log('écran de suivi, application, banc et base arrêtés');
+}
+
+async function restartBench() {
+  if (!clusterRunning()) throw new UsageError('la base est arrêtée : ctb up démarre tout');
+  const t0 = Date.now();
+  const before = alive('bench');
+  await stopProcess('bench');
+  if (alive('bench')) throw new Error(`le processus du banc ${before} ne s'arrête pas`);
+  await launchBench(serviceEnv());
+  console.log(`banc relancé (processus ${before ?? 'absent'} → ${alive('bench')}, ${Date.now() - t0} ms) ; base, application et écran inchangés`);
 }
 
 async function responds(url: string, init?: RequestInit): Promise<boolean> {
@@ -273,6 +292,7 @@ async function sql() {
 }
 
 const usage = `ctb up | down | status
+ctb restart-bench           relance le processus du banc seul (base, application et écran restent en marche)
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
 ctb proposals [--json] | proposal <id> [--json]
 ctb validate <id> --by "<nom>" --reason "<raison>"
@@ -285,6 +305,7 @@ try {
   if (command === 'up') await up();
   else if (command === 'down') await down();
   else if (command === 'status') await status();
+  else if (command === 'restart-bench') await restartBench();
   else if (command === 'validate') await decide('validated');
   else if (command === 'reject') await decide('rejected');
   else if (command === 'proposals') await proposal();
