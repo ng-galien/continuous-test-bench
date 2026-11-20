@@ -14,6 +14,7 @@ import * as feedbacks from './feedback.ts';
 import * as proposals from './proposals.ts';
 import * as recording from './sessions.ts';
 import type { Session } from './sessions.ts';
+import * as designation from './designation.ts';
 import * as readings from './readings.ts';
 import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
 import { changedLines, functionIndex, hashOf, innermostFunction, listSources, significantLines, sourceDirOf } from './sources.ts';
@@ -68,9 +69,6 @@ function appLogFailure(offset: number): string | null {
 }
 
 
-export function functionName(index: ReturnType<typeof functionIndex>, line: number): string {
-  return innermostFunction(index, line)?.name || '(niveau module)';
-}
 
 
 export function journeyTouched(
@@ -84,115 +82,11 @@ export function journeyTouched(
   return delta.oldInsertions.some((k) => c.functions.some((fn) => fn.start <= k && k + 1 <= fn.end));
 }
 
-export type Designation = { file: string; function: string; lines: number[]; pageErrors?: string[] };
 
-export const notExecutedLabel = '(fichier chargé dans ce pas, non exécuté)';
-export const deletedRequestedLabel = '(fichier supprimé, demandé dans ce pas)';
-export const deletedLabel = '(fichier supprimé)';
 
-const causeFacts: Record<string, string> = {
-  [notExecutedLabel]: 'script chargé par la page sans s\'exécuter',
-  [deletedRequestedLabel]: 'fichier supprimé, demandé par la page',
-  [deletedLabel]: 'fichier supprimé',
-};
 
-export function summarizeFromCauses<G extends { ids: number[]; steps: number[]; firstAction: string; measure: string; kind: string; reference: unknown; observed: unknown; changedFunctions: any[] }>(
-  runs: { journey: string; groups: G[] }[],
-) {
-  const causes = new Map<string, { file: string; fact: string; lines: number[]; pageErrors?: string[]; journeys: string[] }>();
-  const perRun = runs.map(({ journey, groups }) => {
-    const derived: G[] = [];
-    const rest: G[] = [];
-    for (const g of groups) {
-      const found = g.changedFunctions.filter((f) => causeFacts[f.function]);
-      if (!found.length) {
-        rest.push(g);
-        continue;
-      }
-      derived.push(g);
-      for (const f of found) {
-        const c = causes.get(f.file) || { file: f.file, fact: causeFacts[f.function], lines: f.lines, ...(f.pageErrors ? { pageErrors: f.pageErrors } : {}), journeys: [] as string[] };
-        if (!c.journeys.includes(journey)) c.journeys.push(journey);
-        causes.set(f.file, c);
-      }
-    }
-    if (!derived.length) return { groups: rest };
-    const ids = derived.flatMap((g) => g.ids).sort((a, b) => a - b);
-    const byMeasure: Record<string, number> = {};
-    for (const g of derived) byMeasure[g.measure] = (byMeasure[g.measure] || 0) + g.ids.length;
-    const first = [...derived].sort((a, b) => Math.min(...a.steps) - Math.min(...b.steps) || a.ids[0] - b.ids[0])[0];
-    const files = [...new Set(derived.flatMap((g) => g.changedFunctions.filter((f) => causeFacts[f.function]).map((f) => f.file)))];
-    return {
-      groups: rest,
-      fromCause: {
-        files,
-        deviationCount: ids.length,
-        steps: [...new Set(derived.flatMap((g) => g.steps))].sort((a, b) => a - b),
-        byMeasure,
-        first: { step: Math.min(...first.steps), action: first.firstAction, measure: first.measure, kind: first.kind, reference: first.reference, observed: first.observed },
-        ids,
-      },
-    };
-  });
-  const causeFiles = new Set(causes.keys());
-  return {
-    causes: [...causes.values()],
-    perRun: perRun.map((r) => ({ ...r, groups: r.groups.map((g) => ({ ...g, changedFunctions: g.changedFunctions.filter((f) => !(causeFacts[f.function] && causeFiles.has(f.file))) })) })),
-  };
-}
 
-export function changedFunctionsInStep(
-  contract: Contract,
-  coverage: StepCoverage,
-  files: ChangedFile[],
-  network: { path: string }[],
-  consoleErrors: string[],
-  contentOf: (f: ChangedFile) => string,
-): Designation[] {
-  const out: Designation[] = [];
-  const requested = (url: string | null) => url !== null && network.some((n) => n.path.split('?')[0] === url);
-  const pageErrors = consoleErrors.filter((m) => m.startsWith('pageerror:'));
-  for (const f of files) {
-    const url = servedPath(contract, f.path);
-    if (f.standing && f.toHash && (!isScript(f.path) || f.side !== 'browser')) continue;
-    if (!f.toHash) {
-      if (requested(url)) out.push({ file: f.path, function: deletedRequestedLabel, lines: [] });
-      else if (coverage[f.path] === undefined && url === null) out.push({ file: f.path, function: deletedLabel, lines: [] });
-      continue;
-    }
-    if (!isScript(f.path)) {
-      if (requested(url)) out.push({ file: f.path, function: '(fichier chargé dans ce pas)', lines: f.newChanged });
-      continue;
-    }
-    const c = coverage[f.path];
-    if (!c && f.side === 'browser' && requested(url) && pageErrors.length) {
-      out.push({ file: f.path, function: notExecutedLabel, lines: f.newChanged, pageErrors });
-      continue;
-    }
-    if (!c || c.hash !== f.toHash || f.standing) continue;
-    const hit = f.newChanged.filter((l) => c.lines.includes(l));
-    if (!hit.length) continue;
-    const index = functionIndex(contentOf(f));
-    const byFn = new Map<string, number[]>();
-    for (const l of hit) {
-      const name = functionName(index, l);
-      byFn.set(name, [...(byFn.get(name) || []), l]);
-    }
-    for (const [fn, lines] of byFn) out.push({ file: f.path, function: fn, lines });
-  }
-  return out;
-}
 
-export function hoistCommonDesignations<G extends { changedFunctions: any[] }>(groupsByRun: G[][]) {
-  const groups = groupsByRun.flat();
-  if (groups.length < 2) return { inEveryGroup: [] as Designation[], groupsByRun };
-  const key = (f: any) => `${f.file}\u0000${f.function}`;
-  const common = groups[0].changedFunctions.filter((f) => groups.every((g) => g.changedFunctions.some((x) => key(x) === key(f))));
-  if (!common.length) return { inEveryGroup: [] as Designation[], groupsByRun };
-  const keys = new Set(common.map(key));
-  const inEveryGroup = common.map(({ inEarlierStep, step, ...f }: any) => f as Designation);
-  return { inEveryGroup, groupsByRun: groupsByRun.map((gs) => gs.map((g) => ({ ...g, changedFunctions: g.changedFunctions.filter((f) => !keys.has(key(f))) }))) };
-}
 
 
 const runTimeoutMs = Number(process.env.CTB_RUN_TIMEOUT_MS || 60000);
@@ -328,7 +222,7 @@ export class Bench {
   }
 
   headed: Browser | undefined;
-  private blobContent = new Map<string, string>();
+  blobContent = new Map<string, string>();
 
   private async headlessBrowser(): Promise<Browser> {
     if (!this.headless || !this.headless.isConnected()) this.headless = await chromium.launch({ headless: true });
@@ -437,7 +331,7 @@ export class Bench {
               pool: this.pool,
               server: this.server,
               lock: this.lock,
-              ...(earlierChanged.some((e) => causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
+              ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
             }),
             Math.min(remaining, stepTimeoutMs),
           ),
@@ -470,8 +364,8 @@ export class Bench {
         const breaches = checkInvariants(step.measures, this.invariants);
         await saveStep(this.pool, capture!.id, ref.ordinal, step, breaches);
         executed.push(step.coverage);
-        const inStep = options.change ? this.changedFunctionsIn(step.coverage, options.change.files, step.measures.network, step.measures.console) : [];
-        for (const f of inStep) if (f.function === notExecutedLabel && !notExecuted.includes(f.file)) notExecuted.push(f.file);
+        const inStep = options.change ? designation.changedFunctionsIn(this, step.coverage, options.change.files, step.measures.network, step.measures.console) : [];
+        for (const f of inStep) if (f.function === designation.notExecutedLabel && !notExecuted.includes(f.file)) notExecuted.push(f.file);
         const earlier = earlierChanged.filter((e) => !inStep.some((f) => f.file === e.file && f.function === e.function));
         const changedFunctions = [...inStep, ...earlier.map((e) => ({ ...e, inEarlierStep: e.step }))];
         for (const f of inStep) if (!earlierChanged.some((e) => e.file === f.file && e.function === f.function)) earlierChanged.push({ ...f, step: ref.ordinal });
@@ -535,10 +429,6 @@ export class Bench {
       executed,
       notExecuted,
     };
-  }
-
-  private changedFunctionsIn(coverage: StepCoverage, files: ChangedFile[], network: { path: string }[] = [], consoleErrors: string[] = []) {
-    return changedFunctionsInStep(this.contract, coverage, files, network, consoleErrors, (f) => this.blobContent.get(f.toHash!) ?? fs.readFileSync(path.join(root, f.path), 'utf8'));
   }
 
   proposeReplacement(input: { run: number; agent: string; reason: string; explanations: { deviation?: number; deviations?: number[]; explanation: string }[] }) {
@@ -608,8 +498,8 @@ export class Bench {
       );
       if (row) {
         const body = row.body;
-        const { causes, perRun } = summarizeFromCauses(body.runs.map((r: any) => ({ journey: r.journey, groups: groupDeviations(r.deviations ?? []) })));
-        const { inEveryGroup, groupsByRun } = hoistCommonDesignations(perRun.map((r) => r.groups));
+        const { causes, perRun } = designation.summarizeFromCauses(body.runs.map((r: any) => ({ journey: r.journey, groups: groupDeviations(r.deviations ?? []) })));
+        const { inEveryGroup, groupsByRun } = designation.hoistCommonDesignations(perRun.map((r) => r.groups));
         return {
           changeId: row.change_id,
           readyAt: row.ready_at,
@@ -761,7 +651,7 @@ export class Bench {
       const before = head ? (await one<{ content: string }>(this.pool, 'select content from source_blob where hash = $1', [head.hash]))!.content : '';
       const change = changedLines(before, content);
       const index = isScript(rel) ? functionIndex(content) : [];
-      const functions = isScript(rel) ? [...new Set(change.newChanged.map((l) => functionName(index, l)))] : [];
+      const functions = isScript(rel) ? [...new Set(change.newChanged.map((l) => designation.functionName(index, l)))] : [];
       files.push({ path: rel, side: dir.side, fromHash: head?.hash ?? null, toHash, newChanged: change.newChanged, functions });
       newHeads.push({ path: rel, hash: toHash });
     }
@@ -850,7 +740,7 @@ export class Bench {
         await this.pool.query('delete from source_head where path = $1', [h.path]);
       }
     }
-    const uncovered = appDown ? [] : await this.withoutCauseEffects(this.uncovered(files, runs.flatMap((r) => r.executed), runs.flatMap((r) => r.notExecuted)), runs);
+    const uncovered = appDown ? [] : await designation.withoutCauseEffects(this, designation.uncovered(files, runs.flatMap((r) => r.executed), runs.flatMap((r) => r.notExecuted)), runs);
     const body = {
       change: { id: changeId, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
       ...(appDown ? { appDown } : {}),
@@ -946,42 +836,6 @@ export class Bench {
       if (!dir || inChange.has(r.path) || out.some((f) => f.path === r.path)) continue;
       if (r.head && !(dir.side === 'browser' && isScript(r.path))) continue;
       out.push({ path: r.path, side: dir.side, fromHash: r.seen, toHash: r.head, newChanged: [], functions: [], standing: true });
-    }
-    return out;
-  }
-
-  /** Code modifié non exercé : une fonction que la référence exerçait n'est pas signalée quand une cause établie dans la même exécution l'explique. */
-  private async withoutCauseEffects(uncovered: { file: string; function: string; lines: number[] }[], runs: { journey: string; notExecuted: string[]; deviations: any[] }[]) {
-    const affected = runs.filter((r) => r.notExecuted.length || r.deviations.some((d) => (d.changedFunctions || []).some((f: any) => causeFacts[f.function]))).map((r) => r.journey);
-    if (!uncovered.length || !affected.length) return uncovered;
-    const rows = await all<{ path: string; fn: string }>(
-      this.pool,
-      `select distinct f.key as path, fn->>'name' as fn from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
-         join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0, jsonb_each(s.coverage) f, jsonb_array_elements(f.value->'functions') fn
-        where j.name = any($1)`,
-      [affected],
-    );
-    const exercised = new Set(rows.map((r) => `${r.path}\u0000${r.fn}`));
-    return uncovered.filter((u) => !exercised.has(`${u.file}\u0000${u.function}`));
-  }
-
-  private uncovered(files: ChangedFile[], executed: StepCoverage[], notExecuted: string[] = []) {
-    const out: { file: string; function: string; lines: number[] }[] = [];
-    for (const f of files) {
-      if (!f.toHash || !isScript(f.path) || notExecuted.includes(f.path)) continue;
-      const content = fs.readFileSync(path.join(root, f.path), 'utf8');
-      if (hashOf(content) !== f.toHash) continue;
-      const hit = new Set<number>();
-      for (const cov of executed) if (cov[f.path]?.hash === f.toHash) cov[f.path].lines.forEach((l) => hit.add(l));
-      const index = functionIndex(content);
-      const loaded = executed.some((cov) => cov[f.path]?.hash === f.toHash);
-      const missing = significantLines(content, f.newChanged).filter((l) => !hit.has(l) && !(f.side === 'server' && loaded && !innermostFunction(index, l)));
-      const byFn = new Map<string, number[]>();
-      for (const l of missing) {
-        const name = functionName(index, l);
-        byFn.set(name, [...(byFn.get(name) || []), l]);
-      }
-      for (const [fn, lines] of byFn) out.push({ file: f.path, function: fn, lines });
     }
     return out;
   }

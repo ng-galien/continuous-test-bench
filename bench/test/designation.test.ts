@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { changedFunctionsInStep, hoistCommonDesignations, notExecutedLabel, summarizeFromCauses } from '../src/engine.ts';
+import { changedFunctionsInStep, hoistCommonDesignations, notExecutedLabel, summarizeFromCauses } from '../src/designation.ts';
 
 const contract = {
   sources: [
