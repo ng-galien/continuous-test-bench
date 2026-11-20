@@ -724,16 +724,19 @@ async function loadTree(key: any) {
     const res = await fetch('/api/coverage/tree');
     if (!res.ok) throw new Error(String(res.status));
     const tree = await res.json();
+    const first = !src.tree;
     src.tree = tree;
     src.treeKey = key;
     src.treeError = null;
     getExplorer().setTree(tree);
+    let moved = false;
     if (!src.path || !tree.files.some((f: any) => f.p === src.path)) {
       src.path = defaultSource(state.snap?.coverage, tree);
       src.data = null;
       saveSrc();
+      moved = true;
     }
-    getExplorer().setOpen(src.path);
+    if (first || moved) getExplorer().setOpen(src.path);
   } catch {
     src.treeError = 'Arborescence indisponible';
   } finally {
