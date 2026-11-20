@@ -72,7 +72,7 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-export async function headlessBrowser(b: Bench): Promise<Browser> {
+async function headlessBrowser(b: Bench): Promise<Browser> {
   if (!b.headless || !b.headless.isConnected()) b.headless = await chromium.launch({ headless: true });
   return b.headless;
 }

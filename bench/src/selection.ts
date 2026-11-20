@@ -1,0 +1,240 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { root } from './config.ts';
+import type { StepCoverage } from './coverage.ts';
+import { all, one } from './db.ts';
+import { storeBlob } from './browser.ts';
+import { changedLines, functionIndex, sourceDirOf } from './sources.ts';
+import { isScript, servedPath, type ChangedFile } from './common.ts';
+import * as designation from './designation.ts';
+import * as replays from './replay.ts';
+import * as response from './response.ts';
+import type { Bench } from './engine.ts';
+
+export function journeyTouched(
+  c: { hash: string; lines: number[]; functions: { start: number; end: number }[] },
+  f: { toHash: string | null; newChanged: number[] },
+  delta: { oldChanged: number[]; oldInsertions: number[] } | null,
+): boolean {
+  const lines = new Set(c.lines);
+  if (!delta) return f.newChanged.some((l) => lines.has(l));
+  if (delta.oldChanged.some((l) => lines.has(l))) return true;
+  return delta.oldInsertions.some((k) => c.functions.some((fn) => fn.start <= k && k + 1 <= fn.end));
+}
+
+export function noteSourceActivity(b: Bench): void {
+  b.activitySeq++;
+}
+
+export function onSourcesChanged(b: Bench, paths: string[], detectedAt: Date, origin: 'watch' | 'startup' = 'watch'): void {
+  b.queuedPaths.push(...paths);
+  b.queuedAt ||= detectedAt;
+  b.queuedOrigin = origin === 'startup' || b.queuedOrigin === 'startup' ? 'startup' : 'watch';
+  if (b.changeRunning) return;
+  b.changeChain = b.changeChain.then(() => drainChanges(b));
+}
+
+async function drainChanges(b: Bench): Promise<void> {
+  b.changeRunning = true;
+  try {
+    while (b.queuedPaths.length) {
+      const carriedSet = new Set(b.carriedPaths);
+      const paths = [...new Set([...b.carriedPaths, ...b.queuedPaths])];
+      const detectedAt = b.queuedAt!;
+      const origin = b.queuedOrigin;
+      const carriedChanges = [...b.carriedChanges];
+      b.queuedPaths = [];
+      b.queuedAt = undefined;
+      b.queuedOrigin = 'watch';
+      b.carriedPaths = [];
+      b.carriedChanges = [];
+      try {
+        await handleChange(b, paths, detectedAt, origin, carriedChanges, carriedSet);
+      } catch (error) {
+        console.error('changement non traité', error);
+        await b.event('change-error', { detail: { paths, error: String((error as Error).message || error) } }).catch(() => {});
+      }
+    }
+  } finally {
+    b.changeRunning = false;
+    b.setPhase('au repos');
+  }
+}
+
+async function handleChange(
+  b: Bench,
+  paths: string[],
+  detectedAt: Date,
+  origin: 'watch' | 'startup',
+  carriedChanges: number[],
+  carriedSet: Set<string> = new Set(),
+): Promise<void> {
+  const startSeq = b.activitySeq;
+  const files: ChangedFile[] = [];
+  const newHeads: { path: string; hash: string | null }[] = [];
+  for (const rel of [...new Set(paths)].sort()) {
+    const dir = sourceDirOf(b.contract, rel);
+    if (!dir) continue;
+    const head = await one<{ hash: string }>(b.pool, 'select hash from source_head where path = $1', [rel]);
+    const abs = path.join(root, rel);
+    const exists = fs.existsSync(abs);
+    const content = exists ? fs.readFileSync(abs, 'utf8') : '';
+    const toHash = exists ? await storeBlob(b.pool, rel, content) : null;
+    if (toHash) b.blobContent.set(toHash, content);
+    if ((head?.hash ?? null) === toHash && !carriedSet.has(rel)) continue;
+    const before = head ? (await one<{ content: string }>(b.pool, 'select content from source_blob where hash = $1', [head.hash]))!.content : '';
+    const change = changedLines(before, content);
+    const index = isScript(rel) ? functionIndex(content) : [];
+    const functions = isScript(rel) ? [...new Set(change.newChanged.map((l) => designation.functionName(index, l)))] : [];
+    files.push({ path: rel, side: dir.side, fromHash: head?.hash ?? null, toHash, newChanged: change.newChanged, functions });
+    newHeads.push({ path: rel, hash: toHash });
+  }
+  if (!files.length) {
+    if (carriedChanges.length) b.carriedChanges.push(...carriedChanges);
+    return;
+  }
+  b.setPhase('changement détecté');
+  const change = await one<{ id: number }>(b.pool, 'insert into code_change (detected_at, files, origin, includes) values ($1, $2, $3, $4) returning id', [
+    detectedAt,
+    JSON.stringify(files),
+    origin,
+    JSON.stringify(carriedChanges),
+  ]);
+  const changeId = change!.id;
+  await b.event('code-change', { change: changeId, detail: { origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions })) } });
+  const superseded = () => (b.activitySeq !== startSeq ? 'un nouvel enregistrement de fichier est arrivé pendant le traitement' : null);
+
+  const { selected, unlinked } = await select(b, files);
+  const journeys = (await all<{ name: string }>(b.pool, 'select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null order by j.name')).map(
+    (j) => j.name,
+  );
+  const logOffset = replays.appLogSize();
+  if (files.some((f) => f.side === 'server' && isScript(f.path))) {
+    b.setPhase('redémarrage de l\'application');
+    await replays.waitForRestart(b, superseded, logOffset);
+  }
+  await b.pool.query('update code_change set ready_at = now() where id = $1', [changeId]);
+  const runs: Awaited<ReturnType<Bench["replay"]>>[] = [];
+  let interruption = superseded();
+  let appDown: { message: string; cause: string | null; during?: string } | null = null;
+  if (!interruption && !(await replays.healthy(b))) {
+    const cause = replays.appLogFailure(logOffset) ?? replays.lastFailureFromLog(replays.appLogSince(0)) ?? b.appFailure?.cause ?? null;
+    appDown = { message: "l'application ne démarre plus ou ne répond plus après ce changement : aucun parcours n'a pu être vérifié", cause };
+    b.appFailure = { ...appDown, at: new Date() };
+    await b.event('app-start-failed', { change: changeId, detail: appDown });
+    for (const name of journeys) runs.push(await replays.errorRun(b, name, changeId, `application injoignable après le changement ${changeId}${cause ? ` : ${cause.split('\n').pop()}` : ''}`));
+  } else {
+    b.appFailure = null;
+  }
+  const standing = await standingFiles(b, files);
+  for (const name of interruption || appDown ? [] : selected) {
+    b.setPhase(`rejeu de ${name}`);
+    const run = await b.replay(name, 'change', { change: { id: changeId, files: [...files, ...standing] }, shouldAbort: superseded });
+    runs.push(run);
+    if (run.outcome === 'interrupted') {
+      interruption = run.error ?? 'interrompu';
+      break;
+    }
+  }
+  interruption ||= superseded();
+  if (!interruption && !appDown && runs.some((r) => r.outcome === 'error' && /^application injoignable/.test((r as any).error || ''))) {
+    appDown = await replays.stoppedDuringReplay(b, logOffset, runs);
+    if (appDown) {
+      b.appFailure = { ...appDown, at: new Date() };
+      await b.event('app-stopped', { change: changeId, detail: appDown });
+    }
+  }
+  const readyAt = new Date();
+  const delayMs = readyAt.getTime() - detectedAt.getTime();
+  if (interruption) {
+    b.carriedPaths.push(...files.map((f) => f.path));
+    b.carriedChanges.push(...carriedChanges, changeId);
+    await response.recordInterruptedResponse(b, { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs }, interruption);
+    return;
+  }
+  for (const h of newHeads) {
+    if (h.hash) {
+      await b.pool.query(
+        'insert into source_head (path, hash) values ($1, $2) on conflict (path) do update set hash = excluded.hash, observed_at = now()',
+        [h.path, h.hash],
+      );
+    } else {
+      await b.pool.query('delete from source_head where path = $1', [h.path]);
+    }
+  }
+  const uncovered = appDown ? [] : await designation.withoutCauseEffects(b, designation.uncovered(files, runs.flatMap((r) => r.executed), runs.flatMap((r) => r.notExecuted)), runs);
+  await response.recordResponse(b, { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs }, appDown, uncovered, unlinked);
+}
+
+async function select(b: Bench, files: ChangedFile[]): Promise<{ selected: string[]; unlinked: { file: string; reason: string }[] }> {
+  const refs = await all<{ name: string; coverage: StepCoverage; network: { path: string }[] }>(
+    b.pool,
+    `select j.name, s.coverage, s.measures->'network' as network from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
+       join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0 order by j.name, s.ordinal`,
+  );
+  const inDeviation = new Set(
+    (
+      await all<{ name: string }>(
+        b.pool,
+        `select j.name from journey j join lateral (select outcome from run where journey_id = j.id order by id desc limit 1) last on true
+          where last.outcome <> 'clean'`,
+      )
+    ).map((r) => r.name),
+  );
+  const blobs = new Map<string, string>();
+  const blob = async (hash: string) => {
+    if (!blobs.has(hash)) blobs.set(hash, (await one<{ content: string }>(b.pool, 'select content from source_blob where hash = $1', [hash]))?.content ?? '');
+    return blobs.get(hash)!;
+  };
+  const selected = new Set<string>();
+  const unlinked: { file: string; reason: string }[] = [];
+  for (const f of files) {
+    const current = f.toHash ? await blob(f.toHash) : '';
+    const url = servedPath(b.contract, f.path);
+    let linked = false;
+    for (const r of refs) {
+      const c = r.coverage[f.path];
+      const loads = url !== null && (r.network || []).some((n) => n.path.split('?')[0] === url);
+      if (!c && !loads) continue;
+      linked = true;
+      if (selected.has(r.name)) continue;
+      if (inDeviation.has(r.name) || (!c && loads)) {
+        selected.add(r.name);
+        continue;
+      }
+      if (!c) continue;
+      if (journeyTouched(c, f, c.hash === f.toHash ? null : changedLines(await blob(c.hash), current))) selected.add(r.name);
+    }
+    if (!linked && !isScript(f.path)) {
+      unlinked.push({
+        file: f.path,
+        reason:
+          f.side === 'browser'
+            ? 'fichier servi au navigateur, chargé par aucun parcours de référence'
+            : 'fichier serveur hors code exécuté : le banc ne le relie à aucun parcours',
+      });
+    }
+  }
+  return { selected: [...selected].sort(), unlinked };
+}
+
+/**
+ * Fichiers servis hors du changement courant qui diffèrent encore de la version vue par une référence active :
+ * supprimés, ou scripts du navigateur changés. Une cause établie sur l'un d'eux reste dite tant qu'il n'est pas réparé.
+ */
+async function standingFiles(b: Bench, files: ChangedFile[]): Promise<ChangedFile[]> {
+  const inChange = new Set(files.map((f) => f.path));
+  const rows = await all<{ path: string; seen: string; head: string | null }>(
+    b.pool,
+    `select distinct v.path, v.hash as seen, h.hash as head from reference_seen_source v left join source_head h on h.path = v.path
+      where v.hash is distinct from h.hash`,
+  );
+  const out: ChangedFile[] = [];
+  for (const r of rows) {
+    const dir = sourceDirOf(b.contract, r.path);
+    if (!dir || inChange.has(r.path) || out.some((f) => f.path === r.path)) continue;
+    if (r.head && !(dir.side === 'browser' && isScript(r.path))) continue;
+    out.push({ path: r.path, side: dir.side, fromHash: r.seen, toHash: r.head, newChanged: [], functions: [], standing: true });
+  }
+  return out;
+}

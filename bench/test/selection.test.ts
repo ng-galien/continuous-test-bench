@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { isScript, servedPath } from '../src/common.ts';
-import { journeyTouched } from '../src/engine.ts';
+import { journeyTouched } from '../src/selection.ts';
 import { withTimeout } from '../src/replay.ts';
 import { ServerCoverage } from '../src/inspector.ts';
 import { changedLines } from '../src/sources.ts';
