@@ -198,6 +198,21 @@ alter table feedback add constraint feedback_status_check check (
   end
 );
 
+comment on column reference.capture_id is 'Enregistrement validé : les pas auxquels chaque rejeu est comparé.';
+comment on column reference.selection_capture_id is 'Version vue par la référence : capture de son dernier passage propre, l''enregistrement validé puis chaque rejeu sans écart.';
+
+create or replace view reference_seen_source as
+select j.name as journey, r.id as reference, c.id as capture, c.origin, run.id as run, c.finished_at as seen_at,
+       f.key as path, f.value->>'hash' as hash, count(*)::int as steps
+  from reference r
+  join journey j on j.id = r.journey_id
+  join capture c on c.id = r.selection_capture_id
+  left join run on run.capture_id = c.id
+  join capture_step s on s.capture_id = c.id and s.ordinal > 0
+  cross join lateral jsonb_each(s.coverage) f
+ where r.replaced_at is null
+ group by j.name, r.id, c.id, c.origin, run.id, c.finished_at, f.key, f.value->>'hash';
+
 create table if not exists bench_state (
   id int primary key check (id = 1),
   phase text not null,

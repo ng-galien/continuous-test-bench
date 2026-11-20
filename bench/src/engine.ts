@@ -456,9 +456,12 @@ export class Bench {
     return all(
       this.pool,
       `select j.name, j.title, jsonb_array_length(j.definition->'actions') as steps, r.id as reference, r.created_at as reference_since,
-              v.validated_by, (select count(*) from proposal p where p.journey_name = j.name and p.status = 'pending')::int as pending_proposals
+              v.validated_by, (select count(*) from proposal p where p.journey_name = j.name and p.status = 'pending')::int as pending_proposals,
+              case when r.id is null then null else jsonb_build_object('capture', c.id, 'run', run.id, 'at', c.finished_at) end as seen_by_reference
          from journey j left join reference r on r.journey_id = j.id and r.replaced_at is null
-         left join validation v on v.id = r.validation_id order by j.name`,
+         left join validation v on v.id = r.validation_id
+         left join capture c on c.id = r.selection_capture_id
+         left join run on run.capture_id = c.id order by j.name`,
     );
   }
 
@@ -925,7 +928,7 @@ export class Bench {
       otherFiles: map.otherFiles,
       journeys: map.journeys,
       lastUncovered: map.lastUncovered,
-      note: 'Part exercée : lignes significatives des scripts exécutées par les dernières exécutions propres des références actives, rapportées à la version courante des fichiers ; les lignes de niveau module du serveur, exécutées au démarrage de l\'application, comptent comme exercées. Les autres fichiers (feuilles de style, schéma SQL) sont dans otherFiles.',
+      note: 'Version vue par une référence : celle de son dernier passage propre, l\'enregistrement validé puis chaque rejeu sans écart (vue reference_seen_source). Part exercée : lignes significatives des scripts exécutées par ces passages, rapportées à la version courante des fichiers ; les lignes de niveau module du serveur, exécutées au démarrage de l\'application, comptent comme exercées. Les autres fichiers (feuilles de style, schéma SQL) sont dans otherFiles.',
     };
   }
 

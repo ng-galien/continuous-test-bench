@@ -54,7 +54,7 @@ export function buildServer(bench: Bench): McpServer {
 
   server.registerTool(
     'journeys',
-    { title: 'Parcours', description: 'Liste les parcours, leur référence active, son validateur, les propositions en attente, et l\'état du banc : phase, rejeux en cours, application joignable ou non. Aucun argument.', inputSchema: {} },
+    { title: 'Parcours', description: 'Liste les parcours, leur référence active, son validateur, son dernier passage propre (seen_by_reference : la version des sources vue par la référence), les propositions en attente, et l\'état du banc : phase, rejeux en cours, application joignable ou non. Aucun argument.', inputSchema: {} },
     guarded(async () => ({ journeys: await bench.listJourneys(), pendingProposals: await bench.pendingProposals(), state: bench.state() })),
   );
 
@@ -178,7 +178,7 @@ export function buildServer(bench: Bench): McpServer {
     {
       title: 'Interroger la base',
       description:
-        'Requête SQL en lecture seule sur la base du banc (tables journey, reference, proposal, validation, capture, capture_step, run, run_step, deviation, span, code_change, response, loop_event, feedback). Argument : sql.',
+        'Requête SQL en lecture seule sur la base du banc (tables journey, reference, proposal, validation, capture, capture_step, run, run_step, deviation, span, code_change, response, loop_event, feedback ; vue reference_seen_source : version de chaque script vue par chaque référence active). Argument : sql.',
       inputSchema: { sql: z.string() },
     },
     guarded((a: any) => bench.query(a.sql)),
