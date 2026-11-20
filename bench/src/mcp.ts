@@ -5,6 +5,7 @@ import * as z from 'zod';
 import { BenchError } from './common.ts';
 import type { Bench } from './engine.ts';
 import { groupDeviations } from './response.ts';
+import * as proposals from './proposals.ts';
 
 const action = z
   .record(z.string(), z.any())
@@ -168,8 +169,30 @@ export function buildServer(bench: Bench): McpServer {
 
   register(
     'proposal_read',
-    { title: 'Lire une proposition', description: 'Détail d\'une proposition : pas, mesures, écarts expliqués, décision. Arguments : proposal.', inputSchema: { proposal: z.number().int() } },
-    guarded((a: any) => bench.proposalDetail(a.proposal)),
+    {
+      title: 'Lire une proposition',
+      description:
+        'Détail d\'une proposition : pas, mesures, écarts expliqués, décision. Avec waitMs, attend d\'abord la décision (au plus waitMs, 120000 au plus) et rend la main dès qu\'elle est prise. Arguments : proposal, waitMs (facultatif).',
+      inputSchema: { proposal: z.number().int(), waitMs: z.number().int().optional().describe('Attente maximale de la décision') },
+    },
+    guarded(async (a: any) => {
+      const wait = a.waitMs ? await proposals.awaitDecision(bench, a.proposal, a.waitMs) : undefined;
+      return { ...(wait ? { wait } : {}), ...(await bench.proposalDetail(a.proposal)) };
+    }),
+  );
+
+  register(
+    'proposal_wait',
+    {
+      title: 'Attendre une proposition',
+      description:
+        'Rend la première proposition en attente de numéro supérieur à after (sans after : la plus ancienne en attente), dès qu\'elle existe, ou proposal null au bout de waitMs (60000 par défaut, 120000 au plus). Arguments : after, waitMs, facultatifs.',
+      inputSchema: {
+        after: z.number().int().optional().describe('Numéro de la dernière proposition déjà vue'),
+        waitMs: z.number().int().optional().describe('Attente maximale, 60000 par défaut'),
+      },
+    },
+    guarded((a: any) => proposals.awaitProposal(bench, a.after, a.waitMs ?? 60000)),
   );
 
   register(

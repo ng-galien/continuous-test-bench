@@ -203,8 +203,27 @@ async function decide(decision: 'validated' | 'rejected') {
 const show = (v: unknown) => (v === null || v === undefined ? '(absent)' : typeof v === 'string' ? v : JSON.stringify(v));
 
 async function proposal() {
-  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' } } });
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' }, wait: { type: 'string' }, after: { type: 'string' } } });
   const id = Number(positionals[0]);
+  const waitMs = values.wait !== undefined ? Number(values.wait) : undefined;
+  if (waitMs !== undefined && !(waitMs >= 0)) throw new UsageError('--wait <ms> : attente maximale en millisecondes');
+  const proposals = await import('../src/proposals.ts');
+  if (!id && waitMs !== undefined) {
+    const found: any = await withBench((b) => proposals.awaitProposal(b, values.after ? Number(values.after) : undefined, waitMs));
+    if (values.json) return print(found);
+    if (!found.proposal) {
+      console.log(found.note);
+      process.exitCode = 3;
+      return;
+    }
+    const p = found.proposal;
+    return console.log(`${p.id}  ${p.kind === 'reference' ? 'référence  ' : 'remplacement'}  ${p.journey}${p.run ? ` (exécution ${p.run})` : ''}  par ${p.proposedBy}  (attendue ${found.waitedMs} ms)`);
+  }
+  if (id && waitMs !== undefined) {
+    const wait = await withBench((b) => proposals.awaitDecision(b, id, waitMs));
+    if (!values.json) console.log(wait.status === 'pending' ? `Toujours en attente après ${wait.waitedMs} ms.` : `Décision prise après ${wait.waitedMs} ms d'attente.`);
+    if (wait.status === 'pending') process.exitCode = 3;
+  }
   if (!id) {
     const pending = await withBench((b) => b.pendingProposals());
     if (values.json) return print(pending);
@@ -330,7 +349,7 @@ async function sql() {
 const usage = `ctb up | down | status
 ctb restart-bench           relance le processus du banc seul (base, application et écran restent en marche)
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
-ctb proposals [--json] | proposal <id> [--json]
+ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--wait <ms>]
 ctb validate <id> --by "<nom>" --reason "<raison>"
 ctb reject <id> --by "<nom>" --reason "<raison>"
 ctb feedbacks [--all] [--json]   retours ouverts (--all : tous, avec leur suite)

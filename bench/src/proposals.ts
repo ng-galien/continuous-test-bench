@@ -184,3 +184,51 @@ export async function proposalDetail(b: Bench, id: number) {
 export async function pendingProposals(b: Bench) {
   return all(b.pool, `select id, journey_name, kind, run_id, proposed_by, reason, created_at from proposal where status = 'pending' order by id`);
 }
+
+/** Attente maximale d'un outil qui attend un événement ; au-delà, l'appelant rappelle. */
+export const maxWaitMs = 120000;
+const pollMs = 250;
+
+/** Attend, sans que l'appelant sonde, que `ready` rende une valeur ; rend undefined au délai. */
+export async function waitFor<T>(ready: () => Promise<T | undefined>, waitMs: number, interval = pollMs): Promise<T | undefined> {
+  const deadline = Date.now() + Math.min(Math.max(waitMs || 0, 0), maxWaitMs);
+  for (;;) {
+    const value = await ready();
+    if (value !== undefined) return value;
+    const left = deadline - Date.now();
+    if (left <= 0) return undefined;
+    await new Promise((r) => setTimeout(r, Math.min(interval, left)));
+  }
+}
+
+/** Première proposition en attente de numéro supérieur à `after`, attendue au plus `waitMs`. */
+export async function awaitProposal(b: Bench, after: number | undefined, waitMs: number) {
+  const t0 = Date.now();
+  const found = await waitFor(
+    () =>
+      one<any>(
+        b.pool,
+        `select id, journey_name as journey, kind, run_id as run, proposed_by as "proposedBy", reason, created_at as "createdAt",
+                (select count(*)::int from proposal q where q.status = 'pending') as "pendingNow"
+           from proposal where status = 'pending' and id > $1 order by id limit 1`,
+        [after ?? 0],
+      ),
+    waitMs,
+  );
+  if (found) {
+    const { pendingNow, ...proposal } = found;
+    return { proposal, pendingNow, waitedMs: Date.now() - t0, next: `proposal_wait {"after": ${proposal.id}} attend la suivante ; proposal_read {"proposal": ${proposal.id}} la montre.` };
+  }
+  return { proposal: null, waitedMs: Date.now() - t0, note: `Aucune proposition en attente de numéro supérieur à ${after ?? 0} pendant l'attente ; rappelez avec le même after.` };
+}
+
+/** Attend la décision sur une proposition, au plus `waitMs` ; rend l'état atteint et la durée d'attente. */
+export async function awaitDecision(b: Bench, id: number, waitMs: number) {
+  const t0 = Date.now();
+  if (!(await one(b.pool, 'select 1 from proposal where id = $1', [id]))) throw new BenchError(`Proposition inconnue : ${id}.`);
+  const status = await waitFor(async () => {
+    const row = await one<{ status: string }>(b.pool, 'select status from proposal where id = $1', [id]);
+    return row && row.status !== 'pending' ? row.status : undefined;
+  }, waitMs);
+  return { status: status ?? 'pending', waitedMs: Date.now() - t0 };
+}
