@@ -121,6 +121,9 @@ test('un lien, un script ou une feuille ajoutés à une page rejouent les parcou
   assert.equal(pageWideReach({ ...server, newChanged: [10] }, null, routes, refs), null);
   assert.equal(pageWideReach({ ...server, fromHash: null, newChanged: [1, 2, 3] }, null, routes, refs), 'all');
   assert.equal(pageWideReach({ ...server, toHash: null, newChanged: [] }, null, '', refs), 'all');
+  const withoutScripts = routes.replace("  scripts: [{ page: 'book', src: 'edit.js' }],\n", '');
+  assert.equal(pageWideReach({ ...server, newChanged: [] }, null, withoutScripts, refs, routes), 'all');
+  assert.equal(pageWideReach({ ...server, newChanged: [] }, null, routes.replace('  // commentaire\n', ''), refs, routes), null);
   const css = { path: 'app/public/book-edit/book-edit.css', side: 'browser' as const, fromHash: null, toHash: 'c', newChanged: [1] };
   assert.deepEqual(pageWideReach(css, '/static/book-edit/book-edit.css', '', refs), ['creation', 'recherche']);
   assert.equal(pageWideReach({ ...css, fromHash: 'x' }, '/static/book-edit/book-edit.css', '', refs), null);

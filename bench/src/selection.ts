@@ -198,7 +198,7 @@ async function select(b: Bench, files: ChangedFile[]): Promise<{ selected: strin
   for (const f of files) {
     const current = f.toHash ? await blob(f.toHash) : '';
     const url = servedPath(b.contract, f.path);
-    const reach = pageWideReach(f, url, current, refs);
+    const reach = pageWideReach(f, url, current, refs, f.fromHash ? await blob(f.fromHash) : '');
     if (reach) {
       for (const name of reach === 'all' ? everyJourney : reach) selected.add(name);
       continue;
@@ -240,10 +240,12 @@ export function pageWideReach(
   url: string | null,
   current: string,
   refs: { name: string; network: { path: string }[] | null }[],
+  before = '',
 ): 'all' | string[] | null {
   if (f.side === 'server' && isScript(f.path)) {
     if (!f.toHash) return f.fromHash ? 'all' : null;
-    return moduleLevelLines(current, f.newChanged).length ? 'all' : null;
+    if (moduleLevelLines(current, f.newChanged).length) return 'all';
+    return f.fromHash && moduleLevelLines(before, changedLines(before, current).oldChanged).length ? 'all' : null;
   }
   if (f.side !== 'browser' || f.fromHash || !f.toHash || isScript(f.path)) return null;
   const ext = path.extname(f.path);
