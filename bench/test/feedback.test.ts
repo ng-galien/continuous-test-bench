@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { resolveCommit } from '../src/engine.ts';
+import { resolveCommit } from '../src/feedback.ts';
 
 test('le commit d un retour corrigé est résolu dans le dépôt', () => {
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();

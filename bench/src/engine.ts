@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium, type Browser } from 'playwright';
@@ -11,6 +10,7 @@ import { all, one, readOnlyQuery } from './db.ts';
 import { actionTimeoutAfterCauseMs, describeAction, storeBlob, Tab, type Action, type StepResult } from './browser.ts';
 import { ServerCoverage } from './inspector.ts';
 import { activeReference, ajv, BenchError, generateValues, journeyByName, placeholders, saveStep, sleep, substitute, validateAction, validateJourney, type ChangedFile, type JourneyDefinition } from './common.ts';
+import * as feedbacks from './feedback.ts';
 import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
 import { changedLines, functionIndex, hashOf, innermostFunction, listSources, significantLines, sourceDirOf } from './sources.ts';
 
@@ -196,15 +196,6 @@ export function hoistCommonDesignations<G extends { changedFunctions: any[] }>(g
   const keys = new Set(common.map(key));
   const inEveryGroup = common.map(({ inEarlierStep, step, ...f }: any) => f as Designation);
   return { inEveryGroup, groupsByRun: groupsByRun.map((gs) => gs.map((g) => ({ ...g, changedFunctions: g.changedFunctions.filter((f) => !keys.has(key(f))) }))) };
-}
-
-export function resolveCommit(ref: string, cwd = root): string | undefined {
-  if (!/^[0-9a-f]{4,40}$/i.test(ref)) return undefined;
-  try {
-    return execFileSync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 type Session = {
@@ -941,68 +932,20 @@ export class Bench {
     return readOnlyQuery(this.reader, sql);
   }
 
-  async feedback(input: { agent: string; nature: string; text: string; about?: string; delayMs?: number; source?: 'agent' | 'humain' }) {
-    const natures = ['lent', 'pénible', 'ambigu', 'manquant', 'utile'];
-    if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
-    if (!natures.includes(input.nature)) throw new BenchError(`Nature attendue : ${natures.join(', ')}.`);
-    if (!input.text?.trim()) throw new BenchError('Le texte du retour est obligatoire.');
-    const row = await one<{ id: number; at: Date }>(
-      this.pool,
-      'insert into feedback (agent, nature, text, about, delay_ms, status, source) values ($1, $2, $3, $4, $5, $6, $7) returning id, at',
-      [input.agent.trim(), input.nature, input.text.trim(), input.about ?? null, input.delayMs ?? null, input.nature === 'utile' ? null : 'ouvert', input.source ?? 'agent'],
-    );
-    await this.event('feedback', { actor: input.agent, detail: { feedback: row!.id, nature: input.nature } });
-    return { feedback: row!.id, at: row!.at };
+  feedback(input: Parameters<typeof feedbacks.feedback>[1]) {
+    return feedbacks.feedback(this, input);
   }
 
-  async settleFeedback(input: { feedback: number; status: string; commit?: string; reason?: string; by: string }) {
-    const statuses = ['ouvert', 'corrigé', 'non retenu'];
-    if (!statuses.includes(input.status)) throw new BenchError(`État attendu : ${statuses.join(', ')}.`);
-    if (!input.by?.trim()) throw new BenchError('Le nom de qui consigne la suite est obligatoire (by).');
-    const current = await one<{ nature: string }>(this.pool, 'select nature from feedback where id = $1', [input.feedback]);
-    if (!current) throw new BenchError(`Aucun retour ${input.feedback}.`);
-    if (current.nature === 'utile') throw new BenchError(`Le retour ${input.feedback} est un retour utile : il n'attend pas de suite.`);
-    let commit: string | null = null;
-    if (input.status === 'corrigé') {
-      if (!input.commit?.trim()) throw new BenchError('Un retour corrigé porte le commit qui le corrige (commit).');
-      commit = resolveCommit(input.commit.trim()) ?? null;
-      if (!commit) throw new BenchError(`Le commit ${input.commit} est inconnu du dépôt.`);
-    } else if (input.commit) throw new BenchError('Seul un retour corrigé porte un commit.');
-    if (input.status === 'non retenu' && !input.reason?.trim()) throw new BenchError('Un retour non retenu porte sa raison (reason).');
-    const row = await one(
-      this.pool,
-      `update feedback set status = $2, fix_commit = $3, reason = $4, settled_by = $5, settled_at = now() where id = $1
-       returning id, nature, status, fix_commit as commit, reason, settled_by as by, settled_at as at`,
-      [input.feedback, input.status, commit, input.reason?.trim() || null, input.by.trim()],
-    );
-    await this.event('feedback-follow-up', {
-      actor: input.by.trim(),
-      detail: { feedback: input.feedback, status: input.status, ...(commit ? { commit } : {}), ...(input.reason?.trim() ? { reason: input.reason.trim() } : {}) },
-    });
-    return row;
+  settleFeedback(input: Parameters<typeof feedbacks.settleFeedback>[1]) {
+    return feedbacks.settleFeedback(this, input);
   }
 
-  /** Retire un retour déposé pour un essai, avec ses événements ; seul son auteur le retire. */
-  async withdrawFeedback(input: { feedback: number; by: string }) {
-    if (!input.by?.trim()) throw new BenchError('Le nom de qui retire le retour est obligatoire (by).');
-    const current = await one<{ agent: string }>(this.pool, 'select agent from feedback where id = $1', [input.feedback]);
-    if (!current) throw new BenchError(`Aucun retour ${input.feedback}.`);
-    if (current.agent !== input.by.trim()) throw new BenchError(`Le retour ${input.feedback} est de ${current.agent} : seul son auteur le retire.`);
-    const events = await this.pool.query(
-      "delete from loop_event where kind in ('feedback', 'feedback-follow-up') and (detail->>'feedback')::int = $1",
-      [input.feedback],
-    );
-    await this.pool.query('delete from feedback where id = $1', [input.feedback]);
-    return { feedback: input.feedback, withdrawn: true, events: events.rowCount };
+  withdrawFeedback(input: Parameters<typeof feedbacks.withdrawFeedback>[1]) {
+    return feedbacks.withdrawFeedback(this, input);
   }
 
-  async listFeedback(filter: { status?: string } = {}) {
-    return all(
-      this.reader,
-      `select id, at, agent, source, nature, text, about, delay_ms, status, fix_commit as commit, reason, settled_by, settled_at from feedback
-        where $1::text is null or status = $1 order by id`,
-      [filter.status ?? null],
-    );
+  listFeedback(filter: { status?: string } = {}) {
+    return feedbacks.listFeedback(this, filter);
   }
 
   async awaitResponse(after: number | undefined, timeoutMs: number, change?: number) {
