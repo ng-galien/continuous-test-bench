@@ -6,6 +6,11 @@ import { describeAction } from './browser.ts';
 import { loadContract, ports, root, runDir } from './config.ts';
 import { all, connect, one } from './db.ts';
 import { Bench, BenchError, groupDeviations, withTimeout } from './engine.ts';
+import { fileCoverage } from './source-coverage.ts';
+import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
+
+const monacoDir = path.join(root, 'node_modules', 'monaco-editor', 'min');
+const assetTypes: Record<string, string> = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.ttf': 'font/ttf', '.json': 'application/json' };
 
 const staticDir = path.join(root, 'bench', 'screen');
 const staticFiles: Record<string, string> = {
@@ -90,7 +95,10 @@ export class Screen {
     this.reader = connect('bench_reader', 4);
     for (const p of [this.pool, this.reader]) p.on('error', () => {});
     this.bench = new Bench(this.pool, this.reader, this.contract);
+    this.sources = new BenchSourceProvider(this.reader, this.contract);
   }
+
+  sources: SourceProvider;
 
   async refreshProbes() {
     const [bench, app] = await Promise.all([
@@ -463,6 +471,22 @@ export class Screen {
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/snapshot') return json(res, 200, await this.snapshot());
+      if (req.method === 'GET' && url.pathname.startsWith('/monaco/')) {
+        const file = path.resolve(monacoDir, '.' + decodeURIComponent(url.pathname.slice('/monaco'.length)));
+        if (!file.startsWith(monacoDir + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return json(res, 404, { error: 'Fichier inconnu.' });
+        res.writeHead(200, { 'content-type': assetTypes[path.extname(file)] || 'application/octet-stream', 'cache-control': 'max-age=86400' });
+        return res.end(fs.readFileSync(file));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/sources') return json(res, 200, await this.sources.list());
+      if (req.method === 'GET' && url.pathname === '/api/source') {
+        const source = await this.sources.read(url.searchParams.get('path') || '', url.searchParams.get('version') || undefined);
+        return source ? json(res, 200, source) : json(res, 404, { error: 'Source inconnue.' });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/coverage/file') {
+        const uncovered = ((this.coverageCache?.value as any)?.uncovered || []) as any[];
+        const value = await fileCoverage(this.reader, this.sources, this.contract, url.searchParams.get('path') || '', uncovered);
+        return value ? json(res, 200, value) : json(res, 404, { error: 'Fichier inconnu.' });
+      }
       let m = url.pathname.match(/^\/api\/run\/(\d+)$/);
       if (req.method === 'GET' && m) return json(res, 200, await this.runDetail(Number(m[1])));
       m = url.pathname.match(/^\/api\/proposal\/(\d+)\/decision$/);
