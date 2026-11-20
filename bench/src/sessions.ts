@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { chromium, type Browser } from 'playwright';
-import { checkInvariants, type Deviation, type Variables } from './compare.ts';
+import { checkInvariants, lineChanges, type Deviation, type Variables } from './compare.ts';
 import type pg from 'pg';
 import { all, one } from './db.ts';
 import { describeAction, Tab, type Action, type StepResult } from './browser.ts';
@@ -25,13 +25,58 @@ export type Session = {
   lastActionAt: Date | null;
 };
 
-export function summarizeStep(step: StepResult, breaches: Deviation[]) {
+const ariaLimit = 60;
+
+function samePage(a: string, b: string): boolean {
+  try {
+    const x = new URL(a);
+    const y = new URL(b);
+    return x.origin === y.origin && x.pathname === y.pathname;
+  } catch {
+    return a === b;
+  }
+}
+
+/** Arbre du pas : différence avec le pas précédent sur la même page, arbre entier (borné) sur une page nouvelle ou quand il est plus court que sa différence. */
+export function ariaOfStep(aria: string[], previous: { url: string; aria: string[] } | undefined, url: string) {
+  const changes =
+    previous && samePage(previous.url, url)
+      ? lineChanges('aria', previous.aria, aria).map((d) =>
+          d.kind === 'added' ? `+ ${d.observed}` : d.kind === 'removed' ? `- ${d.reference}` : `~ ${d.reference} → ${String(d.observed).trim()}`,
+        )
+      : null;
+  if (changes && changes.length < aria.length) {
+    return {
+      ariaChanges: changes.slice(0, ariaLimit),
+      ...(changes.length > ariaLimit ? { ariaTruncated: `${changes.length - ariaLimit} changements de plus : session_observe rend l'arbre entier` } : {}),
+    };
+  }
+  return {
+    aria: aria.slice(0, ariaLimit),
+    ...(aria.length > ariaLimit ? { ariaTruncated: `${aria.length - ariaLimit} lignes de plus : session_observe rend l'arbre entier` } : {}),
+  };
+}
+
+/** Fonctions exécutées du pas, sans la plomberie commune aux pas des références (commonFunctions). */
+export function executedOfStep(coverage: StepResult['coverage'], plumbing: Set<string>) {
+  let omitted = 0;
+  const executed: Record<string, string[]> = {};
+  for (const [file, c] of Object.entries(coverage)) {
+    const names = [...new Set(c.functions.map((f) => f.name))];
+    const kept = names.filter((name) => !plumbing.has(`${file}#${name}`));
+    omitted += names.length - kept.length;
+    if (kept.length) executed[file] = kept;
+  }
+  return { executed, ...(omitted ? { executedOmitted: `${omitted} fonction(s) de plomberie omise(s) : exécutées dans au moins ${plumbingShare * 100} % des pas des références` } : {}) };
+}
+
+export function summarizeStep(step: StepResult, breaches: Deviation[], previous?: StepResult, plumbing: Set<string> = new Set()) {
   return {
     action: describeAction(step.action),
     outcome: step.outcome,
     error: step.error,
     url: step.measures.url,
-    aria: step.measures.aria,
+    ...ariaOfStep(step.measures.aria, previous?.measures, step.measures.url),
     network: step.measures.network.filter((n) => n.type !== 'stylesheet').map((n) => `${n.method} ${n.path} → ${n.failure || n.status} (${n.durationMs} ms)`),
     console: step.measures.console,
     pageHeight: step.measures.pageHeight,
@@ -39,8 +84,36 @@ export function summarizeStep(step: StepResult, breaches: Deviation[]) {
     traceId: step.traceId,
     breaches,
     ...(step.warnings.length ? { warnings: step.warnings } : {}),
-    executed: Object.fromEntries(Object.entries(step.coverage).map(([file, c]) => [file, c.functions.map((f) => f.name)])),
+    ...executedOfStep(step.coverage, plumbing),
   };
+}
+
+let plumbingCache: { key: string; set: Set<string> } | undefined;
+export const plumbingShare = 0.6;
+
+/** Plomberie : fonctions serveur exécutées dans au moins 60 % des pas des références actives qui exécutent du code serveur. */
+export function commonFunctions(steps: StepResult['coverage'][], share = plumbingShare): Set<string> {
+  const counts = new Map<string, number>();
+  let total = 0;
+  for (const coverage of steps) {
+    const server = Object.entries(coverage).filter(([, c]) => c.side === 'server');
+    if (!server.length) continue;
+    total++;
+    for (const key of new Set(server.flatMap(([file, c]) => c.functions.map((f) => `${file}#${f.name}`)))) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  if (total < 5) return new Set();
+  return new Set([...counts].filter(([, n]) => n / total >= share).map(([key]) => key));
+}
+
+async function plumbing(pool: pg.Pool): Promise<Set<string>> {
+  const key = (await one<{ key: string }>(pool, "select coalesce(string_agg(capture_id::text, ',' order by id), '') as key from reference where replaced_at is null"))!.key;
+  if (plumbingCache?.key === key) return plumbingCache.set;
+  const rows = await all<{ coverage: StepResult['coverage'] }>(
+    pool,
+    'select s.coverage from capture_step s join reference r on r.capture_id = s.capture_id and r.replaced_at is null where s.ordinal > 0',
+  );
+  plumbingCache = { key, set: commonFunctions(rows.map((r) => r.coverage)) };
+  return plumbingCache.set;
 }
 
 async function headedBrowser(b: Bench): Promise<Browser> {
@@ -101,6 +174,7 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
   if (unreachable) return refuseDuringRestart(b, s, step, unreachable);
   const breaches = checkInvariants(step.measures, b.invariants);
   const ordinal = s.steps.length + 1;
+  const previous = s.steps.at(-1);
   if (step.outcome === 'done') {
     s.steps.push(step);
     await saveStep(b.pool, s.captureId, ordinal, step, breaches);
@@ -113,7 +187,7 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
     recorded: step.outcome === 'done',
     ...(step.outcome === 'done' ? { codeVersion: versions.steps.at(-1)?.codeVersion ?? null } : {}),
     ...(versions.mixed ? { codeVersions: versions.groups, codeVersionsNote: versions.note } : {}),
-    ...summarizeStep(step, breaches),
+    ...summarizeStep(step, breaches, previous, await plumbing(b.pool)),
     ...(step.outcome === 'failed' ? { note: "Action impossible : le pas n'est pas enregistré ; la page est dans l'état observé." } : {}),
   };
 }

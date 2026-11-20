@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { versionGroups } from '../src/sessions.ts';
+import { ariaOfStep, commonFunctions, executedOfStep, versionGroups } from '../src/sessions.ts';
 
 test('les pas d un enregistrement se regroupent par version du code', () => {
   assert.deepEqual(versionGroups([{ ordinal: 1, codeVersion: 170 }, { ordinal: 2, codeVersion: 170 }]), [{ steps: '1-2', codeVersion: 170 }]);
@@ -17,4 +17,39 @@ test('les pas d un enregistrement se regroupent par version du code', () => {
       { steps: '4', codeVersion: 172 },
     ],
   );
+});
+
+test('sur la même page, le pas rend la différence de l arbre avec le pas précédent', () => {
+  const before = ['- main:', '  - heading "Étagère" [level=1]', '  - status: Aucun livre', '  - button "Ajouter"'];
+  const after = ['- main:', '  - heading "Étagère" [level=1]', '  - status: 1 livre', '  - list:', '    - listitem: Dune', '  - button "Ajouter"'];
+  assert.deepEqual(ariaOfStep(after, { url: 'http://h/shelves/a?q=1', aria: before }, 'http://h/shelves/a?q=2'), {
+    ariaChanges: ['~   - status: Aucun livre → - status: 1 livre', '+   - list:', '+     - listitem: Dune'],
+  });
+  assert.deepEqual(ariaOfStep(after, { url: 'http://h/shelves/a', aria: before }, 'http://h/books/1'), { aria: after });
+  const sorted = ['- list:', '  - listitem: C', '  - listitem: B', '  - listitem: A'];
+  const unsorted = ['- list:', '  - listitem: A', '  - listitem: B', '  - listitem: C'];
+  assert.deepEqual(ariaOfStep(sorted, { url: 'http://h/a', aria: unsorted }, 'http://h/a?tri=1'), { aria: sorted });
+  const long = Array.from({ length: 70 }, (_, i) => `- text: ligne ${i}`);
+  const first = ariaOfStep(long, undefined, 'http://h/');
+  assert.equal('aria' in first && first.aria.length, 60);
+  assert.match(first.ariaTruncated!, /^10 lignes de plus/);
+});
+
+test('les fonctions exécutées à chaque pas des références sont omises', () => {
+  const coverage = {
+    'sample-app/server.js': { hash: 'h1', side: 'server' as const, lines: [1], functions: [{ name: 'route', start: 1, end: 2 }] },
+    'sample-app/features/loans/routes.js': { hash: 'h2', side: 'server' as const, lines: [3], functions: [{ name: 'loanStatus', start: 3, end: 9 }] },
+  };
+  assert.deepEqual(executedOfStep(coverage as any, new Set(['sample-app/server.js#route'])), {
+    executed: { 'sample-app/features/loans/routes.js': ['loanStatus'] },
+    executedOmitted: '1 fonction(s) de plomberie omise(s) : exécutées dans au moins 60 % des pas des références',
+  });
+});
+
+test('la plomberie est la part des fonctions serveur présente dans la plupart des pas des références', () => {
+  const step = (names: string[]) => ({ 'sample-app/server.js': { hash: 'h', side: 'server' as const, lines: [], functions: names.map((name) => ({ name, start: 0, end: 0 })) } });
+  const browserOnly = { 'sample-app/public/a.js': { hash: 'b', side: 'browser' as const, lines: [], functions: [{ name: 'load', start: 0, end: 0 }] } };
+  const steps = [step(['route', 'listBooks']), step(['route']), step(['route', 'sendHtml']), step(['route', 'sendHtml']), step(['route', 'sendHtml']), browserOnly];
+  assert.deepEqual([...commonFunctions(steps as any)].sort(), ['sample-app/server.js#route', 'sample-app/server.js#sendHtml']);
+  assert.equal(commonFunctions(steps.slice(0, 3) as any).size, 0);
 });

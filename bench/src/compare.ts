@@ -166,6 +166,14 @@ export function alignAria(removed: string[], added: string[]): [number | null, n
   return ops;
 }
 
+/** Différence brute de deux listes de lignes, sans règle de volatilité : lignes ajoutées, retirées ou changées. */
+export function lineChanges(measure: string, before: string[], after: string[]): Deviation[] {
+  const out: StepComparison = { deviations: [], volatileIgnored: [] };
+  const none: Rules = { version: 0, volatile: [], budgets: {} as Rules['budgets'] };
+  compareLines(measure, before, after, none, {}, {}, out);
+  return out.deviations;
+}
+
 function signature(e: NetworkEntry, rules: Rules, vars: Variables): { key: string; status: string } {
   return { key: `${e.method} ${mask(e.path, 'network', rules, vars).masked}`, status: e.failure ? `échec ${e.failure}` : String(e.status) };
 }
