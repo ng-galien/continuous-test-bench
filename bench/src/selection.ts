@@ -4,7 +4,7 @@ import { contractPath, loadContract, root, type Contract } from './config.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { storeBlob } from './browser.ts';
-import { changedLines, expandSourcePaths, functionIndex, listSources, moduleLevelLines, sourceDirOf } from './sources.ts';
+import { changedLines, expandSourcePaths, urlToSource, functionIndex, listSources, moduleLevelLines, sourceDirOf } from './sources.ts';
 import { isScript, servedPath, type ChangedFile } from './common.ts';
 import * as designation from './designation.ts';
 import * as replays from './replay.ts';
@@ -177,7 +177,7 @@ async function handleChange(
     ? []
     : await designation.markLeftPages(
         b,
-        await designation.withoutCauseEffects(b, designation.uncovered(files, runs.flatMap((r) => r.executed), runs.flatMap((r) => r.notExecuted)), runs),
+        await designation.withoutCauseEffects(b, designation.uncovered(files, runs.flatMap((r) => r.executed), runs.flatMap((r) => r.notExecuted), loadedServerScripts(b, detectedAt)), runs),
         runs.map((r) => r.run),
       );
   const notClean = (
@@ -268,6 +268,17 @@ export function pageWideReason(f: Pick<ChangedFile, 'path' | 'side' | 'fromHash'
     return `niveau module de ${f.path} changé (routes, liens, scripts de page) : toute page peut en dépendre`;
   }
   return `${f.path} nouveau, de la sorte ${path.extname(f.path)} que chargent les pages de ce parcours`;
+}
+
+/** Scripts serveur que le processus observé a chargés depuis la détection du changement, ou depuis son démarrage s'il a redémarré après. */
+function loadedServerScripts(b: Bench, since: Date): Set<string> {
+  const out = new Set<string>();
+  for (const [url, at] of b.server.parsed) {
+    if (at < since.getTime()) continue;
+    const source = urlToSource(b.contract, url);
+    if (source?.side === 'server') out.add(source.path);
+  }
+  return out;
 }
 
 async function select(b: Bench, files: ChangedFile[]): Promise<{ selected: Selected[]; unlinked: { file: string; reason: string }[] }> {

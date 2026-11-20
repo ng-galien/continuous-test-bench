@@ -127,3 +127,18 @@ test('une page quittée pendant un pas où ses scripts ont agi est signalée pou
   assert.deepEqual([...left.keys()], ['app/public/form.js']);
   assert.deepEqual(left.get('app/public/form.js'), [{ journey: 'creation', step: 5 }]);
 });
+
+test('le niveau module d un script serveur chargé par le processus observé n est pas dit non exercé', async () => {
+  const fs = await import('node:fs');
+  const { hashOf } = await import('../src/sources.ts');
+  const { uncovered } = await import('../src/designation.ts');
+  const rel = 'sample-app/features/notes/store.js';
+  const content = fs.readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8');
+  const lines = content.split('\n').map((_, i) => i + 1);
+  const file = { path: rel, side: 'server' as const, fromHash: null, toHash: hashOf(content), newChanged: lines, functions: [] };
+  const before = uncovered([file], []);
+  assert.ok(before.some((u) => u.function === '(niveau module)'));
+  const after = uncovered([file], [], [], new Set([rel]));
+  assert.ok(!after.some((u) => u.function === '(niveau module)'));
+  assert.ok(after.some((u) => u.function === 'bookExists'));
+});

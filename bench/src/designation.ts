@@ -142,7 +142,11 @@ export async function withoutCauseEffects(b: Bench, uncovered: { file: string; f
   return uncovered.filter((u) => !exercised.has(`${u.file}\u0000${u.function}`));
 }
 
-export function uncovered(files: ChangedFile[], executed: StepCoverage[], notExecuted: string[] = []) {
+/**
+ * Code modifié non exercé. Le niveau module d'un script serveur compte comme exercé quand une exécution l'a chargé ou
+ * quand le processus observé l'a chargé (loadedServer : chemins des scripts que l'inspecteur a vus analysés).
+ */
+export function uncovered(files: ChangedFile[], executed: StepCoverage[], notExecuted: string[] = [], loadedServer: Set<string> = new Set()) {
   const out: { file: string; function: string; lines: number[] }[] = [];
   for (const f of files) {
     if (!f.toHash || !isScript(f.path) || notExecuted.includes(f.path)) continue;
@@ -151,7 +155,7 @@ export function uncovered(files: ChangedFile[], executed: StepCoverage[], notExe
     const hit = new Set<number>();
     for (const cov of executed) if (cov[f.path]?.hash === f.toHash) cov[f.path].lines.forEach((l) => hit.add(l));
     const index = functionIndex(content);
-    const loaded = executed.some((cov) => cov[f.path]?.hash === f.toHash);
+    const loaded = executed.some((cov) => cov[f.path]?.hash === f.toHash) || loadedServer.has(f.path);
     const missing = significantLines(content, f.newChanged).filter((l) => !hit.has(l) && !(f.side === 'server' && loaded && !innermostFunction(index, l)));
     const byFn = new Map<string, number[]>();
     for (const l of missing) {

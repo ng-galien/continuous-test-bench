@@ -11,6 +11,8 @@ export class ServerCoverage {
   private pending = new Map<number, Pending>();
   private connecting: Promise<void> | undefined;
   private sources = new Map<string, string>();
+  /** Scripts chargés par le processus observé : adresse et heure de l'analyse par V8. */
+  parsed = new Map<string, number>();
   private suspendedUntil = 0;
   generation = 0;
   pid: number | undefined;
@@ -66,6 +68,10 @@ export class ServerCoverage {
     });
     socket.addEventListener('message', (event) => {
       const message = JSON.parse(String(event.data));
+      if (message.method === 'Debugger.scriptParsed' && message.params?.url) {
+        this.parsed.set(message.params.url, Date.now());
+        return;
+      }
       if (message.id && this.pending.has(message.id)) {
         const p = this.pending.get(message.id)!;
         this.pending.delete(message.id);
@@ -85,6 +91,7 @@ export class ServerCoverage {
     });
     this.socket = socket;
     this.sources.clear();
+    this.parsed.clear();
     await this.send('Runtime.enable');
     await this.send('Debugger.enable');
     await this.send('Profiler.enable');

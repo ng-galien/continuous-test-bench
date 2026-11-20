@@ -137,7 +137,9 @@ refusé avec le numéro du dernier changement. Les écarts identiques sur plusie
 son changement même quand d'autres changent le code en même temps. Chaque exécution de la réponse porte `why`, la raison de son
 rejeu. Un parcours dont la dernière exécution n'est pas propre est rejoué dès qu'un fichier que traverse cette exécution
 ou sa référence change ; `notCleanNotReplayed` nomme ceux que le changement ne touche pas, dont l'état reste à vérifier.
-Une ligne de niveau module changée dans un script exécuté par une référence fait rejouer ce parcours. La réponse est courte : lignes modifiées en plages,
+Une ligne de niveau module changée dans un script exécuté par une référence fait rejouer ce parcours. Dans `uncovered`,
+le niveau module d'un script serveur que l'application a chargé après le changement (dossier chargé à chaud compris)
+compte comme exercé. La réponse est courte : lignes modifiées en plages,
 écarts consécutifs d'une même zone de la page en un groupe (nombre par sorte, nœuds les moins profonds), valeurs ignorées
 comptées par règle ; `{"detail": true}` la rend complète.
 
