@@ -268,3 +268,21 @@ export function bindingReaders(source: string, names: string[]): Map<number, str
   });
   return out;
 }
+
+/** Lignes inchangées d'une version à l'autre : numéro dans l'ancienne version → numéro dans la nouvelle. */
+export function unchangedLineMap(oldText: string, newText: string): Map<number, number> {
+  const out = new Map<number, number>();
+  let i = 1;
+  let j = 1;
+  for (const part of diffArrays(oldText.split('\n'), newText.split('\n'))) {
+    const n = part.value.length;
+    if (part.added) j += n;
+    else if (part.removed) i += n;
+    else {
+      for (let k = 0; k < n; k++) out.set(i + k, j + k);
+      i += n;
+      j += n;
+    }
+  }
+  return out;
+}

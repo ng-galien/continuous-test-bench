@@ -69,3 +69,14 @@ test('un dossier signalé par la surveillance donne ses fichiers sources, un dos
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('les lignes inchangées d une version vue se retrouvent dans la version courante', async () => {
+  const { unchangedLineMap } = await import('../src/sources.ts');
+  const current = 'const a = 1;\nfunction f() {\n  return a;\n}\n';
+  const seen = 'const a = 2;\n// note\nfunction f() {\n  return a;\n}\n';
+  const map = unchangedLineMap(seen, current);
+  assert.equal(map.has(1), false);
+  assert.equal(map.has(2), false);
+  assert.deepEqual([map.get(3), map.get(4), map.get(5)], [2, 3, 4]);
+  assert.equal(unchangedLineMap(current, current).size, current.split('\n').length);
+});

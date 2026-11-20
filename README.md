@@ -204,7 +204,7 @@ et `ctb proposal <id> --wait` tiennent la durée demandée. `replay` rend la for
 exécutées sur les fichiers changés depuis la version vue par la référence (`designatedFiles`), comme un rejeu après
 changement : une section ajoutée par un script reçoit ce script pour origine. Les autres outils sont `replay`, `deviation_read`, `proposal_read`, `coverage_read`, `query` (lecture seule
 de la base du banc), `journeys`, `feedback` et `feedback_follow_up`. `coverage_read` suit la version vue par les
-références ; pour une exécution proposée en attente de validation, `pendingProposals` donne ce qu'elle exécute en plus,
+références ; une version vue autre que la courante compte par ses lignes inchangées dans la version courante ; pour une exécution proposée en attente de validation, `pendingProposals` donne ce qu'elle exécute en plus,
 avec le numéro de la proposition. Chaque outil refuse un argument inconnu en donnant
 les arguments admis.
 

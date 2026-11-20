@@ -1,6 +1,6 @@
 import type { StepCoverage } from './coverage.ts';
 import { all, one, readOnlyQuery } from './db.ts';
-import { functionIndex, innermostFunction, significantLines, sourceDirOf } from './sources.ts';
+import { functionIndex, innermostFunction, significantLines, sourceDirOf, unchangedLineMap } from './sources.ts';
 import { BenchError, isScript, servedPath } from './common.ts';
 import type { Bench } from './engine.ts';
 
@@ -90,6 +90,16 @@ export async function coverageMap(b: Bench) {
        join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0`,
   );
   const perJourney: Record<string, Record<string, string[]>> = {};
+  const maps = new Map<string, Map<number, number>>();
+  /** Une version vue par une référence autre que la courante compte par ses lignes inchangées dans la version courante. */
+  const lineMapTo = async (hash: string, file: string, head: string) => {
+    const key = `${hash}>${head}`;
+    if (!maps.has(key)) {
+      const [seen, current] = await Promise.all([b.sources.read(file, hash), b.sources.read(file, head)]);
+      maps.set(key, seen && current ? unchangedLineMap(seen.content, current.content) : new Map());
+    }
+    return maps.get(key)!;
+  };
   const linesByFile = new Map<string, Set<number>>();
   const list = await b.sources.list();
   const heads = new Map(list.map((f) => [f.path, f.version]));
@@ -97,11 +107,15 @@ export async function coverageMap(b: Bench) {
     perJourney[r.name] ||= {};
     for (const [file, c] of Object.entries(r.coverage)) {
       perJourney[r.name][file] = [...new Set([...(perJourney[r.name][file] || []), ...c.functions.map((f) => f.name)])];
-      if (heads.get(file) === c.hash) {
-        const set = linesByFile.get(file) || new Set<number>();
-        c.lines.forEach((l) => set.add(l));
-        linesByFile.set(file, set);
+      const head = heads.get(file);
+      if (!head) continue;
+      const set = linesByFile.get(file) || new Set<number>();
+      if (head === c.hash) c.lines.forEach((l) => set.add(l));
+      else {
+        const map = await lineMapTo(c.hash, file, head);
+        for (const l of c.lines) if (map.has(l)) set.add(map.get(l)!);
       }
+      linesByFile.set(file, set);
     }
   }
   const files = [];
