@@ -456,9 +456,7 @@ export class Screen {
     if (this.treeCache?.key === key) return this.treeCache.body;
     const rows = await all<{ path: string; hash: string }>(
       this.reader,
-      `select distinct e.key as path, e.value->>'hash' as hash
-         from reference r join capture_step s on s.capture_id = r.capture_id and s.ordinal > 0, jsonb_each(s.coverage) e
-        where r.replaced_at is null`,
+      'select distinct path, hash from reference_seen_source',
     );
     const list = await this.sources.list();
     const heads = new Map(list.map((f) => [f.path, f.version]));
