@@ -364,6 +364,27 @@ export async function awaitDecision(b: Bench, id: number, waitMs: number, max = 
   return { status: status ?? 'pending', waitedMs: Date.now() - t0, ...capNote(waitMs, max) };
 }
 
+/** Décision d'une proposition, attendue au plus `waitMs` : statut, validateur, raison, référence née de la validation. */
+export async function decisionOf(b: Bench, id: number, waitMs: number, max = maxWaitMs) {
+  const wait = await awaitDecision(b, id, waitMs, max);
+  const row = await one<any>(
+    b.pool,
+    `select p.journey_name as journey, v.validated_by as by, v.reason, v.at, (select r.id from reference r where r.proposal_id = p.id) as reference
+       from proposal p left join validation v on v.proposal_id = p.id where p.id = $1`,
+    [id],
+  );
+  return {
+    proposal: id,
+    journey: row.journey,
+    status: wait.status,
+    ...(row.by ? { by: row.by, reason: row.reason, at: row.at } : {}),
+    ...(row.reference ? { reference: row.reference } : {}),
+    waitedMs: wait.waitedMs,
+    ...(wait.waitCappedMs ? { waitCappedMs: wait.waitCappedMs } : {}),
+    view: `proposal_read {"proposal": ${id}} rend la vue complète.`,
+  };
+}
+
 /** Référence contre laquelle une proposition compare, référence active du parcours et, si elles diffèrent, le remplacement survenu depuis. */
 export async function comparedTo(b: Bench, proposal: { id: number; kind: string; status: string; journey_name: string; run_id: number | null; created_at: Date }) {
   const base = proposal.run_id

@@ -213,7 +213,8 @@ export function buildServer(bench: Bench): McpServer {
       description:
         'Vue d\'une proposition : référence comparée (et son remplacement éventuel depuis), sources vues avant et après (déplacements au contenu identique), écarts par explication et par zone, ' +
         'pour un réenregistrement la comparaison avec la référence comparée, valeurs ignorées par règle, et chaque pas par ce qui change depuis le précédent ; detail: true rend chaque pas en entier. ' +
-        'Avec waitMs, attend d\'abord la décision (120000 au plus) et rend la main dès qu\'elle est prise ou que la référence comparée est remplacée. Arguments : proposal, waitMs, detail (facultatifs).',
+        'Avec waitMs, attend la décision (120000 au plus), rend la main dès qu\'elle est prise ou que la référence comparée est remplacée, et rend la décision seule : statut, validateur (by), raison, référence née de la validation ; ' +
+        'avec waitMs et detail: true, la décision attendue puis chaque pas en entier. Arguments : proposal, waitMs, detail (facultatifs).',
       inputSchema: {
         proposal: z.number().int(),
         waitMs: z.number().int().optional().describe('Attente maximale de la décision'),
@@ -221,6 +222,7 @@ export function buildServer(bench: Bench): McpServer {
       },
     },
     guarded(async (a: any) => {
+      if (a.waitMs && !a.detail) return proposals.decisionOf(bench, a.proposal, a.waitMs);
       const wait = a.waitMs ? await proposals.awaitDecision(bench, a.proposal, a.waitMs) : undefined;
       return { ...(wait ? { wait } : {}), ...(a.detail ? await bench.proposalDetail(a.proposal) : await proposals.proposalView(bench, a.proposal)) };
     }),

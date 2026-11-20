@@ -179,7 +179,8 @@ expliquer. Le proposant est prévenu d'une autre proposition en attente sur le p
 exécution comparée à une référence remplacée depuis est refusé. La vue d'un remplacement dit en tête le nombre d'écarts et s'ils sont tous expliqués,
 la version du code des pas, et les remplacements mesurés sur la même version du code (`siblings`) ; un fichier vu par la
 référence et présent, que l'exécution n'a pas exécuté, est dit non vu (`notSeen`), pas retiré. `proposal_wait` rend la prochaine proposition en attente
-(`{"after": <dernière vue>}`) dès qu'elle existe, et `proposal_read` avec `waitMs` attend sa décision. Une attente d'outil est plafonnée à 120 s et le dit (`waitCappedMs`) ; `ctb proposals --wait`
+(`{"after": <dernière vue>}`) dès qu'elle existe, et `proposal_read` avec `waitMs` attend sa décision et ne rend qu'elle
+(statut, validateur, raison, référence née de la validation) ; sans `waitMs`, il rend la vue. Une attente d'outil est plafonnée à 120 s et le dit (`waitCappedMs`) ; `ctb proposals --wait`
 et `ctb proposal <id> --wait` tiennent la durée demandée. `replay` rend la forme courte de `change_response` (`detail: true` : complète) et désigne les fonctions modifiées
 exécutées sur les fichiers changés depuis la version vue par la référence (`designatedFiles`), comme un rejeu après
 changement : une section ajoutée par un script reçoit ce script pour origine. Les autres outils sont `replay`, `deviation_read`, `proposal_read`, `coverage_read`, `query` (lecture seule
