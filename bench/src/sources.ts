@@ -14,7 +14,7 @@ export function sourceDirOf(contract: Contract, relPath: string): SourceDir | un
     if (!relPath.startsWith(s.dir + '/')) return false;
     const rest = relPath.slice(s.dir.length + 1);
     if ((s.exclude || []).some((e) => rest === e || rest.startsWith(e + '/'))) return false;
-    return s.extensions.some((ext) => relPath.endsWith(ext));
+    return !s.extensions?.length || s.extensions.some((ext) => relPath.endsWith(ext));
   });
   return matches.sort((a, b) => b.dir.length - a.dir.length)[0];
 }

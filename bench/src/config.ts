@@ -16,7 +16,7 @@ export const ports = {
 export type SourceDir = {
   dir: string;
   side: 'server' | 'browser';
-  extensions: string[];
+  extensions?: string[];
   exclude?: string[];
   urlPrefix?: string;
 };

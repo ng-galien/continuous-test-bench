@@ -94,6 +94,8 @@ export type StepResult = {
 
 const hex = (bytes: number) => crypto.randomBytes(bytes).toString('hex');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const quietMs = Number(process.env.CTB_QUIET_MS || 60);
+const minWaitMs = Number(process.env.CTB_MIN_WAIT_MS || 40);
 
 type Tracked = { entry: NetworkEntry; started: number; request: Request };
 
@@ -116,6 +118,7 @@ export class Tab {
     const context = await browser.newContext({ viewport: { width: 1100, height: 800 }, locale: 'fr-FR' });
     const page = await context.newPage();
     const cdp = await context.newCDPSession(page);
+    await cdp.send('Debugger.enable');
     await cdp.send('Profiler.enable');
     await cdp.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
     const tab = new Tab(context, page, cdp);
@@ -154,11 +157,29 @@ export class Tab {
 
   private async settle(): Promise<void> {
     const deadline = Date.now() + 10000;
+    const actionEnd = Date.now();
     await this.page.waitForLoadState('load', { timeout: 10000 }).catch(() => {});
     while (Date.now() < deadline) {
-      if (this.inflight === 0 && Date.now() - this.lastActivity >= 300) return;
-      await sleep(50);
+      const quiet = Date.now() - this.lastActivity;
+      if (this.inflight === 0 && quiet >= quietMs && Date.now() - actionEnd >= minWaitMs) return;
+      await sleep(10);
     }
+  }
+
+  private sources = new Map<string, string>();
+
+  async takeBrowserCoverage(contract: Contract): Promise<(V8Script & { source?: string })[]> {
+    const taken = (await this.cdp.send('Profiler.takePreciseCoverage').catch(() => ({ result: [] }))) as any;
+    const scripts = taken.result as (V8Script & { source?: string })[];
+    for (const s of scripts) {
+      if (!s.scriptId || !urlToSource(contract, s.url)) continue;
+      if (!this.sources.has(s.scriptId)) {
+        const r = (await this.cdp.send('Debugger.getScriptSource', { scriptId: s.scriptId }).catch(() => null)) as any;
+        if (r) this.sources.set(s.scriptId, r.scriptSource);
+      }
+      s.source = this.sources.get(s.scriptId);
+    }
+    return scripts;
   }
 
   private async perform(action: Action, baseUrl: string): Promise<void> {
@@ -197,6 +218,7 @@ export class Tab {
       await this.page.setExtraHTTPHeaders({ traceparent: `00-${traceId}-${actionSpanId}-01` });
       await this.cdp.send('Profiler.takePreciseCoverage').catch(() => null);
       await server.take();
+      this.lastActivity = Date.now();
       this.tracked = [];
       this.consoleErrors = [];
       const startedAt = new Date();
@@ -216,8 +238,8 @@ export class Tab {
       const received = await waitForServerSpans(pool, traceId, expectedServer);
       const warnings = received < expectedServer ? [`traces serveur : ${received} reçue(s) sur ${expectedServer} requête(s) vers l'application après 2 s`] : [];
       const measures: Measures = { ...(await this.measure()), network, console: [...this.consoleErrors], durationMs };
-      const browserScripts = ((await this.cdp.send('Profiler.takePreciseCoverage').catch(() => ({ result: [] }))) as any).result as V8Script[];
-      const serverScripts = await server.take();
+      const browserScripts = await this.takeBrowserCoverage(contract);
+      const serverScripts = await server.take((url) => Boolean(urlToSource(contract, url)));
       const coverage = await mapCoverage(pool, contract, [...browserScripts, ...serverScripts]);
       const endNs = startNs + BigInt(durationMs) * 1000000n;
       const spans: SpanRow[] = [
@@ -282,14 +304,14 @@ export async function storeBlob(pool: pg.Pool, relPath: string, content: string)
   return hash;
 }
 
-async function mapCoverage(pool: pg.Pool, contract: Contract, scripts: V8Script[]): Promise<StepCoverage> {
+async function mapCoverage(pool: pg.Pool, contract: Contract, scripts: (V8Script & { source?: string })[]): Promise<StepCoverage> {
   const coverage: StepCoverage = {};
   for (const script of scripts) {
     const source = urlToSource(contract, script.url);
     if (!source) continue;
     const file = path.join(root, source.path);
-    if (!fs.existsSync(file)) continue;
-    const content = fs.readFileSync(file, 'utf8');
+    if (script.source === undefined && !fs.existsSync(file)) continue;
+    const content = script.source ?? fs.readFileSync(file, 'utf8');
     const { lines, functions } = executedLines(content, script.functions);
     if (!lines.length && !functions.length) continue;
     const hash = await storeBlob(pool, source.path, content);

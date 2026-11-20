@@ -24,8 +24,8 @@
     "browser": { "adapter": "chromium-v8" }
   },
   "sources": [
-    { "dir": "sample-app", "side": "server", "extensions": [".js"], "exclude": ["public", "e2e", "bench", "playwright.config.js"] },
-    { "dir": "sample-app/public", "side": "browser", "extensions": [".js"], "urlPrefix": "/static/" }
+    { "dir": "sample-app", "side": "server", "exclude": ["public", "e2e", "bench", "playwright.config.js", "package.json"] },
+    { "dir": "sample-app/public", "side": "browser", "urlPrefix": "/static/" }
   ],
   "rules": "rules.json",
   "invariants": "invariants.json"

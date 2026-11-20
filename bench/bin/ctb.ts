@@ -88,10 +88,68 @@ async function down() {
   console.log('application, banc et base arrêtés');
 }
 
+async function responds(url: string, init?: RequestInit): Promise<boolean> {
+  try {
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(1500) });
+    return res.status < 500;
+  } catch {
+    return false;
+  }
+}
+
 async function status() {
-  console.log(`base         ${clusterRunning() ? 'en marche' : 'arrêtée'}`);
-  console.log(`banc         ${alive('bench') ? 'en marche' : 'arrêté'}`);
-  console.log(`application  ${alive('app') ? 'en marche' : 'arrêtée'}`);
+  const contract = loadContract();
+  const db = clusterRunning();
+  const benchUp = Boolean(alive('bench'));
+  const benchResponds = benchUp && (await responds(`http://127.0.0.1:${ports.mcp}/mcp`, { method: 'GET' }));
+  const appUp = Boolean(alive('app'));
+  const appResponds = await responds(contract.baseUrl + contract.health);
+  const say = (up: boolean, ok: boolean, what: string) => (!up ? 'arrêté' : ok ? 'en marche' : `processus présent, ${what} ne répond pas`);
+  console.log(`base         ${db ? 'en marche' : 'arrêtée'}`);
+  console.log(`banc         ${say(benchUp, benchResponds, 'serveur MCP')}`);
+  console.log(`application  ${say(appUp, appResponds, contract.health)}`);
+  if (db) {
+    const pool = connect('bench_reader', 1);
+    try {
+      const { rows } = await pool.query('select phase, phase_since, active_runs, app_reachable, updated_at from bench_state where id = 1');
+      const st = rows[0];
+      if (st) {
+        console.log(`phase        ${st.phase} depuis ${new Date(st.phase_since).toLocaleTimeString('fr-FR')}`);
+        for (const r of st.active_runs) console.log(`rejeu        ${r.run} ${r.journey} (${r.trigger}), pas ${r.step}, depuis ${Math.round((Date.now() - new Date(r.startedAt).getTime()) / 1000)} s`);
+      }
+      const open = await pool.query("select id, journey_id, started_at from run where finished_at is null order by id");
+      if (open.rows.length && !(st?.active_runs || []).length) {
+        console.log(`exécutions ouvertes en base sans rejeu actif : ${open.rows.map((r: any) => r.id).join(', ')}`);
+      }
+    } catch {
+      // base sans état du banc
+    } finally {
+      await pool.end();
+    }
+  }
+  if (benchUp && !benchResponds) process.exitCode = 2;
+  if (appUp && !appResponds) process.exitCode = 2;
+}
+
+async function readStdin(): Promise<string> {
+  if (process.stdin.isTTY) return '';
+  const chunks: Buffer[] = [];
+  for await (const c of process.stdin) chunks.push(c as Buffer);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function query() {
+  const sqlText = (rest.join(' ') || (await readStdin())).trim();
+  if (!sqlText) throw new UsageError("Usage : ctb query \"select …\" ou ctb query <<'SQL' … SQL");
+  const client = new Client({ name: 'ctb-cli', version: '0.1.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${ports.mcp}/mcp`)));
+  try {
+    const result: any = await client.callTool({ name: 'query', arguments: { sql: sqlText } });
+    for (const c of result.content || []) console.log(c.text);
+    if (result.isError) process.exitCode = 1;
+  } finally {
+    await client.close();
+  }
 }
 
 async function withBench<T>(fn: (bench: Bench) => Promise<T>): Promise<T> {
@@ -207,6 +265,7 @@ ctb proposals [--json] | proposal <id> [--json]
 ctb validate <id> --by "<nom>" --reason "<raison>"
 ctb reject <id> --by "<nom>" --reason "<raison>"
 ctb mcp [--list | <outil> '<arguments JSON>']
+ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
 ctb sql "<requête en lecture seule>"`;
 
 try {
@@ -219,6 +278,7 @@ try {
   else if (command === 'proposal') await proposal();
   else if (command === 'mcp') await mcpCall();
   else if (command === 'sql') await sql();
+  else if (command === 'query') await query();
   else console.log(usage);
 } catch (error) {
   console.error((error as Error).message);

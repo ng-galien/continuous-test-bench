@@ -49,6 +49,18 @@ node bench/bin/ctb.ts down
 
 Dans la suite, `ctb` désigne `node bench/bin/ctb.ts`.
 
+`ctb status` vérifie que le banc et l'application répondent, et pas seulement que leurs processus existent. Il donne la
+phase du banc et les rejeux en cours. Son code de sortie vaut 2 quand un processus est présent sans répondre. L'outil MCP
+`journeys` et la table `bench_state` portent le même état (phase, rejeux en cours, application joignable ou non) ; la
+table `loop_event` consigne les passages de l'application à injoignable et retour.
+
+Vérifications du banc, sans navigateur :
+
+```sh
+npm run typecheck     # vérification de types (tsc, sans émission)
+npm test              # tests du comparateur, des sources et de la sélection
+```
+
 `up` crée sous `.data/` un cluster PostgreSQL propre au projet. Il n'écoute que sur une socket Unix et porte deux bases :
 `bench` pour le banc, `app` pour l'application de test. Supprimer `.data/` efface tout. Les journaux sont dans `.run/`.
 
@@ -76,6 +88,13 @@ pas, ou dans un pas précédent (marquées `inEarlierStep`). Une exécution en �
 `propose_replacement`, avec une explication pour chacun de ses écarts ou pour chaque groupe. Les autres outils sont `replay`, `deviation_read`, `proposal_read`, `coverage_read`, `query` (lecture seule
 de la base du banc), `journeys` et `feedback`, par lequel un agent dit ce qui a été lent, pénible, ambigu, manquant ou
 utile dans son usage du banc.
+
+En ligne de commande, `ctb query` passe une requête à l'outil `query` sans JSON à écrire : `ctb query "select …"`, ou
+`ctb query <<'SQL'` suivi de la requête et de `SQL`. Une colonne ou une table inconnue rappelle les colonnes.
+
+Un rejeu a un délai limite (`CTB_RUN_TIMEOUT_MS`, 60 s ; `CTB_STEP_TIMEOUT_MS`, 20 s par pas). Il se termine en
+`error`, avec son message en base et dans la réponse, quand ce délai est dépassé ou quand l'application ne répond plus.
+L'attente de fin d'activité réseau après chaque action s'arrête après 60 ms de silence (`CTB_QUIET_MS`).
 
 ### Validation
 
@@ -123,13 +142,30 @@ L'application n'importe rien du banc.
   un parcours quand deux rejeux tournent ensemble.
 - La couverture navigateur d'un script dont la page est quittée pendant le pas peut manquer ; elle est relevée à la fin
   du pas.
+## Changements de code
+
+Tous les fichiers des répertoires de sources du contrat sont suivis, feuilles de style comprises ; les fichiers cachés
+sont ignorés. Un enregistrement qui arrive pendant le traitement d'un changement l'interrompt : le rejeu en cours se
+termine en `interrupted`, le changement est consigné comme interrompu, et le changement suivant le reprend
+(`includes`). La réponse porte alors sur le dernier état du code. La couverture d'un pas est calculée sur la source
+réellement exécutée, lue par l'inspecteur et par Chromium. Un changement que le banc ne relie à aucun parcours, comme un
+schéma SQL, est rendu dans `unlinked`.
+
+Au démarrage, le banc compare les versions de sources qu'il connaît aux fichiers. Un écart est consigné comme un
+changement (`origin` : `startup`), avec sa réponse. Une exécution restée ouverte est close en `interrupted`, et un
+changement interrompu avant l'arrêt est repris.
+
+Le banc se détache de l'inspecteur dès que le processus observé se termine : sans cela, une application lancée avec
+`--inspect` attend la déconnexion du débogueur et ne redémarre pas.
+
 ## Sélection des parcours
 
-À chaque changement, le banc rejoue un parcours dans trois cas :
+À chaque changement, le banc rejoue un parcours dans quatre cas :
 
 - les lignes qu'il exécute changent entre la version du fichier vue à sa dernière exécution propre et la version
   courante ;
 - un fichier revenu à la version de sa dernière exécution propre change sur des lignes qu'il exécute ;
-- sa dernière exécution est en écart et le changement touche un fichier qu'il traverse.
+- sa dernière exécution n'est pas propre et le changement touche un fichier qu'il traverse ;
+- le fichier changé n'est pas un script et le parcours le charge (feuille de style, par exemple).
 
 Le code de niveau module d'un fichier serveur s'exécute au démarrage de l'application ; il compte comme exercé.

@@ -40,8 +40,8 @@ export function buildServer(bench: Bench): McpServer {
 
   server.registerTool(
     'journeys',
-    { title: 'Parcours', description: 'Liste les parcours, leur référence active, son validateur et les propositions en attente. Aucun argument.', inputSchema: {} },
-    guarded(async () => ({ journeys: await bench.listJourneys(), pendingProposals: await bench.pendingProposals(), status: bench.status })),
+    { title: 'Parcours', description: 'Liste les parcours, leur référence active, son validateur, les propositions en attente, et l\'état du banc : phase, rejeux en cours, application joignable ou non. Aucun argument.', inputSchema: {} },
+    guarded(async () => ({ journeys: await bench.listJourneys(), pendingProposals: await bench.pendingProposals(), state: bench.state() })),
   );
 
   server.registerTool(

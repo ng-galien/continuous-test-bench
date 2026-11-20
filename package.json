@@ -11,7 +11,9 @@
     "ctb": "bench/bin/ctb.ts"
   },
   "scripts": {
-    "ctb": "node bench/bin/ctb.ts"
+    "ctb": "node bench/bin/ctb.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test bench/test/compare.test.ts && node --test bench/test/sources.test.ts && node --test bench/test/selection.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
@@ -29,5 +31,10 @@
     "pg": "8.23.1",
     "playwright": "1.65.0",
     "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "@types/pg": "8.23.1",
+    "typescript": "7.0.2"
   }
 }

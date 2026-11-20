@@ -29,8 +29,17 @@ export async function readOnlyQuery(pool: pg.Pool, sql: string, limit = 200): Pr
     const result = await client.query(sql);
     await client.query('rollback');
     return { rows: result.rows.slice(0, limit), truncated: result.rows.length > limit };
-  } catch (error) {
+  } catch (error: any) {
     await client.query('rollback').catch(() => {});
+    if (error?.code === '42703' || error?.code === '42P01') {
+      const { rows } = await client.query(
+        `select table_name, string_agg(column_name, ', ' order by ordinal_position) as columns
+           from information_schema.columns where table_schema = 'public' group by table_name order by table_name`,
+      );
+      const named = rows.filter((r: any) => new RegExp(`\\b${r.table_name}\\b`).test(sql));
+      const list = (named.length ? named : rows).map((r: any) => `${r.table_name} (${r.columns})`).join(' ; ');
+      throw new Error(`${error.message}. ${named.length ? 'Colonnes' : 'Tables et colonnes'} : ${list}`);
+    }
     throw error;
   } finally {
     client.release();

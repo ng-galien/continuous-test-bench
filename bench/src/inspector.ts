@@ -2,14 +2,19 @@ import type { V8Script } from './coverage.ts';
 
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void };
 
+export type ScriptWithSource = V8Script & { source?: string };
+
 export class ServerCoverage {
   address: string;
   private socket: WebSocket | undefined;
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private connecting: Promise<void> | undefined;
+  private sources = new Map<string, string>();
+  private suspendedUntil = 0;
   generation = 0;
   pid: number | undefined;
+  onDetach: ((reason: string) => void) | undefined;
 
   constructor(address: string) {
     this.address = address;
@@ -19,7 +24,7 @@ export class ServerCoverage {
     return this.socket?.readyState === WebSocket.OPEN;
   }
 
-  private send(method: string, params: Record<string, unknown> = {}): Promise<any> {
+  private send(method: string, params: Record<string, unknown> = {}, timeoutMs = 3000): Promise<any> {
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error('inspecteur non connecté'));
     const id = this.nextId++;
@@ -28,12 +33,18 @@ export class ServerCoverage {
       this.pending.set(id, { resolve, reject });
       setTimeout(() => {
         if (this.pending.delete(id)) reject(new Error(`inspecteur : ${method} sans réponse`));
-      }, 5000);
+      }, timeoutMs);
     });
+  }
+
+  suspend(ms: number): void {
+    this.suspendedUntil = Date.now() + ms;
+    this.close('suspendu');
   }
 
   async ensure(): Promise<void> {
     if (this.connected) return;
+    if (Date.now() < this.suspendedUntil) throw new Error('inspecteur suspendu pendant un redémarrage');
     if (!this.connecting) {
       this.connecting = this.open().finally(() => {
         this.connecting = undefined;
@@ -43,12 +54,15 @@ export class ServerCoverage {
   }
 
   private async open(): Promise<void> {
-    const targets = (await (await fetch(`http://${this.address}/json/list`)).json()) as { webSocketDebuggerUrl: string }[];
+    const targets = (await (await fetch(`http://${this.address}/json/list`, { signal: AbortSignal.timeout(1000) })).json()) as {
+      webSocketDebuggerUrl: string;
+    }[];
     if (!targets[0]) throw new Error('aucune cible inspecteur');
     const socket = new WebSocket(targets[0].webSocketDebuggerUrl);
     await new Promise<void>((resolve, reject) => {
-      socket.addEventListener('open', () => resolve(), { once: true });
-      socket.addEventListener('error', () => reject(new Error('connexion inspecteur refusée')), { once: true });
+      const t = setTimeout(() => reject(new Error('connexion inspecteur trop lente')), 1500);
+      socket.addEventListener('open', () => (clearTimeout(t), resolve()), { once: true });
+      socket.addEventListener('error', () => (clearTimeout(t), reject(new Error('connexion inspecteur refusée'))), { once: true });
     });
     socket.addEventListener('message', (event) => {
       const message = JSON.parse(String(event.data));
@@ -57,6 +71,11 @@ export class ServerCoverage {
         this.pending.delete(message.id);
         if (message.error) p.reject(new Error(message.error.message));
         else p.resolve(message.result);
+        return;
+      }
+      // Le processus observé se termine : libérer l'inspecteur pour qu'il puisse sortir.
+      if (message.method === 'Runtime.executionContextDestroyed' || message.method === 'Runtime.executionContextsCleared' || message.method === 'Inspector.detached') {
+        this.close(message.method);
       }
     });
     socket.addEventListener('close', () => {
@@ -65,6 +84,9 @@ export class ServerCoverage {
       this.pending.clear();
     });
     this.socket = socket;
+    this.sources.clear();
+    await this.send('Runtime.enable');
+    await this.send('Debugger.enable');
     await this.send('Profiler.enable');
     await this.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
     const evaluated = await this.send('Runtime.evaluate', { expression: 'process.pid', returnByValue: true });
@@ -72,17 +94,30 @@ export class ServerCoverage {
     this.generation++;
   }
 
-  async take(): Promise<V8Script[]> {
+  async take(withSources: (url: string) => boolean = () => false): Promise<ScriptWithSource[]> {
     try {
       await this.ensure();
       const result = await this.send('Profiler.takePreciseCoverage');
-      return result.result as V8Script[];
+      const scripts = result.result as ScriptWithSource[];
+      for (const s of scripts) {
+        if (!s.scriptId || !withSources(s.url)) continue;
+        if (!this.sources.has(s.scriptId)) {
+          const r = await this.send('Debugger.getScriptSource', { scriptId: s.scriptId });
+          this.sources.set(s.scriptId, r.scriptSource);
+        }
+        s.source = this.sources.get(s.scriptId);
+      }
+      return scripts;
     } catch {
       return [];
     }
   }
 
-  close(): void {
-    this.socket?.close();
+  close(reason = 'fermeture'): void {
+    if (this.socket) {
+      this.socket.close();
+      this.socket = undefined;
+      this.onDetach?.(reason);
+    }
   }
 }

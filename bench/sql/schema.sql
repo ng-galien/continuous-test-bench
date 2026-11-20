@@ -175,6 +175,23 @@ create table if not exists feedback (
   delay_ms int
 );
 
+alter table code_change add column if not exists origin text not null default 'watch';
+alter table code_change add column if not exists includes jsonb not null default '[]';
+alter table run add column if not exists error text;
+alter table run drop constraint if exists run_outcome_check;
+alter table run add constraint run_outcome_check check (outcome in ('clean', 'deviations', 'failed', 'interrupted', 'error'));
+
+create table if not exists bench_state (
+  id int primary key check (id = 1),
+  phase text not null,
+  phase_since timestamptz not null,
+  active_runs jsonb not null default '[]',
+  app_reachable boolean not null,
+  app_since timestamptz not null,
+  app_pid int,
+  updated_at timestamptz not null default now()
+);
+
 do $$
 begin
   if not exists (select 1 from pg_roles where rolname = 'bench_reader') then

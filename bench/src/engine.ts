@@ -43,6 +43,31 @@ const ajv = new Ajv({ allErrors: true });
 export const validateAction = ajv.compile(actionSchema);
 export const validateJourney = ajv.compile(journeySchema);
 
+const scriptExtensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts'];
+export const isScript = (rel: string) => scriptExtensions.some((e) => rel.endsWith(e));
+
+export function functionName(index: ReturnType<typeof functionIndex>, line: number): string {
+  return innermostFunction(index, line)?.name || '(niveau module)';
+}
+
+export function servedPath(contract: Contract, rel: string): string | null {
+  for (const s of contract.sources) {
+    if (s.side === 'browser' && s.urlPrefix && rel.startsWith(s.dir + '/')) return s.urlPrefix + rel.slice(s.dir.length + 1);
+  }
+  return null;
+}
+
+export function journeyTouched(
+  c: { hash: string; lines: number[]; functions: { start: number; end: number }[] },
+  f: { toHash: string | null; newChanged: number[] },
+  delta: { oldChanged: number[]; oldInsertions: number[] } | null,
+): boolean {
+  const lines = new Set(c.lines);
+  if (!delta) return f.newChanged.some((l) => lines.has(l));
+  if (delta.oldChanged.some((l) => lines.has(l))) return true;
+  return delta.oldInsertions.some((k) => c.functions.some((fn) => fn.start <= k && k + 1 <= fn.end));
+}
+
 export class BenchError extends Error {
   name = 'BenchError';
 }
@@ -70,6 +95,18 @@ type Session = {
 };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const runTimeoutMs = Number(process.env.CTB_RUN_TIMEOUT_MS || 60000);
+const stepTimeoutMs = Number(process.env.CTB_STEP_TIMEOUT_MS || 20000);
+
+export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`sans réponse après ${ms} ms`)), ms);
+    promise.then(
+      (v) => (clearTimeout(t), resolve(v)),
+      (e) => (clearTimeout(t), reject(e)),
+    );
+  });
+}
 
 function substitute<T>(value: T, vars: Variables): T {
   return JSON.parse(JSON.stringify(value).replace(/\$\{([a-zA-Z0-9_]+)\}/g, (m, name) => (name in vars ? vars[name] : m)));
@@ -139,6 +176,15 @@ export class Bench {
   private changeChain: Promise<unknown> = Promise.resolve();
   private responseWaiters: (() => void)[] = [];
   status: { phase: string; since: Date } = { phase: 'au repos', since: new Date() };
+  app: { reachable: boolean; since: Date } = { reachable: false, since: new Date() };
+  active = new Map<number, { journey: string; trigger: string; startedAt: Date; step: number }>();
+  private activitySeq = 0;
+  private queuedPaths: string[] = [];
+  private queuedAt: Date | undefined;
+  private queuedOrigin: 'watch' | 'startup' = 'watch';
+  private changeRunning = false;
+  private carriedPaths: string[] = [];
+  private carriedChanges: number[] = [];
 
   constructor(pool: pg.Pool, reader: pg.Pool, contract: Contract) {
     this.pool = pool;
@@ -155,17 +201,43 @@ export class Bench {
     return next;
   };
 
-  async init(): Promise<void> {
+  async init(): Promise<{ drift: string[]; closedRuns: number[] }> {
     this.rulesHash = await this.storeRuleset('rules', this.rules);
     this.invariantsHash = await this.storeRuleset('invariants', this.invariants);
-    for (const rel of listSources(this.contract)) {
+    const closed = await all<{ id: number; journey_id: number }>(
+      this.pool,
+      `update run set outcome = 'interrupted', error = 'banc arrêté pendant le rejeu', finished_at = now() where finished_at is null returning id, journey_id`,
+    );
+    for (const r of closed) await this.event('replay-finished', { run: r.id, detail: { outcome: 'interrupted', error: 'banc arrêté pendant le rejeu' } });
+    const heads = new Map((await all<{ path: string; hash: string }>(this.pool, 'select path, hash from source_head')).map((h) => [h.path, h.hash]));
+    const onDisk = listSources(this.contract);
+    const drift: string[] = [];
+    for (const rel of onDisk) {
       const content = fs.readFileSync(path.join(root, rel), 'utf8');
       const hash = await storeBlob(this.pool, rel, content);
-      await this.pool.query(
-        'insert into source_head (path, hash) values ($1, $2) on conflict (path) do update set hash = excluded.hash, observed_at = now()',
-        [rel, hash],
-      );
+      if (!heads.size) {
+        await this.pool.query('insert into source_head (path, hash) values ($1, $2) on conflict (path) do nothing', [rel, hash]);
+      } else if (heads.get(rel) !== hash) {
+        drift.push(rel);
+      }
     }
+    for (const rel of heads.keys()) {
+      if (onDisk.includes(rel)) continue;
+      if (fs.existsSync(path.join(root, rel)) || !sourceDirOf(this.contract, rel)) await this.pool.query('delete from source_head where path = $1', [rel]);
+      else drift.push(rel);
+    }
+    const last = await one<{ change_id: number; body: any }>(this.pool, 'select change_id, body from response order by change_id desc limit 1');
+    if (last?.body?.interrupted) {
+      const carried = await all<{ id: number; files: { path: string }[] }>(
+        this.pool,
+        `select id, files from code_change where id = $1 or id in (select (jsonb_array_elements_text(includes))::int from code_change where id = $1)`,
+        [last.change_id],
+      );
+      this.carriedChanges = carried.map((c) => c.id).sort((a, b) => a - b);
+      this.carriedPaths = [...new Set(carried.flatMap((c) => c.files.map((f) => f.path)))];
+      for (const p of this.carriedPaths) if (!drift.includes(p)) drift.push(p);
+    }
+    return { drift, closedRuns: closed.map((r) => r.id) };
   }
 
   private async storeRuleset(kind: string, content: unknown): Promise<string> {
@@ -182,6 +254,7 @@ export class Bench {
   }
 
   private headed: Browser | undefined;
+  private blobContent = new Map<string, string>();
 
   private async headedBrowser(): Promise<Browser> {
     if (!this.headed || !this.headed.isConnected()) this.headed = await chromium.launch({ headless: process.env.CTB_HEADLESS_SESSIONS === '1' });
@@ -316,7 +389,11 @@ export class Bench {
     };
   }
 
-  async replay(journeyName: string, trigger: 'change' | 'agent', options: { change?: { id: number; files: ChangedFile[] }; by?: string } = {}) {
+  async replay(
+    journeyName: string,
+    trigger: 'change' | 'agent',
+    options: { change?: { id: number; files: ChangedFile[] }; by?: string; shouldAbort?: () => string | null } = {},
+  ) {
     const journey = await this.journey(journeyName);
     if (!journey) throw new BenchError(`Parcours inconnu : ${journeyName}.`);
     const reference = await this.activeReference(journey.id);
@@ -339,21 +416,63 @@ export class Bench {
       [journey.id, reference.id, capture!.id, options.change?.id ?? null, trigger, options.by ?? null],
     );
     await this.event('replay-started', { run: run!.id, change: options.change?.id, journey: journeyName, actor: options.by });
+    this.active.set(run!.id, { journey: journeyName, trigger, startedAt: new Date(), step: 0 });
+    await this.publishState();
     const browser = await this.headlessBrowser();
     const tab = await Tab.open(browser);
+    const deadline = Date.now() + runTimeoutMs;
+    let error: string | null = null;
     const deviations: (Deviation & { id?: number; step: number; action: string; traceId: string; changedFunctions: unknown[] })[] = [];
     const volatile: { step: number; measure: string; rules: string[]; reference: string; observed: string }[] = [];
     const executed: StepCoverage[] = [];
-    let outcome: 'clean' | 'deviations' | 'failed' = 'clean';
+    let outcome: 'clean' | 'deviations' | 'failed' | 'interrupted' | 'error' = 'clean';
     const earlierChanged: { file: string; function: string; lines: number[]; step: number }[] = [];
     try {
-      for (const ref of refSteps) {
-        const step = await tab.step({ action: substitute(ref.action, values), contract: this.contract, pool: this.pool, server: this.server, lock: this.lock });
+      if (!this.app.reachable) {
+        outcome = 'error';
+        error = `application injoignable (${this.contract.baseUrl}${this.contract.health}) au début du rejeu`;
+      }
+      for (const ref of outcome === 'error' ? [] : refSteps) {
+        const abort = options.shouldAbort?.();
+        if (abort) {
+          outcome = 'interrupted';
+          error = abort;
+          break;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          outcome = 'error';
+          error = `délai limite du rejeu dépassé (${runTimeoutMs} ms) avant le pas ${ref.ordinal}`;
+          break;
+        }
+        this.active.get(run!.id)!.step = ref.ordinal;
+        const step = await withTimeout(
+          tab.step({ action: substitute(ref.action, values), contract: this.contract, pool: this.pool, server: this.server, lock: this.lock }),
+          Math.min(remaining, stepTimeoutMs),
+        ).catch((e: Error) => {
+          error = `pas ${ref.ordinal} (${describeAction(ref.action)}) : ${e.message}`;
+          return null;
+        });
+        if (!step) {
+          outcome = 'error';
+          break;
+        }
+        if (!this.app.reachable) {
+          outcome = 'error';
+          error = `application injoignable (${this.contract.baseUrl}${this.contract.health}) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`;
+          break;
+        }
+        const late = options.shouldAbort?.();
+        if (late) {
+          outcome = 'interrupted';
+          error = late;
+          break;
+        }
         step.action = ref.action;
         const breaches = checkInvariants(step.measures, this.invariants);
         await this.saveStep(capture!.id, ref.ordinal, step, breaches);
         executed.push(step.coverage);
-        const inStep = options.change ? this.changedFunctionsIn(step.coverage, options.change.files) : [];
+        const inStep = options.change ? this.changedFunctionsIn(step.coverage, options.change.files, step.measures.network) : [];
         const earlier = earlierChanged.filter((e) => !inStep.some((f) => f.file === e.file && f.function === e.function));
         const changedFunctions = [...inStep, ...earlier.map((e) => ({ ...e, inEarlierStep: e.step }))];
         for (const f of inStep) if (!earlierChanged.some((e) => e.file === f.file && e.function === f.function)) earlierChanged.push({ ...f, step: ref.ordinal });
@@ -373,7 +492,13 @@ export class Bench {
         ]);
       }
     } finally {
-      await tab.close();
+      this.active.delete(run!.id);
+      await withTimeout(tab.close(), 3000).catch(() => {});
+      await this.publishState();
+    }
+    if (outcome === 'interrupted' || outcome === 'error') {
+      deviations.length = 0;
+      volatile.length = 0;
     }
     if (outcome === 'clean' && deviations.length) outcome = 'deviations';
     for (const d of deviations) {
@@ -385,14 +510,15 @@ export class Bench {
       );
       d.id = row!.id;
     }
-    await this.pool.query('update run set outcome = $2, finished_at = now() where id = $1', [run!.id, outcome]);
+    await this.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1', [run!.id, outcome, error]);
     await this.pool.query('update capture set finished_at = now() where id = $1', [capture!.id]);
     if (outcome === 'clean') await this.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
-    await this.event('replay-finished', { run: run!.id, change: options.change?.id, journey: journeyName, detail: { outcome, deviations: deviations.length } });
+    await this.event('replay-finished', { run: run!.id, change: options.change?.id, journey: journeyName, detail: { outcome, deviations: deviations.length, error } });
     return {
       run: run!.id,
       journey: journeyName,
       outcome,
+      ...(error ? { error } : {}),
       deviations: deviations.map((d) => ({
         id: d.id,
         step: d.step,
@@ -410,18 +536,23 @@ export class Bench {
     };
   }
 
-  private changedFunctionsIn(coverage: StepCoverage, files: ChangedFile[]) {
+  private changedFunctionsIn(coverage: StepCoverage, files: ChangedFile[], network: { path: string }[] = []) {
     const out: { file: string; function: string; lines: number[] }[] = [];
     for (const f of files) {
+      if (!isScript(f.path)) {
+        const url = servedPath(this.contract, f.path);
+        if (url && network.some((n) => n.path.split('?')[0] === url)) out.push({ file: f.path, function: '(fichier chargé dans ce pas)', lines: f.newChanged });
+        continue;
+      }
       const c = coverage[f.path];
       if (!c || !f.toHash || c.hash !== f.toHash) continue;
       const hit = f.newChanged.filter((l) => c.lines.includes(l));
       if (!hit.length) continue;
-      const content = fs.readFileSync(path.join(root, f.path), 'utf8');
+      const content = this.blobContent.get(f.toHash) ?? fs.readFileSync(path.join(root, f.path), 'utf8');
       const index = functionIndex(content);
       const byFn = new Map<string, number[]>();
       for (const l of hit) {
-        const name = innermostFunction(index, l)?.name || '(niveau module)';
+        const name = functionName(index, l);
         byFn.set(name, [...(byFn.get(name) || []), l]);
       }
       for (const [fn, lines] of byFn) out.push({ file: f.path, function: fn, lines });
@@ -673,7 +804,9 @@ export class Bench {
     for (;;) {
       const row = await one<any>(
         this.pool,
-        after === undefined ? 'select * from response order by id desc limit 1' : 'select * from response where change_id > $1 order by change_id asc limit 1',
+        after === undefined
+          ? `select * from response where not (body ? 'interrupted') order by id desc limit 1`
+          : `select * from response where change_id > $1 and not (body ? 'interrupted') order by change_id asc limit 1`,
         after === undefined ? [] : [after],
       );
       if (row) {
@@ -694,7 +827,7 @@ export class Bench {
           note: 'Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id.',
         };
       }
-      if (Date.now() >= deadline) return { pending: true, status: this.status.phase, since: this.status.since };
+      if (Date.now() >= deadline) return { pending: true, state: this.state() };
       await new Promise<void>((resolve) => {
         const t = setTimeout(resolve, Math.max(0, deadline - Date.now()));
         this.responseWaiters.push(() => {
@@ -705,15 +838,105 @@ export class Bench {
     }
   }
 
-  onSourcesChanged(paths: string[], detectedAt: Date): void {
-    this.changeChain = this.changeChain.then(() => this.handleChange(paths, detectedAt)).catch((error) => {
-      console.error('changement non traité', error);
-      this.status = { phase: 'au repos', since: new Date() };
-    });
+  noteSourceActivity(): void {
+    this.activitySeq++;
   }
 
-  private async handleChange(paths: string[], detectedAt: Date): Promise<void> {
+  onSourcesChanged(paths: string[], detectedAt: Date, origin: 'watch' | 'startup' = 'watch'): void {
+    this.queuedPaths.push(...paths);
+    this.queuedAt ||= detectedAt;
+    this.queuedOrigin = origin === 'startup' || this.queuedOrigin === 'startup' ? 'startup' : 'watch';
+    if (this.changeRunning) return;
+    this.changeChain = this.changeChain.then(() => this.drainChanges());
+  }
+
+  private async drainChanges(): Promise<void> {
+    this.changeRunning = true;
+    try {
+      while (this.queuedPaths.length) {
+        const carriedSet = new Set(this.carriedPaths);
+        const paths = [...new Set([...this.carriedPaths, ...this.queuedPaths])];
+        const detectedAt = this.queuedAt!;
+        const origin = this.queuedOrigin;
+        const carriedChanges = [...this.carriedChanges];
+        this.queuedPaths = [];
+        this.queuedAt = undefined;
+        this.queuedOrigin = 'watch';
+        this.carriedPaths = [];
+        this.carriedChanges = [];
+        try {
+          await this.handleChange(paths, detectedAt, origin, carriedChanges, carriedSet);
+        } catch (error) {
+          console.error('changement non traité', error);
+          await this.event('change-error', { detail: { paths, error: String((error as Error).message || error) } }).catch(() => {});
+        }
+      }
+    } finally {
+      this.changeRunning = false;
+      this.setPhase('au repos');
+    }
+  }
+
+  private setPhase(phase: string): void {
+    this.status = { phase, since: new Date() };
+    void this.publishState();
+  }
+
+  async publishState(): Promise<void> {
+    const state = this.state();
+    await this.pool
+      .query(
+        `insert into bench_state (id, phase, phase_since, active_runs, app_reachable, app_since, app_pid, updated_at)
+         values (1, $1, $2, $3, $4, $5, $6, now())
+         on conflict (id) do update set phase = excluded.phase, phase_since = excluded.phase_since, active_runs = excluded.active_runs,
+           app_reachable = excluded.app_reachable, app_since = excluded.app_since, app_pid = excluded.app_pid, updated_at = now()`,
+        [state.phase, state.since, JSON.stringify(state.activeRuns), state.app.reachable, state.app.since, state.app.pid ?? null],
+      )
+      .catch(() => {});
+  }
+
+  state() {
+    return {
+      phase: this.status.phase,
+      since: this.status.since,
+      activeRuns: [...this.active].map(([run, a]) => ({ run, ...a, runningMs: Date.now() - a.startedAt.getTime() })),
+      app: { ...this.app, pid: this.server.pid },
+    };
+  }
+
+  async monitorApp(): Promise<void> {
+    let reachable = false;
+    try {
+      const res = await fetch(this.contract.baseUrl + this.contract.health, { signal: AbortSignal.timeout(1500) });
+      reachable = res.ok;
+    } catch {
+      reachable = false;
+    }
+    if (reachable !== this.app.reachable) {
+      this.app = { reachable, since: new Date() };
+      await this.event(reachable ? 'app-reachable' : 'app-unreachable', { detail: { url: this.contract.baseUrl + this.contract.health } });
+      await this.publishState();
+    }
+    if (reachable && this.server.connected === false && !this.changeRunning) {
+      const before = this.server.pid;
+      await this.server.ensure().catch(() => {});
+      if (before && this.server.pid && this.server.pid !== before) {
+        await this.event('app-restarted', { detail: { pidBefore: before, pidAfter: this.server.pid } });
+        await this.publishState();
+      }
+    }
+  }
+
+  private async handleChange(
+    paths: string[],
+    detectedAt: Date,
+    origin: 'watch' | 'startup',
+    carriedChanges: number[],
+    carriedSet: Set<string> = new Set(),
+  ): Promise<void> {
+    const startSeq = this.activitySeq;
     const files: ChangedFile[] = [];
+    const newHeads: { path: string; hash: string | null }[] = [];
     for (const rel of [...new Set(paths)].sort()) {
       const dir = sourceDirOf(this.contract, rel);
       if (!dir) continue;
@@ -722,76 +945,113 @@ export class Bench {
       const exists = fs.existsSync(abs);
       const content = exists ? fs.readFileSync(abs, 'utf8') : '';
       const toHash = exists ? await storeBlob(this.pool, rel, content) : null;
-      if (head?.hash === toHash) continue;
+      if (toHash) this.blobContent.set(toHash, content);
+      if ((head?.hash ?? null) === toHash && !carriedSet.has(rel)) continue;
       const before = head ? (await one<{ content: string }>(this.pool, 'select content from source_blob where hash = $1', [head.hash]))!.content : '';
       const change = changedLines(before, content);
-      const index = functionIndex(content);
-      const functions = [...new Set(change.newChanged.map((l) => innermostFunction(index, l)?.name || '(niveau module)'))];
+      const index = isScript(rel) ? functionIndex(content) : [];
+      const functions = isScript(rel) ? [...new Set(change.newChanged.map((l) => functionName(index, l)))] : [];
       files.push({ path: rel, side: dir.side, fromHash: head?.hash ?? null, toHash, newChanged: change.newChanged, functions });
-      if (toHash) {
-        await this.pool.query(
-          'insert into source_head (path, hash) values ($1, $2) on conflict (path) do update set hash = excluded.hash, observed_at = now()',
-          [rel, toHash],
-        );
-      } else {
-        await this.pool.query('delete from source_head where path = $1', [rel]);
+      newHeads.push({ path: rel, hash: toHash });
+    }
+    if (!files.length) {
+      if (carriedChanges.length) this.carriedChanges.push(...carriedChanges);
+      return;
+    }
+    this.setPhase('changement détecté');
+    const change = await one<{ id: number }>(this.pool, 'insert into code_change (detected_at, files, origin, includes) values ($1, $2, $3, $4) returning id', [
+      detectedAt,
+      JSON.stringify(files),
+      origin,
+      JSON.stringify(carriedChanges),
+    ]);
+    const changeId = change!.id;
+    await this.event('code-change', { change: changeId, detail: { origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions })) } });
+    const superseded = () => (this.activitySeq !== startSeq ? 'un nouvel enregistrement de fichier est arrivé pendant le traitement' : null);
+
+    const { selected, unlinked } = await this.select(files);
+    const journeys = (await all<{ name: string }>(this.pool, 'select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null order by j.name')).map(
+      (j) => j.name,
+    );
+    if (files.some((f) => f.side === 'server' && isScript(f.path))) {
+      this.setPhase('redémarrage de l\'application');
+      await this.waitForRestart(superseded);
+    }
+    await this.pool.query('update code_change set ready_at = now() where id = $1', [changeId]);
+    const runs: Awaited<ReturnType<Bench["replay"]>>[] = [];
+    let interruption = superseded();
+    for (const name of interruption ? [] : selected) {
+      this.setPhase(`rejeu de ${name}`);
+      const run = await this.replay(name, 'change', { change: { id: changeId, files }, shouldAbort: superseded });
+      runs.push(run);
+      if (run.outcome === 'interrupted') {
+        interruption = run.error ?? 'interrompu';
+        break;
       }
     }
-    if (!files.length) return;
-    this.status = { phase: 'changement détecté', since: new Date() };
-    const change = await one<{ id: number }>(this.pool, 'insert into code_change (detected_at, files) values ($1, $2) returning id', [detectedAt, JSON.stringify(files)]);
-    const changeId = change!.id;
-    await this.event('code-change', { change: changeId, detail: { files: files.map((f) => ({ path: f.path, functions: f.functions })) } });
-
-    const serverChanged = files.some((f) => f.side === 'server');
-    if (serverChanged) this.server.close();
-    const selected = await this.select(files);
-    const journeys = (await all<{ name: string }>(this.pool, 'select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null order by j.name')).map((j) => j.name);
-    if (serverChanged) await this.waitForRestart();
-    await this.pool.query('update code_change set ready_at = now() where id = $1', [changeId]);
-    const runs = [];
-    for (const name of selected) {
-      this.status = { phase: `rejeu de ${name}`, since: new Date() };
-      runs.push(await this.replay(name, 'change', { change: { id: changeId, files } }));
+    interruption ||= superseded();
+    const readyAt = new Date();
+    const delayMs = readyAt.getTime() - detectedAt.getTime();
+    if (interruption) {
+      this.carriedPaths.push(...files.map((f) => f.path));
+      this.carriedChanges.push(...carriedChanges, changeId);
+      const body = {
+        change: { id: changeId, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
+        interrupted: interruption,
+        replayed: [],
+        notReplayed: journeys,
+        runs: runs.map((r) => ({ journey: r.journey, run: r.run, outcome: r.outcome, error: (r as any).error, deviations: [], volatileIgnored: [] })),
+        uncovered: [],
+        unlinked: [],
+        note: 'Changement repris avec le suivant : la réponse au changement suivant porte aussi ces fichiers.',
+      };
+      await this.pool.query('insert into response (change_id, ready_at, delay_ms, body) values ($1, $2, $3, $4)', [changeId, readyAt, delayMs, body]);
+      await this.event('response', { change: changeId, detail: { delayMs, interrupted: interruption } });
+      console.log(`changement ${changeId} : interrompu (${interruption}), repris au suivant`);
+      return;
+    }
+    for (const h of newHeads) {
+      if (h.hash) {
+        await this.pool.query(
+          'insert into source_head (path, hash) values ($1, $2) on conflict (path) do update set hash = excluded.hash, observed_at = now()',
+          [h.path, h.hash],
+        );
+      } else {
+        await this.pool.query('delete from source_head where path = $1', [h.path]);
+      }
     }
     const uncovered = this.uncovered(files, runs.flatMap((r) => r.executed));
-    const readyAt = new Date();
     const body = {
-      change: { id: changeId, detectedAt, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
-      replayed: selected,
-      notReplayed: journeys.filter((j) => !selected.includes(j)),
+      change: { id: changeId, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
+      replayed: runs.map((r) => r.journey),
+      notReplayed: journeys.filter((j) => !runs.some((r) => r.journey === j)),
       runs: runs.map((r) => ({
         journey: r.journey,
         run: r.run,
         outcome: r.outcome,
+        ...((r as any).error ? { error: (r as any).error } : {}),
         deviations: r.deviations,
         volatileIgnored: r.volatileIgnored.map((v) => ({ step: v.step, measure: v.measure, rules: v.rules, reference: v.reference, observed: v.observed })),
       })),
       uncovered,
+      unlinked,
     };
-    const delayMs = readyAt.getTime() - detectedAt.getTime();
     await this.pool.query('insert into response (change_id, ready_at, delay_ms, body) values ($1, $2, $3, $4)', [changeId, readyAt, delayMs, body]);
     await this.event('response', {
       change: changeId,
-      detail: { delayMs, replayed: selected, deviations: runs.reduce((n, r) => n + r.deviations.length, 0), uncovered: uncovered.length },
+      detail: { delayMs, replayed: body.replayed, deviations: runs.reduce((n, r) => n + r.deviations.length, 0), uncovered: uncovered.length, unlinked: unlinked.length },
     });
-    this.status = { phase: 'au repos', since: new Date() };
     const waiters = this.responseWaiters.splice(0);
     waiters.forEach((w) => w());
-    console.log(`changement ${changeId} : ${selected.length ? 'rejoué ' + selected.join(', ') : 'aucun parcours rejoué'}, réponse en ${delayMs} ms`);
+    console.log(`changement ${changeId} : ${body.replayed.length ? 'rejoué ' + body.replayed.join(', ') : 'aucun parcours rejoué'}, réponse en ${delayMs} ms`);
   }
 
-  private async select(files: ChangedFile[]): Promise<string[]> {
-    const refs = await all<{ name: string; coverage: StepCoverage }>(
+  private async select(files: ChangedFile[]): Promise<{ selected: string[]; unlinked: { file: string; reason: string }[] }> {
+    const refs = await all<{ name: string; coverage: StepCoverage; network: { path: string }[] }>(
       this.pool,
-      `select j.name, s.coverage from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
+      `select j.name, s.coverage, s.measures->'network' as network from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
          join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0 order by j.name, s.ordinal`,
     );
-    const blobs = new Map<string, string>();
-    const blob = async (hash: string) => {
-      if (!blobs.has(hash)) blobs.set(hash, (await one<{ content: string }>(this.pool, 'select content from source_blob where hash = $1', [hash]))?.content ?? '');
-      return blobs.get(hash)!;
-    };
     const inDeviation = new Set(
       (
         await all<{ name: string }>(
@@ -801,46 +1061,57 @@ export class Bench {
         )
       ).map((r) => r.name),
     );
+    const blobs = new Map<string, string>();
+    const blob = async (hash: string) => {
+      if (!blobs.has(hash)) blobs.set(hash, (await one<{ content: string }>(this.pool, 'select content from source_blob where hash = $1', [hash]))?.content ?? '');
+      return blobs.get(hash)!;
+    };
     const selected = new Set<string>();
+    const unlinked: { file: string; reason: string }[] = [];
     for (const f of files) {
       const current = f.toHash ? await blob(f.toHash) : '';
+      const url = servedPath(this.contract, f.path);
+      let linked = false;
       for (const r of refs) {
-        if (selected.has(r.name)) continue;
         const c = r.coverage[f.path];
-        if (!c) continue;
-        if (inDeviation.has(r.name)) {
+        const loads = url !== null && (r.network || []).some((n) => n.path.split('?')[0] === url);
+        if (!c && !loads) continue;
+        linked = true;
+        if (selected.has(r.name)) continue;
+        if (inDeviation.has(r.name) || (!c && loads)) {
           selected.add(r.name);
           continue;
         }
-        const lines = new Set(c.lines);
-        if (c.hash === f.toHash) {
-          if (f.newChanged.some((l) => lines.has(l))) selected.add(r.name);
-          continue;
-        }
-        const delta = changedLines(await blob(c.hash), current);
-        const touched = delta.oldChanged.some((l) => lines.has(l));
-        const inserted = delta.oldInsertions.some((k) => c.functions.some((fn) => fn.start <= k && k + 1 <= fn.end));
-        if (touched || inserted) selected.add(r.name);
+        if (!c) continue;
+        if (journeyTouched(c, f, c.hash === f.toHash ? null : changedLines(await blob(c.hash), current))) selected.add(r.name);
+      }
+      if (!linked && !isScript(f.path)) {
+        unlinked.push({
+          file: f.path,
+          reason:
+            f.side === 'browser'
+              ? 'fichier servi au navigateur, chargé par aucun parcours de référence'
+              : 'fichier serveur hors code exécuté : le banc ne le relie à aucun parcours',
+        });
       }
     }
-    return [...selected].sort();
+    return { selected: [...selected].sort(), unlinked };
   }
 
   private uncovered(files: ChangedFile[], executed: StepCoverage[]) {
     const out: { file: string; function: string; lines: number[] }[] = [];
     for (const f of files) {
-      if (!f.toHash) continue;
+      if (!f.toHash || !isScript(f.path)) continue;
       const content = fs.readFileSync(path.join(root, f.path), 'utf8');
+      if (hashOf(content) !== f.toHash) continue;
       const hit = new Set<number>();
       for (const cov of executed) if (cov[f.path]?.hash === f.toHash) cov[f.path].lines.forEach((l) => hit.add(l));
       const index = functionIndex(content);
       const loaded = executed.some((cov) => cov[f.path]?.hash === f.toHash);
-      const missing = significantLines(content, f.newChanged).filter(
-        (l) => !hit.has(l) && !(f.side === 'server' && loaded && !innermostFunction(index, l)),
-      );
+      const missing = significantLines(content, f.newChanged).filter((l) => !hit.has(l) && !(f.side === 'server' && loaded && !innermostFunction(index, l)));
       const byFn = new Map<string, number[]>();
       for (const l of missing) {
-        const name = innermostFunction(index, l)?.name || '(niveau module)';
+        const name = functionName(index, l);
         byFn.set(name, [...(byFn.get(name) || []), l]);
       }
       for (const [fn, lines] of byFn) out.push({ file: f.path, function: fn, lines });
@@ -848,27 +1119,39 @@ export class Bench {
     return out;
   }
 
-  private async waitForRestart(): Promise<void> {
+  private async waitForRestart(superseded: () => string | null): Promise<void> {
     const before = this.server.pid;
+    this.server.suspend(300);
     const deadline = Date.now() + 15000;
-    const restartWindow = Date.now() + 4000;
-    while (Date.now() < deadline) {
+    const restartWindow = Date.now() + 2500;
+    while (Date.now() < deadline && !superseded()) {
       await this.server.ensure().catch(() => {});
       const restarted = this.server.connected && this.server.pid !== before;
       if (restarted || (Date.now() > restartWindow && this.server.connected)) break;
-      if (this.server.connected) this.server.close();
-      await sleep(150);
+      if (this.server.connected) this.server.suspend(200);
+      await sleep(100);
     }
-    while (Date.now() < deadline) {
+    while (Date.now() < deadline && !superseded()) {
       try {
-        const res = await fetch(this.contract.baseUrl + this.contract.health);
-        if (res.ok) return;
+        const res = await fetch(this.contract.baseUrl + this.contract.health, { signal: AbortSignal.timeout(1000) });
+        if (res.ok) {
+          if (!this.app.reachable) {
+            this.app = { reachable: true, since: new Date() };
+            await this.event('app-reachable', { detail: { url: this.contract.baseUrl + this.contract.health } });
+          }
+          return;
+        }
       } catch {}
       await sleep(100);
     }
   }
 
   async shutdown(): Promise<void> {
+    for (const [run] of this.active) {
+      await this.pool
+        .query(`update run set outcome = 'interrupted', error = 'banc arrêté pendant le rejeu', finished_at = now() where id = $1 and finished_at is null`, [run])
+        .catch(() => {});
+    }
     for (const id of [...this.sessions.keys()]) await this.closeSession(id).catch(() => {});
     await this.headless?.close().catch(() => {});
     await this.headed?.close().catch(() => {});
