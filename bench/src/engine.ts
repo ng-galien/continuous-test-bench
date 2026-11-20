@@ -12,6 +12,8 @@ import { ServerCoverage } from './inspector.ts';
 import { activeReference, ajv, BenchError, generateValues, journeyByName, placeholders, saveStep, sleep, substitute, validateAction, validateJourney, type ChangedFile, type JourneyDefinition } from './common.ts';
 import * as feedbacks from './feedback.ts';
 import * as proposals from './proposals.ts';
+import * as recording from './sessions.ts';
+import type { Session } from './sessions.ts';
 import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
 import { changedLines, functionIndex, hashOf, innermostFunction, listSources, significantLines, sourceDirOf } from './sources.ts';
 
@@ -199,20 +201,6 @@ export function hoistCommonDesignations<G extends { changedFunctions: any[] }>(g
   return { inEveryGroup, groupsByRun: groupsByRun.map((gs) => gs.map((g) => ({ ...g, changedFunctions: g.changedFunctions.filter((f) => !keys.has(key(f))) }))) };
 }
 
-type Session = {
-  id: string;
-  agent: string;
-  journey: string;
-  title: string;
-  variables: Record<string, { kind: 'unique'; prefix: string }>;
-  values: Variables;
-  captureId: number;
-  tab: Tab;
-  browser: Browser;
-  steps: StepResult[];
-  startedAt: Date;
-  lastActionAt: Date | null;
-};
 
 const runTimeoutMs = Number(process.env.CTB_RUN_TIMEOUT_MS || 60000);
 const stepTimeoutMs = Number(process.env.CTB_STEP_TIMEOUT_MS || 20000);
@@ -246,23 +234,6 @@ export function groupDeviations(deviations: RunDeviation[]) {
   return groups.map(({ key, ...g }) => g);
 }
 
-export function summarizeStep(step: StepResult, breaches: Deviation[]) {
-  return {
-    action: describeAction(step.action),
-    outcome: step.outcome,
-    error: step.error,
-    url: step.measures.url,
-    aria: step.measures.aria,
-    network: step.measures.network.filter((n) => n.type !== 'stylesheet').map((n) => `${n.method} ${n.path} → ${n.failure || n.status} (${n.durationMs} ms)`),
-    console: step.measures.console,
-    pageHeight: step.measures.pageHeight,
-    durationMs: step.durationMs,
-    traceId: step.traceId,
-    breaches,
-    ...(step.warnings.length ? { warnings: step.warnings } : {}),
-    executed: Object.fromEntries(Object.entries(step.coverage).map(([file, c]) => [file, c.functions.map((f) => f.name)])),
-  };
-}
 
 export class Bench {
   pool: pg.Pool;
@@ -274,7 +245,7 @@ export class Bench {
   invariantsHash = '';
   server: ServerCoverage;
   private headless: Browser | undefined;
-  private sessions = new Map<string, Session>();
+  sessions = new Map<string, Session>();
   private chain: Promise<unknown> = Promise.resolve();
   private changeChain: Promise<unknown> = Promise.resolve();
   private responseWaiters: (() => void)[] = [];
@@ -363,13 +334,8 @@ export class Bench {
     );
   }
 
-  private headed: Browser | undefined;
+  headed: Browser | undefined;
   private blobContent = new Map<string, string>();
-
-  private async headedBrowser(): Promise<Browser> {
-    if (!this.headed || !this.headed.isConnected()) this.headed = await chromium.launch({ headless: process.env.CTB_HEADLESS_SESSIONS === '1' });
-    return this.headed;
-  }
 
   private async headlessBrowser(): Promise<Browser> {
     if (!this.headless || !this.headless.isConnected()) this.headless = await chromium.launch({ headless: true });
@@ -389,81 +355,24 @@ export class Bench {
     );
   }
 
-  async openSession(input: { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables'] }) {
-    if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(input.journey)) throw new BenchError('Nom de parcours invalide : minuscules, chiffres et tirets.');
-    const existing = await journeyByName(this.pool, input.journey);
-    const title = input.title || existing?.title;
-    if (!title) throw new BenchError('Nouveau parcours : donnez un titre.');
-    const variables = input.variables || existing?.definition.variables || {};
-    const values = generateValues(variables);
-    const browser = await this.headedBrowser();
-    const tab = await Tab.open(browser);
-    const capture = await one<{ id: number }>(
-      this.pool,
-      `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash) values ($1, $2, 'session', $3, $4, $5) returning id`,
-      [existing?.id ?? null, input.journey, input.agent, values, this.rulesHash],
-    );
-    const id = crypto.randomBytes(6).toString('hex');
-    this.sessions.set(id, { id, agent: input.agent, journey: input.journey, title, variables, values, captureId: capture!.id, tab, browser, steps: [], startedAt: new Date(), lastActionAt: null });
-    await this.event('session-opened', { journey: input.journey, actor: input.agent, detail: { session: id, capture: capture!.id } });
-    await this.publishState();
-    return {
-      session: id,
-      journey: input.journey,
-      existingReference: Boolean(existing),
-      variables: values,
-      hint: 'Écrivez ${nom} dans les actions pour une variable du parcours ; le banc la remplace à chaque exécution.',
-    };
+  openSession(input: { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables'] }) {
+    return recording.openSession(this, input);
   }
 
-  session(id: string): Session {
-    const s = this.sessions.get(id);
-    if (!s) throw new BenchError(`Session inconnue ou fermée : ${id}.`);
-    return s;
+  session(id: string) {
+    return recording.session(this, id);
   }
 
-  async act(sessionId: string, rawAction: unknown) {
-    const s = this.session(sessionId);
-    if (!validateAction(rawAction)) {
-      throw new BenchError(
-        'Action refusée : une action sémantique est attendue, avec une seule clé parmi goto, click {role, name}, fill {label, value}, ' +
-          `select {label, option}, press {key, label?} ; aucune coordonnée n'est acceptée. Reçu : ${JSON.stringify(rawAction)}`,
-      );
-    }
-    const recorded = placeholders(rawAction as Action, s.values);
-    const step = await s.tab.step({ action: substitute(recorded, s.values), contract: this.contract, pool: this.pool, server: this.server, lock: this.lock });
-    step.action = recorded;
-    const breaches = checkInvariants(step.measures, this.invariants);
-    const ordinal = s.steps.length + 1;
-    if (step.outcome === 'done') {
-      s.steps.push(step);
-      await saveStep(this.pool, s.captureId, ordinal, step, breaches);
-    }
-    s.lastActionAt = new Date();
-    await this.publishState();
-    return {
-      step: step.outcome === 'done' ? ordinal : null,
-      recorded: step.outcome === 'done',
-      ...summarizeStep(step, breaches),
-      ...(step.outcome === 'failed' ? { note: "Action impossible : le pas n'est pas enregistré ; la page est dans l'état observé." } : {}),
-    };
+  act(sessionId: string, rawAction: unknown) {
+    return recording.act(this, sessionId, rawAction);
   }
 
-  async observe(sessionId: string) {
-    const s = this.session(sessionId);
-    const m = await s.tab.measure();
-    return { url: m.url, aria: m.aria, pageHeight: m.pageHeight, steps: s.steps.length };
+  observe(sessionId: string) {
+    return recording.observe(this, sessionId);
   }
 
-  async closeSession(sessionId: string, reason: 'fermée' | 'proposée' | 'arrêt du banc' = 'fermée') {
-    const s = this.session(sessionId);
-    this.sessions.delete(sessionId);
-    await s.tab.close();
-    await this.pool.query('update capture set finished_at = now() where id = $1', [s.captureId]);
-    await this.event('session-closed', { journey: s.journey, actor: s.agent, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason } });
-    await this.publishState();
-    return { closed: sessionId };
+  closeSession(sessionId: string, reason: 'fermée' | 'proposée' | 'arrêt du banc' = 'fermée') {
+    return recording.closeSession(this, sessionId, reason);
   }
 
   proposeReference(sessionId: string, agent: string, reason: string) {
