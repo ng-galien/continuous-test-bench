@@ -71,8 +71,9 @@ La fenêtre du navigateur est visible pendant la session. Chaque action renvoie 
 invariants globaux, l'identifiant de trace et les fonctions exécutées.
 
 Après un changement de code, `change_response` donne la réponse du banc, ou l'attend (`{"after": <dernier changement lu>}`).
-Une exécution en écart peut être proposée en remplacement par `propose_replacement`, avec une explication pour chacun de
-ses écarts. Les autres outils sont `replay`, `deviation_read`, `proposal_read`, `coverage_read`, `query` (lecture seule
+Les écarts identiques sur plusieurs pas y sont regroupés. Chaque groupe donne les fonctions modifiées exécutées dans le
+pas, ou dans un pas précédent (marquées `inEarlierStep`). Une exécution en écart peut être proposée en remplacement par
+`propose_replacement`, avec une explication pour chacun de ses écarts ou pour chaque groupe. Les autres outils sont `replay`, `deviation_read`, `proposal_read`, `coverage_read`, `query` (lecture seule
 de la base du banc), `journeys` et `feedback`, par lequel un agent dit ce qui a été lent, pénible, ambigu, manquant ou
 utile dans son usage du banc.
 
@@ -81,14 +82,15 @@ utile dans son usage du banc.
 La validation est un geste à part, absent des outils MCP :
 
 ```sh
-ctb proposals                       # propositions en attente
-ctb proposal <id>                   # pas, mesures, écarts et explications
+ctb proposals                       # propositions en attente (--json pour la forme JSON)
+ctb proposal <id>                   # écarts avant et après avec leur explication, pas, console, invariants,
+                                    # valeurs ignorées au rejeu (--json pour la forme JSON)
 ctb validate <id> --by "<nom>" --reason "<raison>"
 ctb reject <id> --by "<nom>" --reason "<raison>"
 ```
 
 La base enregistre l'identité de celui qui valide, la raison et la date. Une validation sous le nom du proposant est
-refusée. C'est une règle consignée, pas un verrou : le nom est déclaré, pas authentifié, et la commande reste accessible
+refusée, tout comme un remplacement comparé à une référence qui n'est plus active. C'est une règle consignée, pas un verrou : le nom est déclaré, pas authentifié, et la commande reste accessible
 à quiconque dispose d'un terminal sur la machine.
 
 ### Test classique de comparaison
@@ -121,5 +123,13 @@ L'application n'importe rien du banc.
   un parcours quand deux rejeux tournent ensemble.
 - La couverture navigateur d'un script dont la page est quittée pendant le pas peut manquer ; elle est relevée à la fin
   du pas.
-- La sélection compare la couverture de la dernière exécution propre de chaque référence à la version courante des
-  fichiers.
+## Sélection des parcours
+
+À chaque changement, le banc rejoue un parcours dans trois cas :
+
+- les lignes qu'il exécute changent entre la version du fichier vue à sa dernière exécution propre et la version
+  courante ;
+- un fichier revenu à la version de sa dernière exécution propre change sur des lignes qu'il exécute ;
+- sa dernière exécution est en écart et le changement touche un fichier qu'il traverse.
+
+Le code de niveau module d'un fichier serveur s'exécute au démarrage de l'application ; il compte comme exercé.

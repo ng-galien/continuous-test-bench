@@ -633,7 +633,9 @@ export class Bench {
     for (const rel of listSources(this.contract)) {
       const content = fs.readFileSync(path.join(root, rel), 'utf8');
       const significant = significantLines(content, content.split('\n').map((_, i) => i + 1));
-      const hit = significant.filter((l) => linesByFile.get(rel)?.has(l));
+      const index = functionIndex(content);
+      const server = sourceDirOf(this.contract, rel)?.side === 'server';
+      const hit = significant.filter((l) => linesByFile.get(rel)?.has(l) || (server && !innermostFunction(index, l)));
       total += significant.length;
       covered += hit.length;
       files.push({ file: rel, lines: significant.length, exercised: hit.length });
@@ -644,7 +646,7 @@ export class Bench {
       files,
       journeys: perJourney,
       lastUncovered: last?.body?.uncovered || [],
-      note: 'Part exercée : lignes significatives exécutées par les dernières exécutions propres des références actives, rapportées à la version courante des fichiers.',
+      note: 'Part exercée : lignes significatives exécutées par les dernières exécutions propres des références actives, rapportées à la version courante des fichiers ; les lignes de niveau module du serveur, exécutées au démarrage de l\'application, comptent comme exercées.',
     };
   }
 
@@ -790,6 +792,15 @@ export class Bench {
       if (!blobs.has(hash)) blobs.set(hash, (await one<{ content: string }>(this.pool, 'select content from source_blob where hash = $1', [hash]))?.content ?? '');
       return blobs.get(hash)!;
     };
+    const inDeviation = new Set(
+      (
+        await all<{ name: string }>(
+          this.pool,
+          `select j.name from journey j join lateral (select outcome from run where journey_id = j.id order by id desc limit 1) last on true
+            where last.outcome <> 'clean'`,
+        )
+      ).map((r) => r.name),
+    );
     const selected = new Set<string>();
     for (const f of files) {
       const current = f.toHash ? await blob(f.toHash) : '';
@@ -797,6 +808,10 @@ export class Bench {
         if (selected.has(r.name)) continue;
         const c = r.coverage[f.path];
         if (!c) continue;
+        if (inDeviation.has(r.name)) {
+          selected.add(r.name);
+          continue;
+        }
         const lines = new Set(c.lines);
         if (c.hash === f.toHash) {
           if (f.newChanged.some((l) => lines.has(l))) selected.add(r.name);
