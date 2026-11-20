@@ -35,15 +35,51 @@ export async function deviationDetail(b: Bench, id: number) {
   return { deviation: d, referenceStep: ref, observedStep: obs, trace: spans };
 }
 
+/**
+ * Couverture des exécutions proposées en remplacement, en attente : par fichier à sa version courante, lignes exécutées
+ * par l'exécution proposée quand elles dépassent la part exercée par les références.
+ */
+export async function pendingCoverage(b: Bench, exercised: Map<string, number>) {
+  const rows = await all<{ proposal: number; journey: string; run: number; coverage: StepCoverage }>(
+    b.pool,
+    `select p.id as proposal, p.journey_name as journey, p.run_id as run, s.coverage from proposal p
+       join capture_step s on s.capture_id = p.capture_id and s.ordinal > 0 where p.status = 'pending' order by p.id, s.ordinal`,
+  );
+  const heads = new Map((await b.sources.list()).map((f) => [f.path, f.version]));
+  const byProposal = new Map<number, { proposal: number; journey: string; run: number | null; lines: Map<string, Set<number>> }>();
+  for (const r of rows) {
+    const e = byProposal.get(r.proposal) ?? { proposal: r.proposal, journey: r.journey, run: r.run, lines: new Map() };
+    byProposal.set(r.proposal, e);
+    for (const [file, c] of Object.entries(r.coverage || {})) {
+      if (heads.get(file) !== c.hash) continue;
+      const set = e.lines.get(file) ?? new Set<number>();
+      c.lines.forEach((l) => set.add(l));
+      e.lines.set(file, set);
+    }
+  }
+  return [...byProposal.values()]
+    .map((e) => ({
+      proposal: e.proposal,
+      journey: e.journey,
+      ...(e.run ? { run: e.run } : {}),
+      files: [...e.lines]
+        .map(([file, set]) => ({ file, executedLines: set.size, exercisedByReferences: exercised.get(file) ?? 0 }))
+        .filter((f) => f.executedLines > f.exercisedByReferences),
+    }))
+    .filter((e) => e.files.length);
+}
+
 export async function coverage(b: Bench) {
   const map = await coverageMap(b);
+  const pending = await pendingCoverage(b, new Map(map.files.map((f: any) => [f.file, typeof f.exercised === 'number' ? f.exercised : 0])));
   return {
     exercisedShare: map.exercisedShare,
     files: map.files.map(({ file, lines, exercised }) => ({ file, lines, exercised })),
     otherFiles: map.otherFiles,
     journeys: map.journeys,
     lastUncovered: map.lastUncovered,
-    note: 'Version vue par une référence : celle de son dernier passage propre, l\'enregistrement validé puis chaque rejeu sans écart (vue reference_seen_source). Part exercée : lignes significatives des scripts exécutées par ces passages, rapportées à la version courante des fichiers ; les lignes de niveau module du serveur, exécutées au démarrage de l\'application, comptent comme exercées. Les autres fichiers (feuilles de style, schéma SQL) sont dans otherFiles.',
+    ...(pending.length ? { pendingProposals: pending } : {}),
+    note: (pending.length ? 'pendingProposals : couverture des exécutions en attente de validation (proposition N), au-delà de celle des références ; elle compte une fois la proposition validée. ' : '') + 'Version vue par une référence : celle de son dernier passage propre, l\'enregistrement validé puis chaque rejeu sans écart (vue reference_seen_source). Part exercée : lignes significatives des scripts exécutées par ces passages, rapportées à la version courante des fichiers ; les lignes de niveau module du serveur, exécutées au démarrage de l\'application, comptent comme exercées. Les autres fichiers (feuilles de style, schéma SQL) sont dans otherFiles.',
   };
 }
 
