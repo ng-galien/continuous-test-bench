@@ -238,7 +238,8 @@ L'attente de fin d'activité réseau après chaque action s'arrête après 60 ms
 Pour éprouver ces délais, relancez le banc seul avec un délai court, par exemple
 `CTB_STEP_TIMEOUT_MS=100 ctb restart-bench`, puis `ctb mcp replay '{"journey":"creation-livre"}'`.
 
-Une application qui ne répond plus pendant un rejeu le termine en erreur « application injoignable », sans écart de
+Un navigateur qui ne démarre pas termine le rejeu en erreur « navigateur impossible à démarrer », en base, au bandeau et
+dans la rubrique Direct. Une application qui ne répond plus pendant un rejeu le termine en erreur « application injoignable », sans écart de
 comportement. Un changement après lequel l'application ne démarre plus est rendu avec `appDown` : le message et la
 cause lue dans le journal de l'application (`.run/app.log`), et une exécution en erreur par parcours.
 

@@ -112,13 +112,15 @@ export async function replay(
   b.active.set(run!.id, { journey: journeyName, trigger, startedAt: new Date(), step: 0, steps: refSteps.length, by: options.by ?? null });
   await b.publishState();
   const live = b.live.begin({ kind: trigger, journey: journeyName, by: options.by, change: options.change?.id, run: run!.id, total: refSteps.length });
-  const tab = await headlessBrowser(b)
+  let startError: string | null = null;
+  const opened = await headlessBrowser(b)
     .then((browser) => Tab.open(browser))
     .catch((e: Error) => {
-      b.live.end(live, { outcome: 'error', error: e.message });
-      throw e;
+      startError = `navigateur impossible à démarrer : ${String(e.message || e).split('\n')[0]}`;
+      return null;
     });
-  b.live.attach(live, tab.frames());
+  if (opened) b.live.attach(live, opened.frames());
+  const tab = opened!;
   const deadline = Date.now() + runTimeoutMs;
   let error: string | null = null;
   const deviations: (Deviation & { id?: number; step: number; action: string; traceId: string; changedFunctions: unknown[] })[] = [];
@@ -129,7 +131,10 @@ export async function replay(
   const notExecuted: string[] = [];
   const visited: string[] = [];
   try {
-    if (!b.app.reachable) {
+    if (startError) {
+      outcome = 'error';
+      error = startError;
+    } else if (!b.app.reachable) {
       outcome = 'error';
       error = `application injoignable (${b.contract.baseUrl}${b.contract.health}) au début du rejeu`;
     }
@@ -234,7 +239,7 @@ export async function replay(
     b.live.end(live, { outcome: outcome === 'clean' && deviations.length ? 'deviations' : outcome, error });
     b.active.delete(run!.id);
     if (trigger === 'agent' && !b.changeRunning) b.status = { phase: b.active.size ? b.status.phase : 'au repos', since: new Date() };
-    await withTimeout(tab.close(), 3000).catch(() => {});
+    if (opened) await withTimeout(opened.close(), 3000).catch(() => {});
     await b.publishState();
   }
   if (outcome === 'interrupted' || outcome === 'error') {
