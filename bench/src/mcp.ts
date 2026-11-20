@@ -185,12 +185,18 @@ export function buildServer(bench: Bench): McpServer {
     {
       title: 'Lire une proposition',
       description:
-        'Détail d\'une proposition : pas, mesures, écarts expliqués, décision. Avec waitMs, attend d\'abord la décision (au plus waitMs, 120000 au plus) et rend la main dès qu\'elle est prise. Arguments : proposal, waitMs (facultatif).',
-      inputSchema: { proposal: z.number().int(), waitMs: z.number().int().optional().describe('Attente maximale de la décision') },
+        'Vue d\'une proposition : référence comparée (et son remplacement éventuel depuis), sources vues avant et après (déplacements au contenu identique), écarts par explication et par zone, ' +
+        'pour un réenregistrement la comparaison avec la référence comparée, valeurs ignorées par règle, et chaque pas par ce qui change depuis le précédent ; detail: true rend chaque pas en entier. ' +
+        'Avec waitMs, attend d\'abord la décision (120000 au plus) et rend la main dès qu\'elle est prise ou que la référence comparée est remplacée. Arguments : proposal, waitMs, detail (facultatifs).',
+      inputSchema: {
+        proposal: z.number().int(),
+        waitMs: z.number().int().optional().describe('Attente maximale de la décision'),
+        detail: z.boolean().optional().describe('true : chaque pas en entier'),
+      },
     },
     guarded(async (a: any) => {
       const wait = a.waitMs ? await proposals.awaitDecision(bench, a.proposal, a.waitMs) : undefined;
-      return { ...(wait ? { wait } : {}), ...(await bench.proposalDetail(a.proposal)) };
+      return { ...(wait ? { wait } : {}), ...(a.detail ? await bench.proposalDetail(a.proposal) : await proposals.proposalView(bench, a.proposal)) };
     }),
   );
 

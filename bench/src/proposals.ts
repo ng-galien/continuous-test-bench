@@ -1,4 +1,6 @@
-import { mask, type Measures, type Variables } from './compare.ts';
+import { diffArrays } from 'diff';
+import { compareStep, mask, type Measures, type Variables } from './compare.ts';
+import { zoneGroups } from './response.ts';
 import { all, one } from './db.ts';
 import { describeAction } from './browser.ts';
 import { activeReference, ajv, BenchError, validateJourney, type JourneyDefinition } from './common.ts';
@@ -231,4 +233,203 @@ export async function awaitDecision(b: Bench, id: number, waitMs: number) {
     return row && row.status !== 'pending' ? row.status : undefined;
   }, waitMs);
   return { status: status ?? 'pending', waitedMs: Date.now() - t0 };
+}
+
+/** Référence contre laquelle une proposition compare, référence active du parcours et, si elles diffèrent, le remplacement survenu depuis. */
+export async function comparedTo(b: Bench, proposal: { id: number; kind: string; journey_name: string; run_id: number | null; created_at: Date }) {
+  const base = proposal.run_id
+    ? await one<{ id: number }>(b.pool, 'select reference_id as id from run where id = $1', [proposal.run_id])
+    : await one<{ id: number }>(
+        b.pool,
+        `select r.id from reference r join journey j on j.id = r.journey_id
+          where j.name = $1 and r.created_at <= $2 and (r.replaced_at is null or r.replaced_at > $2) order by r.id desc limit 1`,
+        [proposal.journey_name, proposal.created_at],
+      );
+  const active = await one<{ id: number; proposal_id: number; created_at: Date }>(
+    b.pool,
+    'select r.id, r.proposal_id, r.created_at from reference r join journey j on j.id = r.journey_id where j.name = $1 and r.replaced_at is null',
+    [proposal.journey_name],
+  );
+  if (!base) return { reference: null, active: active?.id ?? null, note: active ? `Parcours référencé depuis la proposition : référence active ${active.id}.` : 'Parcours sans référence : proposition d\'une première référence.' };
+  if (base.id === active?.id) return { reference: base.id, active: active.id };
+  const replaced = await one<{ replaced_at: Date; replaced_by: number; by_proposal: number }>(
+    b.pool,
+    'select r.replaced_at, r.replaced_by, n.proposal_id as by_proposal from reference r left join reference n on n.id = r.replaced_by where r.id = $1',
+    [base.id],
+  );
+  if (replaced?.by_proposal === proposal.id) return { reference: base.id, active: active?.id ?? null, becameReference: replaced.replaced_by };
+  return {
+    reference: base.id,
+    active: active?.id ?? null,
+    replacedSince: replaced?.replaced_at ?? null,
+    replacedBy: replaced?.replaced_by ? { reference: replaced.replaced_by, proposal: replaced.by_proposal } : null,
+    note:
+      `La référence ${base.id} comparée par cette proposition a été remplacée depuis par la référence ${replaced?.replaced_by} (proposition ${replaced?.by_proposal})${active && active.id !== replaced?.replaced_by ? ` ; référence active : ${active.id}` : ''}. ` +
+      (proposal.kind === 'replacement' ? 'Sa validation sera refusée : rejouez le parcours et proposez de nouveau si un écart demeure.' : 'Sa validation remplacerait la référence active sans comparaison avec elle.'),
+  };
+}
+
+/** Versions des fichiers vues par une capture, par chemin, d'après sa couverture. */
+async function sourcesSeen(b: Bench, captureId: number) {
+  const rows = await all<{ path: string; hash: string }>(
+    b.pool,
+    `select distinct key as path, value->>'hash' as hash from capture_step s, jsonb_each(s.coverage) where s.capture_id = $1 and jsonb_typeof(s.coverage) = 'object'`,
+    [captureId],
+  );
+  return new Map(rows.map((r) => [r.path, r.hash]));
+}
+
+/** Fichiers vus par la référence comparée et par la proposition : changés, ajoutés, retirés, et déplacés au contenu identique. */
+export function compareSources(before: Map<string, string>, after: Map<string, string>) {
+  const removed = [...before.keys()].filter((p) => !after.has(p));
+  const added = [...after.keys()].filter((p) => !before.has(p));
+  const moved: { from: string; to: string }[] = [];
+  for (const to of added) {
+    const from = removed.find((p) => before.get(p) === after.get(to) && !moved.some((m) => m.from === p));
+    if (from) moved.push({ from, to });
+  }
+  return {
+    unchanged: [...after.keys()].filter((p) => before.get(p) === after.get(p)).length,
+    changed: [...after.keys()].filter((p) => before.has(p) && before.get(p) !== after.get(p)),
+    movedIdenticalContent: moved,
+    added: added.filter((p) => !moved.some((m) => m.to === p)),
+    removed: removed.filter((p) => !moved.some((m) => m.from === p)),
+  };
+}
+
+const networkLine = (n: { method: string; path: string; status: number; failure?: string; type?: string }) => `${n.method} ${n.path} → ${n.failure || n.status}${n.type === 'stylesheet' ? ' (feuille de style)' : ''}`;
+
+/** Ce qui change d'un pas au suivant : url, lignes de l'arbre ajoutées et retirées. */
+export function stepChanges(previous: Measures | undefined, current: Measures) {
+  if (!previous) return { url: current.url, aria: current.aria };
+  const added: string[] = [];
+  const removed: string[] = [];
+  for (const part of diffArrays(previous.aria, current.aria)) {
+    if (part.added) added.push(...part.value);
+    else if (part.removed) removed.push(...part.value);
+  }
+  const newPage = previous.url !== current.url;
+  return {
+    ...(newPage ? { url: current.url } : {}),
+    aria:
+      added.length || removed.length
+        ? { ...(added.length ? { added } : {}), ...(removed.length && !newPage ? { removed } : {}), ...(removed.length && newPage ? { removedFromPreviousPage: removed.length } : {}) }
+        : 'inchangé',
+  };
+}
+
+/** Vue courte d'une proposition pour le validateur ; `detail` rend la vue complète (proposalDetail). */
+export async function proposalView(b: Bench, id: number) {
+  const proposal = await one<any>(b.pool, 'select * from proposal where id = $1', [id]);
+  if (!proposal) throw new BenchError(`Proposition inconnue : ${id}.`);
+  const capture = await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [proposal.capture_id]);
+  const variables = capture?.variables || {};
+  const rows = await all<any>(
+    b.pool,
+    'select ordinal, action, measures, breaches, duration_ms from capture_step where capture_id = $1 and ordinal > 0 order by ordinal',
+    [proposal.capture_id],
+  );
+  const base = await comparedTo(b, proposal);
+  const baseRef = base.reference ? await one<{ capture_id: number; selection_capture_id: number }>(b.pool, 'select capture_id, selection_capture_id from reference where id = $1', [base.reference]) : undefined;
+
+  const ignored = new Map<string, { rule: string; count: number; steps: Set<number>; example: { measure: string; value: string; asCompared: string } }>();
+  const steps = rows.map((r, i) => {
+    const m = r.measures as Measures;
+    const note = (measure: string, value: string) => {
+      const masked = mask(value, measure, b.rules, variables);
+      const vars = Object.entries(variables).filter(([, v]) => v && value.includes(v)).map(([k]) => '${' + k + '}');
+      for (const rule of [...vars, ...masked.rules]) {
+        const e = ignored.get(rule) ?? { rule, count: 0, steps: new Set<number>(), example: { measure, value: value.trim(), asCompared: masked.masked.trim() } };
+        e.count++;
+        e.steps.add(r.ordinal);
+        ignored.set(rule, e);
+      }
+    };
+    note('url', m.url);
+    m.aria.forEach((l) => note('aria', l));
+    m.text.forEach((l) => note('text', l));
+    m.network.forEach((n) => note('network', n.path));
+    return {
+      step: r.ordinal,
+      action: describeAction(r.action),
+      ...stepChanges(i ? (rows[i - 1].measures as Measures) : undefined, m),
+      network: m.network.map(networkLine),
+      ...(m.console.length ? { console: m.console } : {}),
+      ...(r.breaches.length ? { invariants: r.breaches } : {}),
+      durationMs: r.duration_ms,
+    };
+  });
+
+  let sources: ReturnType<typeof compareSources> | undefined;
+  if (baseRef) sources = compareSources(await sourcesSeen(b, baseRef.selection_capture_id), await sourcesSeen(b, proposal.capture_id));
+  const movedTo = new Map((sources?.movedIdenticalContent ?? []).map((m) => [m.to, m.from]));
+  const markMoved = (fns: any[]) => fns.map((f) => (movedTo.has(f.file) ? { ...f, movedIdenticalContentFrom: movedTo.get(f.file) } : f));
+
+  let deviations: any[] = [];
+  let computedCount = 0;
+  if (proposal.run_id) {
+    const explanations = new Map<number, string>((proposal.explanations || []).map((e: any) => [Number(e.deviation), e.explanation]));
+    const raw = await all<any>(
+      b.pool,
+      `select d.id, d.ordinal as step, d.measure, d.class, d.kind, d.reference, d.observed, d.changed_functions, s.action
+         from deviation d left join capture_step s on s.capture_id = $2 and s.ordinal = d.ordinal where d.run_id = $1 order by d.id`,
+      [proposal.run_id, proposal.capture_id],
+    );
+    deviations = byExplanation(raw.map((d) => ({ ...d, changedFunctions: markMoved(d.changed_functions || []), explanation: explanations.get(d.id) ?? null })));
+  } else if (baseRef) {
+    const refRows = await all<any>(b.pool, 'select ordinal, action, measures from capture_step where capture_id = $1 and ordinal > 0 order by ordinal', [baseRef.capture_id]);
+    const refVars = (await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [baseRef.capture_id]))?.variables || {};
+    const found: any[] = [];
+    for (let i = 0; i < Math.max(refRows.length, rows.length); i++) {
+      const ref = refRows[i];
+      const obs = rows[i];
+      const step = (obs ?? ref).ordinal;
+      const action = describeAction((obs ?? ref).action);
+      if (!ref || !obs) {
+        found.push({ step, action, measure: 'step', class: 'strict', kind: ref ? 'removed' : 'added', reference: ref ? describeAction(ref.action) : null, observed: obs ? describeAction(obs.action) : null, changedFunctions: [] });
+        continue;
+      }
+      if (JSON.stringify(ref.action) !== JSON.stringify(obs.action)) found.push({ step, action, measure: 'action', class: 'strict', kind: 'changed', reference: describeAction(ref.action), observed: action, changedFunctions: [] });
+      for (const d of compareStep(ref.measures, obs.measures, b.rules, refVars, variables).deviations) found.push({ step, action, ...d, changedFunctions: [] });
+    }
+    computedCount = found.length;
+    deviations = byExplanation(found.map((d) => ({ ...d, explanation: undefined })));
+  }
+
+  const validation = await one(b.pool, 'select decision, validated_by, reason, at from validation where proposal_id = $1', [id]);
+  return {
+    proposal: { id: proposal.id, journey: proposal.journey_name, kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at },
+    comparedTo: base,
+    variables,
+    ...(sources ? { sources } : {}),
+    ...(proposal.run_id ? { deviations } : baseRef ? { againstReference: { reference: base.reference, deviationCount: computedCount, deviations } } : {}),
+    ignoredAtReplay: [...ignored.values()].map((e) => ({ rule: e.rule, count: e.count, steps: [...e.steps], example: e.example })),
+    steps,
+    validation,
+    note:
+      'Vue courte : le pas 1 donne l\'arbre entier, chaque pas suivant ce qui change par rapport au précédent ; valeurs ignorées au rejeu regroupées par règle ; ' +
+      'sources : fichiers vus par la référence comparée et par la proposition, movedIdenticalContent pour un déplacement sans changement de contenu. ' +
+      (proposal.run_id ? '' : baseRef ? 'againstReference : comparaison pas à pas avec la référence comparée, comme au rejeu. ' : '') +
+      'detail: true (ctb proposal <id> --full) rend chaque pas en entier.',
+  };
+}
+
+/** Écarts groupés par explication, puis par zone de la page. */
+function byExplanation(deviations: any[]) {
+  const out: { explanation: string | null | undefined; groups: any[] }[] = [];
+  for (const d of deviations) {
+    let e = out.find((x) => x.explanation === d.explanation);
+    if (!e) out.push((e = { explanation: d.explanation, groups: [] }));
+    const key = JSON.stringify([d.measure, d.class, d.kind, d.reference, d.observed]);
+    const g = e.groups.find((x) => x.key === key);
+    if (g) {
+      g.ids.push(d.id);
+      if (!g.steps.includes(d.step)) g.steps.push(d.step);
+      for (const f of d.changedFunctions) if (!g.changedFunctions.some((x: any) => x.file === f.file && x.function === f.function)) g.changedFunctions.push(f);
+    } else e.groups.push({ key, ids: [d.id], steps: [d.step], firstAction: d.action ? (typeof d.action === 'string' ? d.action : describeAction(d.action)) : undefined, measure: d.measure, class: d.class, kind: d.kind, reference: d.reference, observed: d.observed, changedFunctions: [...d.changedFunctions] });
+  }
+  return out.map((e) => {
+    const zones = zoneGroups(e.groups.map(({ key, ...g }) => g)).map((z: any) => (z.ids.every((x: unknown) => x === undefined) ? (({ ids, ...rest }) => rest)(z) : z));
+    return { ...(e.explanation !== undefined ? { explanation: e.explanation } : {}), ids: e.groups.flatMap((g) => g.ids).filter((x) => x !== undefined), deviations: zones };
+  });
 }

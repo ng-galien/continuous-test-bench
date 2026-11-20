@@ -203,7 +203,7 @@ async function decide(decision: 'validated' | 'rejected') {
 const show = (v: unknown) => (v === null || v === undefined ? '(absent)' : typeof v === 'string' ? v : JSON.stringify(v));
 
 async function proposal() {
-  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' }, wait: { type: 'string' }, after: { type: 'string' } } });
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' }, full: { type: 'boolean' }, wait: { type: 'string' }, after: { type: 'string' } } });
   const id = Number(positionals[0]);
   const waitMs = values.wait !== undefined ? Number(values.wait) : undefined;
   if (waitMs !== undefined && !(waitMs >= 0)) throw new UsageError('--wait <ms> : attente maximale en millisecondes');
@@ -232,6 +232,11 @@ async function proposal() {
       console.log(`${p.id}  ${p.kind === 'reference' ? 'référence  ' : 'remplacement'}  ${p.journey_name}${p.run_id ? ` (exécution ${p.run_id})` : ''}  par ${p.proposed_by}`);
     }
     return;
+  }
+  if (!values.full) {
+    const view: any = await withBench((b) => proposals.proposalView(b, id));
+    if (values.json) return print(view);
+    return printProposalView(view);
   }
   const detail: any = await withBench((b) => b.proposalDetail(id));
   if (values.json) return print(detail);
@@ -272,6 +277,73 @@ async function proposal() {
     }
   }
   if (detail.validation) console.log(`\nDécision : ${JSON.stringify(detail.validation)}`);
+}
+
+function printZone(d: any, indent: string) {
+  const byFile = new Map<string, string[]>();
+  for (const f of d.changedFunctions || []) {
+    const file = `${f.file}${f.movedIdenticalContentFrom ? ` (déplacé de ${f.movedIdenticalContentFrom}, contenu identique)` : ''}`;
+    byFile.set(file, [...(byFile.get(file) ?? []), `${f.function}${f.inEarlierStep ? ` (pas ${f.inEarlierStep})` : ''}`]);
+  }
+  const fns = [...byFile].map(([file, names]) => `${file} : ${names.join(', ')}`);
+  const where = `${d.ids ? `écart${d.ids.length > 1 ? 's' : ''} ${d.ids.join(', ')}, ` : ''}pas ${d.steps.join(', ')}`;
+  if (d.zone) {
+    console.log(`${indent}${where} : ${d.measure}, ${d.class}, zone de ${Object.entries(d.kinds).map(([k, n]) => `${n} ${k}`).join(', ')}`);
+    for (const x of d.sample) console.log(`${indent}   ${x.kind === 'changed' ? `« ${show(x.reference)} » → « ${show(x.observed)} »` : `${x.kind === 'removed' ? '−' : '+'} ${show(x.reference ?? x.observed)}`}`);
+    if (d.moreAtSameDepth) console.log(`${indent}   … ${d.moreAtSameDepth} autres nœuds de même profondeur`);
+  } else {
+    console.log(`${indent}${where} : ${d.measure}, ${d.class}, ${d.kind}`);
+    console.log(`${indent}   avant : ${show(d.reference)}`);
+    console.log(`${indent}   après : ${show(d.observed)}`);
+  }
+  if (fns.length) console.log(`${indent}   fonctions modifiées exécutées : ${fns.join(' ; ')}`);
+}
+
+function printProposalView(v: any) {
+  const p = v.proposal;
+  console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}, état ${p.status}`);
+  console.log(`Proposée par ${p.proposedBy} : ${p.reason}`);
+  const c = v.comparedTo;
+  console.log(c.reference ? `Compare à la référence ${c.reference}${c.becameReference ? `, remplacée par celle-ci (référence ${c.becameReference})` : c.reference === c.active ? ', référence active' : `, référence active ${c.active ?? 'aucune'}`}` : c.note);
+  if (c.reference && c.note) console.log(`ATTENTION : ${c.note}`);
+  if (v.otherPending?.length) console.log(`Autres propositions en attente sur ce parcours : ${v.otherPending.map((o: any) => `${o.id} (${o.proposedBy})`).join(', ')}`);
+  console.log(`Variables : ${Object.entries(v.variables).map(([k, x]) => `\${${k}} = ${x}`).join(', ') || 'aucune'}`);
+  if (v.sources) {
+    const s = v.sources;
+    console.log(`Sources vues, référence comparée → proposition : ${s.unchanged} inchangées${s.changed.length ? ` ; changées : ${s.changed.join(', ')}` : ''}`);
+    for (const m of s.movedIdenticalContent) console.log(`  déplacée, contenu identique : ${m.from} → ${m.to}`);
+    if (s.added.length) console.log(`  ajoutées : ${s.added.join(', ')}`);
+    if (s.removed.length) console.log(`  retirées : ${s.removed.join(', ')}`);
+  }
+  for (const e of v.deviations ?? []) {
+    console.log(`\nExplication « ${e.explanation ?? '(aucune)'} » (écarts ${e.ids.join(', ')}) :`);
+    for (const d of e.deviations) printZone(d, '  ');
+  }
+  if (v.againstReference) {
+    const a = v.againstReference;
+    console.log(`\nComparaison pas à pas avec la référence ${a.reference}, comme au rejeu : ${a.deviationCount} écart${a.deviationCount > 1 ? 's' : ''}`);
+    for (const e of a.deviations) for (const d of e.deviations) printZone(d, '  ');
+  }
+  if (v.ignoredAtReplay.length) {
+    console.log('\nIgnoré au rejeu (valeur remplacée avant comparaison, présence vérifiée) :');
+    for (const i of v.ignoredAtReplay) console.log(`  ${i.rule} : ${i.count} fois, pas ${i.steps.join(', ')} ; par exemple ${i.example.measure} « ${i.example.value} » comparé comme « ${i.example.asCompared} »`);
+  }
+  console.log(`\nPas ${p.kind === 'reference' ? 'enregistrés' : 'observés, futurs pas de référence'}, chacun par ce qui change depuis le précédent :`);
+  for (const s of v.steps) {
+    console.log(`\n  ${s.step}. ${s.action}  (${s.durationMs} ms)${s.url ? `  ${s.url}` : ''}`);
+    if (Array.isArray(s.aria)) for (const line of s.aria) console.log(`     ${line}`);
+    else if (s.aria === 'inchangé') console.log('     arbre inchangé');
+    else {
+      for (const line of s.aria.added ?? []) console.log(`   + ${line}`);
+      for (const line of s.aria.removed ?? []) console.log(`   − ${line}`);
+      if (s.aria.removedFromPreviousPage) console.log(`     (nouvelle page ; ${s.aria.removedFromPreviousPage} lignes de la page précédente absentes)`);
+    }
+    console.log(`     réseau : ${s.network.join(' ; ') || 'aucune requête'}`);
+    if (s.console) console.log(`     console : ${s.console.join(' ; ')}`);
+    if (s.invariants) console.log(`     invariants globaux : ${JSON.stringify(s.invariants)}`);
+  }
+  if (v.validation) console.log(`\nDécision : ${JSON.stringify(v.validation)}`);
+  console.log('\n(ctb proposal <id> --full : chaque pas en entier, avec les valeurs ignorées pas par pas)');
 }
 
 async function feedbacks() {
@@ -351,7 +423,7 @@ async function sql() {
 const usage = `ctb up | down | status
 ctb restart-bench           relance le processus du banc seul (base, application et écran restent en marche)
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
-ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--wait <ms>]
+ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>]
 ctb validate <id> --by "<nom>" --reason "<raison>"
 ctb reject <id> --by "<nom>" --reason "<raison>"
 ctb feedbacks [--all] [--json]   retours ouverts (--all : tous, avec leur suite)
