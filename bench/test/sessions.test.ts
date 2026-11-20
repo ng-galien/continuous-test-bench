@@ -53,3 +53,20 @@ test('la plomberie est la part des fonctions serveur présente dans la plupart d
   assert.deepEqual([...commonFunctions(steps as any)].sort(), ['sample-app/server.js#route', 'sample-app/server.js#sendHtml']);
   assert.equal(commonFunctions(steps.slice(0, 3) as any).size, 0);
 });
+
+test('une action refusée ne laisse pas enregistrer l action suivante d une autre sorte, et le dernier pas se retire', async () => {
+  const { act, undo } = await import('../src/sessions.ts');
+  const queries: unknown[][] = [];
+  const s: any = { id: 'x', journey: 'j', agent: 'a', steps: [{ action: { goto: '/a' }, measures: { url: 'http://h/a' } }, { action: { click: { role: 'button', name: 'Ok' } }, measures: { url: 'http://h/b' } }], captureId: 7, values: {} };
+  const b: any = { session: () => s, pool: { query: async (...q: unknown[]) => queries.push(q) }, event: async () => {}, publishState: async () => {} };
+  await assert.rejects(act(b, 'x', { fill: { role: 'textbox', name: 'Titre', value: 'Dune' } }), /fill \{"fill": \{"label"/);
+  const held: any = await act(b, 'x', { click: { role: 'button', name: 'Enregistrer' } });
+  assert.equal(held.recorded, false);
+  assert.match(held.held, /non exécutée/);
+  assert.equal(s.refused, null);
+  const removed: any = await undo(b, 'x');
+  assert.deepEqual(removed.removed.step, 2);
+  assert.equal(removed.previousUrl, 'http://h/a');
+  assert.equal(s.steps.length, 1);
+  assert.deepEqual(queries[0][1], [7, 2]);
+});

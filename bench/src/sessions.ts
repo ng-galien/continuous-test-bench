@@ -23,7 +23,17 @@ export type Session = {
   steps: StepResult[];
   startedAt: Date;
   lastActionAt: Date | null;
+  /** Dernière action refusée ou impossible, non enregistrée : l'action suivante d'une autre sorte est retenue une fois. */
+  refused?: { action: string; kind: string } | null;
 };
+
+/** Vocabulaire des actions de session_act, un exemple par action. */
+export const actionVocabulary =
+  'goto {"goto": "/shelves/${shelf}"} ; click {"click": {"role": "button", "name": "Enregistrer"}} ; ' +
+  'fill {"fill": {"label": "Titre", "value": "Dune"}} (champ désigné par son étiquette) ; select {"select": {"label": "Étagère", "option": "Romans"}} ; ' +
+  'press {"press": {"key": "Enter", "label": "Recherche"}} (label facultatif : touche sur la page sans champ)';
+
+const actionKind = (action: unknown) => (action && typeof action === 'object' ? Object.keys(action as object)[0] ?? '' : '');
 
 const ariaLimit = 60;
 
@@ -158,10 +168,21 @@ export function session(b: Bench, id: string): Session {
 export async function act(b: Bench, sessionId: string, rawAction: unknown) {
   const s = b.session(sessionId);
   if (!validateAction(rawAction)) {
+    s.refused = { action: JSON.stringify(rawAction), kind: actionKind(rawAction) };
     throw new BenchError(
-      'Action refusée : une action sémantique est attendue, avec une seule clé parmi goto, click {role, name}, fill {label, value}, ' +
-        `select {label, option}, press {key, label?} ; aucune coordonnée n'est acceptée. Reçu : ${JSON.stringify(rawAction)}`,
+      `Action refusée, non exécutée, aucun pas enregistré : une action sémantique est attendue, avec une seule clé parmi ${actionVocabulary} ; ` +
+        `aucune coordonnée n'est acceptée. Reçu : ${JSON.stringify(rawAction)}`,
     );
+  }
+  if (s.refused && s.refused.kind !== actionKind(rawAction)) {
+    const held = s.refused;
+    s.refused = null;
+    return {
+      step: null,
+      recorded: false,
+      held: `Action retenue, non exécutée : l'action précédente ${held.action} n'a pas été enregistrée, la page n'a pas changé depuis le pas ${s.steps.length}. ` +
+        'Renvoyez-la corrigée ; pour exécuter quand même cette action-ci, renvoyez-la telle quelle.',
+    };
   }
   const recorded = placeholders(rawAction as Action, s.values);
   if (!(await waitReachable(b, restartWaitMs))) {
@@ -177,7 +198,10 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
   const previous = s.steps.at(-1);
   if (step.outcome === 'done') {
     s.steps.push(step);
+    s.refused = null;
     await saveStep(b.pool, s.captureId, ordinal, step, breaches);
+  } else {
+    s.refused = { action: describeAction(recorded), kind: actionKind(recorded) };
   }
   const versions = await recordingVersions(b.pool, s.captureId);
   s.lastActionAt = new Date();
@@ -255,6 +279,29 @@ async function refuseDuringRestart(b: Bench, s: Session, step: StepResult, signa
           restored ? `la page est rechargée sur ${restored}, adresse du pas ${s.steps.length}` : 'la page est vide, aucun pas précédent'
         } : rejouez votre action. Les champs remplis depuis le dernier chargement de cette page sont vides : remplissez-les de nouveau (session_observe montre la page).`
       : `Pas non enregistré. L'application ne répond toujours pas après ${restartWaitMs / 1000} s : réessayez plus tard, la page est dans l'état observé.`,
+  };
+}
+
+/** Retire le dernier pas enregistré de la session ; la page reste dans l'état observé. */
+export async function undo(b: Bench, sessionId: string) {
+  const s = b.session(sessionId);
+  const last = s.steps.pop();
+  if (!last) throw new BenchError('Aucun pas enregistré dans cette session.');
+  const ordinal = s.steps.length + 1;
+  await b.pool.query('delete from capture_step where capture_id = $1 and ordinal = $2', [s.captureId, ordinal]);
+  s.refused = null;
+  s.lastActionAt = new Date();
+  await b.event('session-step-removed', { journey: s.journey, actor: s.agent, detail: { session: s.id, step: ordinal, action: describeAction(last.action) } });
+  await b.publishState();
+  const previous = s.steps.at(-1);
+  return {
+    removed: { step: ordinal, action: describeAction(last.action) },
+    steps: s.steps.length,
+    previousUrl: previous?.measures.url ?? null,
+    note:
+      "Pas retiré de l'enregistrement. La page et les données de l'application restent dans l'état après ce pas : " +
+      (previous ? `si le pas retiré a changé de page, revenez par goto sur l'adresse du pas ${s.steps.length} ; ` : '') +
+      'session_observe montre la page.',
   };
 }
 

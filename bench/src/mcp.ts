@@ -6,6 +6,7 @@ import { BenchError } from './common.ts';
 import type { Bench } from './engine.ts';
 import { awaitResponse, replayReply } from './response.ts';
 import { agentReplay } from './selection.ts';
+import { actionVocabulary } from './sessions.ts';
 import * as proposals from './proposals.ts';
 
 const action = z
@@ -100,10 +101,22 @@ export function buildServer(bench: Bench): McpServer {
         'Exécute une action sémantique dans la session (jamais de coordonnées), attend la fin de l\'activité réseau et renvoie les mesures du pas : ' +
         'version du code (codeVersion), différence de l\'arbre d\'accessibilité avec le pas précédent sur la même page (ariaChanges) ou arbre d\'une page nouvelle borné à 60 lignes (aria, ariaTruncated), ' +
         'requêtes, erreurs console, hauteur, durée, écarts aux invariants globaux, identifiant de trace, fonctions exécutées hors plomberie (executedOmitted), codeVersions quand les pas couvrent plusieurs versions du code, refused quand l\'application ne répondait pas. ' +
-        'session_observe rend l\'arbre entier. Arguments : session, action.',
+        'session_observe rend l\'arbre entier. Actions, une seule clé : ' + actionVocabulary + '. Écrivez ${nom} pour une variable du parcours. ' +
+        'Une action refusée ou impossible n\'est pas enregistrée ; l\'action suivante d\'une autre sorte est alors retenue une fois (held) pour ne pas enregistrer un pas sur une page restée en l\'état. ' +
+        'session_undo retire le dernier pas. Arguments : session, action.',
       inputSchema: { session: z.string(), action },
     },
     guarded((a: any) => bench.act(a.session, a.action)),
+  );
+
+  register(
+    'session_undo',
+    {
+      title: 'Retirer le dernier pas',
+      description: 'Retire de l\'enregistrement le dernier pas de la session. La page et les données restent dans leur état ; la réponse donne l\'adresse du pas précédent. Arguments : session.',
+      inputSchema: { session: z.string() },
+    },
+    guarded((a: any) => bench.undo(a.session)),
   );
 
   register(

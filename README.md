@@ -128,7 +128,10 @@ ctb mcp session_propose '{"session":"<id>","agent":"dev","reason":"Parcours vér
 ```
 
 La fenêtre du navigateur est visible pendant la session. Chaque action renvoie les mesures du pas, les écarts aux
-invariants globaux, l'identifiant de trace et les fonctions exécutées.
+invariants globaux, l'identifiant de trace et les fonctions exécutées. La description de `session_act` donne le vocabulaire des actions,
+un exemple de chacune. Une action refusée ou impossible n'est pas enregistrée ; l'action suivante d'une autre sorte est
+alors retenue une fois (`held`), pour qu'aucun pas ne s'enregistre sur une page restée en l'état. `session_undo` retire
+le dernier pas enregistré ; la page et les données restent dans leur état.
 
 Après un changement de code, `change_response` donne la réponse du banc au dernier changement, l'attend
 (`{"after": <dernier changement lu>}`) ou lit celle d'un changement donné (`{"change": <numéro>}`) ; un numéro inconnu est
