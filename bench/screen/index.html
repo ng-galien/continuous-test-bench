@@ -8,20 +8,34 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="/screen.css">
+<script>
+  try {
+    const m = JSON.parse(localStorage.getItem('ctb.menu') || '{}');
+    if (m.mode === 'gouttière') document.documentElement.dataset.menu = 'gouttière';
+    if (m.width) document.documentElement.style.setProperty('--menu-w', m.width + 'px');
+  } catch {}
+</script>
 </head>
 <body>
-<div class="shell">
-  <header class="top">
-    <div class="brand">
-      <span class="brand-name">Banc de test continu</span>
-      <span class="brand-app" id="brand-app"></span>
+<div class="app">
+  <aside class="side" id="side" aria-label="Menu">
+    <div class="side-head">
+      <span class="mark" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M3 15.5V4.5h3v11zM8.5 15.5V8h3v7.5zM14 15.5V11h3v4.5z"/></svg></span>
+      <span class="side-name"><span class="brand-name">Banc de test continu</span><span class="brand-app" id="brand-app"></span></span>
+      <button type="button" class="icon-btn menu-toggle" id="menu-toggle"></button>
     </div>
-    <div class="live" id="live"></div>
-  </header>
-  <section class="band" id="band" aria-label="État du banc et de l'instance"></section>
-  <div class="error-banner" id="error-banner" hidden></div>
-  <div class="body">
     <nav class="nav" id="nav" aria-label="Rubriques"></nav>
+    <div class="side-foot" id="live"></div>
+    <div class="resizer" id="resizer" role="separator" aria-orientation="vertical" aria-label="Largeur du menu" tabindex="0"></div>
+  </aside>
+  <div class="scrim" id="scrim"></div>
+  <div class="content">
+    <header class="topbar">
+      <button type="button" class="icon-btn" id="drawer-toggle"></button>
+      <span class="topbar-title" id="topbar-title"></span>
+      <span class="topbar-live" id="topbar-live"></span>
+    </header>
+    <section class="status" id="band" aria-label="État du banc et de l'instance"></section>
     <main class="main" id="main" tabindex="-1"></main>
   </div>
 </div>

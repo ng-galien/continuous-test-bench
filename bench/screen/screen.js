@@ -86,81 +86,215 @@ const info = (text) => `<span class="info" tabindex="0" role="note" aria-label="
 const short = (p) => String(p).replace(/^sample-app\//, '');
 const empty = (title, sub = '') => `<div class="empty"><strong>${esc(title)}</strong>${sub ? esc(sub) : ''}</div>`;
 
-/* Rendu du bandeau */
+/* Icônes */
+
+const ICON = {
+  boucle: '<path d="M4 10a6 6 0 0 1 10.2-4.3L16 7.5"/><path d="M16 3.5v4h-4"/><path d="M16 10a6 6 0 0 1-10.2 4.3L4 12.5"/><path d="M4 16.5v-4h4"/>',
+  validations: '<rect x="3" y="3" width="14" height="14" rx="2"/><path d="m6.5 10.2 2.4 2.4 4.6-5"/>',
+  parcours: '<circle cx="5" cy="5" r="1.8"/><circle cx="15" cy="15" r="1.8"/><path d="M6.8 5H13a2.5 2.5 0 0 1 0 5H7a2.5 2.5 0 0 0 0 5h6.2"/>',
+  couverture: '<circle cx="10" cy="10" r="7"/><path d="M10 3v7l5 5"/>',
+  agents: '<circle cx="7.5" cy="7" r="2.6"/><path d="M2.8 16.5a4.8 4.8 0 0 1 9.4 0"/><circle cx="14" cy="7.8" r="2.1"/><path d="M13.6 12.1a4 4 0 0 1 3.9 4.4"/>',
+  retours: '<path d="M3.5 4.5h13v9h-7l-3.8 3v-3H3.5z"/><path d="M7 8h6M7 10.6h4"/>',
+  delais: '<circle cx="10" cy="11" r="6"/><path d="M10 7.8V11l2.2 1.6M8 2.8h4"/>',
+  fold: '<path d="M2.5 5.5v10h15V7.5H9.5L8 5.5z"/>',
+  foldOpen: '<path d="M2.5 15.5v-10H8l1.5 2h6v2"/><path d="M2.5 15.5 5 9.5h13l-2.5 6z"/>',
+  menuOpen: '<rect x="2.5" y="3.5" width="15" height="13" rx="1.5"/><path d="M7.5 3.5v13" /><path d="M4.4 6.5h1.3M4.4 9h1.3M4.4 11.5h1.3"/>',
+  menuGutter: '<rect x="2.5" y="3.5" width="15" height="13" rx="1.5"/><path d="M5.5 3.5v13"/>',
+  drawer: '<path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13"/>',
+  close: '<path d="m5 5 10 10M15 5 5 15"/>',
+};
+const svg = (name) => `<svg viewBox="0 0 20 20" aria-hidden="true">${ICON[name]}</svg>`;
+
+/* Menu */
+
+const menu = { mode: 'étendu', width: 232 };
+try {
+  Object.assign(menu, JSON.parse(localStorage.getItem('ctb.menu') || '{}'));
+} catch {}
+const MIN_W = 176;
+const MAX_W = 360;
+
+function saveMenu() {
+  document.documentElement.dataset.menu = menu.mode === 'gouttière' ? 'gouttière' : '';
+  if (menu.mode !== 'gouttière') delete document.documentElement.dataset.menu;
+  document.documentElement.style.setProperty('--menu-w', `${menu.width}px`);
+  try {
+    localStorage.setItem('ctb.menu', JSON.stringify(menu));
+  } catch {}
+  renderMenuToggle();
+  state.rendered = '';
+  render();
+}
+
+function renderMenuToggle() {
+  const t = document.getElementById('menu-toggle');
+  const gutter = menu.mode === 'gouttière';
+  t.innerHTML = svg(gutter ? 'menuGutter' : 'menuOpen');
+  t.title = gutter ? 'Étendre le menu' : 'Réduire le menu en gouttière';
+  t.setAttribute('aria-label', t.title);
+  t.setAttribute('aria-expanded', String(!gutter));
+  const d = document.getElementById('drawer-toggle');
+  const open = document.body.classList.contains('drawer-open');
+  d.innerHTML = svg(open ? 'close' : 'drawer');
+  d.setAttribute('aria-label', open ? 'Fermer le menu' : 'Ouvrir le menu');
+  d.setAttribute('aria-expanded', String(open));
+}
+
+function setDrawer(open) {
+  document.body.classList.toggle('drawer-open', open);
+  renderMenuToggle();
+}
+
+function initMenu() {
+  menu.width = Math.min(MAX_W, Math.max(MIN_W, Number(menu.width) || 232));
+  renderMenuToggle();
+  document.getElementById('menu-toggle').addEventListener('click', () => {
+    menu.mode = menu.mode === 'gouttière' ? 'étendu' : 'gouttière';
+    saveMenu();
+  });
+  document.getElementById('drawer-toggle').addEventListener('click', () => setDrawer(!document.body.classList.contains('drawer-open')));
+  document.getElementById('scrim').addEventListener('click', () => setDrawer(false));
+  document.getElementById('nav').addEventListener('click', (ev) => {
+    if (ev.target.closest('a')) setDrawer(false);
+  });
+  const resizer = document.getElementById('resizer');
+  resizer.addEventListener('pointerdown', (ev) => {
+    ev.preventDefault();
+    resizer.setPointerCapture(ev.pointerId);
+    document.body.classList.add('resizing');
+    const move = (e) => {
+      const w = Math.round(e.clientX);
+      document.documentElement.style.setProperty('--menu-w', `${Math.min(MAX_W, Math.max(MIN_W, w))}px`);
+      menu.width = Math.min(MAX_W, Math.max(MIN_W, w));
+      menu.collapseHint = w < 120;
+    };
+    const up = () => {
+      resizer.removeEventListener('pointermove', move);
+      resizer.removeEventListener('pointerup', up);
+      document.body.classList.remove('resizing');
+      if (menu.collapseHint) {
+        menu.mode = 'gouttière';
+        menu.width = Math.max(menu.width, 232);
+      }
+      delete menu.collapseHint;
+      saveMenu();
+    };
+    resizer.addEventListener('pointermove', move);
+    resizer.addEventListener('pointerup', up);
+  });
+  resizer.addEventListener('dblclick', () => {
+    menu.width = 232;
+    saveMenu();
+  });
+  resizer.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+    ev.preventDefault();
+    menu.width = Math.min(MAX_W, Math.max(MIN_W, menu.width + (ev.key === 'ArrowRight' ? 16 : -16)));
+    saveMenu();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') setDrawer(false);
+  });
+}
+
+/* État du banc */
+
+const BASE = { injoignable: 'base injoignable', 'lecture trop lente': 'lecture de la base trop lente', 'lecture en erreur': 'lecture de la base en erreur' };
+const FEMININE = { 'en marche': 'en marche', 'ne répond pas': 'ne répond pas', arrêté: 'arrêtée' };
+const probeState = (p) => p?.state || p?.process || null;
+
+function liveStatus() {
+  const s = state.snap;
+  const heard = Math.max(state.pulseAt, state.receivedAt);
+  const pulseNewer = state.pulse && state.pulseAt >= state.receivedAt;
+  const stamps = [state.pulse?.dataAt, s?.dataAt || (s && !s.error ? s.now : null)].filter(Boolean).map((t) => new Date(t).getTime());
+  const dataAt = stamps.length ? new Date(Math.max(...stamps)) : null;
+  const ref = pulseNewer ? state.pulse.now : s?.now;
+  const dataAge = dataAt && ref ? new Date(ref) - dataAt : 0;
+  const probes = (pulseNewer ? state.pulse.probes : s?.probes) || state.pulse?.probes || {};
+  const base = probeState(probes.base) || (s?.error ? 'injoignable' : 'en marche');
+  const lost = heard ? Date.now() - heard > 6000 : !state.connected;
+  const refresh = (state.pulse?.refresh || s?.refresh)?.state;
+  let reason = null;
+  if (!heard && !state.connected) reason = 'écran injoignable';
+  else if (lost) reason = 'liaison perdue';
+  else if (base !== 'en marche') reason = BASE[base] || `base ${base}`;
+  else if (refresh && refresh !== 'en marche') reason = refresh;
+  else if (dataAge > 6000) reason = 'base du banc non relue';
+  return { stale: Boolean(reason), reason, dataAt, heard, probes, base };
+}
+
+function renderLive(ls) {
+  const ok = !ls.stale;
+  const text = ok ? 'direct' : ls.reason;
+  const sub = ls.dataAt ? `données de ${time(ls.dataAt)}` : '';
+  const dot = `<span class="dot ${ok ? 'ok pulse' : 'bad'}" title="${esc(`${text}${sub ? `, ${sub}` : ''}`)}"></span>`;
+  document.getElementById('live').innerHTML = `${dot}<span class="live-text"><b class="${ok ? '' : 'bad'}">${esc(text)}</b><span>${esc(sub)}</span></span>`;
+  document.getElementById('topbar-live').innerHTML = `${dot}<span>${esc(ok ? 'direct' : ls.reason)}</span>`;
+}
+
+function st(name, value, detail, cls = '', dot = '', title = '') {
+  return `<div class="st ${cls}" title="${esc(title)}"><div class="st-name">${esc(name)}</div><div class="st-value"><span class="dot ${dot}"></span><span>${value}</span></div><div class="st-detail">${detail || '&nbsp;'}</div></div>`;
+}
 
 function renderBand() {
   const s = state.snap;
   const band = document.getElementById('band');
-  const live = document.getElementById('live');
-  const heard = Math.max(state.pulseAt, state.receivedAt);
-  const dataAt = state.pulse?.dataAt || s?.now;
-  const dataAge = state.pulse && dataAt ? new Date(state.pulse.now) - new Date(dataAt) : 0;
-  const stale = !state.connected || Date.now() - heard > 6000 || dataAge > 6000;
-  const loopError = !stale && state.pulse?.loopError;
-  live.innerHTML = stale
-    ? `<span class="dot bad"></span><span>${Date.now() - heard > 6000 || !state.connected ? 'liaison perdue' : 'base du banc illisible'}${dataAt ? `, état du banc daté de ${time(dataAt)}, périmé` : ''}</span>`
-    : loopError
-      ? `<span class="dot bad"></span><span>lecture de la base en erreur : ${esc(loopError.message)}${dataAt ? `, données de ${time(dataAt)}` : ''}</span>`
-      : `<span class="dot ok pulse"></span><span>direct${dataAt ? `, données de ${time(dataAt)}` : ''}</span>`;
+  const ls = liveStatus();
+  renderLive(ls);
+  if (s?.app) document.getElementById('brand-app').textContent = `${s.app.name} ${s.app.url}`;
   if (!s) {
     band.innerHTML = '';
     return;
   }
-  if (stale) {
-    band.innerHTML = `<div class="cell stale"><div class="cell-name">État périmé</div><div class="cell-main"><span class="dot"></span><span>${dataAge > 6000 && Date.now() - heard <= 6000 ? `base du banc non lue depuis ${time(dataAt)}` : `aucune donnée de l'écran depuis ${time(heard)}`}</span></div><div class="cell-sub">dernier état connu, daté de ${time(dataAt)} : banc ${esc(s.probes.bench.process)}, instance ${esc(s.probes.app.process)}</div></div>`;
-    return;
-  }
-  const liveProbes = state.pulse?.probes || s.probes;
-  document.getElementById('brand-app').textContent = `${s.app.name} ${s.app.url}`;
   const b = s.bench || {};
-  const benchProc = liveProbes.bench.process;
+  const stale = ls.stale;
+  const benchState = probeState(ls.probes.bench) || 'inconnu';
+  const benchOk = benchState === 'en marche';
+  const baseOk = ls.base === 'en marche';
   const agentRun = b.phase === 'au repos' && (s.activeRuns || []).find((r) => r.trigger === 'agent');
-  const phase = agentRun ? `rejeu demandé de ${agentRun.journey}` : b.phase ? `${b.phase} depuis ${time(b.phase_since)}` : 'aucun état publié';
-  const benchCell = `<div class="cell ${benchProc === 'en marche' ? '' : 'alert'}">
-      <div class="cell-name">Banc</div>
-      <div class="cell-main"><span class="dot ${benchProc === 'en marche' ? 'ok' : 'bad'}"></span><span>${esc(benchProc)}</span></div>
-      <div class="cell-sub">${benchProc === 'en marche' ? esc(phase) : b.phase ? `dernier état : ${esc(phase)}` : ''}</div>
-    </div>`;
-  const appProc = liveProbes.app.process;
-  const appOk = appProc === 'en marche';
-  const appCell = `<div class="cell ${appOk ? '' : 'alert'}">
-      <div class="cell-name">Instance vivante</div>
-      <div class="cell-main"><span class="dot ${appOk ? 'ok' : 'bad'}"></span><span>${esc(appOk ? 'en marche' : appProc)}</span></div>
-      <div class="cell-sub">${b.app_since ? `${b.app_reachable ? 'joignable' : 'injoignable'} depuis ${time(b.app_since)}` : ''}${b.app_pid ? `, processus ${b.app_pid}` : ''}</div>
-    </div>`;
-  const runs = benchProc === 'en marche' ? s.activeRuns || [] : [];
-  let runCell;
-  if (runs.length) {
+  const phase = agentRun ? `rejeu demandé de ${agentRun.journey}` : b.phase || '';
+  const phaseSince = b.phase_since ? `depuis ${time(b.phase_since)}` : '';
+  const sc = (ok) => (stale ? 'stale' : ok ? '' : 'bad');
+  const dc = (ok, extra = 'ok') => (stale ? 'hollow' : ok ? extra : 'bad');
+
+  const benchValue = !benchOk ? benchState : !baseOk ? BASE[ls.base] || `base ${ls.base}` : 'en marche';
+  const benchDetail = benchOk && baseOk ? esc(phase) : phase ? `dernier état : ${esc(phase)}` : '';
+  const cells = [st('Banc', esc(benchValue), benchDetail, sc(benchOk && baseOk), dc(benchOk && baseOk), [benchValue, phase, phaseSince].filter(Boolean).join(', '))];
+
+  const appState = probeState(ls.probes.app) || 'inconnue';
+  const appOk = appState === 'en marche';
+  const appDetail = b.app_since ? `depuis ${time(b.app_since)}` : '';
+  const appTitle = [b.app_since ? `${b.app_reachable ? 'joignable' : 'injoignable'} depuis ${time(b.app_since)}` : '', b.app_pid ? `processus ${b.app_pid}` : '', s.app?.url || ''].filter(Boolean).join(', ');
+  cells.push(st('Instance vivante', esc(FEMININE[appState] || appState), esc(appDetail), sc(appOk), dc(appOk), appTitle));
+
+  const known = benchOk && baseOk && !stale;
+  const runs = known ? s.activeRuns || [] : [];
+  if (!known) cells.push(st('Rejeu en cours', 'inconnu', '', 'stale', 'hollow'));
+  else if (runs.length) {
     const r = runs[0];
-    const elapsed = Date.now() - new Date(r.startedAt).getTime();
     const total = r.steps || 0;
     const bar = total ? `<div class="stepbar">${Array.from({ length: total }, (_, i) => `<i class="${i + 1 < r.step ? 'done' : i + 1 === r.step ? 'now' : ''}"></i>`).join('')}</div>` : '';
-    runCell = `<div class="cell running">
-      <div class="cell-name">Rejeu en cours</div>
-      <div class="cell-main"><span class="dot busy pulse"></span><span class="mono">${esc(r.journey)}</span></div>
-      <div class="cell-sub">exécution ${r.run}, pas ${r.step}${total ? ` sur ${total}` : ''}, ${dur(elapsed)}${r.trigger === 'agent' && r.by ? `, par ${esc(r.by)}` : ''}</div>${bar}
-    </div>`;
-  } else {
-    runCell = `<div class="cell"><div class="cell-name">Rejeu en cours</div><div class="cell-main"><span class="dot"></span><span>aucun</span></div><div class="cell-sub">&nbsp;</div></div>`;
+    const detail = `pas ${r.step}${total ? ` sur ${total}` : ''}, ${dur(Date.now() - new Date(r.startedAt).getTime())}${r.trigger === 'agent' && r.by ? `, ${esc(r.by)}` : ''}${runs.length > 1 ? `, et ${runs.length - 1} autre${runs.length > 2 ? 's' : ''}` : ''}`;
+    cells.push(st('Rejeu en cours', `<span class="mono">${esc(r.journey)}</span>`, detail, 'run', 'busy pulse', `exécution ${r.run}`).replace('</div></div>', `</div>${bar}</div>`));
+  } else cells.push(st('Rejeu en cours', 'aucun', '', '', ''));
+
+  const sessions = known ? b.sessions || [] : [];
+  if (!known) cells.push(st('Sessions ouvertes', 'inconnues', '', 'stale', 'hollow'));
+  else {
+    const list = sessions.map((x) => `${x.agent} sur ${x.journey}, ${plural(x.steps, 'pas', 'pas')}`).join(' ; ');
+    cells.push(st('Sessions ouvertes', sessions.length ? plural(sessions.length, 'session', 'sessions') : 'aucune', esc(list), sessions.length ? 'run' : '', sessions.length ? 'busy' : '', list));
   }
-  const sessions = benchProc === 'en marche' ? b.sessions || [] : [];
-  const sessionCell = `<div class="cell">
-      <div class="cell-name">Sessions ouvertes</div>
-      <div class="cell-main"><span class="dot ${sessions.length ? 'busy' : ''}"></span><span>${sessions.length ? plural(sessions.length, 'session', 'sessions') : 'aucune'}</span></div>
-      <div class="cell-sub">${sessions.length ? sessions.map((x) => `${esc(x.agent)} sur ${esc(x.journey)}, ${plural(x.steps, 'pas', 'pas')}`).join(' ; ') : '&nbsp;'}</div>
-    </div>`;
+
   const lc = s.lastChange;
-  const changeCell = `<div class="cell">
-      <div class="cell-name">Dernier changement de code</div>
-      <div class="cell-main"><span class="dot ${lc && !lc.responded ? 'busy pulse' : ''}"></span><span>${lc ? `n° ${lc.id} à ${time(lc.at)}` : 'aucun'}</span></div>
-      <div class="cell-sub mono">${lc ? esc(lc.files.map(short).join(', ')) : ''}</div>
-    </div>`;
-  band.innerHTML = benchCell + appCell + runCell + sessionCell + changeCell;
-  const err = document.getElementById('error-banner');
-  if (s.error) {
-    err.hidden = false;
-    err.textContent = `Base du banc injoignable : ${s.detail || ''}`;
-  } else err.hidden = true;
+  const files = lc ? lc.files.map(short).join(', ') : '';
+  const noData = s.error && !Array.isArray(s.loop);
+  cells.push(st('Dernier changement de code', lc ? `n° ${lc.id} à ${time(lc.at)}` : noData ? 'inconnu' : 'aucun', `<span class="mono">${esc(files)}</span>`, stale ? 'stale' : '', stale ? 'hollow' : lc && !lc.responded ? 'busy pulse' : '', files));
+
+  const staleRow = stale
+    ? `<div class="stale-row"><span class="dot bad"></span><b>${esc(ls.reason)}</b><span>${ls.dataAt ? `état daté de ${time(ls.dataAt)}, périmé` : 'aucun état reçu'}</span></div>`
+    : '';
+  band.innerHTML = staleRow + `<div class="status-row">${cells.join('')}</div>`;
 }
 
 function renderNav() {
@@ -169,9 +303,13 @@ function renderNav() {
   const pending = s?.pending?.length || 0;
   const uncovered = s?.coverage?.uncovered?.length || 0;
   const counts = { validations: pending ? `<span class="count blue">${pending}</span>` : '', couverture: uncovered ? `<span class="count red">${uncovered}</span>` : '' };
-  document.getElementById('nav').innerHTML = views
-    .map((v) => `<a href="#${v.id}" ${v.id === current ? 'aria-current="page"' : ''}><span>${v.name}</span>${counts[v.id] || ''}</a>`)
+  const gutter = menu.mode === 'gouttière';
+  const html = views
+    .map((v) => `<a href="#${v.id}" ${v.id === current ? 'aria-current="page"' : ''} ${gutter ? `title="${v.name}"` : ''}>${svg(v.id)}<span>${v.name}</span>${counts[v.id] || ''}</a>`)
     .join('');
+  const nav = document.getElementById('nav');
+  if (nav.innerHTML !== html) nav.innerHTML = html;
+  document.getElementById('topbar-title').textContent = views.find((v) => v.id === current).name;
 }
 
 function currentView() {
@@ -246,9 +384,9 @@ async function loadRun(id) {
   try {
     const res = await fetch(`/api/run/${id}`);
     const body = await res.json();
-    state.runs.set(id, res.ok ? body : { error: body.error || 'exécution illisible' });
+    state.runs.set(id, res.ok ? body : { error: res.status >= 500 ? 'Base du banc injoignable' : body.error || 'Exécution illisible' });
   } catch {
-    state.runs.set(id, { error: 'écran de suivi injoignable' });
+    state.runs.set(id, { error: 'Écran de suivi injoignable' });
   } finally {
     state.runsLoading.delete(id);
     render();
@@ -262,9 +400,9 @@ function changeRow(c) {
   const open = state.open.has(key);
   const files = c.files.map((f) => `<span class="file">${esc(short(f.path))}${f.functions?.length ? ` <span class="fn">${esc(f.functions.join(', '))}</span>` : ''}</span>`).join('');
   const side = [];
+  if (c.appDown) side.push(tag('application en panne', 'red'));
   if (!c.responded) side.push(tag('rejeu en cours', 'blue'));
   else if (c.interrupted) side.push(tag('interrompu, repris au suivant'));
-  if (c.appDown) side.push(tag('application en panne', 'red'));
   else side.push(`<span class="num">${dur(c.delayMs)}</span>`);
   const runs = c.runs.map((r) => {
     const devs = r.outcome === 'deviations' ? ` <span class="faint">${plural(r.groups, 'groupe', 'groupes')}</span>` : '';
@@ -411,8 +549,8 @@ function viewValidations(s) {
   const decisions = s.decisions || [];
   const list = pending.length ? pending.map(proposalCard).join('') : empty('Aucune proposition en attente', '');
   const table = decisions.length
-    ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Proposition</th><th>Parcours</th><th>Proposant</th><th>Décision</th><th>Par</th><th>Raison</th></tr></thead><tbody>
-      ${decisions.map((d) => `<tr><td class="num nowrap">${time(d.at)}</td><td class="nowrap">${d.proposal_id} <span class="faint">${esc(KINDP[d.kind])}</span></td><td class="mono nowrap">${esc(d.journey_name)}</td><td class="mono">${esc(d.proposed_by)}</td><td>${d.decision === 'validated' ? tag('validée', 'green') : tag('refusée')}</td><td>${esc(d.validated_by)}</td><td>${esc(d.reason)}</td></tr>`).join('')}
+    ? `<div class="table-wrap"><table><thead><tr><th class="tight sticky">Date</th><th class="tight">Proposition</th><th class="tight">Parcours</th><th class="tight">Décision</th><th>Proposant</th><th>Par</th><th>Raison</th></tr></thead><tbody>
+      ${decisions.map((d) => `<tr><td class="time sticky">${time(d.at)}</td><td class="tight"><b class="num">${d.proposal_id}</b> <span class="faint">${esc(KINDP[d.kind])}</span></td><td class="mono tight">${esc(d.journey_name)}</td><td class="tight">${d.decision === 'validated' ? tag('validée', 'green') : tag('refusée')}</td><td class="mono">${esc(d.proposed_by)}</td><td>${esc(d.validated_by)}</td><td><div class="clamp" title="${esc(d.reason)}">${esc(d.reason)}</div></td></tr>`).join('')}
       </tbody></table></div>`
     : empty('Aucune décision', '');
   return `<div class="view-head"><h1>Validations</h1><span class="faint">${plural(pending.length, 'proposition en attente', 'propositions en attente')} ${info('La décision enregistre le nom déclaré, la raison et la date. Une décision sous le nom du proposant est refusée, comme la validation d\'un remplacement comparé à une référence qui n\'est plus active.')}</span></div>
@@ -446,7 +584,7 @@ async function decide(id, decision) {
       body: JSON.stringify({ decision, by, reason: draft.reason.trim() }),
     });
     const body = await res.json();
-    if (!res.ok) state.formErrors.set(id, body.error || 'décision refusée');
+    if (!res.ok) state.formErrors.set(id, res.status >= 500 ? 'Base du banc injoignable : décision non enregistrée.' : body.error || 'Décision refusée.');
     else {
       state.drafts.delete(id);
       state.flash = `Proposition ${id} ${decision === 'validated' ? 'validée' : 'refusée'}${body.reference ? `, référence ${body.reference}` : ''}`;
@@ -506,7 +644,7 @@ function viewCouverture(s) {
     <div class="figure"><div class="figure-value num ${c.uncovered.length ? 'red' : 'green'}">${c.uncovered.length}</div><div class="figure-name">fonctions modifiées non exercées</div></div>
   </div>`;
   const unc = c.uncovered.length
-    ? `<div class="table-wrap"><table><thead><tr><th>Fichier</th><th>Fonction</th><th>Lignes modifiées</th><th>Changement</th></tr></thead><tbody>${c.uncovered.map((u) => `<tr><td class="mono">${esc(short(u.file))}</td><td class="mono warn">${esc(u.function)}</td><td class="num">${esc(u.lines.join(', '))}</td><td class="num">${u.change} <span class="faint">${time(u.at)}</span></td></tr>`).join('')}</tbody></table></div>`
+    ? `<div class="table-wrap"><table><thead><tr><th class="sticky">Fichier</th><th>Fonction</th><th>Lignes modifiées</th><th class="tight">Changement</th></tr></thead><tbody>${c.uncovered.map((u) => `<tr><td class="mono sticky">${esc(short(u.file))}</td><td class="mono warn">${esc(u.function)}</td><td class="num">${esc(u.lines.join(', '))}</td><td class="tight num">${u.change} <span class="faint">${time(u.at)}</span></td></tr>`).join('')}</tbody></table></div>`
     : empty('Tout code modifié est exercé', '');
   const files = c.files
     .slice()
@@ -515,18 +653,18 @@ function viewCouverture(s) {
       const key = `file-${f.file}`;
       const open = state.open.has(key);
       const share = f.lines ? f.exercised / f.lines : 0;
-      const row = `<tr class="click" data-toggle="${key}" aria-expanded="${open}" tabindex="0"><td class="mono">${esc(short(f.file))}</td><td>${f.side === 'server' ? 'serveur' : 'navigateur'}</td>
+      const row = `<tr class="click ${open ? 'open' : ''}" data-toggle="${key}" aria-expanded="${open}" tabindex="0"><td class="mono sticky"><span class="fold">${svg(open ? 'foldOpen' : 'fold')}${esc(short(f.file))}</span></td><td>${f.side === 'server' ? 'serveur' : 'navigateur'}</td>
         <td class="n">${f.functions.filter((x) => x.exercised > 0).length} / ${f.functions.length}</td><td class="n">${f.exercised} / ${f.lines}</td>
-        <td style="min-width:120px"><div class="bar ${share < 0.5 ? 'low' : ''}"><i style="width:${Math.round(share * 100)}%"></i></div></td><td class="n">${Math.round(share * 100)} %</td></tr>`;
+        <td><div class="share"><div class="bar ${share < 0.5 ? 'low' : ''}"><i style="width:${Math.round(share * 100)}%"></i></div><span>${Math.round(share * 100)} %</span></div></td></tr>`;
       const detail = open
-        ? `<tr><td colspan="6"><div class="fn-list">${f.functions.length ? f.functions.map((fn) => `<div class="fn-name"><span class="dot ${fn.exercised ? 'ok' : 'bad'}"></span>${esc(fn.name)} <span class="faint">lignes ${fn.start} à ${fn.end}</span></div><div class="num">${fn.exercised} / ${fn.lines}</div><div class="faint">${esc(fn.journeys.join(', ') || 'aucun parcours')}</div>`).join('') : '<div class="faint">aucune fonction</div><div></div><div></div>'}</div></td></tr>`
+        ? `<tr class="sub"><td colspan="5"><div class="fn-list">${f.functions.length ? f.functions.map((fn) => `<div class="fn-name"><span class="dot ${fn.exercised ? 'ok' : 'bad'}"></span>${esc(fn.name)} <span class="faint">lignes ${fn.start} à ${fn.end}</span></div><div class="num">${fn.exercised} / ${fn.lines}</div><div class="faint">${esc(fn.journeys.join(', ') || 'aucun parcours')}</div>`).join('') : '<div class="faint">aucune fonction</div><div></div><div></div>'}</div></td></tr>`
         : '';
       return row + detail;
     })
     .join('');
   return `<div class="view-head"><h1>Couverture</h1><span class="faint">références ${esc(c.journeys.join(', ') || 'aucune')}</span></div>${figures}
     <h2>Code modifié non exercé</h2>${unc}
-    <h2>Fichiers</h2><div class="table-wrap"><table><thead><tr><th>Fichier</th><th>Côté</th><th class="n">Fonctions</th><th class="n">Lignes</th><th></th><th class="n">Part</th></tr></thead><tbody>${files}</tbody></table></div>
+    <h2>Fichiers</h2><div class="table-wrap"><table><thead><tr><th class="sticky">Fichier</th><th class="tight">Côté</th><th class="n tight">Fonctions</th><th class="n tight">Lignes</th><th class="n" style="width:30%">Part exercée</th></tr></thead><tbody>${files}</tbody></table></div>
     ${(c.otherFiles || []).length ? `<h2>Autres fichiers ${info('Fichiers sans code exécutable : ils ne comptent pas dans la part exercée.')}</h2><div class="table-wrap"><table><thead><tr><th>Fichier</th><th>Côté</th><th>Lien aux parcours</th></tr></thead><tbody>${c.otherFiles.map((f) => `<tr><td class="mono">${esc(short(f.file))}</td><td>${f.side === 'server' ? 'serveur' : 'navigateur'}</td><td>${esc(f.kind)}${f.journeys.length ? ` <span class="faint">${esc(f.journeys.join(', '))}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
 }
 
@@ -574,8 +712,8 @@ function viewAgents(s) {
   const legend = `<div class="legend">${Object.entries(EVENT).map(([k, [l, c]]) => `<span><i style="${shape(k, c)}"></i>${l}</span>`).join('')}</div>`;
   const chart = lanes.length ? `<div class="chart"><svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Activité des agents dans le temps">${svg}</svg>${legend}</div>` : empty('Aucune activité sur cette période', '');
   const table = agents.length
-    ? `<div class="table-wrap"><table><thead><tr><th>Agent</th><th>Session ouverte</th><th class="n">Sessions</th><th class="n">Actions</th><th class="n">Propositions</th><th class="n">Rejeux demandés</th><th class="n">Décisions</th><th class="n">Retours</th><th>Dernière activité</th></tr></thead><tbody>
-      ${agents.map((a) => `<tr><td class="mono">${esc(a.agent)}</td><td>${a.open.length ? a.open.map((o) => `${tag(o.journey, 'blue')} <span class="faint">${plural(o.steps, 'pas', 'pas')}, depuis ${time(o.startedAt)}</span>`).join('<br>') : '<span class="faint">aucune</span>'}</td><td class="n">${a.sessions}</td><td class="n">${a.actions}</td><td class="n">${a.proposals}</td><td class="n">${a.replays}</td><td class="n">${a.decisions}</td><td class="n">${a.feedback}</td><td class="num">${time(a.last)}</td></tr>`).join('')}
+    ? `<div class="table-wrap"><table><thead><tr><th class="sticky">Agent</th><th>Session ouverte</th><th class="n">Sessions</th><th class="n">Actions</th><th class="n">Propositions</th><th class="n">Rejeux demandés</th><th class="n">Décisions</th><th class="n">Retours</th><th>Dernière activité</th></tr></thead><tbody>
+      ${agents.map((a) => `<tr><td class="mono sticky">${esc(a.agent)}</td><td>${a.open.length ? a.open.map((o) => `${tag(o.journey, 'blue')} <span class="faint">${plural(o.steps, 'pas', 'pas')}, depuis ${time(o.startedAt)}</span>`).join('<br>') : '<span class="faint">aucune</span>'}</td><td class="n ${a.sessions ? '' : 'zero'}">${a.sessions}</td><td class="n ${a.actions ? '' : 'zero'}">${a.actions}</td><td class="n ${a.proposals ? '' : 'zero'}">${a.proposals}</td><td class="n ${a.replays ? '' : 'zero'}">${a.replays}</td><td class="n ${a.decisions ? '' : 'zero'}">${a.decisions}</td><td class="n ${a.feedback ? '' : 'zero'}">${a.feedback}</td><td class="time">${time(a.last)}</td></tr>`).join('')}
       </tbody></table></div>`
     : empty('Aucune activité d\'agent', '');
   return `<div class="view-head"><h1>Agents</h1>${seg}</div>${chart}<h2>Par agent</h2>${table}`;
@@ -588,11 +726,11 @@ function viewRetours(s) {
   const agents = [...new Set(all.map((f) => f.agent))].sort();
   const list = all.filter((f) => (!state.feedbackNature || f.nature === state.feedbackNature) && (!state.feedbackAgent || f.agent === state.feedbackAgent));
   const matrix = agents.length
-    ? `<div class="table-wrap"><table><thead><tr><th>Agent</th>${NATURES.map((n) => `<th class="n">${n}</th>`).join('')}<th class="n">total</th></tr></thead><tbody>
-      ${agents.map((a) => `<tr><td class="mono">${esc(a)}</td>${NATURES.map((n) => {
+    ? `<div class="table-wrap"><table><thead><tr><th class="sticky">Agent</th>${NATURES.map((n) => `<th class="n">${n}</th>`).join('')}<th class="n">total</th></tr></thead><tbody>
+      ${agents.map((a) => `<tr><td class="mono sticky">${esc(a)}</td>${NATURES.map((n) => {
         const k = all.filter((f) => f.agent === a && f.nature === n).length;
-        return `<td class="n ${k ? '' : 'faint'}">${k}</td>`;
-      }).join('')}<td class="n">${all.filter((f) => f.agent === a).length}</td></tr>`).join('')}
+        return `<td class="n ${k ? '' : 'zero'}">${k}</td>`;
+      }).join('')}<td class="n"><b>${all.filter((f) => f.agent === a).length}</b></td></tr>`).join('')}
       </tbody></table></div>`
     : '';
   const seg = `<span class="seg"><button type="button" data-nature="" aria-pressed="${!state.feedbackNature}">toutes</button>${NATURES.map((n) => `<button type="button" data-nature="${n}" aria-pressed="${state.feedbackNature === n}">${n} ${all.filter((f) => f.nature === n).length}</button>`).join('')}</span>`;
@@ -665,8 +803,8 @@ function viewDelais(s) {
   }
   const legend = `<div class="legend"><span><i style="background:var(--green)"></i>rejeux propres ou aucun rejeu</span><span><i style="background:var(--red)"></i>au moins un rejeu en écart</span><span><i style="border:1.5px solid var(--slate-mark);background:var(--surface)"></i>interrompu</span>${all.some((d) => d.delayMs > niceMax) ? '<span><i style="background:var(--red);clip-path:polygon(50% 0,100% 100%,0 100%)"></i>hors échelle</span>' : ''}</div>`;
   const recent = all.slice(-30).reverse();
-  const table = `<div class="table-wrap"><table><thead><tr><th>Changement</th><th>Détecté</th><th class="n">Délai</th><th class="n">Parcours rejoués</th><th>Issue</th></tr></thead><tbody>
-    ${recent.map((d) => `<tr><td class="num">${d.change}</td><td class="num">${time(d.at)}</td><td class="n">${dur(d.delayMs)}</td><td class="n">${d.replayed}</td><td>${d.interrupted ? tag('interrompu') : d.deviations ? tag('écarts', 'red') : tag('propre', 'green')}</td></tr>`).join('')}
+  const table = `<div class="table-wrap"><table><thead><tr><th class="tight">Changement</th><th class="tight">Détecté</th><th class="n" style="width:40%">Délai</th><th class="n tight">Parcours rejoués</th><th>Issue</th></tr></thead><tbody>
+    ${recent.map((d) => `<tr><td class="num tight"><b>${d.change}</b></td><td class="time">${time(d.at)}</td><td><div class="share"><div class="bar delay ${d.deviations && !d.interrupted ? 'low' : ''}"><i style="width:${Math.min(100, Math.round((d.delayMs / Math.max(...recent.map((x) => x.delayMs), 1)) * 100))}%"></i></div><span>${dur(d.delayMs)}</span></div></td><td class="n">${d.replayed}</td><td>${d.interrupted ? tag('interrompu') : d.deviations ? tag('écarts', 'red') : tag('propre', 'green')}</td></tr>`).join('')}
     </tbody></table></div>`;
   return `<div class="view-head"><h1>Délais</h1><span class="faint">${plural(all.length, 'réponse', 'réponses')} ${info('Délai : temps entre la détection du changement de code et la réponse du banc, rejeux compris.')}</span></div>${figures}
     <div class="chart"><svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Délai de réponse par changement de code">${svg}</svg>${legend}</div>
@@ -681,8 +819,11 @@ function render() {
   const main = document.getElementById('main');
   const s = state.snap;
   let html;
-  if (!s) html = state.connected ? '<div class="loading">chargement</div>' : empty('Écran de suivi injoignable', 'Le serveur de l\'écran ne répond pas ; nouvelle tentative en cours.');
-  else if (s.error && !s.loop) html = empty('Base du banc injoignable', s.detail || '');
+  if (!s) html = state.connected ? '<div class="loading">chargement</div>' : empty('Écran de suivi injoignable', '');
+  else if (s.error && !Array.isArray(s.loop)) {
+    const b = probeState(s.probes?.base) || 'injoignable';
+    html = empty((BASE[b] || `base ${b}`).replace(/^./, (c) => c.toUpperCase()), '');
+  }
   else {
     const v = currentView();
     html = { boucle: viewBoucle, validations: viewValidations, parcours: viewParcours, couverture: viewCouverture, agents: viewAgents, retours: viewRetours, delais: viewDelais }[v](s);
@@ -709,8 +850,11 @@ function render() {
   window.scrollTo(0, scroll);
 }
 
+let source = null;
 function connect() {
+  if (source) source.close();
   const es = new EventSource('/api/events');
+  source = es;
   es.addEventListener('pulse', (ev) => {
     state.pulse = JSON.parse(ev.data);
     state.pulseAt = Date.now();
@@ -722,7 +866,7 @@ function connect() {
     state.connected = true;
     state.receivedAt = Date.now();
     if (snap.error && state.snap) {
-      state.snap = { ...state.snap, error: snap.error, detail: snap.detail, probes: snap.probes };
+      state.snap = { ...state.snap, error: snap.error, probes: snap.probes || state.snap.probes, dataAt: snap.dataAt ?? state.snap.dataAt };
     } else state.snap = snap;
     if (!snap.error) {
       const outcomes = new Map();
@@ -810,7 +954,17 @@ window.addEventListener('resize', () => {
     render();
   }, 150);
 });
-setInterval(renderBand, 1000);
+setInterval(() => {
+  renderBand();
+  const heard = Math.max(state.pulseAt, state.receivedAt);
+  if (source && (source.readyState === 2 || (heard && Date.now() - heard > 10000 && Date.now() - state.connectAt > 10000))) {
+    state.connected = false;
+    state.connectAt = Date.now();
+    connect();
+  }
+}, 1000);
 
+initMenu();
 render();
+state.connectAt = Date.now();
 connect();
