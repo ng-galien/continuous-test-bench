@@ -42,12 +42,17 @@ le `PATH`, indiquez son répertoire par `CTB_PG_BIN`.
 
 ```sh
 npm install
-node bench/bin/ctb.ts up        # base jetable, banc, application de test et écran de suivi en marche
+node bench/bin/ctb.ts up             # base jetable, banc, application de test et écran de suivi en marche
 node bench/bin/ctb.ts status
+node bench/bin/ctb.ts restart-bench  # relance le processus du banc seul
 node bench/bin/ctb.ts down
 ```
 
 Dans la suite, `ctb` désigne `node bench/bin/ctb.ts`.
+
+`ctb restart-bench` arrête le processus du banc et le relance avec le même environnement, puis attend son serveur MCP ;
+la base, l'application et l'écran restent en marche. C'est la relance qui charge du code du banc modifié et applique le
+schéma de la base. Sans base en marche, elle renvoie à `ctb up`.
 
 `ctb status` vérifie que le banc et l'application répondent, et pas seulement que leurs processus existent. Il donne la
 phase du banc et les rejeux en cours. Son code de sortie vaut 2 quand un processus est présent sans répondre. L'outil MCP
@@ -61,7 +66,11 @@ de chaque rejeu, les sessions ouvertes et l'heure de démarrage du banc.
 Il lit la base du banc et se met à jour en direct : état du banc et de l'instance, rejeu en cours avec son pas, sessions
 ouvertes, fil des changements de code avec leurs rejeux, écarts, propositions et décisions, parcours et historique de
 leurs références, couverture par fichier et par fonction, activité des agents, retours d'expérience et délais de
-réponse. Il porte le geste de validation de l'humain.
+réponse. Il porte les gestes de l'humain : la validation et les retours d'expérience.
+
+Pour les contrôles visuels, l'adresse de l'écran suivie de `?panne=banc`, `?panne=base`, `?panne=instance`,
+`?panne=liaison` ou `?panne=perimee` montre l'état banc arrêté, base injoignable, instance qui ne répond pas, liaison
+perdue ou donnée périmée, sans arrêter aucun service ; une marque « simulé » le signale dans le bandeau.
 
 L'écran ne fait aucune requête vers l'extérieur : Monaco et les polices IBM Plex sont des dépendances du projet, servies
 par lui. Une page ouverte se recharge seule quand ses fichiers changent.
@@ -95,7 +104,7 @@ Vérifications du banc, sans navigateur :
 
 ```sh
 npm run typecheck     # vérification de types (tsc, sans émission)
-npm test              # tests du comparateur, des sources et de la sélection
+npm test              # tous les fichiers de bench/test, un à la fois
 ```
 
 `up` crée sous `.data/` un cluster PostgreSQL propre au projet. Il n'écoute que sur une socket Unix et porte deux bases :
@@ -119,12 +128,37 @@ ctb mcp session_propose '{"session":"<id>","agent":"dev","reason":"Parcours vér
 La fenêtre du navigateur est visible pendant la session. Chaque action renvoie les mesures du pas, les écarts aux
 invariants globaux, l'identifiant de trace et les fonctions exécutées.
 
-Après un changement de code, `change_response` donne la réponse du banc, ou l'attend (`{"after": <dernier changement lu>}`).
-Les écarts identiques sur plusieurs pas y sont regroupés. Chaque groupe donne les fonctions modifiées exécutées dans le
+Après un changement de code, `change_response` donne la réponse du banc au dernier changement, l'attend
+(`{"after": <dernier changement lu>}`) ou lit celle d'un changement donné (`{"change": <numéro>}`) ; un numéro inconnu est
+refusé avec le numéro du dernier changement. Les écarts identiques sur plusieurs pas y sont regroupés.
+
+Quand un fichier servi est supprimé ou qu'un script du navigateur ne s'exécute plus, la réponse le dit une fois dans
+`causes` : fichier, fait, lignes, erreur de page, parcours touchés. Par exécution, `fromCause` résume les écarts qui en
+découlent (nombre, pas, nombre par mesure, premier écart, identifiants pour `deviation_read`) au lieu de les lister ; les
+autres écarts restent listés en groupes. Une fois la cause établie, l'action d'un pas suivant n'attend que 400 ms
+(`CTB_ACTION_TIMEOUT_AFTER_CAUSE_MS`) au lieu de 5 s : la réponse arrive dans le délai d'un changement ordinaire. Chaque groupe donne les fonctions modifiées exécutées dans le
 pas, ou dans un pas précédent (marquées `inEarlierStep`). Une exécution en écart peut être proposée en remplacement par
 `propose_replacement`, avec une explication pour chacun de ses écarts ou pour chaque groupe. Les autres outils sont `replay`, `deviation_read`, `proposal_read`, `coverage_read`, `query` (lecture seule
-de la base du banc), `journeys` et `feedback`, par lequel un agent dit ce qui a été lent, pénible, ambigu, manquant ou
-utile dans son usage du banc.
+de la base du banc), `journeys`, `feedback` et `feedback_follow_up`. Chaque outil refuse un argument inconnu en donnant
+les arguments admis.
+
+### Retours d'expérience
+
+Un agent dit par l'outil `feedback` ce qui a été lent, pénible, ambigu, manquant ou utile dans son usage du banc. Un
+retour autre qu'utile naît ouvert et attend sa suite : corrigé avec le commit qui le corrige, non retenu avec sa raison,
+ou ouvert de nouveau. L'outil `feedback_follow_up` et la commande `ctb follow-up` la consignent :
+
+```sh
+ctb feedbacks                                   # retours ouverts (--all : tous avec leur suite, --json)
+ctb follow-up <retour> --fixed <commit> --by "<nom>"
+ctb follow-up <retour> --dismissed "<raison>" --by "<nom>"
+ctb follow-up <retour> --reopen --by "<nom>"
+```
+
+La rubrique Retours de l'écran montre chaque retour avec son état, les comptes des ouverts, corrigés, non retenus et
+utiles, par nature et dans le temps, et se met à jour quand une suite est consignée. L'humain y dépose son propre retour
+(nature, texte, son nom) et consigne la suite d'un retour : non retenu avec une raison, ou rouvert. Ces gestes suivent la
+règle de la validation : nom obligatoire, requête acceptée seulement d'une page servie par l'écran.
 
 En ligne de commande, `ctb query` passe une requête à l'outil `query` sans JSON à écrire : `ctb query "select …"`, ou
 `ctb query <<'SQL'` suivi de la requête et de `SQL`. Une colonne ou une table inconnue rappelle les colonnes.
@@ -133,7 +167,7 @@ Un rejeu a un délai limite (`CTB_RUN_TIMEOUT_MS`, 60 s ; `CTB_STEP_TIMEOUT_MS`,
 `error`, avec son message en base et dans la réponse, quand ce délai est dépassé ou quand l'application ne répond plus.
 L'attente de fin d'activité réseau après chaque action s'arrête après 60 ms de silence (`CTB_QUIET_MS`).
 Pour éprouver ces délais, relancez le banc seul avec un délai court, par exemple
-`CTB_STEP_TIMEOUT_MS=100 ctb up` après avoir arrêté son processus, puis `ctb mcp replay '{"journey":"creation-livre"}'`.
+`CTB_STEP_TIMEOUT_MS=100 ctb restart-bench`, puis `ctb mcp replay '{"journey":"creation-livre"}'`.
 
 Une application qui ne répond plus pendant un rejeu le termine en erreur « application injoignable », sans écart de
 comportement. Un changement après lequel l'application ne démarre plus est rendu avec `appDown` : le message et la

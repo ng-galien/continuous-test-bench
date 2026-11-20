@@ -13,7 +13,7 @@
   "scripts": {
     "ctb": "node bench/bin/ctb.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test bench/test/compare.test.ts && node --test bench/test/sources.test.ts && node --test bench/test/selection.test.ts && node --test bench/test/failures.test.ts"
+    "test": "node --test --test-concurrency=1 'bench/test/*.test.ts'"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "5.1.0",
