@@ -1,4 +1,4 @@
-import { createExplorer, type Explorer } from './explorer.ts';
+import { createExplorer, sharePercent, type Explorer } from './explorer.ts';
 
 const byId = (id: string) => document.getElementById(id) as HTMLElement;
 declare global {
@@ -784,7 +784,7 @@ function sourcePanel(c: any) {
     const view = src.mode === 'référence' ? d.previous : cur;
     legend = `<div class="src-legend">
         ${src.mode === 'différence' ? `<span class="diff-nav"><span class="diff-sides"><b>référence</b><span class="faint">|</span><b>courante</b></span><button type="button" class="btn sm" data-diff-nav="-1">précédente</button><span id="diff-pos" class="num">${esc(diffPosText())}</span><button type="button" class="btn sm" data-diff-nav="1">suivante</button></span>` : ''}
-        <span><i class="lg hit"></i>lignes exécutées <b class="num">${view.counts.exercised} / ${view.counts.lines}</b></span>
+        <span><i class="lg hit"></i>lignes exécutées <b class="num">${view.counts.exercised} / ${view.counts.lines}</b> <span class="num">${sharePercent(view.counts.exercised, view.counts.lines)} %</span></span>
         ${view.counts.startup ? `<span><i class="lg boot"></i>dont au démarrage <b class="num">${view.counts.startup}</b></span>` : ''}
         <span><i class="lg miss"></i>non exécutées <b class="num">${view.counts.missed}</b></span>
         ${src.mode === 'référence' ? '' : `<span><i class="lg changed"></i>modifiées non exercées <b class="num">${changed.reduce((n: any, u: any) => n + u.lines.length, 0)}</b></span>`}
@@ -954,9 +954,12 @@ function syntaxRules(c: any) {
   ];
 }
 
+const darkScheme = () => (matchMedia('(prefers-color-scheme: dark)').matches && document.documentElement.dataset.theme !== 'light') || document.documentElement.dataset.theme === 'dark';
+const themeName = () => (darkScheme() ? 'ctb-dark' : 'ctb-light');
+
 function applyTheme(monaco: any) {
-  const dark = matchMedia('(prefers-color-scheme: dark)').matches && document.documentElement.dataset.theme !== 'light';
-  const name = dark ? 'ctb-dark' : 'ctb-light';
+  const dark = darkScheme();
+  const name = themeName();
   if (ed.theme === name) return;
   const c = SYNTAX[dark ? 'dark' : 'light'];
   const bracket = `#${c.punct}`;
@@ -1050,6 +1053,12 @@ function editorOptions() {
     scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10, alwaysConsumeMouseWheel: false },
     wordWrap: n ? 'on' : 'off',
   };
+}
+
+/* En ligne, les numéros de la référence et de la version courante sont côte à côte : une colonne de quatre chiffres les sépare. */
+function diffOptions() {
+  const inline = narrowEditor();
+  return { renderSideBySide: !inline, lineNumbersMinChars: inline ? 4 : 3 };
 }
 
 function modelFor(monaco: any, path: any, version: any, content: any, language: any) {
@@ -1196,7 +1205,7 @@ async function mountEditor() {
   ed.single.updateOptions(editorOptions());
   if (diffMode) {
     if (!ed.diff) {
-      ed.diff = monaco.editor.createDiffEditor(diffEl, { ...editorOptions(), renderSideBySide: !narrowEditor(), originalEditable: false, ignoreTrimWhitespace: false, renderIndicators: true });
+      ed.diff = monaco.editor.createDiffEditor(diffEl, { ...editorOptions(), ...diffOptions(), originalEditable: false, ignoreTrimWhitespace: false, renderIndicators: true });
       ed.diff.onDidUpdateDiff(() => {
         ed.changes = ed.diff.getLineChanges() || [];
         if (ed.jump && ed.changes.length) {
@@ -1209,7 +1218,7 @@ async function mountEditor() {
         }
       });
     }
-    ed.diff.updateOptions({ ...editorOptions(), renderSideBySide: !narrowEditor() });
+    ed.diff.updateOptions({ ...editorOptions(), ...diffOptions() });
     const cur = ed.diff.getModel();
     if (!cur || cur.original !== seen || cur.modified !== head) {
       ed.changes = [];
@@ -1229,6 +1238,7 @@ async function mountEditor() {
     setDecorations(ed.single, decorationsFor(monaco, model === head ? d.current : d.previous, model === head ? d.unexercisedChanges : []));
     ed.single.layout();
   }
+  repaintWhenTokenized(monaco, diffMode ? [ed.diff.getOriginalEditor(), ed.diff.getModifiedEditor()] : [ed.single], d.language);
   if (src.line) {
     const target = diffMode ? ed.diff.getModifiedEditor() : ed.single;
     const line = src.line;
@@ -1238,6 +1248,20 @@ async function mountEditor() {
     const flash = target.deltaDecorations([], [{ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className: 'cov-target-line' } }]);
     setTimeout(() => target.deltaDecorations(flash, []), 1800);
   }
+}
+
+/* Le fichier rouvert au chargement peut s'afficher avant que le découpage de son langage soit prêt : il est redessiné une fois ce découpage chargé. */
+function repaintWhenTokenized(monaco: any, editors: any[], language: string) {
+  Promise.resolve(monaco.editor.colorize('', language, {}))
+    .catch(() => {})
+    .then(() => {
+      for (const editor of editors) {
+        const model = editor.getModel();
+        if (!model || model.isDisposed()) continue;
+        model.tokenization?.forceTokenization?.(model.getLineCount());
+        editor.render(true);
+      }
+    });
 }
 
 async function loadSource(force = false) {
@@ -1664,6 +1688,7 @@ window.addEventListener('resize', () => {
   }, 150);
 });
 setInterval(() => {
+  followTheme();
   if (reloadPending) checkPageVersion(state.pulse?.page);
   renderBand();
   const heard = Math.max(state.pulseAt, state.receivedAt);
@@ -1673,6 +1698,17 @@ setInterval(() => {
     connect();
   }
 }, 1000);
+
+function followTheme() {
+  if (!window.monaco || !ed.theme || ed.theme === themeName()) return;
+  applyTheme(window.monaco);
+  state.rendered = '';
+  render();
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', followTheme);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && window.monaco) for (const editor of window.monaco.editor.getEditors()) editor.render(true);
+});
 
 initMenu();
 initExplorerSplit();

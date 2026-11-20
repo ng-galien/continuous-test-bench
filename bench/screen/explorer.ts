@@ -16,7 +16,9 @@ const ICON: Record<string, string> = {
   target: '<circle cx="10" cy="10" r="5.5"/><circle cx="10" cy="10" r="1.6"/><path d="M10 2v2.5M10 15.5V18M2 10h2.5M15.5 10H18"/>',
 };
 const svg = (name: string, cls = '') => `<svg class="${cls}" viewBox="0 0 20 20" aria-hidden="true">${ICON[name]}</svg>`;
-const pct = (e: number, l: number) => (l ? Math.floor((e / l) * 100) : 0);
+/** Part exercée en pour cent entier, arrondie au plus proche ; 100 seulement quand tout est exercé, 0 seulement quand rien ne l'est. */
+export const sharePercent = (e: number, l: number) => (l ? (e >= l ? 100 : e <= 0 ? 0 : Math.min(99, Math.max(1, Math.round((e / l) * 100)))) : 0);
+const pct = sharePercent;
 
 function load() {
   try {

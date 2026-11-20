@@ -646,6 +646,10 @@ tr.click[data-source] td:first-child { color: var(--blue); }
 .ex-bar b { display: block; height: 100%; background: var(--green); }
 .ex-bar.low b { background: var(--red); }
 .ex-share .num { font: 400 11px var(--sans); color: var(--ink-3); width: 22px; text-align: right; }
+.ex.searching .ex-bar { display: none; }
+.ex.searching .ex-share { width: 26px; }
+.ex.searching .ex-row.res .ex-name { flex: 0 1 auto; }
+.ex.searching .ex-row.res .ex-dir { flex: 0 100 auto; }
 @container ex (max-width: 230px) {
   .ex-bar { display: none; }
   .ex-share { width: 26px; }
