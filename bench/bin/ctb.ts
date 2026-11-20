@@ -117,33 +117,48 @@ async function decide(decision: 'validated' | 'rejected') {
   print(await withBench((b) => b.decide(id, decision, values.by || '', values.reason || '')));
 }
 
+const show = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
+
 async function proposal() {
-  const id = Number(rest[0]);
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' } } });
+  const id = Number(positionals[0]);
   if (!id) {
-    print(await withBench((b) => b.pendingProposals()));
+    const pending = await withBench((b) => b.pendingProposals());
+    if (values.json) return print(pending);
+    if (!pending.length) return console.log('Aucune proposition en attente.');
+    for (const p of pending as any[]) {
+      console.log(`${p.id}  ${p.kind === 'reference' ? 'référence  ' : 'remplacement'}  ${p.journey_name}${p.run_id ? ` (exécution ${p.run_id})` : ''}  par ${p.proposed_by}`);
+    }
     return;
   }
-  const detail = await withBench((b) => b.proposalDetail(id));
+  const detail: any = await withBench((b) => b.proposalDetail(id));
+  if (values.json) return print(detail);
   const p = detail.proposal;
-  console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey_name}, état ${p.status}`);
-  console.log(`Proposée par ${p.proposed_by} : ${p.reason}`);
+  console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}, état ${p.status}`);
+  console.log(`Proposée par ${p.proposedBy} : ${p.reason}`);
+  console.log(`Variables de cette exécution : ${Object.entries(detail.variables).map(([k, v]) => `\${${k}} = ${v}`).join(', ') || 'aucune'}`);
   if (detail.deviations.length) {
-    console.log('\nÉcarts et explications :');
-    const explanations = new Map((p.explanations || []).map((e: any) => [e.deviation, e.explanation]));
-    for (const d of detail.deviations as any[]) {
-      console.log(`  #${d.id} pas ${d.step} ${d.measure} ${d.class} ${d.kind} : ${JSON.stringify(d.reference)} → ${JSON.stringify(d.observed)}`);
-      console.log(`     explication : ${explanations.get(d.id) ?? '(aucune)'}`);
+    console.log(`\nÉcarts de l'exécution ${p.run} par rapport à la référence active, avec l'explication du proposant :`);
+    for (const d of detail.deviations) {
+      console.log(`\n  écart ${d.id}, pas ${d.step}, ${d.measure}, ${d.class}, ${d.kind}`);
+      console.log(`     avant : ${show(d.before) ?? '(absent)'}`);
+      console.log(`     après : ${show(d.after) ?? '(absent)'}`);
+      if (d.changed_functions?.length) console.log(`     fonctions modifiées exécutées : ${d.changed_functions.map((f: any) => `${f.file} ${f.function}`).join(', ')}`);
+      console.log(`     explication : ${d.explanation ?? '(aucune)'}`);
     }
   }
-  console.log('\nPas enregistrés :');
-  for (const s of detail.steps as any[]) {
-    console.log(`\n  ${s.ordinal}. ${JSON.stringify(s.action)}  (${s.duration_ms} ms, trace ${s.trace_id})`);
+  console.log(`\nPas ${p.kind === 'reference' ? 'enregistrés' : 'observés, futurs pas de référence'} :`);
+  for (const s of detail.steps) {
+    console.log(`\n  ${s.step}. ${s.action}  (${s.durationMs} ms, hauteur ${s.pageHeight}, trace ${s.traceId})`);
     console.log(`     ${s.url}`);
     for (const line of s.aria) console.log(`     ${line}`);
-    const net = (s.network as any[]).filter((n) => n.type !== 'stylesheet').map((n) => `${n.method} ${n.path} ${n.failure || n.status}`);
-    if (net.length) console.log(`     réseau : ${net.join(' ; ')}`);
-    if (s.console.length) console.log(`     console : ${s.console.join(' ; ')}`);
-    if (s.breaches.length) console.log(`     invariants : ${JSON.stringify(s.breaches)}`);
+    console.log(`     réseau : ${s.network.join(' ; ') || 'aucune requête'}`);
+    console.log(`     console : ${s.console.length ? s.console.join(' ; ') : 'aucune erreur'}`);
+    console.log(`     invariants globaux : ${typeof s.invariants === 'string' ? s.invariants : JSON.stringify(s.invariants)}`);
+    if (s.ignoredAtReplay.length) {
+      console.log('     ignoré au rejeu (valeur remplacée avant comparaison, présence vérifiée) :');
+      for (const i of s.ignoredAtReplay) console.log(`       ${i.measure} « ${i.value.trim()} » comparé comme « ${i.asCompared.trim()} » (${i.rules.join(', ')})`);
+    }
   }
   if (detail.validation) console.log(`\nDécision : ${JSON.stringify(detail.validation)}`);
 }
@@ -179,7 +194,7 @@ async function sql() {
 }
 
 const usage = `ctb up | down | status
-ctb proposals | proposal <id>
+ctb proposals [--json] | proposal <id> [--json]
 ctb validate <id> --by "<nom>" --reason "<raison>"
 ctb reject <id> --by "<nom>" --reason "<raison>"
 ctb mcp [--list | <outil> '<arguments JSON>']

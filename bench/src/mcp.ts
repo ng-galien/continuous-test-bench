@@ -40,7 +40,7 @@ export function buildServer(bench: Bench): McpServer {
 
   server.registerTool(
     'journeys',
-    { title: 'Parcours', description: 'Liste les parcours, leur référence active, son validateur et les propositions en attente.', inputSchema: {} },
+    { title: 'Parcours', description: 'Liste les parcours, leur référence active, son validateur et les propositions en attente. Aucun argument.', inputSchema: {} },
     guarded(async () => ({ journeys: await bench.listJourneys(), pendingProposals: await bench.pendingProposals(), status: bench.status })),
   );
 
@@ -50,7 +50,7 @@ export function buildServer(bench: Bench): McpServer {
       title: 'Ouvrir une session',
       description:
         "Ouvre une fenêtre de navigateur visible pour vérifier un parcours, nouveau (title obligatoire) ou existant (réenregistrement). " +
-        'variables déclare les espaces de données propres à chaque exécution, par exemple {"shelf": {"kind": "unique", "prefix": "etagere"}} ; écrivez ensuite ${shelf} dans les actions.',
+        'Arguments : journey, agent, title (nouveau parcours), variables (facultatif). variables déclare les espaces de données propres à chaque exécution, par exemple {"shelf": {"kind": "unique", "prefix": "etagere"}} ; écrivez ensuite ${shelf} dans les actions.',
       inputSchema: {
         journey: z.string().describe('Nom du parcours : minuscules, chiffres et tirets'),
         agent: z.string().describe('Votre nom d\'agent'),
@@ -67,7 +67,7 @@ export function buildServer(bench: Bench): McpServer {
       title: 'Agir',
       description:
         'Exécute une action sémantique dans la session (jamais de coordonnées), attend la fin de l\'activité réseau et renvoie les mesures du pas : ' +
-        'arbre d\'accessibilité, requêtes, erreurs console, hauteur, durée, écarts aux invariants globaux, identifiant de trace, fonctions exécutées.',
+        'arbre d\'accessibilité, requêtes, erreurs console, hauteur, durée, écarts aux invariants globaux, identifiant de trace, fonctions exécutées. Arguments : session, action.',
       inputSchema: { session: z.string(), action },
     },
     guarded((a: any) => bench.act(a.session, a.action)),
@@ -75,7 +75,7 @@ export function buildServer(bench: Bench): McpServer {
 
   server.registerTool(
     'session_observe',
-    { title: 'Observer', description: 'Renvoie l\'état courant de la page de la session, sans enregistrer de pas.', inputSchema: { session: z.string() } },
+    { title: 'Observer', description: 'Renvoie l\'état courant de la page de la session, sans enregistrer de pas. Arguments : session.', inputSchema: { session: z.string() } },
     guarded((a: any) => bench.observe(a.session)),
   );
 
@@ -83,7 +83,7 @@ export function buildServer(bench: Bench): McpServer {
     'session_propose',
     {
       title: 'Proposer une référence',
-      description: 'Propose les pas enregistrés de la session comme référence du parcours, avec une raison, puis ferme la session. La validation se fait hors des outils des agents.',
+      description: 'Propose les pas enregistrés de la session comme référence du parcours, avec une raison, puis ferme la session. La validation se fait hors des outils des agents. Arguments : session, agent (votre nom), reason.',
       inputSchema: { session: z.string(), agent: z.string(), reason: z.string() },
     },
     guarded((a: any) => bench.proposeReference(a.session, a.agent, a.reason)),
@@ -91,7 +91,7 @@ export function buildServer(bench: Bench): McpServer {
 
   server.registerTool(
     'session_close',
-    { title: 'Fermer une session', description: 'Ferme la session sans rien proposer.', inputSchema: { session: z.string() } },
+    { title: 'Fermer une session', description: 'Ferme la session sans rien proposer. Arguments : session.', inputSchema: { session: z.string() } },
     guarded((a: any) => bench.closeSession(a.session)),
   );
 
@@ -99,7 +99,7 @@ export function buildServer(bench: Bench): McpServer {
     'replay',
     {
       title: 'Rejouer',
-      description: 'Rejoue un parcours sur l\'instance vivante et le compare pas à pas à sa référence active.',
+      description: 'Rejoue un parcours sur l\'instance vivante et le compare pas à pas à sa référence active. Arguments : journey, agent (facultatif).',
       inputSchema: { journey: z.string(), agent: z.string().optional() },
     },
     guarded(async (a: any) => {
@@ -112,7 +112,7 @@ export function buildServer(bench: Bench): McpServer {
     'propose_replacement',
     {
       title: 'Proposer un remplacement',
-      description: 'Propose une exécution comme nouvelle référence. Chaque écart de l\'exécution doit recevoir une explication ; sinon la proposition est refusée.',
+      description: 'Propose une exécution comme nouvelle référence. Chaque écart de l\'exécution doit recevoir une explication ; sinon la proposition est refusée. Arguments : run, agent, reason, explanations [{deviation, explanation}].',
       inputSchema: {
         run: z.number().int(),
         agent: z.string(),
@@ -129,7 +129,7 @@ export function buildServer(bench: Bench): McpServer {
       title: 'Réponse au changement',
       description:
         'Donne la réponse du banc au dernier changement de code, ou attend la réponse au premier changement après le numéro after. ' +
-        'La réponse dit les parcours rejoués, chaque écart pas à pas avec sa classe, ses valeurs, sa trace et les fonctions modifiées exécutées, et le code modifié non exercé.',
+        'La réponse dit les parcours rejoués, chaque écart pas à pas avec sa classe, ses valeurs, sa trace et les fonctions modifiées exécutées, et le code modifié non exercé. Arguments : after (facultatif), waitMs (facultatif).',
       inputSchema: {
         after: z.number().int().optional().describe('Numéro du dernier changement déjà lu'),
         waitMs: z.number().int().optional().describe('Attente maximale, 60000 par défaut'),
@@ -140,19 +140,19 @@ export function buildServer(bench: Bench): McpServer {
 
   server.registerTool(
     'deviation_read',
-    { title: 'Lire un écart', description: 'Détail d\'un écart : pas de référence, pas observé, couverture et trace complète du pas.', inputSchema: { deviation: z.number().int() } },
+    { title: 'Lire un écart', description: 'Détail d\'un écart : pas de référence, pas observé, couverture et trace complète du pas. Arguments : deviation.', inputSchema: { deviation: z.number().int() } },
     guarded((a: any) => bench.deviationDetail(a.deviation)),
   );
 
   server.registerTool(
     'proposal_read',
-    { title: 'Lire une proposition', description: 'Détail d\'une proposition : pas, mesures, écarts expliqués, décision.', inputSchema: { proposal: z.number().int() } },
+    { title: 'Lire une proposition', description: 'Détail d\'une proposition : pas, mesures, écarts expliqués, décision. Arguments : proposal.', inputSchema: { proposal: z.number().int() } },
     guarded((a: any) => bench.proposalDetail(a.proposal)),
   );
 
   server.registerTool(
     'coverage_read',
-    { title: 'Couverture', description: 'Part de l\'application exercée par les références actives, fonctions par parcours, code modifié non exercé au dernier changement.', inputSchema: {} },
+    { title: 'Couverture', description: 'Part de l\'application exercée par les références actives, fonctions par parcours, code modifié non exercé au dernier changement. Aucun argument.', inputSchema: {} },
     guarded(() => bench.coverage()),
   );
 
@@ -161,7 +161,7 @@ export function buildServer(bench: Bench): McpServer {
     {
       title: 'Interroger la base',
       description:
-        'Requête SQL en lecture seule sur la base du banc (tables journey, reference, proposal, validation, capture, capture_step, run, deviation, span, code_change, response, loop_event, feedback).',
+        'Requête SQL en lecture seule sur la base du banc (tables journey, reference, proposal, validation, capture, capture_step, run, run_step, deviation, span, code_change, response, loop_event, feedback). Argument : sql.',
       inputSchema: { sql: z.string() },
     },
     guarded((a: any) => bench.query(a.sql)),
@@ -171,7 +171,7 @@ export function buildServer(bench: Bench): McpServer {
     'feedback',
     {
       title: 'Retour d\'expérience',
-      description: 'Enregistre votre retour sur le banc : ce qui a été lent, pénible, ambigu, manquant ou utile, avec le fait précis.',
+      description: 'Enregistre votre retour sur le banc : ce qui a été lent, pénible, ambigu, manquant ou utile, avec le fait précis. Arguments : agent (votre nom), nature (lent, pénible, ambigu, manquant ou utile), text, about (facultatif : outil, réponse ou exécution concernés), delayMs (facultatif).',
       inputSchema: {
         agent: z.string(),
         nature: z.enum(['lent', 'pénible', 'ambigu', 'manquant', 'utile']),

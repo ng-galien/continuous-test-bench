@@ -5,7 +5,7 @@ import { Ajv } from 'ajv';
 import { chromium, type Browser } from 'playwright';
 import type pg from 'pg';
 import { loadInvariants, loadRules, root, type Contract, type Invariants, type Rules } from './config.ts';
-import { checkInvariants, compareStep, type Deviation, type Measures, type Variables } from './compare.ts';
+import { checkInvariants, compareStep, mask, type Deviation, type Measures, type Variables } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one, readOnlyQuery } from './db.ts';
 import { actionSchema, describeAction, storeBlob, Tab, type Action, type StepResult } from './browser.ts';
@@ -485,18 +485,64 @@ export class Bench {
   async proposalDetail(id: number) {
     const proposal = await one<any>(this.pool, 'select * from proposal where id = $1', [id]);
     if (!proposal) throw new BenchError(`Proposition inconnue : ${id}.`);
-    const steps = await all(
+    const capture = await one<{ variables: Variables }>(this.pool, 'select variables from capture where id = $1', [proposal.capture_id]);
+    const variables = capture?.variables || {};
+    const rows = await all<any>(
       this.pool,
-      `select ordinal, action, measures->'url' as url, measures->'aria' as aria, measures->'network' as network,
-              measures->'console' as console, breaches, duration_ms, trace_id
-         from capture_step where capture_id = $1 and ordinal > 0 order by ordinal`,
+      'select ordinal, action, measures, breaches, duration_ms, trace_id from capture_step where capture_id = $1 and ordinal > 0 order by ordinal',
       [proposal.capture_id],
     );
+    const steps = rows.map((r) => {
+      const m = r.measures as Measures;
+      const ignored: { measure: string; value: string; asCompared: string; rules: string[] }[] = [];
+      const note = (measure: string, value: string) => {
+        const masked = mask(value, measure, this.rules, variables);
+        const vars = Object.entries(variables).filter(([, v]) => v && value.includes(v)).map(([k]) => '${' + k + '}');
+        if (masked.rules.length || vars.length) ignored.push({ measure, value, asCompared: masked.masked, rules: [...vars, ...masked.rules] });
+      };
+      note('url', m.url);
+      m.aria.forEach((l) => note('aria', l));
+      m.text.forEach((l) => note('text', l));
+      m.network.forEach((n) => note('network', n.path));
+      return {
+        step: r.ordinal,
+        action: describeAction(r.action),
+        url: m.url,
+        aria: m.aria,
+        network: m.network.filter((n) => n.type !== 'stylesheet').map((n) => `${n.method} ${n.path} → ${n.failure || n.status} (${n.durationMs} ms)`),
+        console: m.console,
+        invariants: r.breaches.length ? r.breaches : 'respectés',
+        pageHeight: m.pageHeight,
+        durationMs: r.duration_ms,
+        traceId: r.trace_id,
+        ignoredAtReplay: ignored,
+      };
+    });
+    const explanations = new Map((proposal.explanations || []).map((e: any) => [Number(e.deviation), e.explanation]));
     const deviations = proposal.run_id
-      ? await all(this.pool, 'select id, ordinal as step, measure, class, kind, reference, observed, changed_functions from deviation where run_id = $1 order by id', [proposal.run_id])
+      ? (
+          await all<any>(this.pool, 'select id, ordinal as step, measure, class, kind, reference, observed, changed_functions from deviation where run_id = $1 order by id', [
+            proposal.run_id,
+          ])
+        ).map((d) => ({ ...d, before: d.reference, after: d.observed, explanation: explanations.get(d.id) ?? null }))
       : [];
     const validation = await one(this.pool, 'select decision, validated_by, reason, at from validation where proposal_id = $1', [id]);
-    return { proposal, steps, deviations, validation };
+    return {
+      proposal: {
+        id: proposal.id,
+        journey: proposal.journey_name,
+        kind: proposal.kind,
+        status: proposal.status,
+        run: proposal.run_id,
+        proposedBy: proposal.proposed_by,
+        reason: proposal.reason,
+        createdAt: proposal.created_at,
+      },
+      variables,
+      deviations,
+      steps,
+      validation,
+    };
   }
 
   async pendingProposals() {
