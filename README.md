@@ -52,7 +52,8 @@ Dans la suite, `ctb` désigne `node bench/bin/ctb.ts`.
 
 `ctb restart-bench` arrête le processus du banc et le relance avec le même environnement, puis attend son serveur MCP ;
 la base, l'application et l'écran restent en marche. C'est la relance qui charge du code du banc modifié et applique le
-schéma de la base. Sans base en marche, elle renvoie à `ctb up`.
+schéma de la base. Sans base en marche, elle renvoie à `ctb up`. Le contrat de l'application est relu sans relance
+dès qu'il change : la surveillance suit ses répertoires de sources (événement `contract-reloaded` dans `loop_event`).
 
 `ctb status` vérifie que le banc et l'application répondent, et pas seulement que leurs processus existent. Il donne la
 phase du banc et les rejeux en cours. Son code de sortie vaut 2 quand un processus est présent sans répondre. L'outil MCP
@@ -114,7 +115,8 @@ npm test              # tous les fichiers de bench/test, un à la fois
 
 Le banc sert ses outils en MCP sur `http://127.0.0.1:4470/mcp`. Le fichier `.mcp.json` du dépôt l'inscrit pour un agent
 qui travaille dans ce dépôt. Sans client MCP, `node bench/bin/ctb.ts mcp <outil> '<arguments JSON>'` appelle le même
-outil, et `ctb mcp --list` liste les outils.
+outil, et `ctb mcp --list` liste les outils. La sortie standard ne porte que le JSON ; la durée de l'appel va sur la
+sortie d'erreur au terminal, ou avec `--time`.
 
 Enregistrer un parcours :
 
@@ -130,7 +132,11 @@ invariants globaux, l'identifiant de trace et les fonctions exécutées.
 
 Après un changement de code, `change_response` donne la réponse du banc au dernier changement, l'attend
 (`{"after": <dernier changement lu>}`) ou lit celle d'un changement donné (`{"change": <numéro>}`) ; un numéro inconnu est
-refusé avec le numéro du dernier changement. Les écarts identiques sur plusieurs pas y sont regroupés.
+refusé avec le numéro du dernier changement. Les écarts identiques sur plusieurs pas y sont regroupés. Avec
+`{"paths": ["features/shelf"]}`, seuls comptent les changements qui portent un de ces fichiers ou dossiers : un agent lit
+son changement même quand d'autres changent le code en même temps. La réponse est courte : lignes modifiées en plages,
+écarts consécutifs d'une même zone de la page en un groupe (nombre par sorte, nœuds les moins profonds), valeurs ignorées
+comptées par règle ; `{"detail": true}` la rend complète.
 
 Quand un fichier servi est supprimé ou qu'un script du navigateur ne s'exécute plus, la réponse le dit une fois dans
 `causes` : fichier, fait, lignes, erreur de page, parcours touchés. Par exécution, `fromCause` résume les écarts qui en
@@ -142,7 +148,13 @@ référence, quel que soit le fichier changé ensuite. Chaque groupe donne les f
 pas, ou dans un pas précédent (marquées `inEarlierStep`), y compris celles des fichiers changés par d'autres changements
 depuis la version vue par la référence (marquées `change`, le numéro du changement) ; un écart déjà apparu à un pas
 précédent garde les désignations de sa première apparition. Une exécution en écart peut être proposée en remplacement par
-`propose_replacement`, avec une explication pour chacun de ses écarts ou pour chaque groupe. Les autres outils sont `replay`, `deviation_read`, `proposal_read`, `coverage_read`, `query` (lecture seule
+`propose_replacement`, avec une explication pour chacun de ses écarts, pour chaque groupe, ou pour tous les écarts venant
+d'un fichier (`{"file": "…", "explanation": "…"}`). Chaque écart y reçoit son origine : fichiers désignés, ou fichier servi
+à l'adresse d'une requête, avec les changements qui les ont touchés. Avec `files` (les fichiers du proposant), les écarts
+qui ne tiennent qu'aux fichiers des autres sont montrés comme tels au validateur ; un écart sans origine reste à
+expliquer. Le proposant est prévenu d'une autre proposition en attente sur le parcours ; un remplacement sur une
+exécution comparée à une référence remplacée depuis est refusé. `proposal_wait` rend la prochaine proposition en attente
+(`{"after": <dernière vue>}`) dès qu'elle existe, et `proposal_read` avec `waitMs` attend sa décision. Les autres outils sont `replay`, `deviation_read`, `proposal_read`, `coverage_read`, `query` (lecture seule
 de la base du banc), `journeys`, `feedback` et `feedback_follow_up`. Chaque outil refuse un argument inconnu en donnant
 les arguments admis.
 
@@ -187,8 +199,12 @@ en ligne de commande :
 
 ```sh
 ctb proposals                       # propositions en attente (--json pour la forme JSON)
-ctb proposal <id>                   # écarts avant et après avec leur explication, pas, console, invariants,
-                                    # valeurs ignorées au rejeu (--json pour la forme JSON)
+ctb proposals --wait 60000 --after <id>   # attend la prochaine proposition en attente
+ctb proposal <id>                   # vue courte : référence comparée et son remplacement éventuel, sources
+                                    # (déplacements au contenu identique), écarts par explication et origine,
+                                    # comparaison avec la référence pour un réenregistrement, versions du code,
+                                    # valeurs ignorées par règle, chaque pas par ce qui change (--json)
+ctb proposal <id> --full            # chaque pas en entier ; --wait <ms> attend d'abord la décision
 ctb validate <id> --by "<nom>" --reason "<raison>"
 ctb reject <id> --by "<nom>" --reason "<raison>"
 ```
