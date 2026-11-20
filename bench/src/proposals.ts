@@ -6,6 +6,24 @@ import { describeAction } from './browser.ts';
 import { activeReference, ajv, BenchError, validateJourney, type JourneyDefinition } from './common.ts';
 import type { Bench } from './engine.ts';
 
+/** Propositions en attente sur un parcours, pour prévenir un second proposant. */
+export async function pendingOn(b: Bench, journey: string, except?: number) {
+  return all<{ proposal: number; kind: string; run: number | null; proposedBy: string; createdAt: Date }>(
+    b.pool,
+    `select id as proposal, kind, run_id as run, proposed_by as "proposedBy", created_at as "createdAt" from proposal
+      where journey_name = $1 and status = 'pending' and id <> $2 order by id`,
+    [journey, except ?? 0],
+  );
+}
+
+const pendingWarning = (journey: string, others: { proposal: number; proposedBy: string; run: number | null }[]) =>
+  others.length
+    ? {
+        alreadyPending: others,
+        warning: `Une proposition est déjà en attente sur ${journey} : ${others.map((o) => `${o.proposal} par ${o.proposedBy}${o.run ? ` (exécution ${o.run})` : ''}`).join(', ')}. Si elle porte les mêmes écarts, la vôtre est un doublon : la première validée rend l'autre comparée à une référence remplacée.`,
+      }
+    : {};
+
 export async function proposeReference(b: Bench, sessionId: string, agent: string, reason: string) {
   const s = b.session(sessionId);
   if (!reason?.trim()) throw new BenchError('Une raison est obligatoire.');
@@ -22,6 +40,7 @@ export async function proposeReference(b: Bench, sessionId: string, agent: strin
   return {
     proposal: proposal!.id,
     status: 'pending',
+    ...pendingWarning(s.journey, await pendingOn(b, s.journey, proposal!.id)),
     steps: definition.actions.map(describeAction),
     validation: `En attente de l'autorité : ctb validate ${proposal!.id} --by "<nom>" --reason "<raison>" (geste hors des outils des agents).`,
   };
@@ -35,6 +54,13 @@ export async function proposeReplacement(b: Bench, input: { run: number; agent: 
   if (run.outcome === 'failed') throw new BenchError('Un pas de cette exécution n\'a pas pu être rejoué : réenregistrez le parcours en session.');
   if (run.outcome !== 'deviations') throw new BenchError('Cette exécution ne présente aucun écart : rien à remplacer.');
   const active = await activeReference(b.pool, run.journey_id);
+  const runRef = await one<{ reference_id: number }>(b.pool, 'select reference_id from run where id = $1', [run.id]);
+  if (active && runRef && runRef.reference_id !== active.id) {
+    const by = await one<{ proposal_id: number }>(b.pool, 'select proposal_id from reference where id = $1', [active.id]);
+    throw new BenchError(
+      `L'exécution ${run.id} a été comparée à la référence ${runRef.reference_id}, remplacée depuis par la référence ${active.id} (proposition ${by?.proposal_id}) : rejouez le parcours ; s'il reste un écart, proposez sur la nouvelle exécution.`,
+    );
+  }
   const ofRun = await all<{ id: number }>(b.pool, 'select id from deviation where run_id = $1 order by id', [run.id]);
   const explained = new Map<number, string>();
   for (const e of input.explanations || []) {
@@ -54,6 +80,8 @@ export async function proposeReplacement(b: Bench, input: { run: number; agent: 
   return {
     proposal: proposal!.id,
     status: 'pending',
+    comparedTo: active?.id ?? null,
+    ...pendingWarning(journey!.name, await pendingOn(b, journey!.name, proposal!.id)),
     validation: `En attente de l'autorité : ctb validate ${proposal!.id} --by "<nom>" --reason "<raison>" (geste hors des outils des agents).`,
   };
 }
@@ -184,7 +212,12 @@ export async function proposalDetail(b: Bench, id: number) {
 }
 
 export async function pendingProposals(b: Bench) {
-  return all(b.pool, `select id, journey_name, kind, run_id, proposed_by, reason, created_at from proposal where status = 'pending' order by id`);
+  return all(
+    b.pool,
+    `select p.id, p.journey_name, p.kind, p.run_id, p.proposed_by, p.reason, p.created_at,
+            (select f.id from run r join reference f on f.id = r.reference_id where r.id = p.run_id and f.replaced_at is not null) as compared_reference_replaced
+       from proposal p where p.status = 'pending' order by p.id`,
+  );
 }
 
 /** Attente maximale d'un outil qui attend un événement ; au-delà, l'appelant rappelle. */
@@ -229,14 +262,19 @@ export async function awaitDecision(b: Bench, id: number, waitMs: number) {
   const t0 = Date.now();
   if (!(await one(b.pool, 'select 1 from proposal where id = $1', [id]))) throw new BenchError(`Proposition inconnue : ${id}.`);
   const status = await waitFor(async () => {
-    const row = await one<{ status: string }>(b.pool, 'select status from proposal where id = $1', [id]);
-    return row && row.status !== 'pending' ? row.status : undefined;
+    const row = await one<{ status: string; replaced: boolean }>(
+      b.pool,
+      `select p.status, exists (select 1 from run r join reference f on f.id = r.reference_id where r.id = p.run_id and f.replaced_at is not null) as replaced
+         from proposal p where p.id = $1`,
+      [id],
+    );
+    return row && row.status !== 'pending' ? row.status : row?.replaced ? 'pending, référence comparée remplacée' : undefined;
   }, waitMs);
   return { status: status ?? 'pending', waitedMs: Date.now() - t0 };
 }
 
 /** Référence contre laquelle une proposition compare, référence active du parcours et, si elles diffèrent, le remplacement survenu depuis. */
-export async function comparedTo(b: Bench, proposal: { id: number; kind: string; journey_name: string; run_id: number | null; created_at: Date }) {
+export async function comparedTo(b: Bench, proposal: { id: number; kind: string; status: string; journey_name: string; run_id: number | null; created_at: Date }) {
   const base = proposal.run_id
     ? await one<{ id: number }>(b.pool, 'select reference_id as id from run where id = $1', [proposal.run_id])
     : await one<{ id: number }>(
@@ -265,7 +303,7 @@ export async function comparedTo(b: Bench, proposal: { id: number; kind: string;
     replacedBy: replaced?.replaced_by ? { reference: replaced.replaced_by, proposal: replaced.by_proposal } : null,
     note:
       `La référence ${base.id} comparée par cette proposition a été remplacée depuis par la référence ${replaced?.replaced_by} (proposition ${replaced?.by_proposal})${active && active.id !== replaced?.replaced_by ? ` ; référence active : ${active.id}` : ''}. ` +
-      (proposal.kind === 'replacement' ? 'Sa validation sera refusée : rejouez le parcours et proposez de nouveau si un écart demeure.' : 'Sa validation remplacerait la référence active sans comparaison avec elle.'),
+      (proposal.status !== 'pending' ? '' : proposal.kind === 'replacement' ? 'Sa validation sera refusée : rejouez le parcours et proposez de nouveau si un écart demeure.' : 'Sa validation remplacerait la référence active sans comparaison avec elle.'),
   };
 }
 
@@ -400,6 +438,7 @@ export async function proposalView(b: Bench, id: number) {
   return {
     proposal: { id: proposal.id, journey: proposal.journey_name, kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at },
     comparedTo: base,
+    ...(proposal.status === 'pending' ? await (async () => { const o = await pendingOn(b, proposal.journey_name, proposal.id); return o.length ? { otherPending: o } : {}; })() : {}),
     variables,
     ...(sources ? { sources } : {}),
     ...(proposal.run_id ? { deviations } : baseRef ? { againstReference: { reference: base.reference, deviationCount: computedCount, deviations } } : {}),
