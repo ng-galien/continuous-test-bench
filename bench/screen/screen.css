@@ -179,6 +179,8 @@ html[data-menu='gouttière'] .side-foot { justify-content: center; padding: 14px
   background: var(--red-soft); color: var(--red); border-bottom: 1px solid var(--line);
 }
 .stale-row b { font-weight: 600; }
+.stale-row.sim { background: var(--surface-2); color: var(--ink-2); }
+.sim-tag { margin-left: auto; }
 
 @container content (max-width: 640px) {
   .status-row { grid-template-columns: repeat(6, minmax(0, 1fr)); }

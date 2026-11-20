@@ -308,9 +308,12 @@ function renderBand() {
   const noData = s.error && !Array.isArray(s.loop);
   cells.push(st('Dernier changement', lc ? `n° ${lc.id} à ${time(lc.at)}` : noData ? 'inconnu' : 'aucun', `<span class="mono">${esc(files)}</span>`, stale ? 'stale' : '', stale ? 'hollow' : lc && !lc.responded ? 'busy pulse' : '', files));
 
+  const sim = simulated ? `<span class="tag sim-tag" title="?panne=${esc(simulated)}">simulé : ${esc(SIMULATED[simulated])}</span>` : '';
   const staleRow = stale
-    ? `<div class="stale-row"><span class="dot bad"></span><b>${esc(ls.reason)}</b><span>${ls.dataAt ? `état daté de ${time(ls.dataAt)}, périmé` : 'aucun état reçu'}</span></div>`
-    : '';
+    ? `<div class="stale-row"><span class="dot bad"></span><b>${esc(ls.reason)}</b><span>${ls.dataAt ? `état daté de ${time(ls.dataAt)}, périmé` : 'aucun état reçu'}</span>${sim}</div>`
+    : sim
+      ? `<div class="stale-row sim">${sim}</div>`
+      : '';
   band.innerHTML = staleRow + `<div class="status-row">${cells.join('')}</div>`;
 }
 
@@ -1704,20 +1707,44 @@ function checkPageVersion(version: any) {
   if (!typing) location.reload();
 }
 
+/* États de panne simulés pour les contrôles visuels : ?panne=banc|base|instance|liaison|perimee, sans arrêter aucun service. */
+const SIMULATED: Record<string, string> = { banc: 'banc arrêté', base: 'base injoignable', instance: 'instance qui ne répond pas', liaison: 'liaison perdue', perimee: 'donnée périmée' };
+const simulated = (() => {
+  const v = new URLSearchParams(location.search).get('panne') || '';
+  return SIMULATED[v] ? v : '';
+})();
+
+function simulate(kind: 'pulse' | 'snapshot', data: any) {
+  if (!simulated || !data) return data;
+  const probes = { ...(data.probes || {}) };
+  const old = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  if (simulated === 'banc') probes.bench = { process: 'arrêté', state: 'arrêté', checkedAt: data.now };
+  if (simulated === 'instance') probes.app = { process: 'ne répond pas', state: 'ne répond pas', checkedAt: data.now };
+  if (simulated === 'base') {
+    probes.base = { state: 'injoignable', since: old, checkedAt: data.now };
+    const out = { ...data, probes, dataAt: old };
+    return kind === 'snapshot' && state.snap ? { ...out, error: 'base injoignable' } : out;
+  }
+  if (simulated === 'perimee') return { ...data, probes, dataAt: old };
+  return { ...data, probes };
+}
+
 let source: any = null;
 function connect() {
   if (source) source.close();
   const es = new EventSource('/api/events');
   source = es;
   es.addEventListener('pulse', (ev) => {
-    state.pulse = JSON.parse(ev.data);
+    if (simulated === 'liaison' && state.pulseAt) return;
+    state.pulse = simulate('pulse', JSON.parse(ev.data));
     checkPageVersion(state.pulse.page);
     state.pulseAt = Date.now();
     state.connected = true;
     renderBand();
   });
   es.addEventListener('snapshot', (ev) => {
-    const snap = JSON.parse(ev.data);
+    if (simulated === 'liaison' && state.receivedAt) return;
+    const snap = simulate('snapshot', JSON.parse(ev.data));
     checkPageVersion(snap.page);
     state.connected = true;
     state.receivedAt = Date.now();
