@@ -4,7 +4,7 @@ import { root } from './config.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { storeBlob } from './browser.ts';
-import { changedLines, functionIndex, sourceDirOf } from './sources.ts';
+import { changedLines, expandSourcePaths, functionIndex, sourceDirOf } from './sources.ts';
 import { isScript, servedPath, type ChangedFile } from './common.ts';
 import * as designation from './designation.ts';
 import * as replays from './replay.ts';
@@ -72,13 +72,19 @@ async function handleChange(
   const startSeq = b.activitySeq;
   const files: ChangedFile[] = [];
   const newHeads: { path: string; hash: string | null }[] = [];
-  for (const rel of [...new Set(paths)].sort()) {
+  const known = (await all<{ path: string }>(b.pool, 'select path from source_head')).map((r) => r.path);
+  for (const rel of expandSourcePaths(b.contract, paths, known)) {
     const dir = sourceDirOf(b.contract, rel);
     if (!dir) continue;
     const head = await one<{ hash: string }>(b.pool, 'select hash from source_head where path = $1', [rel]);
     const abs = path.join(root, rel);
-    const exists = fs.existsSync(abs);
-    const content = exists ? fs.readFileSync(abs, 'utf8') : '';
+    let content = '';
+    let exists = true;
+    try {
+      content = fs.readFileSync(abs, 'utf8');
+    } catch {
+      exists = false;
+    }
     const toHash = exists ? await storeBlob(b.pool, rel, content) : null;
     if (toHash) b.blobContent.set(toHash, content);
     if ((head?.hash ?? null) === toHash && !carriedSet.has(rel)) continue;

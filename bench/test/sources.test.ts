@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { changedLines, functionIndex, innermostFunction } from '../src/sources.ts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { changedLines, expandSourcePaths, functionIndex, innermostFunction } from '../src/sources.ts';
 import { executedLines } from '../src/coverage.ts';
 
 const before = ['function a() {', '  return 1;', '}', '', 'function b(q) {', '  if (q) {', '    return q;', '  }', '  return 0;', '}', ''].join('\n');
@@ -34,4 +37,35 @@ test('les lignes exécutées excluent un bloc non exécuté et une fonction non 
   const result = executedLines(before, functions);
   assert.deepEqual(result.lines, [5, 6, 9, 10]);
   assert.deepEqual(result.functions.map((f) => f.name), ['b']);
+});
+
+test('un dossier signalé par la surveillance donne ses fichiers sources, un dossier disparu ses fichiers connus', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-sources-'));
+  const contract = {
+    sources: [
+      { dir: 'app', side: 'server', exclude: ['public'] },
+      { dir: 'app/public', side: 'browser', urlPrefix: '/static/' },
+    ],
+  } as any;
+  fs.mkdirSync(path.join(base, 'app/lib/deep'), { recursive: true });
+  fs.mkdirSync(path.join(base, 'app/public/loans'), { recursive: true });
+  fs.writeFileSync(path.join(base, 'app/lib/http.js'), 'module.exports = {};\n');
+  fs.writeFileSync(path.join(base, 'app/lib/deep/x.js'), '');
+  fs.writeFileSync(path.join(base, 'app/lib/.hidden.js'), '');
+  fs.writeFileSync(path.join(base, 'app/public/loans/loans.css'), '');
+  try {
+    assert.deepEqual(expandSourcePaths(contract, ['app/lib', 'app/public/loans'], [], base), [
+      'app/lib/deep/x.js',
+      'app/lib/http.js',
+      'app/public/loans/loans.css',
+    ]);
+    assert.deepEqual(expandSourcePaths(contract, ['app/gone', 'app/lib/http.js'], ['app/gone/a.js', 'app/gone/b/c.js', 'app/other.js'], base), [
+      'app/gone/a.js',
+      'app/gone/b/c.js',
+      'app/lib/http.js',
+    ]);
+    assert.deepEqual(expandSourcePaths(contract, ['app/removed.js'], [], base), ['app/removed.js']);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });

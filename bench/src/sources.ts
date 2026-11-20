@@ -19,18 +19,50 @@ export function sourceDirOf(contract: Contract, relPath: string): SourceDir | un
   return matches.sort((a, b) => b.dir.length - a.dir.length)[0];
 }
 
+function sourcesUnder(contract: Contract, dir: string, base: string, files: string[]): void {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(path.join(base, dir), { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+    const rel = `${dir}/${entry.name}`;
+    if (entry.isDirectory()) sourcesUnder(contract, rel, base, files);
+    else if (sourceDirOf(contract, rel)) files.push(rel);
+  }
+}
+
 export function listSources(contract: Contract): string[] {
   const files: string[] = [];
-  const visit = (dir: string) => {
-    for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
-      if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
-      const rel = `${dir}/${entry.name}`;
-      if (entry.isDirectory()) visit(rel);
-      else if (sourceDirOf(contract, rel)) files.push(rel);
-    }
-  };
-  for (const s of contract.sources) if (fs.existsSync(path.join(root, s.dir))) visit(s.dir);
+  for (const s of contract.sources) if (fs.existsSync(path.join(root, s.dir))) sourcesUnder(contract, s.dir, root, files);
   return [...new Set(files)].sort();
+}
+
+/**
+ * Chemins signalés par la surveillance, ramenés à des fichiers sources : un dossier créé ou déplacé donne les fichiers
+ * qu'il contient, un dossier disparu donne les fichiers connus qu'il contenait.
+ */
+export function expandSourcePaths(contract: Contract, paths: string[], known: string[], base = root): string[] {
+  const out: string[] = [];
+  for (const rel of paths) {
+    const abs = path.join(base, rel);
+    let stat: fs.Stats | undefined;
+    try {
+      stat = fs.statSync(abs);
+    } catch {
+      stat = undefined;
+    }
+    if (stat?.isDirectory()) {
+      sourcesUnder(contract, rel, base, out);
+      continue;
+    }
+    const under = stat ? [] : known.filter((k) => k.startsWith(rel + '/'));
+    if (under.length) out.push(...under);
+    else if (sourceDirOf(contract, rel)) out.push(rel);
+  }
+  return [...new Set(out)].sort();
 }
 
 export function urlToSource(contract: Contract, url: string): { path: string; side: 'server' | 'browser' } | undefined {
