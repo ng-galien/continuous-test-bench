@@ -429,7 +429,8 @@ async function mcpCall() {
     }
     const timed = rest.includes('--time');
     const [tool, json] = rest.filter((a) => a !== '--time');
-    const args = json ? JSON.parse(json) : {};
+    const text = json === '-' ? await readStdin() : json;
+    const args = text?.trim() ? JSON.parse(text) : {};
     const t0 = Date.now();
     const result: any = await client.callTool({ name: tool, arguments: args }, undefined, { timeout: 180000 });
     for (const c of result.content || []) console.log(c.text);
@@ -466,6 +467,7 @@ ctb feedbacks [--all] [--json]   retours ouverts (--all : tous, avec leur suite)
 ctb follow-up <retour> (--fixed <commit> | --dismissed "<raison>" | --reopen) --by "<nom>"
 ctb feedback-withdraw <retour> --by "<nom de son auteur>"   retire un retour d'essai et ses événements"
 ctb mcp [--list | <outil> '<arguments JSON>' [--time]]   sortie : le JSON seul ; durée sur la sortie d'erreur au terminal ou avec --time
+ctb mcp <outil> - <<'JSON' … JSON   arguments lus sur l'entrée standard (libellés avec apostrophe)
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
 ctb sql "<requête en lecture seule>"`;
 

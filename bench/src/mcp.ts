@@ -103,10 +103,14 @@ export function buildServer(bench: Bench): McpServer {
         'requêtes, erreurs console, hauteur, durée, écarts aux invariants globaux, identifiant de trace, fonctions exécutées hors plomberie (executedOmitted), codeVersions quand les pas couvrent plusieurs versions du code, refused quand l\'application ne répondait pas. ' +
         'session_observe rend l\'arbre entier. Actions, une seule clé : ' + actionVocabulary + '. Écrivez ${nom} pour une variable du parcours. ' +
         'Une action refusée ou impossible n\'est pas enregistrée ; l\'action suivante d\'une autre sorte est alors retenue une fois (held) pour ne pas enregistrer un pas sur une page restée en l\'état. ' +
-        'session_undo retire le dernier pas. Arguments : session, action.',
-      inputSchema: { session: z.string(), action },
+        'session_undo retire le dernier pas. Plusieurs pas en un appel : actions [action, …] à la place de action ; l\'enregistrement s\'arrête au premier pas refusé, impossible ou retenu (stoppedAt : rang dans la liste, action, raison) ; ' +
+        'la réponse résume chaque pas enregistré (recorded) et donne le détail du dernier (last). Arguments : session, action ou actions.',
+      inputSchema: { session: z.string(), action: action.optional(), actions: z.array(action).optional().describe('Plusieurs actions, exécutées dans l\'ordre jusqu\'au premier refus') },
     },
-    guarded((a: any) => bench.act(a.session, a.action)),
+    guarded((a: any) => {
+      if ((a.action === undefined) === (a.actions === undefined)) throw new BenchError('session_act : donnez action (une action) ou actions (une liste), l\'un des deux.');
+      return a.actions ? bench.actAll(a.session, a.actions) : bench.act(a.session, a.action);
+    }),
   );
 
   register(

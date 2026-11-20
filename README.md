@@ -134,6 +134,17 @@ un exemple de chacune. Une action refusée ou impossible n'est pas enregistrée 
 alors retenue une fois (`held`), pour qu'aucun pas ne s'enregistre sur une page restée en l'état. `session_undo` retire
 le dernier pas enregistré ; la page et les données restent dans leur état.
 
+Plusieurs pas en un appel : `actions` (une liste) à la place de `action`. L'enregistrement s'arrête au premier pas
+refusé, impossible ou retenu ; `stoppedAt` donne son rang dans la liste, l'action et la raison, `recorded` résume chaque
+pas enregistré et `last` donne le détail du dernier. Pour des libellés avec apostrophe, `ctb mcp <outil> -` lit les
+arguments sur l'entrée standard :
+
+```sh
+ctb mcp session_act - <<'JSON'
+{"session":"<id>","actions":[{"click":{"role":"link","name":"Retour à l'étagère"}},{"click":{"role":"link","name":"Ajouter un livre"}}]}
+JSON
+```
+
 Après un changement de code, `change_response` donne la réponse du banc au dernier changement, l'attend
 (`{"after": <dernier changement lu>}`) ou lit celle d'un changement donné (`{"change": <numéro>}`) ; un numéro inconnu est
 refusé avec le numéro du dernier changement. Les écarts identiques sur plusieurs pas y sont regroupés. Avec

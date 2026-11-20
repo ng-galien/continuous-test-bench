@@ -216,6 +216,32 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
   };
 }
 
+/**
+ * Plusieurs actions en un appel, dans l'ordre : l'enregistrement s'arrête au premier pas non enregistré (action refusée,
+ * impossible, retenue ou application injoignable) et le nomme. Chaque pas enregistré est résumé ; le dernier rendu en entier.
+ */
+export async function actAll(b: Bench, sessionId: string, actions: unknown[]) {
+  if (!Array.isArray(actions) || !actions.length) throw new BenchError('session_act : actions est une liste non vide d\'actions.');
+  const recorded: { step: number; action: string; url: string; durationMs: number; breaches?: number }[] = [];
+  let last: any = null;
+  for (let i = 0; i < actions.length; i++) {
+    let result: any;
+    try {
+      result = await act(b, sessionId, actions[i]);
+    } catch (error) {
+      if (!(error instanceof BenchError)) throw error;
+      return { recorded, steps: b.session(sessionId).steps.length, stoppedAt: { index: i + 1, action: actions[i], reason: error.message }, notRun: actions.length - i - 1, ...(last ? { last } : {}) };
+    }
+    last = result;
+    if (!result.recorded) {
+      const reason = result.held ?? result.refused ?? result.error ?? result.note ?? 'pas non enregistré';
+      return { recorded, steps: b.session(sessionId).steps.length, stoppedAt: { index: i + 1, action: actions[i], reason }, notRun: actions.length - i - 1, last };
+    }
+    recorded.push({ step: result.step, action: result.action, url: result.url, durationMs: result.durationMs, ...(result.breaches?.length ? { breaches: result.breaches.length } : {}) });
+  }
+  return { recorded, steps: b.session(sessionId).steps.length, last };
+}
+
 type VersionGroup = { steps: string; codeVersion: number | null };
 
 /** Regroupe les pas consécutifs mesurés sur la même version du code (numéro du dernier changement consigné avant le pas). */

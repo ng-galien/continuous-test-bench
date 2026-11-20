@@ -133,6 +133,10 @@ export class Bench {
     return recording.act(this, sessionId, rawAction);
   }
 
+  actAll(sessionId: string, actions: unknown[]) {
+    return recording.actAll(this, sessionId, actions);
+  }
+
   undo(sessionId: string) {
     return recording.undo(this, sessionId);
   }
