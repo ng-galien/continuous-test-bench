@@ -1,0 +1,350 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { chromium, type Browser } from 'playwright';
+import { root, runDir } from './config.ts';
+import { checkInvariants, compareStep, type Deviation, type Measures, type Variables } from './compare.ts';
+import type { StepCoverage } from './coverage.ts';
+import { all, one } from './db.ts';
+import { actionTimeoutAfterCauseMs, describeAction, Tab, type Action } from './browser.ts';
+import { activeReference, BenchError, generateValues, journeyByName, saveStep, sleep, substitute, type ChangedFile } from './common.ts';
+import * as designation from './designation.ts';
+import type { Bench } from './engine.ts';
+
+const appLog = () => path.join(runDir, 'app.log');
+
+export function appLogSize(): number {
+  try {
+    return fs.statSync(appLog()).size;
+  } catch {
+    return 0;
+  }
+}
+
+export function appLogSince(offset: number): string {
+  try {
+    const fd = fs.openSync(appLog(), 'r');
+    const size = fs.fstatSync(fd).size;
+    const buffer = Buffer.alloc(Math.max(0, Math.min(size - offset, 65536)));
+    fs.readSync(fd, buffer, 0, buffer.length, Math.max(offset, size - 65536));
+    fs.closeSync(fd);
+    return buffer.toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+export function appLogCrashed(offset: number): boolean {
+  return /Failed running/.test(appLogSince(offset));
+}
+
+export function failureFromLog(text: string, rootDir = root): string | null {
+  const lines = text.split('\n');
+  const i = lines.findIndex((l) => /^\w*(Error|Exception)\b.*:/.test(l) || /^\w+Error: /.test(l));
+  if (i < 0) {
+    const stop = lines.find((l) => /Failed running/.test(l));
+    return stop ? `processus arrêté sans erreur dans le journal (arrêt demandé par le code, process.exit par exemple) : ${stop.trim()}` : null;
+  }
+  const location = [...lines.slice(0, i)].reverse().find((l) => /:\d+$/.test(l.trim()));
+  const where = location ? location.trim().replace(rootDir + '/', '') : null;
+  return [where, lines[i].trim()].filter(Boolean).join('\n');
+}
+
+export function lastFailureFromLog(text: string, rootDir = root): string | null {
+  const start = text.lastIndexOf("Restarting '");
+  const segment = start < 0 ? text : text.slice(start);
+  return /Failed running/.test(segment) ? failureFromLog(segment, rootDir) : null;
+}
+
+export function appLogFailure(offset: number): string | null {
+  return failureFromLog(appLogSince(offset));
+}
+
+const runTimeoutMs = Number(process.env.CTB_RUN_TIMEOUT_MS || 60000);
+const stepTimeoutMs = Number(process.env.CTB_STEP_TIMEOUT_MS || 20000);
+
+export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`sans réponse après ${ms} ms`)), ms);
+    promise.then(
+      (v) => (clearTimeout(t), resolve(v)),
+      (e) => (clearTimeout(t), reject(e)),
+    );
+  });
+}
+
+export async function headlessBrowser(b: Bench): Promise<Browser> {
+  if (!b.headless || !b.headless.isConnected()) b.headless = await chromium.launch({ headless: true });
+  return b.headless;
+}
+
+export async function replay(
+  b: Bench,
+  journeyName: string,
+  trigger: 'change' | 'agent',
+  options: { change?: { id: number; files: ChangedFile[] }; by?: string; shouldAbort?: () => string | null } = {},
+) {
+  const journey = await journeyByName(b.pool, journeyName);
+  if (!journey) throw new BenchError(`Parcours inconnu : ${journeyName}.`);
+  const reference = await activeReference(b.pool, journey.id);
+  if (!reference) throw new BenchError(`Le parcours ${journeyName} n'a pas de référence validée.`);
+  const refCapture = await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [reference.capture_id]);
+  const refSteps = await all<{ ordinal: number; action: Action; measures: Measures; trace_id: string }>(
+    b.pool,
+    'select ordinal, action, measures, trace_id from capture_step where capture_id = $1 and ordinal > 0 order by ordinal',
+    [reference.capture_id],
+  );
+  const values = generateValues(journey.definition.variables);
+  const capture = await one<{ id: number }>(
+    b.pool,
+    `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash) values ($1, $2, 'run', $3, $4, $5) returning id`,
+    [journey.id, journeyName, options.by ?? null, values, b.rulesHash],
+  );
+  const run = await one<{ id: number }>(
+    b.pool,
+    `insert into run (journey_id, reference_id, capture_id, change_id, trigger, requested_by) values ($1, $2, $3, $4, $5, $6) returning id`,
+    [journey.id, reference.id, capture!.id, options.change?.id ?? null, trigger, options.by ?? null],
+  );
+  await b.event('replay-started', { run: run!.id, change: options.change?.id, journey: journeyName, actor: options.by });
+  if (trigger === 'agent' && !b.changeRunning) b.setPhase(`rejeu de ${journeyName} demandé par ${options.by || 'un agent'}`);
+  b.active.set(run!.id, { journey: journeyName, trigger, startedAt: new Date(), step: 0, steps: refSteps.length, by: options.by ?? null });
+  await b.publishState();
+  const browser = await headlessBrowser(b);
+  const tab = await Tab.open(browser);
+  const deadline = Date.now() + runTimeoutMs;
+  let error: string | null = null;
+  const deviations: (Deviation & { id?: number; step: number; action: string; traceId: string; changedFunctions: unknown[] })[] = [];
+  const volatile: { step: number; measure: string; rules: string[]; reference: string; observed: string }[] = [];
+  const executed: StepCoverage[] = [];
+  let outcome: 'clean' | 'deviations' | 'failed' | 'interrupted' | 'error' = 'clean';
+  const earlierChanged: { file: string; function: string; lines: number[]; step: number }[] = [];
+  const notExecuted: string[] = [];
+  try {
+    if (!b.app.reachable) {
+      outcome = 'error';
+      error = `application injoignable (${b.contract.baseUrl}${b.contract.health}) au début du rejeu`;
+    }
+    for (const ref of outcome === 'error' ? [] : refSteps) {
+      const abort = options.shouldAbort?.();
+      if (abort) {
+        outcome = 'interrupted';
+        error = abort;
+        break;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        outcome = 'error';
+        error = `délai limite du rejeu dépassé (${runTimeoutMs} ms) avant le pas ${ref.ordinal}`;
+        break;
+      }
+      b.active.get(run!.id)!.step = ref.ordinal;
+      void b.publishState();
+      const stepStart = Date.now();
+      let down: () => void = () => {};
+      const appDown = new Promise<'down'>((resolve) => {
+        down = () => resolve('down');
+        b.downWaiters.push(down);
+      });
+      const step = await Promise.race([
+        withTimeout(
+          tab.step({
+            action: substitute(ref.action, values),
+            contract: b.contract,
+            pool: b.pool,
+            server: b.server,
+            lock: b.lock,
+            ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
+          }),
+          Math.min(remaining, stepTimeoutMs),
+        ),
+        appDown,
+      ]).catch((e: Error) => {
+        error = /^sans réponse après/.test(e.message)
+          ? remaining < stepTimeoutMs
+            ? `délai limite du rejeu dépassé (${runTimeoutMs} ms) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`
+            : `délai limite du pas dépassé (${stepTimeoutMs} ms) au pas ${ref.ordinal} (${describeAction(ref.action)})`
+          : `pas ${ref.ordinal} (${describeAction(ref.action)}) : ${e.message}`;
+        return null;
+      });
+      b.downWaiters = b.downWaiters.filter((w) => w !== down);
+      if (!step) {
+        outcome = 'error';
+        break;
+      }
+      if (step === 'down' || !b.app.reachable || b.lastDownAt >= stepStart) {
+        outcome = 'error';
+        error = `application injoignable (${b.contract.baseUrl}${b.contract.health}) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`;
+        break;
+      }
+      const late = options.shouldAbort?.();
+      if (late) {
+        outcome = 'interrupted';
+        error = late;
+        break;
+      }
+      step.action = ref.action;
+      const breaches = checkInvariants(step.measures, b.invariants);
+      await saveStep(b.pool, capture!.id, ref.ordinal, step, breaches);
+      executed.push(step.coverage);
+      const inStep = options.change ? designation.changedFunctionsIn(b, step.coverage, options.change.files, step.measures.network, step.measures.console) : [];
+      for (const f of inStep) if (f.function === designation.notExecutedLabel && !notExecuted.includes(f.file)) notExecuted.push(f.file);
+      const earlier = earlierChanged.filter((e) => !inStep.some((f) => f.file === e.file && f.function === e.function));
+      const changedFunctions = [...inStep, ...earlier.map((e) => ({ ...e, inEarlierStep: e.step }))];
+      for (const f of inStep) if (!earlierChanged.some((e) => e.file === f.file && e.function === f.function)) earlierChanged.push({ ...f, step: ref.ordinal });
+      const base = { step: ref.ordinal, action: describeAction(ref.action), traceId: step.traceId, changedFunctions };
+      if (step.outcome === 'failed') {
+        deviations.push({ ...base, measure: 'action', class: 'strict', kind: 'impossible', reference: describeAction(ref.action), observed: step.error });
+        outcome = 'failed';
+        break;
+      }
+      const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values);
+      for (const d of [...comparison.deviations, ...breaches]) deviations.push({ ...base, ...d });
+      for (const v of comparison.volatileIgnored) volatile.push({ step: ref.ordinal, ...v });
+      await b.pool.query('insert into run_step (run_id, ordinal, volatile_ignored) values ($1, $2, $3)', [
+        run!.id,
+        ref.ordinal,
+        JSON.stringify(comparison.volatileIgnored),
+      ]);
+    }
+  } finally {
+    b.active.delete(run!.id);
+    if (trigger === 'agent' && !b.changeRunning) b.status = { phase: b.active.size ? b.status.phase : 'au repos', since: new Date() };
+    await withTimeout(tab.close(), 3000).catch(() => {});
+    await b.publishState();
+  }
+  if (outcome === 'interrupted' || outcome === 'error') {
+    deviations.length = 0;
+    volatile.length = 0;
+  }
+  if (outcome === 'clean' && deviations.length) outcome = 'deviations';
+  for (const d of deviations) {
+    const row = await one<{ id: number }>(
+      b.pool,
+      `insert into deviation (run_id, ordinal, measure, class, kind, reference, observed, trace_id, changed_functions)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
+      [run!.id, d.step, d.measure, d.class, d.kind, JSON.stringify(d.reference), JSON.stringify(d.observed), d.traceId, JSON.stringify(d.changedFunctions)],
+    );
+    d.id = row!.id;
+  }
+  await b.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1', [run!.id, outcome, error]);
+  await b.pool.query('update capture set finished_at = now() where id = $1', [capture!.id]);
+  if (outcome === 'clean') await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
+  await b.event('replay-finished', { run: run!.id, change: options.change?.id, journey: journeyName, detail: { outcome, deviations: deviations.length, error } });
+  return {
+    run: run!.id,
+    journey: journeyName,
+    outcome,
+    ...(error ? { error } : {}),
+    deviations: deviations.map((d) => ({
+      id: d.id,
+      step: d.step,
+      action: d.action,
+      measure: d.measure,
+      class: d.class,
+      kind: d.kind,
+      reference: d.reference,
+      observed: d.observed,
+      traceId: d.traceId,
+      changedFunctions: d.changedFunctions,
+    })),
+    volatileIgnored: volatile,
+    executed,
+    notExecuted,
+  };
+}
+
+export async function monitorApp(b: Bench): Promise<void> {
+  let reachable = false;
+  try {
+    const res = await fetch(b.contract.baseUrl + b.contract.health, { signal: AbortSignal.timeout(1500) });
+    reachable = res.ok;
+  } catch {
+    reachable = false;
+  }
+  if (!reachable) b.lastDownAt = Date.now();
+  if (reachable !== b.app.reachable) {
+    b.app = { reachable, since: new Date() };
+    if (!reachable) b.downWaiters.splice(0).forEach((w) => w());
+    await b.event(reachable ? 'app-reachable' : 'app-unreachable', { detail: { url: b.contract.baseUrl + b.contract.health } });
+    await b.publishState();
+  }
+  if (reachable && b.server.connected === false && !b.changeRunning) {
+    const before = b.server.pid;
+    await b.server.ensure().catch(() => {});
+    if (before && b.server.pid && b.server.pid !== before) {
+      await b.event('app-restarted', { detail: { pidBefore: before, pidAfter: b.server.pid } });
+      await b.publishState();
+    }
+  }
+}
+
+export async function healthy(b: Bench): Promise<boolean> {
+  try {
+    const res = await fetch(b.contract.baseUrl + b.contract.health, { signal: AbortSignal.timeout(1000) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function stoppedDuringReplay(b: Bench, logOffset: number, runs: { journey: string; outcome: string; error?: string }[]) {
+  const deadline = Date.now() + 2500;
+  while (!appLogCrashed(logOffset) && Date.now() < deadline) {
+    if (await healthy(b)) break;
+    await sleep(100);
+  }
+  const crashed = appLogCrashed(logOffset);
+  if (!crashed && (await healthy(b))) return null;
+  const first = runs.find((r) => r.outcome === 'error' && /^application injoignable/.test(r.error || ''))!;
+  return {
+    message: `l'application s'est arrêtée pendant le rejeu de ${first.journey} : les parcours suivants n'ont pas pu être vérifiés, et le code modifié non exercé n'est pas établi`,
+    cause: crashed ? appLogFailure(logOffset) : null,
+    during: first.journey,
+  };
+}
+
+export async function errorRun(b: Bench, journeyName: string, changeId: number, message: string) {
+  const journey = await journeyByName(b.pool, journeyName);
+  const reference = journey ? await activeReference(b.pool, journey.id) : undefined;
+  const capture = await one<{ id: number }>(
+    b.pool,
+    `insert into capture (journey_id, journey_name, origin, variables, rules_hash, finished_at) values ($1, $2, 'run', '{}', $3, now()) returning id`,
+    [journey?.id ?? null, journeyName, b.rulesHash],
+  );
+  const run = await one<{ id: number }>(
+    b.pool,
+    `insert into run (journey_id, reference_id, capture_id, change_id, trigger, outcome, error, finished_at)
+     values ($1, $2, $3, $4, 'change', 'error', $5, now()) returning id`,
+    [journey!.id, reference!.id, capture!.id, changeId, message],
+  );
+  await b.event('replay-finished', { run: run!.id, change: changeId, journey: journeyName, detail: { outcome: 'error', error: message } });
+  return { run: run!.id, journey: journeyName, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], executed: [] as StepCoverage[], notExecuted: [] as string[] };
+}
+
+export async function waitForRestart(b: Bench, superseded: () => string | null, logOffset = appLogSize()): Promise<void> {
+  const before = b.server.pid;
+  b.server.suspend(300);
+  const deadline = Date.now() + 15000;
+  const restartWindow = Date.now() + 2500;
+  while (Date.now() < deadline && !superseded()) {
+    if (appLogCrashed(logOffset)) return;
+    await b.server.ensure().catch(() => {});
+    const restarted = b.server.connected && b.server.pid !== before;
+    if (restarted || (Date.now() > restartWindow && b.server.connected)) break;
+    if (b.server.connected) b.server.suspend(200);
+    await sleep(100);
+  }
+  while (Date.now() < deadline && !superseded()) {
+    if (appLogCrashed(logOffset)) return;
+    try {
+      const res = await fetch(b.contract.baseUrl + b.contract.health, { signal: AbortSignal.timeout(1000) });
+      if (res.ok) {
+        if (!b.app.reachable) {
+          b.app = { reachable: true, since: new Date() };
+          await b.event('app-reachable', { detail: { url: b.contract.baseUrl + b.contract.health } });
+        }
+        return;
+      }
+    } catch {}
+    await sleep(100);
+  }
+}

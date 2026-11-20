@@ -16,58 +16,17 @@ import * as recording from './sessions.ts';
 import type { Session } from './sessions.ts';
 import * as designation from './designation.ts';
 import * as readings from './readings.ts';
+import * as replays from './replay.ts';
 import * as response from './response.ts';
 import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
 import { changedLines, functionIndex, hashOf, innermostFunction, listSources, significantLines, sourceDirOf } from './sources.ts';
 
-const appLog = () => path.join(runDir, 'app.log');
 
-export function appLogSize(): number {
-  try {
-    return fs.statSync(appLog()).size;
-  } catch {
-    return 0;
-  }
-}
 
-function appLogSince(offset: number): string {
-  try {
-    const fd = fs.openSync(appLog(), 'r');
-    const size = fs.fstatSync(fd).size;
-    const buffer = Buffer.alloc(Math.max(0, Math.min(size - offset, 65536)));
-    fs.readSync(fd, buffer, 0, buffer.length, Math.max(offset, size - 65536));
-    fs.closeSync(fd);
-    return buffer.toString('utf8');
-  } catch {
-    return '';
-  }
-}
 
-function appLogCrashed(offset: number): boolean {
-  return /Failed running/.test(appLogSince(offset));
-}
 
-export function failureFromLog(text: string, rootDir = root): string | null {
-  const lines = text.split('\n');
-  const i = lines.findIndex((l) => /^\w*(Error|Exception)\b.*:/.test(l) || /^\w+Error: /.test(l));
-  if (i < 0) {
-    const stop = lines.find((l) => /Failed running/.test(l));
-    return stop ? `processus arrêté sans erreur dans le journal (arrêt demandé par le code, process.exit par exemple) : ${stop.trim()}` : null;
-  }
-  const location = [...lines.slice(0, i)].reverse().find((l) => /:\d+$/.test(l.trim()));
-  const where = location ? location.trim().replace(rootDir + '/', '') : null;
-  return [where, lines[i].trim()].filter(Boolean).join('\n');
-}
 
-export function lastFailureFromLog(text: string, rootDir = root): string | null {
-  const start = text.lastIndexOf("Restarting '");
-  const segment = start < 0 ? text : text.slice(start);
-  return /Failed running/.test(segment) ? failureFromLog(segment, rootDir) : null;
-}
 
-function appLogFailure(offset: number): string | null {
-  return failureFromLog(appLogSince(offset));
-}
 
 
 
@@ -90,18 +49,7 @@ export function journeyTouched(
 
 
 
-const runTimeoutMs = Number(process.env.CTB_RUN_TIMEOUT_MS || 60000);
-const stepTimeoutMs = Number(process.env.CTB_STEP_TIMEOUT_MS || 20000);
 
-export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`sans réponse après ${ms} ms`)), ms);
-    promise.then(
-      (v) => (clearTimeout(t), resolve(v)),
-      (e) => (clearTimeout(t), reject(e)),
-    );
-  });
-}
 
 
 
@@ -115,15 +63,15 @@ export class Bench {
   rulesHash = '';
   invariantsHash = '';
   server: ServerCoverage;
-  private headless: Browser | undefined;
+  headless: Browser | undefined;
   sessions = new Map<string, Session>();
   private chain: Promise<unknown> = Promise.resolve();
   private changeChain: Promise<unknown> = Promise.resolve();
   responseWaiters: (() => void)[] = [];
   status: { phase: string; since: Date } = { phase: 'au repos', since: new Date() };
   app: { reachable: boolean; since: Date } = { reachable: false, since: new Date() };
-  private lastDownAt = 0;
-  private downWaiters: (() => void)[] = [];
+  lastDownAt = 0;
+  downWaiters: (() => void)[] = [];
   appFailure: { message: string; cause: string | null; at: Date } | null = null;
   active = new Map<number, { journey: string; trigger: string; startedAt: Date; step: number; steps: number; by: string | null }>();
   startedAt = new Date();
@@ -131,7 +79,7 @@ export class Bench {
   private queuedPaths: string[] = [];
   private queuedAt: Date | undefined;
   private queuedOrigin: 'watch' | 'startup' = 'watch';
-  private changeRunning = false;
+  changeRunning = false;
   private carriedPaths: string[] = [];
   private carriedChanges: number[] = [];
 
@@ -208,11 +156,6 @@ export class Bench {
   headed: Browser | undefined;
   blobContent = new Map<string, string>();
 
-  private async headlessBrowser(): Promise<Browser> {
-    if (!this.headless || !this.headless.isConnected()) this.headless = await chromium.launch({ headless: true });
-    return this.headless;
-  }
-
   listJourneys() {
     return readings.listJourneys(this);
   }
@@ -241,178 +184,12 @@ export class Bench {
     return proposals.proposeReference(this, sessionId, agent, reason);
   }
 
-  async replay(
+  replay(
     journeyName: string,
     trigger: 'change' | 'agent',
     options: { change?: { id: number; files: ChangedFile[] }; by?: string; shouldAbort?: () => string | null } = {},
   ) {
-    const journey = await journeyByName(this.pool, journeyName);
-    if (!journey) throw new BenchError(`Parcours inconnu : ${journeyName}.`);
-    const reference = await activeReference(this.pool, journey.id);
-    if (!reference) throw new BenchError(`Le parcours ${journeyName} n'a pas de référence validée.`);
-    const refCapture = await one<{ variables: Variables }>(this.pool, 'select variables from capture where id = $1', [reference.capture_id]);
-    const refSteps = await all<{ ordinal: number; action: Action; measures: Measures; trace_id: string }>(
-      this.pool,
-      'select ordinal, action, measures, trace_id from capture_step where capture_id = $1 and ordinal > 0 order by ordinal',
-      [reference.capture_id],
-    );
-    const values = generateValues(journey.definition.variables);
-    const capture = await one<{ id: number }>(
-      this.pool,
-      `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash) values ($1, $2, 'run', $3, $4, $5) returning id`,
-      [journey.id, journeyName, options.by ?? null, values, this.rulesHash],
-    );
-    const run = await one<{ id: number }>(
-      this.pool,
-      `insert into run (journey_id, reference_id, capture_id, change_id, trigger, requested_by) values ($1, $2, $3, $4, $5, $6) returning id`,
-      [journey.id, reference.id, capture!.id, options.change?.id ?? null, trigger, options.by ?? null],
-    );
-    await this.event('replay-started', { run: run!.id, change: options.change?.id, journey: journeyName, actor: options.by });
-    if (trigger === 'agent' && !this.changeRunning) this.setPhase(`rejeu de ${journeyName} demandé par ${options.by || 'un agent'}`);
-    this.active.set(run!.id, { journey: journeyName, trigger, startedAt: new Date(), step: 0, steps: refSteps.length, by: options.by ?? null });
-    await this.publishState();
-    const browser = await this.headlessBrowser();
-    const tab = await Tab.open(browser);
-    const deadline = Date.now() + runTimeoutMs;
-    let error: string | null = null;
-    const deviations: (Deviation & { id?: number; step: number; action: string; traceId: string; changedFunctions: unknown[] })[] = [];
-    const volatile: { step: number; measure: string; rules: string[]; reference: string; observed: string }[] = [];
-    const executed: StepCoverage[] = [];
-    let outcome: 'clean' | 'deviations' | 'failed' | 'interrupted' | 'error' = 'clean';
-    const earlierChanged: { file: string; function: string; lines: number[]; step: number }[] = [];
-    const notExecuted: string[] = [];
-    try {
-      if (!this.app.reachable) {
-        outcome = 'error';
-        error = `application injoignable (${this.contract.baseUrl}${this.contract.health}) au début du rejeu`;
-      }
-      for (const ref of outcome === 'error' ? [] : refSteps) {
-        const abort = options.shouldAbort?.();
-        if (abort) {
-          outcome = 'interrupted';
-          error = abort;
-          break;
-        }
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) {
-          outcome = 'error';
-          error = `délai limite du rejeu dépassé (${runTimeoutMs} ms) avant le pas ${ref.ordinal}`;
-          break;
-        }
-        this.active.get(run!.id)!.step = ref.ordinal;
-        void this.publishState();
-        const stepStart = Date.now();
-        let down: () => void = () => {};
-        const appDown = new Promise<'down'>((resolve) => {
-          down = () => resolve('down');
-          this.downWaiters.push(down);
-        });
-        const step = await Promise.race([
-          withTimeout(
-            tab.step({
-              action: substitute(ref.action, values),
-              contract: this.contract,
-              pool: this.pool,
-              server: this.server,
-              lock: this.lock,
-              ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
-            }),
-            Math.min(remaining, stepTimeoutMs),
-          ),
-          appDown,
-        ]).catch((e: Error) => {
-          error = /^sans réponse après/.test(e.message)
-            ? remaining < stepTimeoutMs
-              ? `délai limite du rejeu dépassé (${runTimeoutMs} ms) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`
-              : `délai limite du pas dépassé (${stepTimeoutMs} ms) au pas ${ref.ordinal} (${describeAction(ref.action)})`
-            : `pas ${ref.ordinal} (${describeAction(ref.action)}) : ${e.message}`;
-          return null;
-        });
-        this.downWaiters = this.downWaiters.filter((w) => w !== down);
-        if (!step) {
-          outcome = 'error';
-          break;
-        }
-        if (step === 'down' || !this.app.reachable || this.lastDownAt >= stepStart) {
-          outcome = 'error';
-          error = `application injoignable (${this.contract.baseUrl}${this.contract.health}) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`;
-          break;
-        }
-        const late = options.shouldAbort?.();
-        if (late) {
-          outcome = 'interrupted';
-          error = late;
-          break;
-        }
-        step.action = ref.action;
-        const breaches = checkInvariants(step.measures, this.invariants);
-        await saveStep(this.pool, capture!.id, ref.ordinal, step, breaches);
-        executed.push(step.coverage);
-        const inStep = options.change ? designation.changedFunctionsIn(this, step.coverage, options.change.files, step.measures.network, step.measures.console) : [];
-        for (const f of inStep) if (f.function === designation.notExecutedLabel && !notExecuted.includes(f.file)) notExecuted.push(f.file);
-        const earlier = earlierChanged.filter((e) => !inStep.some((f) => f.file === e.file && f.function === e.function));
-        const changedFunctions = [...inStep, ...earlier.map((e) => ({ ...e, inEarlierStep: e.step }))];
-        for (const f of inStep) if (!earlierChanged.some((e) => e.file === f.file && e.function === f.function)) earlierChanged.push({ ...f, step: ref.ordinal });
-        const base = { step: ref.ordinal, action: describeAction(ref.action), traceId: step.traceId, changedFunctions };
-        if (step.outcome === 'failed') {
-          deviations.push({ ...base, measure: 'action', class: 'strict', kind: 'impossible', reference: describeAction(ref.action), observed: step.error });
-          outcome = 'failed';
-          break;
-        }
-        const comparison = compareStep(ref.measures, step.measures, this.rules, refCapture!.variables, values);
-        for (const d of [...comparison.deviations, ...breaches]) deviations.push({ ...base, ...d });
-        for (const v of comparison.volatileIgnored) volatile.push({ step: ref.ordinal, ...v });
-        await this.pool.query('insert into run_step (run_id, ordinal, volatile_ignored) values ($1, $2, $3)', [
-          run!.id,
-          ref.ordinal,
-          JSON.stringify(comparison.volatileIgnored),
-        ]);
-      }
-    } finally {
-      this.active.delete(run!.id);
-      if (trigger === 'agent' && !this.changeRunning) this.status = { phase: this.active.size ? this.status.phase : 'au repos', since: new Date() };
-      await withTimeout(tab.close(), 3000).catch(() => {});
-      await this.publishState();
-    }
-    if (outcome === 'interrupted' || outcome === 'error') {
-      deviations.length = 0;
-      volatile.length = 0;
-    }
-    if (outcome === 'clean' && deviations.length) outcome = 'deviations';
-    for (const d of deviations) {
-      const row = await one<{ id: number }>(
-        this.pool,
-        `insert into deviation (run_id, ordinal, measure, class, kind, reference, observed, trace_id, changed_functions)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
-        [run!.id, d.step, d.measure, d.class, d.kind, JSON.stringify(d.reference), JSON.stringify(d.observed), d.traceId, JSON.stringify(d.changedFunctions)],
-      );
-      d.id = row!.id;
-    }
-    await this.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1', [run!.id, outcome, error]);
-    await this.pool.query('update capture set finished_at = now() where id = $1', [capture!.id]);
-    if (outcome === 'clean') await this.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
-    await this.event('replay-finished', { run: run!.id, change: options.change?.id, journey: journeyName, detail: { outcome, deviations: deviations.length, error } });
-    return {
-      run: run!.id,
-      journey: journeyName,
-      outcome,
-      ...(error ? { error } : {}),
-      deviations: deviations.map((d) => ({
-        id: d.id,
-        step: d.step,
-        action: d.action,
-        measure: d.measure,
-        class: d.class,
-        kind: d.kind,
-        reference: d.reference,
-        observed: d.observed,
-        traceId: d.traceId,
-        changedFunctions: d.changedFunctions,
-      })),
-      volatileIgnored: volatile,
-      executed,
-      notExecuted,
-    };
+    return replays.replay(this, journeyName, trigger, options);
   }
 
   proposeReplacement(input: { run: number; agent: string; reason: string; explanations: { deviation?: number; deviations?: number[]; explanation: string }[] }) {
@@ -506,7 +283,7 @@ export class Bench {
     }
   }
 
-  private setPhase(phase: string): void {
+  setPhase(phase: string): void {
     this.status = { phase, since: new Date() };
     void this.publishState();
   }
@@ -535,29 +312,8 @@ export class Bench {
     };
   }
 
-  async monitorApp(): Promise<void> {
-    let reachable = false;
-    try {
-      const res = await fetch(this.contract.baseUrl + this.contract.health, { signal: AbortSignal.timeout(1500) });
-      reachable = res.ok;
-    } catch {
-      reachable = false;
-    }
-    if (!reachable) this.lastDownAt = Date.now();
-    if (reachable !== this.app.reachable) {
-      this.app = { reachable, since: new Date() };
-      if (!reachable) this.downWaiters.splice(0).forEach((w) => w());
-      await this.event(reachable ? 'app-reachable' : 'app-unreachable', { detail: { url: this.contract.baseUrl + this.contract.health } });
-      await this.publishState();
-    }
-    if (reachable && this.server.connected === false && !this.changeRunning) {
-      const before = this.server.pid;
-      await this.server.ensure().catch(() => {});
-      if (before && this.server.pid && this.server.pid !== before) {
-        await this.event('app-restarted', { detail: { pidBefore: before, pidAfter: this.server.pid } });
-        await this.publishState();
-      }
-    }
+  monitorApp() {
+    return replays.monitorApp(this);
   }
 
   private async handleChange(
@@ -606,21 +362,21 @@ export class Bench {
     const journeys = (await all<{ name: string }>(this.pool, 'select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null order by j.name')).map(
       (j) => j.name,
     );
-    const logOffset = appLogSize();
+    const logOffset = replays.appLogSize();
     if (files.some((f) => f.side === 'server' && isScript(f.path))) {
       this.setPhase('redémarrage de l\'application');
-      await this.waitForRestart(superseded, logOffset);
+      await replays.waitForRestart(this, superseded, logOffset);
     }
     await this.pool.query('update code_change set ready_at = now() where id = $1', [changeId]);
     const runs: Awaited<ReturnType<Bench["replay"]>>[] = [];
     let interruption = superseded();
     let appDown: { message: string; cause: string | null; during?: string } | null = null;
-    if (!interruption && !(await this.healthy())) {
-      const cause = appLogFailure(logOffset) ?? lastFailureFromLog(appLogSince(0)) ?? this.appFailure?.cause ?? null;
+    if (!interruption && !(await replays.healthy(this))) {
+      const cause = replays.appLogFailure(logOffset) ?? replays.lastFailureFromLog(replays.appLogSince(0)) ?? this.appFailure?.cause ?? null;
       appDown = { message: "l'application ne démarre plus ou ne répond plus après ce changement : aucun parcours n'a pu être vérifié", cause };
       this.appFailure = { ...appDown, at: new Date() };
       await this.event('app-start-failed', { change: changeId, detail: appDown });
-      for (const name of journeys) runs.push(await this.errorRun(name, changeId, `application injoignable après le changement ${changeId}${cause ? ` : ${cause.split('\n').pop()}` : ''}`));
+      for (const name of journeys) runs.push(await replays.errorRun(this, name, changeId, `application injoignable après le changement ${changeId}${cause ? ` : ${cause.split('\n').pop()}` : ''}`));
     } else {
       this.appFailure = null;
     }
@@ -636,7 +392,7 @@ export class Bench {
     }
     interruption ||= superseded();
     if (!interruption && !appDown && runs.some((r) => r.outcome === 'error' && /^application injoignable/.test((r as any).error || ''))) {
-      appDown = await this.stoppedDuringReplay(logOffset, runs);
+      appDown = await replays.stoppedDuringReplay(this, logOffset, runs);
       if (appDown) {
         this.appFailure = { ...appDown, at: new Date() };
         await this.event('app-stopped', { change: changeId, detail: appDown });
@@ -735,78 +491,6 @@ export class Bench {
       out.push({ path: r.path, side: dir.side, fromHash: r.seen, toHash: r.head, newChanged: [], functions: [], standing: true });
     }
     return out;
-  }
-
-  private async healthy(): Promise<boolean> {
-    try {
-      const res = await fetch(this.contract.baseUrl + this.contract.health, { signal: AbortSignal.timeout(1000) });
-      return res.ok;
-    } catch {
-      return false;
-    }
-  }
-
-  private async stoppedDuringReplay(logOffset: number, runs: { journey: string; outcome: string; error?: string }[]) {
-    const deadline = Date.now() + 2500;
-    while (!appLogCrashed(logOffset) && Date.now() < deadline) {
-      if (await this.healthy()) break;
-      await sleep(100);
-    }
-    const crashed = appLogCrashed(logOffset);
-    if (!crashed && (await this.healthy())) return null;
-    const first = runs.find((r) => r.outcome === 'error' && /^application injoignable/.test(r.error || ''))!;
-    return {
-      message: `l'application s'est arrêtée pendant le rejeu de ${first.journey} : les parcours suivants n'ont pas pu être vérifiés, et le code modifié non exercé n'est pas établi`,
-      cause: crashed ? appLogFailure(logOffset) : null,
-      during: first.journey,
-    };
-  }
-
-  private async errorRun(journeyName: string, changeId: number, message: string) {
-    const journey = await journeyByName(this.pool, journeyName);
-    const reference = journey ? await activeReference(this.pool, journey.id) : undefined;
-    const capture = await one<{ id: number }>(
-      this.pool,
-      `insert into capture (journey_id, journey_name, origin, variables, rules_hash, finished_at) values ($1, $2, 'run', '{}', $3, now()) returning id`,
-      [journey?.id ?? null, journeyName, this.rulesHash],
-    );
-    const run = await one<{ id: number }>(
-      this.pool,
-      `insert into run (journey_id, reference_id, capture_id, change_id, trigger, outcome, error, finished_at)
-       values ($1, $2, $3, $4, 'change', 'error', $5, now()) returning id`,
-      [journey!.id, reference!.id, capture!.id, changeId, message],
-    );
-    await this.event('replay-finished', { run: run!.id, change: changeId, journey: journeyName, detail: { outcome: 'error', error: message } });
-    return { run: run!.id, journey: journeyName, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], executed: [] as StepCoverage[], notExecuted: [] as string[] };
-  }
-
-  private async waitForRestart(superseded: () => string | null, logOffset = appLogSize()): Promise<void> {
-    const before = this.server.pid;
-    this.server.suspend(300);
-    const deadline = Date.now() + 15000;
-    const restartWindow = Date.now() + 2500;
-    while (Date.now() < deadline && !superseded()) {
-      if (appLogCrashed(logOffset)) return;
-      await this.server.ensure().catch(() => {});
-      const restarted = this.server.connected && this.server.pid !== before;
-      if (restarted || (Date.now() > restartWindow && this.server.connected)) break;
-      if (this.server.connected) this.server.suspend(200);
-      await sleep(100);
-    }
-    while (Date.now() < deadline && !superseded()) {
-      if (appLogCrashed(logOffset)) return;
-      try {
-        const res = await fetch(this.contract.baseUrl + this.contract.health, { signal: AbortSignal.timeout(1000) });
-        if (res.ok) {
-          if (!this.app.reachable) {
-            this.app = { reachable: true, since: new Date() };
-            await this.event('app-reachable', { detail: { url: this.contract.baseUrl + this.contract.health } });
-          }
-          return;
-        }
-      } catch {}
-      await sleep(100);
-    }
   }
 
   async shutdown(): Promise<void> {

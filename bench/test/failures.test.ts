@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { failureFromLog, lastFailureFromLog } from '../src/engine.ts';
+import { failureFromLog, lastFailureFromLog } from '../src/replay.ts';
 import { baseStateOf } from '../src/screen.ts';
 
 test('la cause d un démarrage manqué est lue dans le journal de l application', () => {
