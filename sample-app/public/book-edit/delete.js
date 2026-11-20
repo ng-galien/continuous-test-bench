@@ -1,5 +1,16 @@
 const article = document.querySelector('#book');
 
+const style = document.createElement('style');
+style.textContent = `
+#book-delete { margin-top: 1.5rem; }
+#book-delete p { margin: 0 0 0.5rem; }
+#book-delete button { margin-right: 0.5rem; }
+#book-delete .book-delete-danger { border-color: #b42318; background: #b42318; }
+#book-delete .book-delete-secondary { border-color: #9fb3c8; background: #fff; color: #1f2933; }
+#book-delete [role="alert"] { color: #b42318; }
+`;
+document.head.append(style);
+
 function button(label, className) {
   const element = document.createElement('button');
   element.type = 'button';
