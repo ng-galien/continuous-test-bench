@@ -136,7 +136,9 @@ Quand un fichier servi est supprimé ou qu'un script du navigateur ne s'exécute
 `causes` : fichier, fait, lignes, erreur de page, parcours touchés. Par exécution, `fromCause` résume les écarts qui en
 découlent (nombre, pas, nombre par mesure, premier écart, identifiants pour `deviation_read`) au lieu de les lister ; les
 autres écarts restent listés en groupes. Une fois la cause établie, l'action d'un pas suivant n'attend que 400 ms
-(`CTB_ACTION_TIMEOUT_AFTER_CAUSE_MS`) au lieu de 5 s : la réponse arrive dans le délai d'un changement ordinaire. Chaque groupe donne les fonctions modifiées exécutées dans le
+(`CTB_ACTION_TIMEOUT_AFTER_CAUSE_MS`) au lieu de 5 s : la réponse arrive dans le délai d'un changement ordinaire. La
+cause reste dite dans la réponse des changements suivants tant que le fichier diffère de la version vue par la
+référence, quel que soit le fichier changé ensuite. Chaque groupe donne les fonctions modifiées exécutées dans le
 pas, ou dans un pas précédent (marquées `inEarlierStep`). Une exécution en écart peut être proposée en remplacement par
 `propose_replacement`, avec une explication pour chacun de ses écarts ou pour chaque groupe. Les autres outils sont `replay`, `deviation_read`, `proposal_read`, `coverage_read`, `query` (lecture seule
 de la base du banc), `journeys`, `feedback` et `feedback_follow_up`. Chaque outil refuse un argument inconnu en donnant
@@ -153,7 +155,10 @@ ctb feedbacks                                   # retours ouverts (--all : tous 
 ctb follow-up <retour> --fixed <commit> --by "<nom>"
 ctb follow-up <retour> --dismissed "<raison>" --by "<nom>"
 ctb follow-up <retour> --reopen --by "<nom>"
+ctb feedback-withdraw <retour> --by "<nom>"     # retire un retour d'essai et ses événements (son auteur seulement)
 ```
+
+Chaque suite reste dans le fil de la boucle avec son auteur et son heure ; la rubrique Retours en montre l'histoire.
 
 La rubrique Retours de l'écran montre chaque retour avec son état, les comptes des ouverts, corrigés, non retenus et
 utiles, par nature et dans le temps, et se met à jour quand une suite est consignée. L'humain y dépose son propre retour
