@@ -284,6 +284,13 @@ async function followUp() {
   print(await withBench((b) => b.settleFeedback(input)));
 }
 
+async function withdrawFeedback() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { by: { type: 'string' } } });
+  const id = Number(positionals[0]);
+  if (!id || !values.by) throw new UsageError('Usage : ctb feedback-withdraw <retour> --by "<nom de son auteur>"');
+  print(await withBench((b) => b.withdrawFeedback({ feedback: id, by: values.by! })));
+}
+
 async function mcpCall() {
   const client = new Client({ name: 'ctb-cli', version: '0.1.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${ports.mcp}/mcp`)));
@@ -328,6 +335,7 @@ ctb validate <id> --by "<nom>" --reason "<raison>"
 ctb reject <id> --by "<nom>" --reason "<raison>"
 ctb feedbacks [--all] [--json]   retours ouverts (--all : tous, avec leur suite)
 ctb follow-up <retour> (--fixed <commit> | --dismissed "<raison>" | --reopen) --by "<nom>"
+ctb feedback-withdraw <retour> --by "<nom de son auteur>"   retire un retour d'essai et ses événements"
 ctb mcp [--list | <outil> '<arguments JSON>']
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
 ctb sql "<requête en lecture seule>"`;
@@ -343,6 +351,7 @@ try {
   else if (command === 'proposal') await proposal();
   else if (command === 'mcp') await mcpCall();
   else if (command === 'feedbacks') await feedbacks();
+  else if (command === 'feedback-withdraw') await withdrawFeedback();
   else if (command === 'follow-up') await followUp();
   else if (command === 'sql') await sql();
   else if (command === 'query') await query();

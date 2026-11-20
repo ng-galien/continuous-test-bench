@@ -1065,6 +1065,20 @@ export class Bench {
     return row;
   }
 
+  /** Retire un retour déposé pour un essai, avec ses événements ; seul son auteur le retire. */
+  async withdrawFeedback(input: { feedback: number; by: string }) {
+    if (!input.by?.trim()) throw new BenchError('Le nom de qui retire le retour est obligatoire (by).');
+    const current = await one<{ agent: string }>(this.pool, 'select agent from feedback where id = $1', [input.feedback]);
+    if (!current) throw new BenchError(`Aucun retour ${input.feedback}.`);
+    if (current.agent !== input.by.trim()) throw new BenchError(`Le retour ${input.feedback} est de ${current.agent} : seul son auteur le retire.`);
+    const events = await this.pool.query(
+      "delete from loop_event where kind in ('feedback', 'feedback-follow-up') and (detail->>'feedback')::int = $1",
+      [input.feedback],
+    );
+    await this.pool.query('delete from feedback where id = $1', [input.feedback]);
+    return { feedback: input.feedback, withdrawn: true, events: events.rowCount };
+  }
+
   async listFeedback(filter: { status?: string } = {}) {
     return all(
       this.reader,
