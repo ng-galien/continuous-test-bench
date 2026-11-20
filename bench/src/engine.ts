@@ -189,6 +189,7 @@ export function changedFunctionsInStep(
   const pageErrors = consoleErrors.filter((m) => m.startsWith('pageerror:'));
   for (const f of files) {
     const url = servedPath(contract, f.path);
+    if (f.standing && f.toHash && (!isScript(f.path) || f.side !== 'browser')) continue;
     if (!f.toHash) {
       if (requested(url)) out.push({ file: f.path, function: deletedRequestedLabel, lines: [] });
       else if (coverage[f.path] === undefined && url === null) out.push({ file: f.path, function: deletedLabel, lines: [] });
@@ -203,7 +204,7 @@ export function changedFunctionsInStep(
       out.push({ file: f.path, function: notExecutedLabel, lines: f.newChanged, pageErrors });
       continue;
     }
-    if (!c || c.hash !== f.toHash) continue;
+    if (!c || c.hash !== f.toHash || f.standing) continue;
     const hit = f.newChanged.filter((l) => c.lines.includes(l));
     if (!hit.length) continue;
     const index = functionIndex(contentOf(f));
@@ -248,6 +249,8 @@ type ChangedFile = {
   toHash: string | null;
   newChanged: number[];
   functions: string[];
+  /** Fichier hors du changement courant qui diffère encore de la version vue par la référence : seule sa cause est désignée. */
+  standing?: true;
 };
 
 type Session = {
@@ -1280,9 +1283,10 @@ export class Bench {
     } else {
       this.appFailure = null;
     }
+    const standing = await this.standingFiles(files);
     for (const name of interruption || appDown ? [] : selected) {
       this.setPhase(`rejeu de ${name}`);
-      const run = await this.replay(name, 'change', { change: { id: changeId, files }, shouldAbort: superseded });
+      const run = await this.replay(name, 'change', { change: { id: changeId, files: [...files, ...standing] }, shouldAbort: superseded });
       runs.push(run);
       if (run.outcome === 'interrupted') {
         interruption = run.error ?? 'interrompu';
@@ -1327,7 +1331,7 @@ export class Bench {
         await this.pool.query('delete from source_head where path = $1', [h.path]);
       }
     }
-    const uncovered = appDown ? [] : this.uncovered(files, runs.flatMap((r) => r.executed), runs.flatMap((r) => r.notExecuted));
+    const uncovered = appDown ? [] : await this.withoutCauseEffects(this.uncovered(files, runs.flatMap((r) => r.executed), runs.flatMap((r) => r.notExecuted)), runs);
     const body = {
       change: { id: changeId, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
       ...(appDown ? { appDown } : {}),
@@ -1404,6 +1408,42 @@ export class Bench {
       }
     }
     return { selected: [...selected].sort(), unlinked };
+  }
+
+  /**
+   * Fichiers servis hors du changement courant qui diffèrent encore de la version vue par une référence active :
+   * supprimés, ou scripts du navigateur changés. Une cause établie sur l'un d'eux reste dite tant qu'il n'est pas réparé.
+   */
+  private async standingFiles(files: ChangedFile[]): Promise<ChangedFile[]> {
+    const inChange = new Set(files.map((f) => f.path));
+    const rows = await all<{ path: string; seen: string; head: string | null }>(
+      this.pool,
+      `select distinct v.path, v.hash as seen, h.hash as head from reference_seen_source v left join source_head h on h.path = v.path
+        where v.hash is distinct from h.hash`,
+    );
+    const out: ChangedFile[] = [];
+    for (const r of rows) {
+      const dir = sourceDirOf(this.contract, r.path);
+      if (!dir || inChange.has(r.path) || out.some((f) => f.path === r.path)) continue;
+      if (r.head && !(dir.side === 'browser' && isScript(r.path))) continue;
+      out.push({ path: r.path, side: dir.side, fromHash: r.seen, toHash: r.head, newChanged: [], functions: [], standing: true });
+    }
+    return out;
+  }
+
+  /** Code modifié non exercé : une fonction que la référence exerçait n'est pas signalée quand une cause établie dans la même exécution l'explique. */
+  private async withoutCauseEffects(uncovered: { file: string; function: string; lines: number[] }[], runs: { journey: string; notExecuted: string[]; deviations: any[] }[]) {
+    const affected = runs.filter((r) => r.notExecuted.length || r.deviations.some((d) => (d.changedFunctions || []).some((f: any) => causeFacts[f.function]))).map((r) => r.journey);
+    if (!uncovered.length || !affected.length) return uncovered;
+    const rows = await all<{ path: string; fn: string }>(
+      this.pool,
+      `select distinct f.key as path, fn->>'name' as fn from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
+         join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0, jsonb_each(s.coverage) f, jsonb_array_elements(f.value->'functions') fn
+        where j.name = any($1)`,
+      [affected],
+    );
+    const exercised = new Set(rows.map((r) => `${r.path}\u0000${r.fn}`));
+    return uncovered.filter((u) => !exercised.has(`${u.file}\u0000${u.function}`));
   }
 
   private uncovered(files: ChangedFile[], executed: StepCoverage[], notExecuted: string[] = []) {

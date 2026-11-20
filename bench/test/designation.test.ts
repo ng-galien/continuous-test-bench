@@ -62,3 +62,15 @@ test('sans fichier supprimé ni script cassé, les écarts restent listés', () 
   assert.equal(perRun[0].fromCause, undefined);
   assert.equal(perRun[0].groups.length, 1);
 });
+
+test('une cause restée en vigueur hors du changement courant est désignée seule, sans ses fonctions', () => {
+  const standing = { ...detail, fromHash: 'a', toHash: 'b', newChanged: [], functions: [], standing: true as const };
+  const errors = ['pageerror: Unexpected token )'];
+  assert.deepEqual(changedFunctionsInStep(contract, {}, [standing], network, errors, () => ''), [
+    { file: 'app/public/detail.js', function: notExecutedLabel, lines: [], pageErrors: errors },
+  ]);
+  const running = { 'app/public/detail.js': { hash: 'b', side: 'browser' as const, lines: [1, 2, 3], functions: [] } };
+  assert.deepEqual(changedFunctionsInStep(contract, running, [{ ...standing, newChanged: [1, 2] }], network, [], () => 'function load() {\n}\n'), []);
+  const gone = { ...standing, toHash: null };
+  assert.deepEqual(changedFunctionsInStep(contract, {}, [gone], network, [], () => ''), [{ file: 'app/public/detail.js', function: '(fichier supprimé, demandé dans ce pas)', lines: [] }]);
+});
