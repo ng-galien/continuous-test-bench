@@ -26,7 +26,7 @@ async function load() {
   }
   const book = await response.json();
   article.querySelector('h1').textContent = book.title;
-  list.replaceChildren(...field('Titre', book.title), ...field('Auteur', book.author));
+  list.replaceChildren(...field('Titre', book.title), ...field('Auteur', book.author), ...field('ISBN', book.isbn || '—'));
   article.after(backLink(book.shelf));
 }
 

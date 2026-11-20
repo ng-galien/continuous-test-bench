@@ -7,3 +7,5 @@ create table if not exists book (
 );
 
 create index if not exists book_shelf on book (shelf);
+
+alter table book add column if not exists isbn text;

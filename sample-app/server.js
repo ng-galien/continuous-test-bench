@@ -61,7 +61,7 @@ function listPage(shelf) {
 <p id="status" role="status"></p>
 <button id="sample" type="button" hidden>Remplir avec des exemples</button>
 <table id="books" hidden>
-<thead><tr><th scope="col">Titre</th><th scope="col">Auteur</th></tr></thead>
+<thead><tr><th scope="col">Titre</th><th scope="col">Écrit par</th></tr></thead>
 <tbody></tbody>
 </table>`,
     'list.js',
@@ -77,6 +77,8 @@ function formPage(shelf) {
 <input id="title" name="title">
 <label for="author">Auteur</label>
 <input id="author" name="author">
+<label for="isbn">ISBN</label>
+<input id="isbn" name="isbn">
 <ul id="errors" role="alert"></ul>
 <button type="submit">Enregistrer</button>
 </form>
@@ -120,26 +122,26 @@ function validateBook(input) {
 
 async function createBook(shelf, input) {
   const result = await pool.query(
-    'insert into book (shelf, title, author) values ($1, $2, $3) returning id',
-    [shelf, String(input.title).trim(), String(input.author).trim()],
+    'insert into book (shelf, title, author, isbn) values ($1, $2, $3, $4) returning id',
+    [shelf, String(input.title).trim(), String(input.author).trim(), input.isbn ? String(input.isbn).trim() : null],
   );
   return result.rows[0].id;
 }
 
 const samples = [
-  ['Dune', 'Frank Herbert'],
-  ['Fondation', 'Isaac Asimov'],
-  ['Hypérion', 'Dan Simmons'],
+  ['Dune', 'Frank Herbert', '978-2-266-32083-2'],
+  ['Fondation', 'Isaac Asimov', '978-2-07-036053-4'],
+  ['Hypérion', 'Dan Simmons', '978-2-266-11155-3'],
 ];
 
 async function seedShelf(shelf) {
-  const values = samples.map((_, i) => `($1, $${i * 2 + 2}, $${i * 2 + 3})`).join(', ');
-  await pool.query(`insert into book (shelf, title, author) values ${values}`, [shelf, ...samples.flat()]);
+  const values = samples.map((_, i) => `($1, $${i * 3 + 2}, $${i * 3 + 3}, $${i * 3 + 4})`).join(', ');
+  await pool.query(`insert into book (shelf, title, author, isbn) values ${values}`, [shelf, ...samples.flat()]);
   return samples.length;
 }
 
 async function getBook(id) {
-  const result = await pool.query('select id, shelf, title, author from book where id = $1', [id]);
+  const result = await pool.query('select id, shelf, title, author, isbn from book where id = $1', [id]);
   return result.rows[0];
 }
 
