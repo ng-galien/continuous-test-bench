@@ -188,7 +188,7 @@ export function buildServer(bench: Bench): McpServer {
     'feedback',
     {
       title: 'Retour d\'expérience',
-      description: 'Enregistre votre retour sur le banc : ce qui a été lent, pénible, ambigu, manquant ou utile, avec le fait précis. Arguments : agent (votre nom), nature (lent, pénible, ambigu, manquant ou utile), text, about (facultatif : outil, réponse ou exécution concernés), delayMs (facultatif).',
+      description: 'Enregistre votre retour sur le banc : ce qui a été lent, pénible, ambigu, manquant ou utile, avec le fait précis. Un retour autre qu\'utile reste ouvert jusqu\'à ce que feedback_follow_up consigne sa suite. Arguments : agent (votre nom), nature (lent, pénible, ambigu, manquant ou utile), text, about (facultatif : outil, réponse ou exécution concernés), delayMs (facultatif).',
       inputSchema: {
         agent: z.string(),
         nature: z.enum(['lent', 'pénible', 'ambigu', 'manquant', 'utile']),
@@ -198,6 +198,25 @@ export function buildServer(bench: Bench): McpServer {
       },
     },
     guarded((a: any) => bench.feedback(a)),
+  );
+
+  const followUp = {
+    feedback: z.number().int().describe('Numéro du retour'),
+    status: z.enum(['ouvert', 'corrigé', 'non retenu']),
+    commit: z.string().optional().describe('Commit qui corrige le retour, obligatoire pour corrigé'),
+    reason: z.string().optional().describe('Raison, obligatoire pour non retenu'),
+    by: z.string().describe('Nom de qui consigne la suite'),
+  };
+  server.registerTool(
+    'feedback_follow_up',
+    {
+      title: 'Suite d\'un retour',
+      description:
+        'Consigne la suite donnée à un retour d\'expérience : corrigé (avec le commit qui le corrige), non retenu (avec la raison) ou ouvert de nouveau. ' +
+        'Un retour utile n\'attend pas de suite. Arguments : feedback, status, commit, reason, by.',
+      inputSchema: strict('feedback_follow_up', followUp),
+    },
+    guarded((a: any) => bench.settleFeedback(a)),
   );
 
   return server;

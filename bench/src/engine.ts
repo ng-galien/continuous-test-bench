@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Ajv } from 'ajv';
@@ -171,6 +172,15 @@ export function hoistCommonDesignations<G extends { changedFunctions: any[] }>(g
   const keys = new Set(common.map(key));
   const inEveryGroup = common.map(({ inEarlierStep, step, ...f }: any) => f as Designation);
   return { inEveryGroup, groupsByRun: groupsByRun.map((gs) => gs.map((g) => ({ ...g, changedFunctions: g.changedFunctions.filter((f) => !keys.has(key(f))) }))) };
+}
+
+export function resolveCommit(ref: string, cwd = root): string | undefined {
+  if (!/^[0-9a-f]{4,40}$/i.test(ref)) return undefined;
+  try {
+    return execFileSync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export class BenchError extends Error {
@@ -949,11 +959,43 @@ export class Bench {
     if (!input.text?.trim()) throw new BenchError('Le texte du retour est obligatoire.');
     const row = await one<{ id: number; at: Date }>(
       this.pool,
-      'insert into feedback (agent, nature, text, about, delay_ms) values ($1, $2, $3, $4, $5) returning id, at',
-      [input.agent, input.nature, input.text, input.about ?? null, input.delayMs ?? null],
+      'insert into feedback (agent, nature, text, about, delay_ms, status) values ($1, $2, $3, $4, $5, $6) returning id, at',
+      [input.agent, input.nature, input.text, input.about ?? null, input.delayMs ?? null, input.nature === 'utile' ? null : 'ouvert'],
     );
     await this.event('feedback', { actor: input.agent, detail: { feedback: row!.id, nature: input.nature } });
     return { feedback: row!.id, at: row!.at };
+  }
+
+  async settleFeedback(input: { feedback: number; status: string; commit?: string; reason?: string; by: string }) {
+    const statuses = ['ouvert', 'corrigé', 'non retenu'];
+    if (!statuses.includes(input.status)) throw new BenchError(`État attendu : ${statuses.join(', ')}.`);
+    if (!input.by?.trim()) throw new BenchError('Le nom de qui consigne la suite est obligatoire (by).');
+    const current = await one<{ nature: string }>(this.pool, 'select nature from feedback where id = $1', [input.feedback]);
+    if (!current) throw new BenchError(`Aucun retour ${input.feedback}.`);
+    if (current.nature === 'utile') throw new BenchError(`Le retour ${input.feedback} est un retour utile : il n'attend pas de suite.`);
+    let commit: string | null = null;
+    if (input.status === 'corrigé') {
+      if (!input.commit?.trim()) throw new BenchError('Un retour corrigé porte le commit qui le corrige (commit).');
+      commit = resolveCommit(input.commit.trim()) ?? null;
+      if (!commit) throw new BenchError(`Le commit ${input.commit} est inconnu du dépôt.`);
+    } else if (input.commit) throw new BenchError('Seul un retour corrigé porte un commit.');
+    if (input.status === 'non retenu' && !input.reason?.trim()) throw new BenchError('Un retour non retenu porte sa raison (reason).');
+    const row = await one(
+      this.pool,
+      `update feedback set status = $2, fix_commit = $3, reason = $4, settled_by = $5, settled_at = now() where id = $1
+       returning id, nature, status, fix_commit as commit, reason, settled_by as by, settled_at as at`,
+      [input.feedback, input.status, commit, input.reason?.trim() || null, input.by.trim()],
+    );
+    return row;
+  }
+
+  async listFeedback(filter: { status?: string } = {}) {
+    return all(
+      this.reader,
+      `select id, at, agent, nature, text, about, delay_ms, status, fix_commit as commit, reason, settled_by, settled_at from feedback
+        where $1::text is null or status = $1 order by id`,
+      [filter.status ?? null],
+    );
   }
 
   async awaitResponse(after: number | undefined, timeoutMs: number, change?: number) {

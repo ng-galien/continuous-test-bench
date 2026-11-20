@@ -181,6 +181,23 @@ alter table run add column if not exists error text;
 alter table run drop constraint if exists run_outcome_check;
 alter table run add constraint run_outcome_check check (outcome in ('clean', 'deviations', 'failed', 'interrupted', 'error'));
 
+alter table feedback add column if not exists status text;
+alter table feedback add column if not exists fix_commit text;
+alter table feedback add column if not exists reason text;
+alter table feedback add column if not exists settled_by text;
+alter table feedback add column if not exists settled_at timestamptz;
+update feedback set status = 'ouvert' where status is null and nature <> 'utile';
+alter table feedback drop constraint if exists feedback_status_check;
+alter table feedback add constraint feedback_status_check check (
+  case
+    when nature = 'utile' then status is null
+    when status = 'ouvert' then fix_commit is null
+    when status = 'corrigé' then fix_commit is not null and settled_by is not null
+    when status = 'non retenu' then reason is not null and settled_by is not null
+    else false
+  end
+);
+
 create table if not exists bench_state (
   id int primary key check (id = 1),
   phase text not null,
