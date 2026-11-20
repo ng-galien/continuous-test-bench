@@ -141,8 +141,8 @@ export class Screen {
     this.pool = connect('bench', 2);
     this.reader = connect('bench_reader', 4);
     for (const p of [this.pool, this.reader]) p.on('error', () => {});
-    this.bench = new Bench(this.pool, this.reader, this.contract);
     this.sources = new BenchSourceProvider(this.reader, this.contract);
+    this.bench = new Bench(this.pool, this.reader, this.contract, this.sources);
   }
 
   sources: SourceProvider;

@@ -11,6 +11,7 @@ import type { StepCoverage } from './coverage.ts';
 import { all, one, readOnlyQuery } from './db.ts';
 import { actionSchema, actionTimeoutAfterCauseMs, describeAction, storeBlob, Tab, type Action, type StepResult } from './browser.ts';
 import { ServerCoverage } from './inspector.ts';
+import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
 import { changedLines, functionIndex, hashOf, innermostFunction, listSources, significantLines, sourceDirOf } from './sources.ts';
 
 export type JourneyDefinition = {
@@ -360,10 +361,13 @@ export class Bench {
   private carriedPaths: string[] = [];
   private carriedChanges: number[] = [];
 
-  constructor(pool: pg.Pool, reader: pg.Pool, contract: Contract) {
+  sources: SourceProvider;
+
+  constructor(pool: pg.Pool, reader: pg.Pool, contract: Contract, sources?: SourceProvider) {
     this.pool = pool;
     this.reader = reader;
     this.contract = contract;
+    this.sources = sources ?? new BenchSourceProvider(pool, contract);
     this.rules = loadRules(contract);
     this.invariants = loadInvariants(contract);
     this.server = new ServerCoverage(contract.coverage.server?.address || '127.0.0.1:9229');
@@ -947,7 +951,8 @@ export class Bench {
     );
     const perJourney: Record<string, Record<string, string[]>> = {};
     const linesByFile = new Map<string, Set<number>>();
-    const heads = new Map((await all<{ path: string; hash: string }>(this.pool, 'select path, hash from source_head')).map((h) => [h.path, h.hash]));
+    const list = await this.sources.list();
+    const heads = new Map(list.map((f) => [f.path, f.version]));
     for (const r of refs) {
       perJourney[r.name] ||= {};
       for (const [file, c] of Object.entries(r.coverage)) {
@@ -968,7 +973,7 @@ export class Bench {
       `select distinct j.name, n->>'path' as path from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
          join capture_step s on s.capture_id = r.selection_capture_id, jsonb_array_elements(s.measures->'network') n`,
     );
-    for (const rel of listSources(this.contract)) {
+    for (const { path: rel } of list) {
       if (!isScript(rel)) {
         const url = servedPath(this.contract, rel);
         const journeys = url ? [...new Set(loadedBy.filter((l) => l.path.split('?')[0] === url).map((l) => l.name))] : [];
@@ -980,7 +985,8 @@ export class Bench {
         });
         continue;
       }
-      const content = fs.readFileSync(path.join(root, rel), 'utf8');
+      const content = (await this.sources.read(rel))?.content;
+      if (content === undefined) continue;
       const significant = significantLines(content, content.split('\n').map((_, i) => i + 1));
       const index = functionIndex(content);
       const server = sourceDirOf(this.contract, rel)?.side === 'server';
