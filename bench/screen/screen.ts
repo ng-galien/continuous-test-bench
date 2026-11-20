@@ -750,17 +750,14 @@ function defaultSource(c: any, tree: any) {
   return scripts[0]?.p || tree?.files?.[0]?.p || null;
 }
 
-function crumbs(path: any) {
+function crumbs(path: string) {
   const parts = short(path).split('/');
-  const prefix = path.length - short(path).length;
-  let acc = path.slice(0, prefix);
-  return parts
-    .map((p, i) => {
-      acc += (i ? '/' : '') + p;
-      if (i === parts.length - 1) return `<span class="crumb last">${esc(p)}</span>`;
-      return `<button type="button" class="crumb" data-crumb="${esc(acc.replace(/\/$/, ''))}">${esc(p)}</button><span class="crumb-sep">/</span>`;
-    })
-    .join('');
+  const prefix = path.slice(0, path.length - short(path).length);
+  const dirs = parts.slice(0, -1).map((p, i) => ({ name: p, path: prefix + parts.slice(0, i + 1).join('/') }));
+  const kept = dirs.length > 3 ? dirs.slice(-2) : dirs;
+  const hidden = dirs.length > 3 ? dirs.slice(0, -2) : [];
+  const button = (d: { name: string; path: string }, label = d.name) => `<button type="button" class="crumb" data-crumb="${esc(d.path)}" title="${esc(d.path)}">${esc(label)}</button><span class="crumb-sep">/</span>`;
+  return `${hidden.length ? button(hidden[hidden.length - 1], '…') : ''}${kept.map((d) => button(d)).join('')}<span class="crumb last" title="${esc(path)}">${esc(parts[parts.length - 1])}</span>`;
 }
 
 function sourcePanel(c: any) {

@@ -592,11 +592,11 @@ tr.click[data-source] td:first-child { color: var(--blue); }
   border-radius: var(--radius-s); padding: 2px 5px; background: var(--surface-2); pointer-events: none;
 }
 .ex-search input:focus + kbd, .ex-search input:not(:placeholder-shown) + kbd { display: none; }
-.ex-filters { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.ex-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
 .ex-seg { flex: none; }
 .ex-seg button { padding: 3px 8px; font-size: 12px; white-space: nowrap; }
 .ex-journey {
-  flex: 1 1 0; min-width: 0; font-size: 12px; padding: 3px 4px; border: 1px solid var(--line-strong); border-radius: var(--radius);
+  flex: 1 1 110px; min-width: 0; font-size: 12px; padding: 3px 4px; border: 1px solid var(--line-strong); border-radius: var(--radius);
   background: var(--surface); color: var(--ink-2); height: 25px;
 }
 .ex-journey.on { border-color: var(--blue); color: var(--blue); }
