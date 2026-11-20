@@ -161,6 +161,10 @@ export class Bench {
     return proposals.proposeReplacement(this, input);
   }
 
+  withdrawProposal(proposalId: number, by: string) {
+    return proposals.withdraw(this, proposalId, by);
+  }
+
   decide(proposalId: number, decision: 'validated' | 'rejected', by: string, reason: string) {
     return proposals.decide(this, proposalId, decision, by, reason);
   }

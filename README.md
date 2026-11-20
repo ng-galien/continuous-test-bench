@@ -257,6 +257,7 @@ ctb proposal <id>                   # vue courte : invariants et console sur tou
 ctb proposal <id> --full            # chaque pas en entier ; --wait <ms> attend d'abord la décision
 ctb validate <id> --by "<nom>" --reason "<raison>"
 ctb reject <id> --by "<nom>" --reason "<raison>"
+ctb withdraw <id> --by "<nom>"       # retire une proposition en attente : son proposant seulement (outil proposal_withdraw)
 ```
 
 La base enregistre l'identité de celui qui valide, la raison et la date. Une validation sous le nom du proposant est

@@ -259,6 +259,23 @@ export async function decide(b: Bench, proposalId: number, decision: 'validated'
   }
 }
 
+/** Retrait d'une proposition en attente par son proposant : aucune référence ne change. */
+export async function withdraw(b: Bench, proposalId: number, by: string) {
+  if (!by?.trim()) throw new BenchError('Le nom de qui retire la proposition est obligatoire.');
+  const proposal = await one<{ id: number; status: string; proposed_by: string; journey_name: string; run_id: number | null }>(b.pool, 'select * from proposal where id = $1', [proposalId]);
+  if (!proposal) throw new BenchError(`Proposition inconnue : ${proposalId}.`);
+  if (proposal.status !== 'pending') throw new BenchError(`La proposition ${proposalId} n'est plus en attente (${proposal.status}).`);
+  if (by.trim() !== proposal.proposed_by.trim()) throw new BenchError(`Seul son proposant, ${proposal.proposed_by}, retire la proposition ${proposalId}.`);
+  const row = await one<{ withdrawn_at: Date }>(
+    b.pool,
+    `update proposal set status = 'withdrawn', withdrawn_by = $2, withdrawn_at = now() where id = $1 and status = 'pending' returning withdrawn_at`,
+    [proposalId, by.trim()],
+  );
+  if (!row) throw new BenchError(`La proposition ${proposalId} n'est plus en attente.`);
+  await b.event('proposal-withdrawn', { proposal: proposalId, run: proposal.run_id ?? undefined, journey: proposal.journey_name, actor: by.trim() });
+  return { proposal: proposalId, status: 'withdrawn', by: by.trim(), at: row.withdrawn_at };
+}
+
 export async function proposalDetail(b: Bench, id: number) {
   const proposal = await one<any>(b.pool, 'select * from proposal where id = $1', [id]);
   if (!proposal) throw new BenchError(`Proposition inconnue : ${id}.`);

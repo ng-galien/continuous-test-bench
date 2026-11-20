@@ -243,6 +243,16 @@ export function buildServer(bench: Bench): McpServer {
   );
 
   register(
+    'proposal_withdraw',
+    {
+      title: 'Retirer une proposition',
+      description: 'Retire votre proposition en attente : état withdrawn, aucune référence ne change. Seul le proposant la retire. Arguments : proposal, agent (votre nom).',
+      inputSchema: { proposal: z.number().int(), agent: z.string() },
+    },
+    guarded((a: any) => bench.withdrawProposal(a.proposal, a.agent)),
+  );
+
+  register(
     'proposal_wait',
     {
       title: 'Attendre une proposition',

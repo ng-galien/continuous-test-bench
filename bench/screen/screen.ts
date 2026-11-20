@@ -56,7 +56,7 @@ const OUTCOME: Record<string, any> = {
 const MEASURE: Record<string, any> = { aria: "arbre d'accessibilité", text: 'texte', network: 'réseau', action: 'action', latencyMs: 'durée du pas', requests: 'requêtes', pageHeight: 'hauteur de page', console: 'console' };
 const CLASS: Record<string, any> = { strict: 'invariant strict', budget: 'budget', invariant: 'invariant global' };
 const KIND: Record<string, any> = { added: 'ajouté', removed: 'manquant', changed: 'changé', impossible: 'impossible', exceeded: 'dépassé', budget: 'dépassé' };
-const PROPOSAL_STATUS: Record<string, any> = { pending: ['en attente', 'blue'], validated: ['validée', 'green'], rejected: ['refusée', ''] };
+const PROPOSAL_STATUS: Record<string, any> = { pending: ['en attente', 'blue'], validated: ['validée', 'green'], rejected: ['refusée', ''], withdrawn: ['retirée', ''] };
 const KINDP: Record<string, any> = { reference: 'référence', replacement: 'remplacement' };
 const NATURES = ['lent', 'pénible', 'ambigu', 'manquant', 'utile'];
 const EVENT: Record<string, any> = {
@@ -66,6 +66,7 @@ const EVENT: Record<string, any> = {
   proposal: ['proposition', 'var(--blue)'],
   validation: ['validation', 'var(--green)'],
   rejection: ['refus', 'var(--red)'],
+  'proposal-withdrawn': ['retrait', 'var(--ink-3)'],
   feedback: ['retour', 'var(--ink-3)'],
 };
 
@@ -384,7 +385,7 @@ function decisionHtml(p: any) {
   return `<div class="decision">
     <strong>Proposition ${p.proposal}</strong>${tag(KINDP[p.kind] || p.kind)}${tag(t, c)}
     <span class="muted">par ${esc(p.proposedBy)} à ${time(p.createdAt)}</span>
-    ${p.decision ? `<span class="muted">${p.decision.decision === 'validated' ? 'validée' : 'refusée'} par <b>${esc(p.decision.by)}</b> à ${time(p.decision.at)}</span><span class="why">${esc(p.decision.reason)}</span>` : p.status === 'pending' ? `<a href="#validations">validation</a>` : ''}
+    ${p.decision ? `<span class="muted">${p.decision.decision === 'validated' ? 'validée' : 'refusée'} par <b>${esc(p.decision.by)}</b> à ${time(p.decision.at)}</span><span class="why">${esc(p.decision.reason)}</span>` : p.withdrawal ? `<span class="muted">retirée par <b>${esc(p.withdrawal.by)}</b> à ${time(p.withdrawal.at)}</span>` : p.status === 'pending' ? `<a href="#validations">validation</a>` : ''}
   </div>`;
 }
 

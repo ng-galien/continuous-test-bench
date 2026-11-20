@@ -183,6 +183,10 @@ comment on column capture_step.code_version is 'Version du code au moment du pas
 alter table run drop constraint if exists run_outcome_check;
 alter table run add constraint run_outcome_check check (outcome in ('clean', 'deviations', 'failed', 'interrupted', 'error'));
 
+alter table proposal add column if not exists withdrawn_by text;
+alter table proposal add column if not exists withdrawn_at timestamptz;
+alter table proposal drop constraint if exists proposal_status_check;
+alter table proposal add constraint proposal_status_check check (status in ('pending', 'validated', 'rejected', 'withdrawn'));
 alter table feedback add column if not exists status text;
 alter table feedback add column if not exists fix_commit text;
 alter table feedback add column if not exists reason text;

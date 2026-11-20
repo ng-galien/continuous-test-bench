@@ -222,7 +222,7 @@ export class Screen {
       ),
       all<any>(
         this.reader,
-        `select p.id, p.journey_name, p.kind, p.run_id, p.proposed_by, p.reason, p.status, p.created_at,
+        `select p.id, p.journey_name, p.kind, p.run_id, p.proposed_by, p.reason, p.status, p.created_at, p.withdrawn_by, p.withdrawn_at,
                 v.decision, v.validated_by, v.reason as decision_reason, v.at as decided_at
            from proposal p left join validation v on v.proposal_id = p.id order by p.id`,
       ),
@@ -249,7 +249,7 @@ export class Screen {
       all<any>(
         this.reader,
         `select at, actor as agent, kind, journey_name as journey from loop_event
-           where actor is not null and kind in ('session-opened', 'proposal', 'validation', 'rejection', 'feedback', 'replay-started')
+           where actor is not null and kind in ('session-opened', 'proposal', 'proposal-withdrawn', 'validation', 'rejection', 'feedback', 'replay-started')
          union all
          select s.started_at, c.agent, 'action', c.journey_name from capture_step s join capture c on c.id = s.capture_id
            where c.origin = 'session' and c.agent is not null
@@ -538,7 +538,7 @@ export class Screen {
     const volatile = await all<any>(this.reader, 'select ordinal, volatile_ignored from run_step where run_id = $1 order by ordinal', [id]);
     const proposals = await all<any>(
       this.reader,
-      `select p.id, p.kind, p.proposed_by, p.reason, p.status, p.created_at, p.explanations, v.decision, v.validated_by, v.reason as decision_reason, v.at as decided_at
+      `select p.id, p.kind, p.proposed_by, p.reason, p.status, p.created_at, p.withdrawn_by, p.withdrawn_at, p.explanations, v.decision, v.validated_by, v.reason as decision_reason, v.at as decided_at
          from proposal p left join validation v on v.proposal_id = p.id where p.run_id = $1 order by p.id`,
       [id],
     );
@@ -649,6 +649,7 @@ function slimProposal(p: any) {
     status: p.status,
     createdAt: p.created_at,
     decision: p.decision ? { decision: p.decision, by: p.validated_by, reason: p.decision_reason, at: p.decided_at } : null,
+    withdrawal: p.withdrawn_by ? { by: p.withdrawn_by, at: p.withdrawn_at } : null,
   };
 }
 

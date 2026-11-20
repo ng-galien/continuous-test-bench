@@ -230,6 +230,13 @@ async function decide(decision: 'validated' | 'rejected') {
   print(await withBench((b) => b.decide(id, decision, values.by || '', values.reason || '')));
 }
 
+async function withdrawProposal() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { by: { type: 'string' } } });
+  const id = Number(positionals[0]);
+  if (!id || !values.by) throw new UsageError('Usage : ctb withdraw <proposition> --by "<nom de son proposant>"');
+  print(await withBench((b) => b.withdrawProposal(id, values.by!)));
+}
+
 const show = (v: unknown) => (v === null || v === undefined ? '(absent)' : typeof v === 'string' ? v : JSON.stringify(v));
 
 async function proposal() {
@@ -474,6 +481,7 @@ ctb screen                  écran de suivi en premier plan (lancé aussi par ct
 ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>]
 ctb validate <id> --by "<nom>" --reason "<raison>"
 ctb reject <id> --by "<nom>" --reason "<raison>"
+ctb withdraw <id> --by "<nom>"   retire une proposition en attente (son proposant seulement)
 ctb feedbacks [--all] [--json]   retours ouverts (--all : tous, avec leur suite)
 ctb follow-up <retour> (--fixed <commit> | --dismissed "<raison>" | --reopen) --by "<nom>"
 ctb feedback-withdraw <retour> --by "<nom de son auteur>"   retire un retour d'essai et ses événements"
@@ -489,6 +497,7 @@ try {
   else if (command === 'restart-bench') await restartBench();
   else if (command === 'validate') await decide('validated');
   else if (command === 'reject') await decide('rejected');
+  else if (command === 'withdraw') await withdrawProposal();
   else if (command === 'proposals') await proposal();
   else if (command === 'proposal') await proposal();
   else if (command === 'mcp') await mcpCall();
