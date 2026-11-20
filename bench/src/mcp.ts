@@ -26,7 +26,7 @@ function strict<S extends z.ZodRawShape>(tool: string, shape: S) {
   return z.looseObject(shape).superRefine((args, ctx) => {
     const message = unknownArguments(tool, shape, args as Record<string, unknown>);
     if (message) ctx.addIssue({ code: 'custom', message });
-  });
+  }, { when: () => true });
 }
 
 function guarded<A>(fn: (args: A) => Promise<unknown>) {
@@ -48,17 +48,20 @@ export function buildServer(bench: Bench): McpServer {
         "Banc de test continu. Vous vérifiez un parcours de l'application observée en pilotant le navigateur par session_open puis session_act ; " +
         'chaque action renvoie les mesures du pas. Quand le comportement est correct, session_propose en fait une proposition de référence. ' +
         "Une autorité valide hors de ces outils. À chaque changement de code, le banc rejoue les parcours concernés : change_response donne sa réponse. " +
-        'Donnez votre retour d\'expérience par feedback.',
+        'Donnez votre retour d\'expérience par feedback. Chaque outil refuse un argument inconnu en donnant les arguments admis.',
     },
   );
 
-  server.registerTool(
+  const register = (name: string, config: { title: string; description: string; inputSchema: z.ZodRawShape }, handler: (args: any) => Promise<unknown>) =>
+    server.registerTool(name, { ...config, inputSchema: strict(name, config.inputSchema) }, handler as any);
+
+  register(
     'journeys',
     { title: 'Parcours', description: 'Liste les parcours, leur référence active, son validateur, son dernier passage propre (seen_by_reference : la version des sources vue par la référence), les propositions en attente, et l\'état du banc : phase, rejeux en cours, application joignable ou non. Aucun argument.', inputSchema: {} },
     guarded(async () => ({ journeys: await bench.listJourneys(), pendingProposals: await bench.pendingProposals(), state: bench.state() })),
   );
 
-  server.registerTool(
+  register(
     'session_open',
     {
       title: 'Ouvrir une session',
@@ -75,7 +78,7 @@ export function buildServer(bench: Bench): McpServer {
     guarded((a: any) => bench.openSession(a)),
   );
 
-  server.registerTool(
+  register(
     'session_act',
     {
       title: 'Agir',
@@ -87,13 +90,13 @@ export function buildServer(bench: Bench): McpServer {
     guarded((a: any) => bench.act(a.session, a.action)),
   );
 
-  server.registerTool(
+  register(
     'session_observe',
     { title: 'Observer', description: 'Renvoie l\'état courant de la page de la session, sans enregistrer de pas. Arguments : session.', inputSchema: { session: z.string() } },
     guarded((a: any) => bench.observe(a.session)),
   );
 
-  server.registerTool(
+  register(
     'session_propose',
     {
       title: 'Proposer une référence',
@@ -103,13 +106,13 @@ export function buildServer(bench: Bench): McpServer {
     guarded((a: any) => bench.proposeReference(a.session, a.agent, a.reason)),
   );
 
-  server.registerTool(
+  register(
     'session_close',
     { title: 'Fermer une session', description: 'Ferme la session sans rien proposer. Arguments : session.', inputSchema: { session: z.string() } },
     guarded((a: any) => bench.closeSession(a.session)),
   );
 
-  server.registerTool(
+  register(
     'replay',
     {
       title: 'Rejouer',
@@ -122,7 +125,7 @@ export function buildServer(bench: Bench): McpServer {
     }),
   );
 
-  server.registerTool(
+  register(
     'propose_replacement',
     {
       title: 'Proposer un remplacement',
@@ -139,41 +142,41 @@ export function buildServer(bench: Bench): McpServer {
     guarded((a: any) => bench.proposeReplacement(a)),
   );
 
-  server.registerTool(
+  register(
     'change_response',
     {
       title: 'Réponse au changement',
       description:
         'Donne la réponse du banc au dernier changement de code, attend la réponse au premier changement après le numéro after, ou lit la réponse du changement numéro change. ' +
-        'La réponse dit les parcours rejoués, chaque écart pas à pas avec sa classe, ses valeurs, sa trace et les fonctions modifiées exécutées, et le code modifié non exercé. Arguments : after, change, waitMs, tous facultatifs ; un argument inconnu est refusé.',
-      inputSchema: strict('change_response', {
+        'La réponse dit les parcours rejoués, chaque écart pas à pas avec sa classe, ses valeurs, sa trace et les fonctions modifiées exécutées, et le code modifié non exercé. Arguments : after, change, waitMs, tous facultatifs.',
+      inputSchema: {
         after: z.number().int().optional().describe('Numéro du dernier changement déjà lu'),
         change: z.number().int().optional().describe('Numéro du changement dont lire la réponse'),
         waitMs: z.number().int().optional().describe('Attente maximale, 60000 par défaut'),
-      }),
+      },
     },
     guarded((a: any) => bench.awaitResponse(a.after, a.waitMs ?? 60000, a.change)),
   );
 
-  server.registerTool(
+  register(
     'deviation_read',
     { title: 'Lire un écart', description: 'Détail d\'un écart : pas de référence, pas observé, couverture et trace complète du pas. Arguments : deviation.', inputSchema: { deviation: z.number().int() } },
     guarded((a: any) => bench.deviationDetail(a.deviation)),
   );
 
-  server.registerTool(
+  register(
     'proposal_read',
     { title: 'Lire une proposition', description: 'Détail d\'une proposition : pas, mesures, écarts expliqués, décision. Arguments : proposal.', inputSchema: { proposal: z.number().int() } },
     guarded((a: any) => bench.proposalDetail(a.proposal)),
   );
 
-  server.registerTool(
+  register(
     'coverage_read',
     { title: 'Couverture', description: 'Part de l\'application exercée par les références actives, fonctions par parcours, code modifié non exercé au dernier changement. Aucun argument.', inputSchema: {} },
     guarded(() => bench.coverage()),
   );
 
-  server.registerTool(
+  register(
     'query',
     {
       title: 'Interroger la base',
@@ -184,7 +187,7 @@ export function buildServer(bench: Bench): McpServer {
     guarded((a: any) => bench.query(a.sql)),
   );
 
-  server.registerTool(
+  register(
     'feedback',
     {
       title: 'Retour d\'expérience',
@@ -207,14 +210,14 @@ export function buildServer(bench: Bench): McpServer {
     reason: z.string().optional().describe('Raison, obligatoire pour non retenu'),
     by: z.string().describe('Nom de qui consigne la suite'),
   };
-  server.registerTool(
+  register(
     'feedback_follow_up',
     {
       title: 'Suite d\'un retour',
       description:
         'Consigne la suite donnée à un retour d\'expérience : corrigé (avec le commit qui le corrige), non retenu (avec la raison) ou ouvert de nouveau. ' +
         'Un retour utile n\'attend pas de suite. Arguments : feedback, status, commit, reason, by.',
-      inputSchema: strict('feedback_follow_up', followUp),
+      inputSchema: followUp,
     },
     guarded((a: any) => bench.settleFeedback(a)),
   );
