@@ -157,7 +157,43 @@ export function innermostFunction(index: FunctionSpan[], line: number): Function
     .sort((a, b) => a.end - a.start - (b.end - b.start))[0];
 }
 
-const insignificant = /^\s*(\}|\}\)|\}\);|\);|\]|\];|\/\/.*|\/\*.*|\*.*|)\s*$/;
+/**
+ * Lignes portant du code hors de tout corps de fonction : exécutées au chargement du module, leurs valeurs (routes,
+ * liens, scripts déclarés) sont lues par d'autres fonctions que celles du fichier.
+ */
+export function moduleLevelLines(source: string, lines: number[]): number[] {
+  let ast: acorn.Node;
+  try {
+    ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, allowReturnOutsideFunction: true });
+  } catch {
+    try {
+      ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true });
+    } catch {
+      return significantLines(source, lines);
+    }
+  }
+  const inside = new Uint8Array(source.length);
+  walk.full(ast, (node: any) => {
+    if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') inside.fill(1, node.start, node.end);
+  });
+  const comments: [number, number][] = [];
+  try {
+    acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, allowReturnOutsideFunction: true, onComment: (_b, _t, s, e) => comments.push([s, e]) });
+  } catch {
+    /* commentaires inconnus : chaque caractère compte */
+  }
+  for (const [s, e] of comments) inside.fill(1, s, e);
+  const starts = [0];
+  for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) starts.push(i + 1);
+  return significantLines(source, lines).filter((l) => {
+    const from = starts[l - 1];
+    const to = l < starts.length ? starts[l] : source.length;
+    for (let i = from; i < to; i++) if (!inside[i] && !/[\s,;()[\]{}]/.test(source[i])) return true;
+    return false;
+  });
+}
+
+const insignificant =/^\s*(\}|\}\)|\}\);|\);|\]|\];|\/\/.*|\/\*.*|\*.*|)\s*$/;
 
 export function significantLines(source: string, lines: number[]): number[] {
   const all = source.split('\n');

@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { isScript, servedPath } from '../src/common.ts';
-import { journeyTouched } from '../src/selection.ts';
+import { journeyTouched, pageWideReach } from '../src/selection.ts';
 import { withTimeout } from '../src/replay.ts';
 import { ServerCoverage } from '../src/inspector.ts';
-import { changedLines } from '../src/sources.ts';
+import { changedLines, moduleLevelLines } from '../src/sources.ts';
 import type { Contract } from '../src/config.ts';
 
 const contract = {
@@ -87,4 +87,42 @@ test('témoin : une session de profilage tenue sans détachement bloque la sorti
   child.kill('SIGKILL');
   assert.equal(code, 'bloqué');
   assert.match(err, /Waiting for the debugger to disconnect/);
+});
+
+const routes = [
+  "const { render } = require('../../lib/page');",
+  '',
+  'function detail(id) {',
+  "  return { name: 'book', body: `<h1>${id}</h1>` };",
+  '}',
+  '',
+  'module.exports = {',
+  "  routes: { 'GET /books/:id': ({ res, params }) => render(res, detail(params.id)) },",
+  "  links: [{ slot: 'book', label: 'Modifier', href: ({ id }) => `/books/${id}/edit` }],",
+  "  // commentaire",
+  "  scripts: [{ page: 'book', src: 'edit.js' }],",
+  '};',
+].join('\n');
+
+test('une déclaration de niveau module est distinguée du corps des fonctions', () => {
+  assert.deepEqual(moduleLevelLines(routes, [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]), [1, 7, 8, 9, 11]);
+  assert.deepEqual(moduleLevelLines(routes, [4]), []);
+});
+
+test('un lien, un script ou une feuille ajoutés à une page rejouent les parcours qui la traversent', () => {
+  const refs = [
+    { name: 'creation', network: [{ path: '/static/style.css' }, { path: '/static/books/detail.js' }] },
+    { name: 'recherche', network: [{ path: '/static/style.css' }] },
+    { name: 'api', network: [{ path: '/api/x' }] },
+  ];
+  const server = { path: 'app/features/loans/routes.js', side: 'server' as const, fromHash: 'a', toHash: 'b' };
+  assert.equal(pageWideReach({ ...server, newChanged: [11] }, null, routes, refs), 'all');
+  assert.equal(pageWideReach({ ...server, newChanged: [4] }, null, routes, refs), null);
+  assert.equal(pageWideReach({ ...server, newChanged: [10] }, null, routes, refs), null);
+  assert.equal(pageWideReach({ ...server, fromHash: null, newChanged: [1, 2, 3] }, null, routes, refs), 'all');
+  assert.equal(pageWideReach({ ...server, toHash: null, newChanged: [] }, null, '', refs), 'all');
+  const css = { path: 'app/public/book-edit/book-edit.css', side: 'browser' as const, fromHash: null, toHash: 'c', newChanged: [1] };
+  assert.deepEqual(pageWideReach(css, '/static/book-edit/book-edit.css', '', refs), ['creation', 'recherche']);
+  assert.equal(pageWideReach({ ...css, fromHash: 'x' }, '/static/book-edit/book-edit.css', '', refs), null);
+  assert.equal(pageWideReach({ ...css, path: 'app/public/loans/loan-status.js' }, '/static/loans/loan-status.js', '', refs), null);
 });

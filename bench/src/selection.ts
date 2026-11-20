@@ -4,7 +4,7 @@ import { root } from './config.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { storeBlob } from './browser.ts';
-import { changedLines, expandSourcePaths, functionIndex, sourceDirOf } from './sources.ts';
+import { changedLines, expandSourcePaths, functionIndex, moduleLevelLines, sourceDirOf } from './sources.ts';
 import { isScript, servedPath, type ChangedFile } from './common.ts';
 import * as designation from './designation.ts';
 import * as replays from './replay.ts';
@@ -194,9 +194,15 @@ async function select(b: Bench, files: ChangedFile[]): Promise<{ selected: strin
   };
   const selected = new Set<string>();
   const unlinked: { file: string; reason: string }[] = [];
+  const everyJourney = [...new Set(refs.map((r) => r.name))];
   for (const f of files) {
     const current = f.toHash ? await blob(f.toHash) : '';
     const url = servedPath(b.contract, f.path);
+    const reach = pageWideReach(f, url, current, refs);
+    if (reach) {
+      for (const name of reach === 'all' ? everyJourney : reach) selected.add(name);
+      continue;
+    }
     let linked = false;
     for (const r of refs) {
       const c = r.coverage[f.path];
@@ -222,6 +228,30 @@ async function select(b: Bench, files: ChangedFile[]): Promise<{ selected: strin
     }
   }
   return { selected: [...selected].sort(), unlinked };
+}
+
+/**
+ * Changement dont l'effet dépasse le code qu'il porte : déclarations de niveau module d'un script serveur (routes, liens,
+ * scripts ajoutés aux pages des autres, lus par d'autres fonctions), script serveur supprimé, ou fichier servi nouveau
+ * qu'aucune référence ne charge encore et dont les pages chargent la sorte (une feuille de style nouvelle).
+ */
+export function pageWideReach(
+  f: Pick<ChangedFile, 'path' | 'side' | 'fromHash' | 'toHash' | 'newChanged'>,
+  url: string | null,
+  current: string,
+  refs: { name: string; network: { path: string }[] | null }[],
+): 'all' | string[] | null {
+  if (f.side === 'server' && isScript(f.path)) {
+    if (!f.toHash) return f.fromHash ? 'all' : null;
+    return moduleLevelLines(current, f.newChanged).length ? 'all' : null;
+  }
+  if (f.side !== 'browser' || f.fromHash || !f.toHash || isScript(f.path)) return null;
+  const ext = path.extname(f.path);
+  if (!ext) return null;
+  const loaded = (r: { network: { path: string }[] | null }) => (r.network || []).map((n) => n.path.split('?')[0]);
+  if (url === null || refs.some((r) => loaded(r).includes(url))) return null;
+  const names = [...new Set(refs.filter((r) => loaded(r).some((p) => p.endsWith(ext))).map((r) => r.name))];
+  return names.length ? names : null;
 }
 
 /**
