@@ -13,7 +13,7 @@
   "scripts": {
     "ctb": "node bench/bin/ctb.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test bench/test/compare.test.ts && node --test bench/test/sources.test.ts && node --test bench/test/selection.test.ts"
+    "test": "node --test bench/test/compare.test.ts && node --test bench/test/sources.test.ts && node --test bench/test/selection.test.ts && node --test bench/test/failures.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

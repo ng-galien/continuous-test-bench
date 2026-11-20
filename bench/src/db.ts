@@ -4,7 +4,9 @@ import pg from 'pg';
 import { pgDir, ports, root } from './config.ts';
 
 export function connect(user = 'bench', max = 8): pg.Pool {
-  return new pg.Pool({ host: pgDir, port: ports.pg, user, database: 'bench', max });
+  const pool = new pg.Pool({ host: pgDir, port: ports.pg, user, database: 'bench', max, connectionTimeoutMillis: 3000, statement_timeout: 15000 });
+  pool.on('error', () => {});
+  return pool;
 }
 
 export async function migrate(pool: pg.Pool): Promise<void> {
@@ -26,8 +28,11 @@ export async function readOnlyQuery(pool: pg.Pool, sql: string, limit = 200): Pr
   try {
     await client.query('begin transaction read only');
     await client.query("set local statement_timeout = '5s'");
-    const result = await client.query(sql);
+    const result: any = await client.query(sql);
     await client.query('rollback');
+    if (Array.isArray(result)) {
+      throw new Error(`Une seule requête est admise par appel ; ${result.length} requêtes séparées par un point-virgule ont été reçues.`);
+    }
     return { rows: result.rows.slice(0, limit), truncated: result.rows.length > limit };
   } catch (error: any) {
     await client.query('rollback').catch(() => {});

@@ -104,6 +104,12 @@ En ligne de commande, `ctb query` passe une requête à l'outil `query` sans JSO
 Un rejeu a un délai limite (`CTB_RUN_TIMEOUT_MS`, 60 s ; `CTB_STEP_TIMEOUT_MS`, 20 s par pas). Il se termine en
 `error`, avec son message en base et dans la réponse, quand ce délai est dépassé ou quand l'application ne répond plus.
 L'attente de fin d'activité réseau après chaque action s'arrête après 60 ms de silence (`CTB_QUIET_MS`).
+Pour éprouver ces délais, relancez le banc seul avec un délai court, par exemple
+`CTB_STEP_TIMEOUT_MS=100 ctb up` après avoir arrêté son processus, puis `ctb mcp replay '{"journey":"creation-livre"}'`.
+
+Une application qui ne répond plus pendant un rejeu le termine en erreur « application injoignable », sans écart de
+comportement. Un changement après lequel l'application ne démarre plus est rendu avec `appDown` : le message et la
+cause lue dans le journal de l'application (`.run/app.log`), et une exécution en erreur par parcours.
 
 ### Validation
 

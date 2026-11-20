@@ -4,7 +4,7 @@ import path from 'node:path';
 import { Ajv } from 'ajv';
 import { chromium, type Browser } from 'playwright';
 import type pg from 'pg';
-import { loadInvariants, loadRules, root, type Contract, type Invariants, type Rules } from './config.ts';
+import { loadInvariants, loadRules, root, runDir, type Contract, type Invariants, type Rules } from './config.ts';
 import { checkInvariants, compareStep, mask, type Deviation, type Measures, type Variables } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one, readOnlyQuery } from './db.ts';
@@ -42,6 +42,46 @@ const journeySchema = {
 const ajv = new Ajv({ allErrors: true });
 export const validateAction = ajv.compile(actionSchema);
 export const validateJourney = ajv.compile(journeySchema);
+
+const appLog = () => path.join(runDir, 'app.log');
+
+export function appLogSize(): number {
+  try {
+    return fs.statSync(appLog()).size;
+  } catch {
+    return 0;
+  }
+}
+
+function appLogSince(offset: number): string {
+  try {
+    const fd = fs.openSync(appLog(), 'r');
+    const size = fs.fstatSync(fd).size;
+    const buffer = Buffer.alloc(Math.max(0, Math.min(size - offset, 65536)));
+    fs.readSync(fd, buffer, 0, buffer.length, Math.max(offset, size - 65536));
+    fs.closeSync(fd);
+    return buffer.toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+function appLogCrashed(offset: number): boolean {
+  return /Failed running/.test(appLogSince(offset));
+}
+
+export function failureFromLog(text: string, rootDir = root): string | null {
+  const lines = text.split('\n');
+  const i = lines.findIndex((l) => /^\w*(Error|Exception)\b.*:/.test(l) || /^\w+Error: /.test(l));
+  if (i < 0) return /Failed running/.test(text) ? "l'application s'est arrêtée au démarrage" : null;
+  const location = [...lines.slice(0, i)].reverse().find((l) => /:\d+$/.test(l.trim()));
+  const where = location ? location.trim().replace(rootDir + '/', '') : null;
+  return [where, lines[i].trim()].filter(Boolean).join('\n');
+}
+
+function appLogFailure(offset: number): string | null {
+  return failureFromLog(appLogSince(offset));
+}
 
 const scriptExtensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts'];
 export const isScript = (rel: string) => scriptExtensions.some((e) => rel.endsWith(e));
@@ -179,6 +219,9 @@ export class Bench {
   private responseWaiters: (() => void)[] = [];
   status: { phase: string; since: Date } = { phase: 'au repos', since: new Date() };
   app: { reachable: boolean; since: Date } = { reachable: false, since: new Date() };
+  private lastDownAt = 0;
+  private downWaiters: (() => void)[] = [];
+  appFailure: { message: string; cause: string | null; at: Date } | null = null;
   active = new Map<number, { journey: string; trigger: string; startedAt: Date; step: number; steps: number; by: string | null }>();
   startedAt = new Date();
   private activitySeq = 0;
@@ -358,11 +401,12 @@ export class Bench {
     return { url: m.url, aria: m.aria, pageHeight: m.pageHeight, steps: s.steps.length };
   }
 
-  async closeSession(sessionId: string) {
+  async closeSession(sessionId: string, reason: 'fermée' | 'proposée' | 'arrêt du banc' = 'fermée') {
     const s = this.session(sessionId);
     this.sessions.delete(sessionId);
     await s.tab.close();
     await this.pool.query('update capture set finished_at = now() where id = $1', [s.captureId]);
+    await this.event('session-closed', { journey: s.journey, actor: s.agent, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason } });
     await this.publishState();
     return { closed: sessionId };
   }
@@ -387,7 +431,7 @@ export class Bench {
       [s.journey, s.captureId, agent || s.agent, reason, definition],
     );
     await this.event('proposal', { proposal: proposal!.id, journey: s.journey, actor: agent || s.agent, detail: { kind: 'reference', steps: s.steps.length } });
-    await this.closeSession(sessionId);
+    await this.closeSession(sessionId, 'proposée');
     return {
       proposal: proposal!.id,
       status: 'pending',
@@ -423,6 +467,7 @@ export class Bench {
       [journey.id, reference.id, capture!.id, options.change?.id ?? null, trigger, options.by ?? null],
     );
     await this.event('replay-started', { run: run!.id, change: options.change?.id, journey: journeyName, actor: options.by });
+    if (trigger === 'agent' && !this.changeRunning) this.setPhase(`rejeu de ${journeyName} demandé par ${options.by || 'un agent'}`);
     this.active.set(run!.id, { journey: journeyName, trigger, startedAt: new Date(), step: 0, steps: refSteps.length, by: options.by ?? null });
     await this.publishState();
     const browser = await this.headlessBrowser();
@@ -454,18 +499,32 @@ export class Bench {
         }
         this.active.get(run!.id)!.step = ref.ordinal;
         void this.publishState();
-        const step = await withTimeout(
-          tab.step({ action: substitute(ref.action, values), contract: this.contract, pool: this.pool, server: this.server, lock: this.lock }),
-          Math.min(remaining, stepTimeoutMs),
-        ).catch((e: Error) => {
-          error = `pas ${ref.ordinal} (${describeAction(ref.action)}) : ${e.message}`;
+        const stepStart = Date.now();
+        let down: () => void = () => {};
+        const appDown = new Promise<'down'>((resolve) => {
+          down = () => resolve('down');
+          this.downWaiters.push(down);
+        });
+        const step = await Promise.race([
+          withTimeout(
+            tab.step({ action: substitute(ref.action, values), contract: this.contract, pool: this.pool, server: this.server, lock: this.lock }),
+            Math.min(remaining, stepTimeoutMs),
+          ),
+          appDown,
+        ]).catch((e: Error) => {
+          error = /^sans réponse après/.test(e.message)
+            ? remaining < stepTimeoutMs
+              ? `délai limite du rejeu dépassé (${runTimeoutMs} ms) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`
+              : `délai limite du pas dépassé (${stepTimeoutMs} ms) au pas ${ref.ordinal} (${describeAction(ref.action)})`
+            : `pas ${ref.ordinal} (${describeAction(ref.action)}) : ${e.message}`;
           return null;
         });
+        this.downWaiters = this.downWaiters.filter((w) => w !== down);
         if (!step) {
           outcome = 'error';
           break;
         }
-        if (!this.app.reachable) {
+        if (step === 'down' || !this.app.reachable || this.lastDownAt >= stepStart) {
           outcome = 'error';
           error = `application injoignable (${this.contract.baseUrl}${this.contract.health}) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`;
           break;
@@ -501,6 +560,7 @@ export class Bench {
       }
     } finally {
       this.active.delete(run!.id);
+      if (trigger === 'agent' && !this.changeRunning) this.status = { phase: this.active.size ? this.status.phase : 'au repos', since: new Date() };
       await withTimeout(tab.close(), 3000).catch(() => {});
       await this.publishState();
     }
@@ -547,6 +607,12 @@ export class Bench {
   private changedFunctionsIn(coverage: StepCoverage, files: ChangedFile[], network: { path: string }[] = []) {
     const out: { file: string; function: string; lines: number[] }[] = [];
     for (const f of files) {
+      if (!f.toHash) {
+        const url = servedPath(this.contract, f.path);
+        if (url && network.some((n) => n.path.split('?')[0] === url)) out.push({ file: f.path, function: '(fichier supprimé, demandé dans ce pas)', lines: [] });
+        else if (coverage[f.path] === undefined && url === null) out.push({ file: f.path, function: '(fichier supprimé)', lines: [] });
+        continue;
+      }
       if (!isScript(f.path)) {
         const url = servedPath(this.contract, f.path);
         if (url && network.some((n) => n.path.split('?')[0] === url)) out.push({ file: f.path, function: '(fichier chargé dans ce pas)', lines: f.newChanged });
@@ -751,9 +817,10 @@ export class Bench {
     return {
       exercisedShare: map.exercisedShare,
       files: map.files.map(({ file, lines, exercised }) => ({ file, lines, exercised })),
+      otherFiles: map.otherFiles,
       journeys: map.journeys,
       lastUncovered: map.lastUncovered,
-      note: 'Part exercée : lignes significatives exécutées par les dernières exécutions propres des références actives, rapportées à la version courante des fichiers ; les lignes de niveau module du serveur, exécutées au démarrage de l\'application, comptent comme exercées.',
+      note: 'Part exercée : lignes significatives des scripts exécutées par les dernières exécutions propres des références actives, rapportées à la version courante des fichiers ; les lignes de niveau module du serveur, exécutées au démarrage de l\'application, comptent comme exercées. Les autres fichiers (feuilles de style, schéma SQL) sont dans otherFiles.',
     };
   }
 
@@ -780,7 +847,24 @@ export class Bench {
     const files = [];
     let total = 0;
     let covered = 0;
+    const otherFiles: { file: string; side: string; kind: string; journeys: string[] }[] = [];
+    const loadedBy = await all<{ name: string; path: string }>(
+      this.pool,
+      `select distinct j.name, n->>'path' as path from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
+         join capture_step s on s.capture_id = r.selection_capture_id, jsonb_array_elements(s.measures->'network') n`,
+    );
     for (const rel of listSources(this.contract)) {
+      if (!isScript(rel)) {
+        const url = servedPath(this.contract, rel);
+        const journeys = url ? [...new Set(loadedBy.filter((l) => l.path.split('?')[0] === url).map((l) => l.name))] : [];
+        otherFiles.push({
+          file: rel,
+          side: sourceDirOf(this.contract, rel)?.side ?? 'server',
+          kind: journeys.length ? 'chargé par les parcours' : url ? 'servi, chargé par aucun parcours' : 'non relié à un parcours',
+          journeys,
+        });
+        continue;
+      }
       const content = fs.readFileSync(path.join(root, rel), 'utf8');
       const significant = significantLines(content, content.split('\n').map((_, i) => i + 1));
       const index = functionIndex(content);
@@ -806,6 +890,7 @@ export class Bench {
     return {
       exercisedShare: total ? Math.round((covered / total) * 1000) / 10 : 0,
       files,
+      otherFiles,
       journeys: perJourney,
       lastUncovered: (last?.body?.uncovered || []) as { file: string; function: string; lines: number[] }[],
     };
@@ -850,6 +935,7 @@ export class Bench {
             journey: r.journey,
             run: r.run,
             outcome: r.outcome,
+            ...(r.error ? { error: r.error } : {}),
             deviationCount: r.deviations.length,
             deviations: groupDeviations(r.deviations),
             volatileIgnored: r.volatileIgnored,
@@ -932,7 +1018,7 @@ export class Bench {
       since: this.status.since,
       activeRuns: [...this.active].map(([run, a]) => ({ run, ...a, runningMs: Date.now() - a.startedAt.getTime() })),
       sessions: [...this.sessions.values()].map((s) => ({ session: s.id, agent: s.agent, journey: s.journey, steps: s.steps.length, startedAt: s.startedAt, lastActionAt: s.lastActionAt })),
-      app: { ...this.app, pid: this.server.pid },
+      app: { ...this.app, pid: this.server.pid, failure: this.appFailure },
     };
   }
 
@@ -944,8 +1030,10 @@ export class Bench {
     } catch {
       reachable = false;
     }
+    if (!reachable) this.lastDownAt = Date.now();
     if (reachable !== this.app.reachable) {
       this.app = { reachable, since: new Date() };
+      if (!reachable) this.downWaiters.splice(0).forEach((w) => w());
       await this.event(reachable ? 'app-reachable' : 'app-unreachable', { detail: { url: this.contract.baseUrl + this.contract.health } });
       await this.publishState();
     }
@@ -1005,14 +1093,25 @@ export class Bench {
     const journeys = (await all<{ name: string }>(this.pool, 'select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null order by j.name')).map(
       (j) => j.name,
     );
+    const logOffset = appLogSize();
     if (files.some((f) => f.side === 'server' && isScript(f.path))) {
       this.setPhase('redémarrage de l\'application');
-      await this.waitForRestart(superseded);
+      await this.waitForRestart(superseded, logOffset);
     }
     await this.pool.query('update code_change set ready_at = now() where id = $1', [changeId]);
     const runs: Awaited<ReturnType<Bench["replay"]>>[] = [];
     let interruption = superseded();
-    for (const name of interruption ? [] : selected) {
+    let appDown: { message: string; cause: string | null } | null = null;
+    if (!interruption && !(await this.healthy())) {
+      const cause = appLogFailure(logOffset);
+      appDown = { message: "l'application ne démarre plus ou ne répond plus après ce changement : aucun parcours n'a pu être vérifié", cause };
+      this.appFailure = { ...appDown, at: new Date() };
+      await this.event('app-start-failed', { change: changeId, detail: appDown });
+      for (const name of journeys) runs.push(await this.errorRun(name, changeId, `application injoignable après le changement ${changeId}${cause ? ` : ${cause.split('\n').pop()}` : ''}`));
+    } else {
+      this.appFailure = null;
+    }
+    for (const name of interruption || appDown ? [] : selected) {
       this.setPhase(`rejeu de ${name}`);
       const run = await this.replay(name, 'change', { change: { id: changeId, files }, shouldAbort: superseded });
       runs.push(run);
@@ -1052,11 +1151,12 @@ export class Bench {
         await this.pool.query('delete from source_head where path = $1', [h.path]);
       }
     }
-    const uncovered = this.uncovered(files, runs.flatMap((r) => r.executed));
+    const uncovered = appDown ? [] : this.uncovered(files, runs.flatMap((r) => r.executed));
     const body = {
       change: { id: changeId, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
-      replayed: runs.map((r) => r.journey),
-      notReplayed: journeys.filter((j) => !runs.some((r) => r.journey === j)),
+      ...(appDown ? { appDown } : {}),
+      replayed: appDown ? [] : runs.map((r) => r.journey),
+      notReplayed: appDown ? [] : journeys.filter((j) => !runs.some((r) => r.journey === j)),
       runs: runs.map((r) => ({
         journey: r.journey,
         run: r.run,
@@ -1151,12 +1251,40 @@ export class Bench {
     return out;
   }
 
-  private async waitForRestart(superseded: () => string | null): Promise<void> {
+  private async healthy(): Promise<boolean> {
+    try {
+      const res = await fetch(this.contract.baseUrl + this.contract.health, { signal: AbortSignal.timeout(1000) });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  private async errorRun(journeyName: string, changeId: number, message: string) {
+    const journey = await this.journey(journeyName);
+    const reference = journey ? await this.activeReference(journey.id) : undefined;
+    const capture = await one<{ id: number }>(
+      this.pool,
+      `insert into capture (journey_id, journey_name, origin, variables, rules_hash, finished_at) values ($1, $2, 'run', '{}', $3, now()) returning id`,
+      [journey?.id ?? null, journeyName, this.rulesHash],
+    );
+    const run = await one<{ id: number }>(
+      this.pool,
+      `insert into run (journey_id, reference_id, capture_id, change_id, trigger, outcome, error, finished_at)
+       values ($1, $2, $3, $4, 'change', 'error', $5, now()) returning id`,
+      [journey!.id, reference!.id, capture!.id, changeId, message],
+    );
+    await this.event('replay-finished', { run: run!.id, change: changeId, journey: journeyName, detail: { outcome: 'error', error: message } });
+    return { run: run!.id, journey: journeyName, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], executed: [] as StepCoverage[] };
+  }
+
+  private async waitForRestart(superseded: () => string | null, logOffset = appLogSize()): Promise<void> {
     const before = this.server.pid;
     this.server.suspend(300);
     const deadline = Date.now() + 15000;
     const restartWindow = Date.now() + 2500;
     while (Date.now() < deadline && !superseded()) {
+      if (appLogCrashed(logOffset)) return;
       await this.server.ensure().catch(() => {});
       const restarted = this.server.connected && this.server.pid !== before;
       if (restarted || (Date.now() > restartWindow && this.server.connected)) break;
@@ -1164,6 +1292,7 @@ export class Bench {
       await sleep(100);
     }
     while (Date.now() < deadline && !superseded()) {
+      if (appLogCrashed(logOffset)) return;
       try {
         const res = await fetch(this.contract.baseUrl + this.contract.health, { signal: AbortSignal.timeout(1000) });
         if (res.ok) {
@@ -1184,7 +1313,7 @@ export class Bench {
         .query(`update run set outcome = 'interrupted', error = 'banc arrêté pendant le rejeu', finished_at = now() where id = $1 and finished_at is null`, [run])
         .catch(() => {});
     }
-    for (const id of [...this.sessions.keys()]) await this.closeSession(id).catch(() => {});
+    for (const id of [...this.sessions.keys()]) await this.closeSession(id, 'arrêt du banc').catch(() => {});
     await this.headless?.close().catch(() => {});
     await this.headed?.close().catch(() => {});
     this.server.close();

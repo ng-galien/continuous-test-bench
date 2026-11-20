@@ -5,7 +5,7 @@ import type pg from 'pg';
 import { describeAction } from './browser.ts';
 import { loadContract, ports, root, runDir } from './config.ts';
 import { all, connect, one } from './db.ts';
-import { Bench, BenchError, groupDeviations } from './engine.ts';
+import { Bench, BenchError, groupDeviations, withTimeout } from './engine.ts';
 
 const staticDir = path.join(root, 'bench', 'screen');
 const staticFiles: Record<string, string> = {
@@ -15,7 +15,18 @@ const staticFiles: Record<string, string> = {
 };
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
 
-type Probe = { process: 'en marche' | 'ne répond pas' | 'arrêté'; checkedAt: string };
+type Probe = { process: 'en marche' | 'ne répond pas' | 'arrêté'; state: 'en marche' | 'ne répond pas' | 'arrêté'; checkedAt: string };
+type BaseState = 'en marche' | 'injoignable' | 'lecture trop lente' | 'lecture en erreur';
+type LoopState = 'en marche' | 'lecture de la base trop lente' | 'lecture de la base en erreur';
+
+export function baseStateOf(error: any): BaseState {
+  const text = String(error?.message || error);
+  if (['ENOENT', 'ECONNREFUSED', 'ECONNRESET', '57P01', '57P02', '57P03'].includes(error?.code) || /ENOENT|ECONNREFUSED|terminat|shutting down|starting up|Connection terminated/i.test(text)) {
+    return 'injoignable';
+  }
+  if (error?.code === '57014' || /timeout|sans réponse/i.test(text)) return 'lecture trop lente';
+  return 'lecture en erreur';
+}
 
 function pidAlive(name: string): boolean {
   try {
@@ -31,9 +42,11 @@ async function probe(url: string, init: RequestInit | undefined, pidName: string
   const checkedAt = new Date().toISOString();
   try {
     const res = await fetch(url, { ...init, signal: AbortSignal.timeout(1500) });
-    return { process: res.status < 500 ? 'en marche' : 'ne répond pas', checkedAt };
+    const state = res.status < 500 ? 'en marche' : 'ne répond pas';
+    return { process: state, state, checkedAt };
   } catch {
-    return { process: pidAlive(pidName) ? 'ne répond pas' : 'arrêté', checkedAt };
+    const state = pidAlive(pidName) ? 'ne répond pas' : 'arrêté';
+    return { process: state, state, checkedAt };
   }
 }
 
@@ -45,9 +58,27 @@ export class Screen {
   bench: Bench;
   contract = loadContract();
   probes: { bench: Probe; app: Probe } = {
-    bench: { process: 'arrêté', checkedAt: new Date().toISOString() },
-    app: { process: 'arrêté', checkedAt: new Date().toISOString() },
+    bench: { process: 'arrêté', state: 'arrêté', checkedAt: new Date().toISOString() },
+    app: { process: 'arrêté', state: 'arrêté', checkedAt: new Date().toISOString() },
   };
+  base: { state: BaseState; since: string; checkedAt: string } = { state: 'en marche', since: new Date().toISOString(), checkedAt: new Date().toISOString() };
+  loop: { state: LoopState; since: string } = { state: 'en marche', since: new Date().toISOString() };
+
+  setBase(state: BaseState) {
+    const now = new Date().toISOString();
+    this.base = { state, since: state === this.base.state ? this.base.since : now, checkedAt: now };
+  }
+
+  setLoop(state: LoopState) {
+    if (state !== this.loop.state) this.loop = { state, since: new Date().toISOString() };
+  }
+
+  private readingSince: number | null = null;
+
+  allProbes() {
+    const slow = this.readingSince !== null && Date.now() - this.readingSince > 3000;
+    return { ...this.probes, base: slow ? { ...this.base, state: 'lecture trop lente' as BaseState } : this.base };
+  }
   private clients = new Set<http.ServerResponse>();
   private signature = '';
   private last: unknown = null;
@@ -71,24 +102,51 @@ export class Screen {
 
   private async currentSignature(): Promise<string> {
     const probes = `${this.probes.bench.process}|${this.probes.app.process}`;
+    this.readingSince ??= Date.now();
     try {
       const row = await one<any>(
         this.reader,
         `select (select coalesce(max(id), 0) from loop_event) as e, (select updated_at from bench_state where id = 1) as s,
                 (select coalesce(max(id), 0) from feedback) as f, (select count(*) from capture_step) as c`,
       );
+      this.verifiedAt = new Date();
+      this.readingSince = null;
+      this.setBase('en marche');
       return `${probes}|${row.e}|${row.s?.toISOString?.() ?? ''}|${row.f}|${row.c}`;
     } catch (error) {
-      return `${probes}|base:${(error as Error).message}`;
+      this.readingSince = null;
+      this.setBase(baseStateOf(error));
+      console.error(`lecture de la base : ${(error as Error).message}`);
+      return `${probes}|base:${this.base.state}`;
     }
   }
 
-  async tick() {
+  lastSnapshotAt = 0;
+  verifiedAt: Date | null = null;
+
+  async tick(force = false) {
     const sig = await this.currentSignature();
-    if (sig === this.signature) return;
+    if (!force && sig === this.signature) return;
     this.signature = sig;
-    this.last = await this.snapshot().catch((error: Error) => ({ error: 'base injoignable', detail: error.message, now: new Date(), probes: this.probes }));
+    this.last = await this.snapshot().catch((error: Error) => {
+      this.setBase(baseStateOf(error));
+      console.error(`instantané : ${error.message}`);
+      return { error: `base ${this.base.state}`, now: new Date(), dataAt: this.verifiedAt, probes: this.allProbes() };
+    });
+    this.lastSnapshotAt = Date.now();
     const data = `event: snapshot\ndata: ${JSON.stringify(this.last)}\n\n`;
+    for (const c of this.clients) c.write(data);
+  }
+
+  pulse() {
+    const data = `event: pulse\ndata: ${JSON.stringify({
+      now: new Date(),
+      dataAt: this.verifiedAt,
+      snapshotAt: (this.last as any)?.now ?? null,
+      probes: this.allProbes(),
+      refresh: this.loop,
+      loopError: this.loop.state === 'en marche' ? null : { at: this.loop.since, message: this.loop.state },
+    })}\n\n`;
     for (const c of this.clients) c.write(data);
   }
 
@@ -171,6 +229,7 @@ export class Screen {
         delayMs: c.delay_ms,
         responseAt: c.response_at,
         interrupted: body?.interrupted ?? null,
+        appDown: body?.appDown ?? null,
         replayed: body?.replayed ?? [],
         notReplayed: body?.notReplayed ?? [],
         runs: body ? respRuns : liveRuns,
@@ -268,7 +327,9 @@ export class Screen {
 
     return {
       now: new Date(),
-      probes: this.probes,
+      dataAt: this.verifiedAt,
+      probes: this.allProbes(),
+      refresh: this.loop,
       app: { name: this.contract.name, url: this.contract.baseUrl },
       bench,
       activeRuns: activeRuns.map((r) => ({ ...r, runningMs: Date.now() - new Date(r.startedAt).getTime() })),
@@ -309,7 +370,7 @@ export class Screen {
         uncovered.push({ ...u, change: c.id, at: c.at });
       }
     }
-    const value = { exercisedShare: map.exercisedShare, files: map.files, journeys: Object.keys(map.journeys), uncovered };
+    const value = { exercisedShare: map.exercisedShare, files: map.files, otherFiles: map.otherFiles, journeys: Object.keys(map.journeys), uncovered };
     this.coverageCache = { key: key?.k, value };
     return value;
   }
@@ -395,7 +456,7 @@ export class Screen {
       if (req.method === 'GET' && url.pathname === '/api/events') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
         res.write('retry: 2000\n\n');
-        if (!this.last) await this.tick();
+        if (!this.last || Date.now() - this.lastSnapshotAt > 2000) await withTimeout(this.tick(true), 8000).catch(() => {});
         res.write(`event: snapshot\ndata: ${JSON.stringify(this.last)}\n\n`);
         this.clients.add(res);
         req.on('close', () => this.clients.delete(res));
@@ -470,13 +531,22 @@ export async function startScreen(port = ports.screen) {
     if (busy) return;
     busy = true;
     try {
-      await screen.tick();
-    } catch {
+      await withTimeout(screen.tick(), 10000);
+      screen.setLoop(screen.base.state === 'en marche' ? 'en marche' : 'lecture de la base en erreur');
+    } catch (error) {
+      screen.setLoop(/sans réponse/.test((error as Error).message) ? 'lecture de la base trop lente' : 'lecture de la base en erreur');
+      if (/sans réponse/.test((error as Error).message)) screen.setBase('lecture trop lente');
+      console.error(`rafraîchissement de l'écran en erreur : ${(error as Error).message}`);
     } finally {
       busy = false;
     }
   }, 400);
-  const probes = setInterval(() => void screen.refreshProbes().catch(() => {}), 2000);
+  const probes = setInterval(() => {
+    void screen
+      .refreshProbes()
+      .catch(() => {})
+      .finally(() => screen.pulse());
+  }, 2000);
   const heartbeat = setInterval(() => {
     for (const c of (screen as any).clients as Set<http.ServerResponse>) c.write(': \n\n');
   }, 15000);
