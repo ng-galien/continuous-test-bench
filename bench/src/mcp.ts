@@ -14,9 +14,19 @@ const action = z
       '{"fill": {"label": "Titre", "value": "Dune"}}, {"select": {"label": "…", "option": "…"}}, {"press": {"key": "Enter", "label": "…"}}. Aucune coordonnée.',
   );
 
-function reply(value: unknown) {
-  return { content: [{ type: 'text' as const, text: JSON.stringify(value, null, 1) }] };
+/** JSON indenté, les listes de nombres sur une ligne ; `dense` : sans indentation. */
+export function replyText(value: unknown, dense = false) {
+  if (dense) return JSON.stringify(value);
+  return JSON.stringify(value, null, 1).replace(/\[(\s*-?\d+(\.\d+)?,?)+\s*\]/g, (m) => m.replace(/\s+/g, ''));
 }
+
+function reply(value: unknown) {
+  const dense = Boolean(value && typeof value === 'object' && (value as any)[denseReply]);
+  return { content: [{ type: 'text' as const, text: replyText(value, dense) }] };
+}
+
+/** Marque une réponse à rendre sans indentation (symbole, absent du JSON). */
+const denseReply = Symbol('dense');
 
 export function unknownArguments(tool: string, shape: z.ZodRawShape, args: Record<string, unknown>): string | undefined {
   const admitted = Object.keys(shape);
@@ -152,15 +162,16 @@ export function buildServer(bench: Bench): McpServer {
       description:
         'Donne la réponse du banc au dernier changement de code, attend la réponse au premier changement après le numéro after, ou lit la réponse du changement numéro change. ' +
         'La réponse dit les parcours rejoués, chaque écart pas à pas avec sa classe, ses valeurs, sa trace et les fonctions modifiées exécutées, et le code modifié non exercé. ' +
-        'Avec paths, seuls comptent les changements qui portent un de ces fichiers ou dossiers (les changements des autres agents sont sautés). Arguments : after, change, paths, waitMs, tous facultatifs.',
+        'Avec paths, seuls comptent les changements qui portent un de ces fichiers ou dossiers (les changements des autres agents sont sautés). Réponse courte par défaut (lignes en plages, écarts groupés par zone de la page) ; detail: true rend tout. Arguments : after, change, paths, waitMs, detail, tous facultatifs.',
       inputSchema: {
+        detail: z.boolean().optional().describe('true : réponse complète, chaque ligne et chaque écart avec sa trace'),
         paths: z.array(z.string()).optional().describe('Vos fichiers ou dossiers, par exemple ["sample-app/features/shelf/"] ou ["features/shelf"]'),
         after: z.number().int().optional().describe('Numéro du dernier changement déjà lu'),
         change: z.number().int().optional().describe('Numéro du changement dont lire la réponse'),
         waitMs: z.number().int().optional().describe('Attente maximale, 60000 par défaut'),
       },
     },
-    guarded((a: any) => awaitResponse(bench, a.after, a.waitMs ?? 60000, a.change, a.paths)),
+    guarded(async (a: any) => Object.assign(await awaitResponse(bench, a.after, a.waitMs ?? 60000, a.change, a.paths, a.detail === true), { [denseReply]: a.detail !== true })),
   );
 
   register(

@@ -41,3 +41,47 @@ test('paths et change s excluent', async () => {
   const { bench } = fakeBench(() => []);
   await assert.rejects(awaitResponse(bench, undefined, 50, 172, ['features/shelf']), /paths et change s'excluent/);
 });
+
+import { compactResponse, lineRanges, zoneGroups } from '../src/response.ts';
+import { replyText } from '../src/mcp.ts';
+
+test('les lignes modifiées se disent en plages', () => {
+  assert.equal(lineRanges([6, 7, 8, 9, 10, 12, 13, 51]), '6-10, 12-13, 51');
+  assert.equal(lineRanges([]), '');
+});
+
+const g = (id: number, kind: string, observed: string | null, reference: string | null = null, steps = [2], measure = 'aria') => ({
+  ids: [id], steps, firstAction: 'cliquer', measure, class: 'strict', kind, reference, observed, traceIds: ['t'], changedFunctions: [],
+});
+
+test('un tableau ajouté donne une zone, pas un écart par nœud', () => {
+  const rows = Array.from({ length: 10 }, (_, i) => [g(10 + 2 * i, 'added', `      - row "Livre ${i}":`), g(11 + 2 * i, 'added', `        - cell "Livre ${i}"`)]).flat();
+  const zones = zoneGroups([g(1, 'added', '  - table:'), ...rows, g(40, 'changed', '  - heading "Autre"', '  - heading "Ancien"', [3])]);
+  assert.equal(zones.length, 2);
+  assert.equal(zones[0].zone, 21);
+  assert.deepEqual(zones[0].kinds, { added: 21 });
+  assert.equal(zones[0].ids.length, 21);
+  assert.deepEqual(zones[0].sample[0], { kind: 'added', observed: '- table:' });
+  assert.equal(zones[1].kind, 'changed');
+  assert.equal('traceIds' in zones[1], false);
+});
+
+test('un nœud moins profond ouvre une autre zone', () => {
+  const zones = zoneGroups([g(1, 'added', '    - text: a'), g(2, 'added', '  - navigation "Pages":')]);
+  assert.equal(zones.length, 2);
+});
+
+test('la réponse courte compte les valeurs ignorées par règle et met les lignes en plages', () => {
+  const full = {
+    change: { id: 177, files: [{ path: 'a.js', lines: [1, 2, 3, 9], functions: ['f'] }] },
+    runs: [{ journey: 'j', run: 1, outcome: 'deviations', deviationCount: 1, deviations: [g(1, 'added', 'x', null, [1], 'text')], volatileIgnored: [{ step: 1, rules: ['date-heure'] }, { step: 2, rules: ['date-heure', 'identifiant-livre'] }] }],
+  };
+  const short: any = compactResponse(full);
+  assert.equal(short.change.files[0].lines, '1-3, 9');
+  assert.deepEqual(short.runs[0].volatileIgnored, { 'date-heure': 2, 'identifiant-livre': 1 });
+});
+
+test('les listes de nombres tiennent sur une ligne', () => {
+  assert.equal(replyText({ ids: [1, 2, 3] }), '{\n "ids": [1,2,3]\n}');
+  assert.equal(replyText({ ids: [1, 2] }, true), '{"ids":[1,2]}');
+});

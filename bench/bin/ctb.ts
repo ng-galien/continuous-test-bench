@@ -319,11 +319,13 @@ async function mcpCall() {
       for (const t of tools) console.log(`${t.name.padEnd(20)} ${t.description}`);
       return;
     }
-    const args = rest[1] ? JSON.parse(rest[1]) : {};
+    const timed = rest.includes('--time');
+    const [tool, json] = rest.filter((a) => a !== '--time');
+    const args = json ? JSON.parse(json) : {};
     const t0 = Date.now();
-    const result: any = await client.callTool({ name: rest[0], arguments: args }, undefined, { timeout: 180000 });
+    const result: any = await client.callTool({ name: tool, arguments: args }, undefined, { timeout: 180000 });
     for (const c of result.content || []) console.log(c.text);
-    console.error(`(${rest[0]} : ${Date.now() - t0} ms${result.isError ? ', erreur' : ''})`);
+    if (timed || process.stderr.isTTY) console.error(`(${tool} : ${Date.now() - t0} ms${result.isError ? ', erreur' : ''})`);
     if (result.isError) process.exitCode = 1;
   } finally {
     await client.close();
@@ -355,7 +357,7 @@ ctb reject <id> --by "<nom>" --reason "<raison>"
 ctb feedbacks [--all] [--json]   retours ouverts (--all : tous, avec leur suite)
 ctb follow-up <retour> (--fixed <commit> | --dismissed "<raison>" | --reopen) --by "<nom>"
 ctb feedback-withdraw <retour> --by "<nom de son auteur>"   retire un retour d'essai et ses événements"
-ctb mcp [--list | <outil> '<arguments JSON>']
+ctb mcp [--list | <outil> '<arguments JSON>' [--time]]   sortie : le JSON seul ; durée sur la sortie d'erreur au terminal ou avec --time
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
 ctb sql "<requête en lecture seule>"`;
 

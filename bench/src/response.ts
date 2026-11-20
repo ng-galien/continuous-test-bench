@@ -37,6 +37,101 @@ export function groupDeviations(deviations: RunDeviation[]) {
   return groups.map(({ key, ...g }) => g);
 }
 
+/** Numéros de ligne en plages : [6,7,8,10] → "6-8, 10". */
+export function lineRanges(lines: number[]): string {
+  const sorted = [...new Set(lines)].sort((a, b) => a - b);
+  const out: string[] = [];
+  for (let i = 0; i < sorted.length; ) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
+    out.push(sorted[i] === sorted[j] ? String(sorted[i]) : `${sorted[i]}-${sorted[j]}`);
+    i = j + 1;
+  }
+  return out.join(', ');
+}
+
+/** Remplace, à toute profondeur, chaque liste de numéros sous la clé lines par ses plages. */
+export function withLineRanges<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(withLineRanges) as T;
+  if (!value || typeof value !== 'object' || value instanceof Date) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [k, k === 'lines' && Array.isArray(v) && v.every((x) => typeof x === 'number') ? lineRanges(v) : withLineRanges(v)]),
+  ) as T;
+}
+
+const indentOf = (line: unknown) => (typeof line === 'string' ? line.length - line.trimStart().length : 0);
+const zoneSample = 3;
+const trimmed = (v: unknown) => (typeof v === 'string' ? v.trim() : v);
+
+/**
+ * Regroupe les groupes d'écarts consécutifs d'une même zone de la page : même mesure et même classe, pas communs,
+ * et, pour l'arbre d'accessibilité, chaque nœud au moins aussi profond que le premier de la zone.
+ * Une zone d'un seul groupe garde la forme du groupe ; une zone plus large donne son nombre d'écarts,
+ * le nombre par sorte, et ses premiers nœuds (les moins profonds) ; deviation_read ou detail donnent le reste.
+ */
+export function zoneGroups(groups: any[]) {
+  const zones: any[][] = [];
+  for (const g of groups) {
+    const z = zones[zones.length - 1];
+    const head = z?.[0];
+    const sameZone =
+      head &&
+      head.measure === g.measure &&
+      head.class === g.class &&
+      (g.measure !== 'aria' || indentOf(g.observed ?? g.reference) >= indentOf(head.observed ?? head.reference)) &&
+      g.steps.some((s: number) => z.some((x) => x.steps.includes(s))) &&
+      (g.measure === 'aria' || g.measure === 'text' || g.measure === 'network');
+    if (sameZone) z.push(g);
+    else zones.push([g]);
+  }
+  return zones.map((z) => {
+    const { traceIds, ...first } = z[0];
+    if (z.length === 1) {
+      const { changedFunctions, ...alone } = first;
+      return changedFunctions?.length ? first : alone;
+    }
+    const fns: any[] = [];
+    for (const g of z) for (const f of g.changedFunctions) if (!fns.some((x) => x.file === f.file && x.function === f.function)) fns.push(f);
+    const kinds: Record<string, number> = {};
+    for (const g of z) kinds[g.kind] = (kinds[g.kind] || 0) + g.ids.length;
+    const minIndent = Math.min(...z.map((g) => indentOf(g.observed ?? g.reference)));
+    const top = z.filter((g) => indentOf(g.observed ?? g.reference) === minIndent);
+    const byDepth = [...z].sort((a, b) => indentOf(a.observed ?? a.reference) - indentOf(b.observed ?? b.reference));
+    const sample = byDepth
+      .slice(0, zoneSample)
+      .map((g) => (g.kind === 'changed' ? { kind: g.kind, reference: trimmed(g.reference), observed: trimmed(g.observed) } : { kind: g.kind, [g.kind === 'removed' ? 'reference' : 'observed']: trimmed(g.kind === 'removed' ? g.reference : g.observed) }));
+    return {
+      ids: z.flatMap((g) => g.ids),
+      steps: [...new Set(z.flatMap((g) => g.steps))].sort((a, b) => a - b),
+      firstAction: first.firstAction,
+      measure: first.measure,
+      class: first.class,
+      zone: z.length,
+      kinds,
+      sample,
+      ...(top.length > zoneSample ? { moreAtSameDepth: top.length - zoneSample } : {}),
+      ...(fns.length ? { changedFunctions: fns } : {}),
+    };
+  });
+}
+
+/** Réponse courte : plages de lignes, écarts par zone, valeurs ignorées comptées par règle, sans identifiants de trace. */
+export function compactResponse(full: any) {
+  const runs = full.runs.map((r: any) => {
+    const rules: Record<string, number> = {};
+    for (const v of r.volatileIgnored ?? []) for (const rule of v.rules ?? []) rules[rule] = (rules[rule] || 0) + 1;
+    const { volatileIgnored, deviations, ...rest } = r;
+    return { ...rest, deviations: zoneGroups(deviations ?? []), ...(Object.keys(rules).length ? { volatileIgnored: rules } : {}) };
+  });
+  return withLineRanges({
+    ...full,
+    runs,
+    note:
+      'Réponse courte : lignes en plages ; écarts consécutifs d\'une même zone de la page regroupés (zone : nombre de groupes, kinds : écarts par sorte, sample : les nœuds les moins profonds, moreAtSameDepth : nœuds de même profondeur non montrés ; changedFunctions absent : aucune fonction modifiée désignée) ; ' +
+      'volatileIgnored : valeurs ignorées comptées par règle. ids sert à deviation_read et à propose_replacement ; detail: true rend la réponse complète.',
+  });
+}
+
 export async function recordInterruptedResponse(b: Bench, c: ChangeOutcome, interruption: string) {
   const { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs } = c;
   const body = {
@@ -93,7 +188,7 @@ export const touchesPaths = (n: number) =>
   `exists (select 1 from jsonb_array_elements(body->'change'->'files') f, unnest($${n}::text[]) p
             where starts_with(f->>'path', p) or position('/' || ltrim(p, '/') in f->>'path') > 0)`;
 
-export async function awaitResponse(b: Bench, after: number | undefined, timeoutMs: number, change?: number, paths?: string[]) {
+export async function awaitResponse(b: Bench, after: number | undefined, timeoutMs: number, change?: number, paths?: string[], detail = false) {
   if (paths?.length && change !== undefined) throw new BenchError('change_response : paths et change s\'excluent ; paths choisit le premier changement qui porte un de ces fichiers.');
   const wanted = paths?.map((p) => p.trim()).filter(Boolean) ?? [];
   if (change !== undefined && after !== undefined) throw new BenchError('change_response : after et change s\'excluent ; change lit la réponse d\'un changement donné, after attend le premier changement suivant.');
@@ -117,7 +212,7 @@ export async function awaitResponse(b: Bench, after: number | undefined, timeout
       const body = row.body;
       const { causes, perRun } = designation.summarizeFromCauses(body.runs.map((r: any) => ({ journey: r.journey, groups: groupDeviations(r.deviations ?? []) })));
       const { inEveryGroup, groupsByRun } = designation.hoistCommonDesignations(perRun.map((r) => r.groups));
-      return {
+      const full = {
         changeId: row.change_id,
         readyAt: row.ready_at,
         delayMs: row.delay_ms,
@@ -140,6 +235,9 @@ export async function awaitResponse(b: Bench, after: number | undefined, timeout
           (causes.length ? ' causes : fichier supprimé ou script qui ne s\'exécute plus, dit une fois ; fromCause résume par exécution les écarts qui en découlent (ids pour deviation_read) au lieu de les lister.' : '') +
           (inEveryGroup.length ? ' changedFunctionsInEveryGroup : désignations communes à tous les groupes, retirées de chaque groupe.' : ''),
       };
+      if (detail) return full;
+      const short = compactResponse(full);
+      return { ...short, note: `${full.note} ${short.note}` };
     }
     if (Date.now() >= deadline) {
       if (!wanted.length) return { pending: true, state: b.state() };
