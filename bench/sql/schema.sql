@@ -199,7 +199,7 @@ select f.settled_at, 'feedback-follow-up', f.settled_by,
 alter table feedback drop constraint if exists feedback_status_check;
 alter table feedback add constraint feedback_status_check check (
   case
-    when nature = 'utile' then status is null
+    when nature = 'utile' then status is null or (status = 'corrigé' and fix_commit is not null and settled_by is not null)
     when status = 'ouvert' then fix_commit is null
     when status = 'corrigé' then fix_commit is not null and settled_by is not null
     when status = 'non retenu' then reason is not null and settled_by is not null
