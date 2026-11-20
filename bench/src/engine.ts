@@ -2,48 +2,17 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Ajv } from 'ajv';
 import { chromium, type Browser } from 'playwright';
 import type pg from 'pg';
 import { loadInvariants, loadRules, root, runDir, type Contract, type Invariants, type Rules } from './config.ts';
 import { checkInvariants, compareStep, mask, type Deviation, type Measures, type Variables } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one, readOnlyQuery } from './db.ts';
-import { actionSchema, actionTimeoutAfterCauseMs, describeAction, storeBlob, Tab, type Action, type StepResult } from './browser.ts';
+import { actionTimeoutAfterCauseMs, describeAction, storeBlob, Tab, type Action, type StepResult } from './browser.ts';
 import { ServerCoverage } from './inspector.ts';
+import { activeReference, ajv, BenchError, generateValues, journeyByName, placeholders, saveStep, sleep, substitute, validateAction, validateJourney, type ChangedFile, type JourneyDefinition } from './common.ts';
 import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
 import { changedLines, functionIndex, hashOf, innermostFunction, listSources, significantLines, sourceDirOf } from './sources.ts';
-
-export type JourneyDefinition = {
-  name: string;
-  title: string;
-  variables: Record<string, { kind: 'unique'; prefix: string }>;
-  actions: Action[];
-};
-
-const journeySchema = {
-  type: 'object',
-  required: ['name', 'title', 'variables', 'actions'],
-  additionalProperties: false,
-  properties: {
-    name: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]*$' },
-    title: { type: 'string', minLength: 1 },
-    variables: {
-      type: 'object',
-      additionalProperties: {
-        type: 'object',
-        required: ['kind', 'prefix'],
-        additionalProperties: false,
-        properties: { kind: { const: 'unique' }, prefix: { type: 'string', pattern: '^[a-z0-9-]+$' } },
-      },
-    },
-    actions: { type: 'array', minItems: 1, items: actionSchema },
-  },
-};
-
-const ajv = new Ajv({ allErrors: true });
-export const validateAction = ajv.compile(actionSchema);
-export const validateJourney = ajv.compile(journeySchema);
 
 const appLog = () => path.join(runDir, 'app.log');
 
@@ -238,21 +207,6 @@ export function resolveCommit(ref: string, cwd = root): string | undefined {
   }
 }
 
-export class BenchError extends Error {
-  name = 'BenchError';
-}
-
-type ChangedFile = {
-  path: string;
-  side: 'server' | 'browser';
-  fromHash: string | null;
-  toHash: string | null;
-  newChanged: number[];
-  functions: string[];
-  /** Fichier hors du changement courant qui diffère encore de la version vue par la référence : seule sa cause est désignée. */
-  standing?: true;
-};
-
 type Session = {
   id: string;
   agent: string;
@@ -268,7 +222,6 @@ type Session = {
   lastActionAt: Date | null;
 };
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const runTimeoutMs = Number(process.env.CTB_RUN_TIMEOUT_MS || 60000);
 const stepTimeoutMs = Number(process.env.CTB_STEP_TIMEOUT_MS || 20000);
 
@@ -280,22 +233,6 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
       (e) => (clearTimeout(t), reject(e)),
     );
   });
-}
-
-function substitute<T>(value: T, vars: Variables): T {
-  return JSON.parse(JSON.stringify(value).replace(/\$\{([a-zA-Z0-9_]+)\}/g, (m, name) => (name in vars ? vars[name] : m)));
-}
-
-function placeholders<T>(value: T, vars: Variables): T {
-  let text = JSON.stringify(value);
-  for (const [name, v] of Object.entries(vars)) if (v) text = text.split(v).join('${' + name + '}');
-  return JSON.parse(text);
-}
-
-function generateValues(variables: JourneyDefinition['variables']): Variables {
-  const out: Variables = {};
-  for (const [name, spec] of Object.entries(variables)) out[name] = `${spec.prefix}-${crypto.randomBytes(4).toString('hex')}`;
-  return out;
 }
 
 type RunDeviation = { id?: number; step: number; action: string; measure: string; class: string; kind: string; reference: unknown; observed: unknown; traceId: string; changedFunctions: unknown[] };
@@ -447,18 +384,6 @@ export class Bench {
     return this.headless;
   }
 
-  private async journey(name: string) {
-    return one<{ id: number; name: string; title: string; definition: JourneyDefinition }>(this.pool, 'select * from journey where name = $1', [name]);
-  }
-
-  private async activeReference(journeyId: number) {
-    return one<{ id: number; capture_id: number; selection_capture_id: number }>(
-      this.pool,
-      'select id, capture_id, selection_capture_id from reference where journey_id = $1 and replaced_at is null',
-      [journeyId],
-    );
-  }
-
   async listJourneys() {
     return all(
       this.pool,
@@ -475,7 +400,7 @@ export class Bench {
   async openSession(input: { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables'] }) {
     if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
     if (!/^[a-z0-9][a-z0-9-]*$/.test(input.journey)) throw new BenchError('Nom de parcours invalide : minuscules, chiffres et tirets.');
-    const existing = await this.journey(input.journey);
+    const existing = await journeyByName(this.pool, input.journey);
     const title = input.title || existing?.title;
     if (!title) throw new BenchError('Nouveau parcours : donnez un titre.');
     const variables = input.variables || existing?.definition.variables || {};
@@ -521,7 +446,7 @@ export class Bench {
     const ordinal = s.steps.length + 1;
     if (step.outcome === 'done') {
       s.steps.push(step);
-      await this.saveStep(s.captureId, ordinal, step, breaches);
+      await saveStep(this.pool, s.captureId, ordinal, step, breaches);
     }
     s.lastActionAt = new Date();
     await this.publishState();
@@ -547,14 +472,6 @@ export class Bench {
     await this.event('session-closed', { journey: s.journey, actor: s.agent, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason } });
     await this.publishState();
     return { closed: sessionId };
-  }
-
-  private async saveStep(captureId: number, ordinal: number, step: StepResult, breaches: Deviation[]) {
-    await this.pool.query(
-      `insert into capture_step (capture_id, ordinal, action, outcome, error, measures, breaches, coverage, trace_id, started_at, duration_ms)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-      [captureId, ordinal, step.action, step.outcome, step.error, step.measures, JSON.stringify(breaches), step.coverage, step.traceId, step.startedAt, step.durationMs],
-    );
   }
 
   async proposeReference(sessionId: string, agent: string, reason: string) {
@@ -583,9 +500,9 @@ export class Bench {
     trigger: 'change' | 'agent',
     options: { change?: { id: number; files: ChangedFile[] }; by?: string; shouldAbort?: () => string | null } = {},
   ) {
-    const journey = await this.journey(journeyName);
+    const journey = await journeyByName(this.pool, journeyName);
     if (!journey) throw new BenchError(`Parcours inconnu : ${journeyName}.`);
-    const reference = await this.activeReference(journey.id);
+    const reference = await activeReference(this.pool, journey.id);
     if (!reference) throw new BenchError(`Le parcours ${journeyName} n'a pas de référence validée.`);
     const refCapture = await one<{ variables: Variables }>(this.pool, 'select variables from capture where id = $1', [reference.capture_id]);
     const refSteps = await all<{ ordinal: number; action: Action; measures: Measures; trace_id: string }>(
@@ -683,7 +600,7 @@ export class Bench {
         }
         step.action = ref.action;
         const breaches = checkInvariants(step.measures, this.invariants);
-        await this.saveStep(capture!.id, ref.ordinal, step, breaches);
+        await saveStep(this.pool, capture!.id, ref.ordinal, step, breaches);
         executed.push(step.coverage);
         const inStep = options.change ? this.changedFunctionsIn(step.coverage, options.change.files, step.measures.network, step.measures.console) : [];
         for (const f of inStep) if (f.function === notExecutedLabel && !notExecuted.includes(f.file)) notExecuted.push(f.file);
@@ -763,7 +680,7 @@ export class Bench {
     if (!run) throw new BenchError(`Exécution inconnue : ${input.run}.`);
     if (run.outcome === 'failed') throw new BenchError('Un pas de cette exécution n\'a pas pu être rejoué : réenregistrez le parcours en session.');
     if (run.outcome !== 'deviations') throw new BenchError('Cette exécution ne présente aucun écart : rien à remplacer.');
-    const active = await this.activeReference(run.journey_id);
+    const active = await activeReference(this.pool, run.journey_id);
     const ofRun = await all<{ id: number }>(this.pool, 'select id from deviation where run_id = $1 order by id', [run.id]);
     const explained = new Map<number, string>();
     for (const e of input.explanations || []) {
@@ -1511,8 +1428,8 @@ export class Bench {
   }
 
   private async errorRun(journeyName: string, changeId: number, message: string) {
-    const journey = await this.journey(journeyName);
-    const reference = journey ? await this.activeReference(journey.id) : undefined;
+    const journey = await journeyByName(this.pool, journeyName);
+    const reference = journey ? await activeReference(this.pool, journey.id) : undefined;
     const capture = await one<{ id: number }>(
       this.pool,
       `insert into capture (journey_id, journey_name, origin, variables, rules_hash, finished_at) values ($1, $2, 'run', '{}', $3, now()) returning id`,

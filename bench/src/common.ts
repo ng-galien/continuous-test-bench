@@ -1,0 +1,90 @@
+import crypto from 'node:crypto';
+import { Ajv } from 'ajv';
+import type pg from 'pg';
+import type { Deviation, Variables } from './compare.ts';
+import { one } from './db.ts';
+import { actionSchema, type Action, type StepResult } from './browser.ts';
+
+export type JourneyDefinition = {
+  name: string;
+  title: string;
+  variables: Record<string, { kind: 'unique'; prefix: string }>;
+  actions: Action[];
+};
+
+const journeySchema = {
+  type: 'object',
+  required: ['name', 'title', 'variables', 'actions'],
+  additionalProperties: false,
+  properties: {
+    name: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]*$' },
+    title: { type: 'string', minLength: 1 },
+    variables: {
+      type: 'object',
+      additionalProperties: {
+        type: 'object',
+        required: ['kind', 'prefix'],
+        additionalProperties: false,
+        properties: { kind: { const: 'unique' }, prefix: { type: 'string', pattern: '^[a-z0-9-]+$' } },
+      },
+    },
+    actions: { type: 'array', minItems: 1, items: actionSchema },
+  },
+};
+
+export const ajv = new Ajv({ allErrors: true });
+export const validateAction = ajv.compile(actionSchema);
+export const validateJourney = ajv.compile(journeySchema);
+
+export class BenchError extends Error {
+  name = 'BenchError';
+}
+
+export type ChangedFile = {
+  path: string;
+  side: 'server' | 'browser';
+  fromHash: string | null;
+  toHash: string | null;
+  newChanged: number[];
+  functions: string[];
+  /** Fichier hors du changement courant qui diffère encore de la version vue par la référence : seule sa cause est désignée. */
+  standing?: true;
+};
+
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export function substitute<T>(value: T, vars: Variables): T {
+  return JSON.parse(JSON.stringify(value).replace(/\$\{([a-zA-Z0-9_]+)\}/g, (m, name) => (name in vars ? vars[name] : m)));
+}
+
+export function placeholders<T>(value: T, vars: Variables): T {
+  let text = JSON.stringify(value);
+  for (const [name, v] of Object.entries(vars)) if (v) text = text.split(v).join('${' + name + '}');
+  return JSON.parse(text);
+}
+
+export function generateValues(variables: JourneyDefinition['variables']): Variables {
+  const out: Variables = {};
+  for (const [name, spec] of Object.entries(variables)) out[name] = `${spec.prefix}-${crypto.randomBytes(4).toString('hex')}`;
+  return out;
+}
+
+export async function journeyByName(pool: pg.Pool, name: string) {
+  return one<{ id: number; name: string; title: string; definition: JourneyDefinition }>(pool, 'select * from journey where name = $1', [name]);
+}
+
+export async function activeReference(pool: pg.Pool, journeyId: number) {
+  return one<{ id: number; capture_id: number; selection_capture_id: number }>(
+    pool,
+    'select id, capture_id, selection_capture_id from reference where journey_id = $1 and replaced_at is null',
+    [journeyId],
+  );
+}
+
+export async function saveStep(pool: pg.Pool, captureId: number, ordinal: number, step: StepResult, breaches: Deviation[]) {
+  await pool.query(
+    `insert into capture_step (capture_id, ordinal, action, outcome, error, measures, breaches, coverage, trace_id, started_at, duration_ms)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    [captureId, ordinal, step.action, step.outcome, step.error, step.measures, JSON.stringify(breaches), step.coverage, step.traceId, step.startedAt, step.durationMs],
+  );
+}
