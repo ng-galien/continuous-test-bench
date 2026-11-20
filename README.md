@@ -214,3 +214,5 @@ Le banc se détache de l'inspecteur dès que le processus observé se termine : 
 - le fichier changé n'est pas un script et le parcours le charge (feuille de style, par exemple).
 
 Le code de niveau module d'un fichier serveur s'exécute au démarrage de l'application ; il compte comme exercé.
+
+La version des sources vue par une référence est celle de son dernier passage propre : l'enregistrement validé, puis chaque rejeu sans écart ; la sélection des parcours, la part exercée et la vue reference_seen_source la suivent. L'éditeur de la rubrique Couverture montre cette version et sa différence avec la version courante.

@@ -95,7 +95,7 @@ export function coverageTree(
   return { files, functions, journeys };
 }
 
-/** Couverture d'un fichier portée sur ses lignes, version courante et version vue par les références actives. */
+/** Couverture d'un fichier portée sur ses lignes, version courante et version vue par les références actives (vue reference_seen_source). */
 export async function fileCoverage(
   pool: pg.Pool,
   provider: SourceProvider,
@@ -107,17 +107,20 @@ export async function fileCoverage(
   if (!dir) return null;
   const head = await provider.read(path);
   if (!head) return null;
-  const stepsOf = (capture: 'selection_capture_id' | 'capture_id') =>
-    all<StepRow>(
-      pool,
-      `select j.name as journey, s.ordinal, s.action, s.coverage->$1 as cov
-         from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
-         join capture_step s on s.capture_id = r.${capture} and s.ordinal > 0
-        where s.coverage ? $1 order by j.name, s.ordinal`,
-      [path],
-    );
-  const rows = await stepsOf('selection_capture_id');
-  const recorded = await stepsOf('capture_id');
+  const rows = await all<StepRow>(
+    pool,
+    `select j.name as journey, s.ordinal, s.action, s.coverage->$1 as cov
+       from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
+       join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0
+      where s.coverage ? $1 order by j.name, s.ordinal`,
+    [path],
+  );
+  const seenRows = await all<{ hash: string; steps: number }>(
+    pool,
+    `select hash, sum(steps)::int as steps from reference_seen_source
+      where path = $1 and hash is distinct from $2 group by hash order by 2 desc, 1`,
+    [path, head.version],
+  );
   const served = dir.side === 'browser' && dir.urlPrefix ? dir.urlPrefix + path.slice(dir.dir.length + 1) : null;
   const loaded = served
     ? await all<{ journey: string }>(
@@ -131,10 +134,8 @@ export async function fileCoverage(
       )
     : [];
   const onHead = rows.filter((r) => r.cov?.hash === head.version);
-  const others = recorded.filter((r) => r.cov?.hash && r.cov.hash !== head.version);
-  const counts = new Map<string, number>();
-  for (const r of others) counts.set(r.cov.hash, (counts.get(r.cov.hash) || 0) + 1);
-  const seenVersion = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  const others = rows.filter((r) => r.cov?.hash && r.cov.hash !== head.version);
+  const seenVersion = seenRows[0]?.hash ?? null;
   const seen = seenVersion ? await provider.read(path, seenVersion) : null;
   const current = isScript(path) ? analyse(head.content, dir.side, onHead) : null;
   const previous = seen && isScript(path) ? analyse(seen.content, dir.side, others.filter((r) => r.cov.hash === seenVersion)) : null;
