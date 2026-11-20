@@ -100,8 +100,32 @@ async function down() {
   console.log('écran de suivi, application, banc et base arrêtés');
 }
 
+/** Sessions d'enregistrement actives (action depuis moins de sessionIdleMs, ou ouvertes depuis moins longtemps). */
+function activeSessions(sessions: { session: string; agent: string; journey: string; steps: number; startedAt: string; lastActionAt: string | null }[], now: number, idleMs: number) {
+  return sessions.filter((s) => now - new Date(s.lastActionAt ?? s.startedAt).getTime() < idleMs);
+}
+
 async function restartBench() {
   if (!clusterRunning()) throw new UsageError('la base est arrêtée : ctb up démarre tout');
+  const { values } = parseArgs({ args: rest, options: { force: { type: 'boolean' } } });
+  const idleMs = Number(process.env.CTB_SESSION_IDLE_MS || 300000);
+  if (!values.force && alive('bench')) {
+    const pool = connect('bench_reader', 1);
+    try {
+      let said = '';
+      for (;;) {
+        const { rows } = await pool.query('select sessions from bench_state where id = 1');
+        const open = activeSessions(rows[0]?.sessions ?? [], Date.now(), idleMs);
+        if (!open.length) break;
+        const line = open.map((s) => `${s.session} (${s.journey}, ${s.agent}, ${s.steps} pas)`).join(', ');
+        if (line !== said) console.log(`relance en attente de la fin des sessions d'enregistrement : ${line} ; --force relance sans attendre`);
+        said = line;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    } finally {
+      await pool.end();
+    }
+  }
   const t0 = Date.now();
   const before = alive('bench');
   await stopProcess('bench');
@@ -433,7 +457,7 @@ async function sql() {
 }
 
 const usage = `ctb up | down | status
-ctb restart-bench           relance le processus du banc seul (base, application et écran restent en marche)
+ctb restart-bench [--force] relance le processus du banc seul (base, application et écran restent en marche) ; attend la fin des sessions d'enregistrement actives (action depuis moins de 5 min), sauf --force
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
 ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>]
 ctb validate <id> --by "<nom>" --reason "<raison>"

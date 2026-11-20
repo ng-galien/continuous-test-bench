@@ -51,7 +51,8 @@ node bench/bin/ctb.ts down
 Dans la suite, `ctb` désigne `node bench/bin/ctb.ts`.
 
 `ctb restart-bench` arrête le processus du banc et le relance avec le même environnement, puis attend son serveur MCP ;
-la base, l'application et l'écran restent en marche. C'est la relance qui charge du code du banc modifié et applique le
+la base, l'application et l'écran restent en marche. Elle attend d'abord la fin des sessions d'enregistrement actives
+(une action depuis moins de 5 min, `CTB_SESSION_IDLE_MS`) en les nommant ; `--force` relance sans attendre. C'est la relance qui charge du code du banc modifié et applique le
 schéma de la base. Sans base en marche, elle renvoie à `ctb up`. Le contrat de l'application est relu sans relance
 dès qu'il change : la surveillance suit ses répertoires de sources (événement `contract-reloaded` dans `loop_event`).
 
