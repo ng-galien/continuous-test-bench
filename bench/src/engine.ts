@@ -956,19 +956,26 @@ export class Bench {
     return { feedback: row!.id, at: row!.at };
   }
 
-  async awaitResponse(after: number | undefined, timeoutMs: number) {
+  async awaitResponse(after: number | undefined, timeoutMs: number, change?: number) {
+    if (change !== undefined && after !== undefined) throw new BenchError('change_response : after et change s\'excluent ; change lit la réponse d\'un changement donné, after attend le premier changement suivant.');
+    if (change !== undefined && !(await one(this.pool, 'select 1 from code_change where id = $1', [change]))) {
+      const last = await one<{ id: number }>(this.pool, 'select max(id) as id from code_change');
+      throw new BenchError(`Aucun changement ${change} : le dernier changement enregistré est le ${last?.id ?? 'aucun'}.`);
+    }
     const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), 120000);
     for (;;) {
       const row = await one<any>(
         this.pool,
-        after === undefined
-          ? `select * from response where not (body ? 'interrupted') order by id desc limit 1`
-          : `select * from response where change_id > $1 and not (body ? 'interrupted') order by change_id asc limit 1`,
-        after === undefined ? [] : [after],
+        change !== undefined
+          ? `select * from response where change_id = $1 order by id desc limit 1`
+          : after === undefined
+            ? `select * from response where not (body ? 'interrupted') order by id desc limit 1`
+            : `select * from response where change_id > $1 and not (body ? 'interrupted') order by change_id asc limit 1`,
+        change !== undefined ? [change] : after === undefined ? [] : [after],
       );
       if (row) {
         const body = row.body;
-        const { inEveryGroup, groupsByRun } = hoistCommonDesignations(body.runs.map((r: any) => groupDeviations(r.deviations)));
+        const { inEveryGroup, groupsByRun } = hoistCommonDesignations(body.runs.map((r: any) => groupDeviations(r.deviations ?? [])));
         return {
           changeId: row.change_id,
           readyAt: row.ready_at,
@@ -980,11 +987,12 @@ export class Bench {
             run: r.run,
             outcome: r.outcome,
             ...(r.error ? { error: r.error } : {}),
-            deviationCount: r.deviations.length,
+            deviationCount: (r.deviations ?? []).length,
             deviations: groupsByRun[i],
             volatileIgnored: r.volatileIgnored,
           })),
           note:
+            (body.interrupted && body.note ? `${body.note} ` : '') +
             'Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id.' +
             (inEveryGroup.length ? ' changedFunctionsInEveryGroup : désignations communes à tous les groupes, retirées de chaque groupe.' : ''),
         };

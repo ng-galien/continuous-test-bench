@@ -15,6 +15,20 @@ function reply(value: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(value, null, 1) }] };
 }
 
+export function unknownArguments(tool: string, shape: z.ZodRawShape, args: Record<string, unknown>): string | undefined {
+  const admitted = Object.keys(shape);
+  const unknown = Object.keys(args ?? {}).filter((k) => !admitted.includes(k));
+  if (!unknown.length) return undefined;
+  return `${tool} : argument${unknown.length > 1 ? 's' : ''} inconnu${unknown.length > 1 ? 's' : ''} ${unknown.join(', ')}. Arguments admis : ${admitted.join(', ') || 'aucun'}.`;
+}
+
+function strict<S extends z.ZodRawShape>(tool: string, shape: S) {
+  return z.looseObject(shape).superRefine((args, ctx) => {
+    const message = unknownArguments(tool, shape, args as Record<string, unknown>);
+    if (message) ctx.addIssue({ code: 'custom', message });
+  });
+}
+
 function guarded<A>(fn: (args: A) => Promise<unknown>) {
   return async (args: A) => {
     try {
@@ -130,14 +144,15 @@ export function buildServer(bench: Bench): McpServer {
     {
       title: 'Réponse au changement',
       description:
-        'Donne la réponse du banc au dernier changement de code, ou attend la réponse au premier changement après le numéro after. ' +
-        'La réponse dit les parcours rejoués, chaque écart pas à pas avec sa classe, ses valeurs, sa trace et les fonctions modifiées exécutées, et le code modifié non exercé. Arguments : after (facultatif), waitMs (facultatif).',
-      inputSchema: {
+        'Donne la réponse du banc au dernier changement de code, attend la réponse au premier changement après le numéro after, ou lit la réponse du changement numéro change. ' +
+        'La réponse dit les parcours rejoués, chaque écart pas à pas avec sa classe, ses valeurs, sa trace et les fonctions modifiées exécutées, et le code modifié non exercé. Arguments : after, change, waitMs, tous facultatifs ; un argument inconnu est refusé.',
+      inputSchema: strict('change_response', {
         after: z.number().int().optional().describe('Numéro du dernier changement déjà lu'),
+        change: z.number().int().optional().describe('Numéro du changement dont lire la réponse'),
         waitMs: z.number().int().optional().describe('Attente maximale, 60000 par défaut'),
-      },
+      }),
     },
-    guarded((a: any) => bench.awaitResponse(a.after, a.waitMs ?? 60000)),
+    guarded((a: any) => bench.awaitResponse(a.after, a.waitMs ?? 60000, a.change)),
   );
 
   server.registerTool(
