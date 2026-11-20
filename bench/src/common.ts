@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { Ajv } from 'ajv';
 import type pg from 'pg';
+import type { Contract } from './config.ts';
 import type { Deviation, Variables } from './compare.ts';
 import { one } from './db.ts';
 import { actionSchema, type Action, type StepResult } from './browser.ts';
@@ -87,4 +88,14 @@ export async function saveStep(pool: pg.Pool, captureId: number, ordinal: number
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
     [captureId, ordinal, step.action, step.outcome, step.error, step.measures, JSON.stringify(breaches), step.coverage, step.traceId, step.startedAt, step.durationMs],
   );
+}
+
+const scriptExtensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts'];
+export const isScript = (rel: string) => scriptExtensions.some((e) => rel.endsWith(e));
+
+export function servedPath(contract: Contract, rel: string): string | null {
+  for (const s of contract.sources) {
+    if (s.side === 'browser' && s.urlPrefix && rel.startsWith(s.dir + '/')) return s.urlPrefix + rel.slice(s.dir.length + 1);
+  }
+  return null;
 }

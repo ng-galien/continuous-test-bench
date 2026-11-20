@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { isScript, journeyTouched, servedPath, withTimeout } from '../src/engine.ts';
+import { isScript, servedPath } from '../src/common.ts';
+import { journeyTouched, withTimeout } from '../src/engine.ts';
 import { ServerCoverage } from '../src/inspector.ts';
 import { changedLines } from '../src/sources.ts';
 import type { Contract } from '../src/config.ts';
