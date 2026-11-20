@@ -15,6 +15,8 @@ const state = {
   error: null,
   connected: false,
   receivedAt: 0,
+  pulse: null,
+  pulseAt: 0,
   open: new Set(),
   runs: new Map(),
   runsLoading: new Set(),
@@ -90,17 +92,28 @@ function renderBand() {
   const s = state.snap;
   const band = document.getElementById('band');
   const live = document.getElementById('live');
-  const stale = Date.now() - state.receivedAt > 20000;
-  live.innerHTML = state.connected && !stale
-    ? `<span class="dot ok pulse"></span><span>direct</span>`
-    : `<span class="dot bad"></span><span>liaison perdue${state.receivedAt ? `, dernière donnée à ${time(state.receivedAt)}` : ''}</span>`;
+  const heard = Math.max(state.pulseAt, state.receivedAt);
+  const dataAt = state.pulse?.dataAt || s?.now;
+  const dataAge = state.pulse && dataAt ? new Date(state.pulse.now) - new Date(dataAt) : 0;
+  const stale = !state.connected || Date.now() - heard > 6000 || dataAge > 6000;
+  const loopError = !stale && state.pulse?.loopError;
+  live.innerHTML = stale
+    ? `<span class="dot bad"></span><span>${Date.now() - heard > 6000 || !state.connected ? 'liaison perdue' : 'base du banc illisible'}${dataAt ? `, état du banc daté de ${time(dataAt)}, périmé` : ''}</span>`
+    : loopError
+      ? `<span class="dot bad"></span><span>lecture de la base en erreur : ${esc(loopError.message)}${dataAt ? `, données de ${time(dataAt)}` : ''}</span>`
+      : `<span class="dot ok pulse"></span><span>direct${dataAt ? `, données de ${time(dataAt)}` : ''}</span>`;
   if (!s) {
     band.innerHTML = '';
     return;
   }
+  if (stale) {
+    band.innerHTML = `<div class="cell stale"><div class="cell-name">État périmé</div><div class="cell-main"><span class="dot"></span><span>${dataAge > 6000 && Date.now() - heard <= 6000 ? `base du banc non lue depuis ${time(dataAt)}` : `aucune donnée de l'écran depuis ${time(heard)}`}</span></div><div class="cell-sub">dernier état connu, daté de ${time(dataAt)} : banc ${esc(s.probes.bench.process)}, instance ${esc(s.probes.app.process)}</div></div>`;
+    return;
+  }
+  const liveProbes = state.pulse?.probes || s.probes;
   document.getElementById('brand-app').textContent = `${s.app.name} ${s.app.url}`;
   const b = s.bench || {};
-  const benchProc = s.probes.bench.process;
+  const benchProc = liveProbes.bench.process;
   const agentRun = b.phase === 'au repos' && (s.activeRuns || []).find((r) => r.trigger === 'agent');
   const phase = agentRun ? `rejeu demandé de ${agentRun.journey}` : b.phase ? `${b.phase} depuis ${time(b.phase_since)}` : 'aucun état publié';
   const benchCell = `<div class="cell ${benchProc === 'en marche' ? '' : 'alert'}">
@@ -108,7 +121,7 @@ function renderBand() {
       <div class="cell-main"><span class="dot ${benchProc === 'en marche' ? 'ok' : 'bad'}"></span><span>${esc(benchProc)}</span></div>
       <div class="cell-sub">${benchProc === 'en marche' ? esc(phase) : b.phase ? `dernier état : ${esc(phase)}` : ''}</div>
     </div>`;
-  const appProc = s.probes.app.process;
+  const appProc = liveProbes.app.process;
   const appOk = appProc === 'en marche';
   const appCell = `<div class="cell ${appOk ? '' : 'alert'}">
       <div class="cell-name">Instance vivante</div>
@@ -251,6 +264,7 @@ function changeRow(c) {
   const side = [];
   if (!c.responded) side.push(tag('rejeu en cours', 'blue'));
   else if (c.interrupted) side.push(tag('interrompu, repris au suivant'));
+  if (c.appDown) side.push(tag('application en panne', 'red'));
   else side.push(`<span class="num">${dur(c.delayMs)}</span>`);
   const runs = c.runs.map((r) => {
     const devs = r.outcome === 'deviations' ? ` <span class="faint">${plural(r.groups, 'groupe', 'groupes')}</span>` : '';
@@ -262,12 +276,15 @@ function changeRow(c) {
   else if (c.responded && !c.interrupted) lines.push(`<div class="faint">aucun parcours rejoué</div>`);
   const fnBlamed = c.runs.flatMap((r) => r.functions).filter((f, i, a) => a.findIndex((x) => x.file === f.file && x.function === f.function) === i);
   if (fnBlamed.length) lines.push(`<div class="blame"><span class="faint">désignée</span> ${fnBlamed.map((f) => `${esc(short(f.file))} <b>${esc(f.function)}</b>`).join(', ')}</div>`);
+  if (c.appDown) lines.push(`<div class="warn">${esc(c.appDown.message)}${c.appDown.cause ? ` : ${esc(c.appDown.cause.split('\n').pop())}` : ''}</div>`);
   if (c.uncovered.length) lines.push(`<div class="warn">${plural(c.uncovered.length, 'fonction modifiée non exercée', 'fonctions modifiées non exercées')}</div>`);
   let body = '';
   if (open) {
     body += `<div class="block-title">Fichiers modifiés</div><ul class="plain-list">${c.files.map((f) => `<li class="file">${esc(f.path)} ${f.functions?.length ? `<span class="fn">${esc(f.functions.join(', '))}</span>` : ''} <span class="faint">${f.lines?.length ? `lignes ${esc(f.lines.join(', '))}` : 'aucune ligne'}</span></li>`).join('')}</ul>`;
     if (c.includes?.length) body += `<div class="block-title">Reprend les changements</div><div>${esc(c.includes.join(', '))}</div>`;
     if (c.interrupted) body += `<div class="block-title">Interruption</div><div>${esc(c.interrupted)}</div>`;
+    if (c.appDown) body += `<div class="block-title">Application en panne</div><div class="warn">${esc(c.appDown.message)}</div>${c.appDown.cause ? `<pre class="mono">${esc(c.appDown.cause)}</pre>` : ''}`;
+    for (const r of c.runs.filter((x) => x.error)) body += `<div class="faint">exécution ${r.run} (${esc(r.journey)}) : ${esc(r.error)}</div>`;
     if (c.responded) body += `<div class="block-title">Réponse</div><div>${time(c.responseAt)}, ${dur(c.delayMs)} après la détection${c.notReplayed.length ? `<span class="muted">, non rejoués : ${esc(c.notReplayed.join(', '))}</span>` : ''}</div>`;
     for (const r of c.runs) {
       body += `<h3 style="margin-top:16px" class="run-chip"><span>Exécution ${r.run}</span><span class="mono">${esc(r.journey)}</span>${outcomeTag(r.outcome)}</h3>`;
@@ -509,7 +526,8 @@ function viewCouverture(s) {
     .join('');
   return `<div class="view-head"><h1>Couverture</h1><span class="faint">références ${esc(c.journeys.join(', ') || 'aucune')}</span></div>${figures}
     <h2>Code modifié non exercé</h2>${unc}
-    <h2>Fichiers</h2><div class="table-wrap"><table><thead><tr><th>Fichier</th><th>Côté</th><th class="n">Fonctions</th><th class="n">Lignes</th><th></th><th class="n">Part</th></tr></thead><tbody>${files}</tbody></table></div>`;
+    <h2>Fichiers</h2><div class="table-wrap"><table><thead><tr><th>Fichier</th><th>Côté</th><th class="n">Fonctions</th><th class="n">Lignes</th><th></th><th class="n">Part</th></tr></thead><tbody>${files}</tbody></table></div>
+    ${(c.otherFiles || []).length ? `<h2>Autres fichiers ${info('Fichiers sans code exécutable : ils ne comptent pas dans la part exercée.')}</h2><div class="table-wrap"><table><thead><tr><th>Fichier</th><th>Côté</th><th>Lien aux parcours</th></tr></thead><tbody>${c.otherFiles.map((f) => `<tr><td class="mono">${esc(short(f.file))}</td><td>${f.side === 'server' ? 'serveur' : 'navigateur'}</td><td>${esc(f.kind)}${f.journeys.length ? ` <span class="faint">${esc(f.journeys.join(', '))}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
 }
 
 /* Agents */
@@ -693,6 +711,12 @@ function render() {
 
 function connect() {
   const es = new EventSource('/api/events');
+  es.addEventListener('pulse', (ev) => {
+    state.pulse = JSON.parse(ev.data);
+    state.pulseAt = Date.now();
+    state.connected = true;
+    renderBand();
+  });
   es.addEventListener('snapshot', (ev) => {
     const snap = JSON.parse(ev.data);
     state.connected = true;
