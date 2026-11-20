@@ -563,3 +563,4 @@ tr.click[data-source] td:first-child { color: var(--blue); }
 }
 .diff-sides { gap: 8px !important; padding-right: 8px; border-right: 1px solid var(--line); }
 .diff-sides b { font-weight: 500; color: var(--ink); }
+.source { scroll-margin-top: 96px; }

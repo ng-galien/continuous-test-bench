@@ -1032,7 +1032,7 @@ function openSource(path, line) {
     state.rendered = '';
     render();
   }
-  requestAnimationFrame(() => document.querySelector('.source')?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+  setTimeout(() => document.querySelector('.source')?.scrollIntoView({ block: 'start' }), 60);
 }
 
 function coverageKey(s) {
