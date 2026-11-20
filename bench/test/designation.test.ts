@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { changedFunctionsInStep, deletedLabel, hoistCommonDesignations, notExecutedLabel, settleDesignations, summarizeFromCauses } from '../src/designation.ts';
+import { changedFunctionsInStep, deletedLabel, hoistCommonDesignations, leftPages, notExecutedLabel, settleDesignations, summarizeFromCauses } from '../src/designation.ts';
 
 const contract = {
   sources: [
@@ -111,4 +111,19 @@ test('un écart déjà apparu à un pas précédent garde les désignations de s
   assert.deepEqual(changed, [later]);
   assert.deepEqual(later.changedFunctions, [{ ...shelfCss, inEarlierStep: 1 }]);
   assert.deepEqual(first.changedFunctions, [shelfCss]);
+});
+
+test('une page quittée pendant un pas où ses scripts ont agi est signalée pour ses scripts', () => {
+  const cov = (file: string) => ({ [file]: { hash: 'h', side: 'browser' as const, lines: [1], functions: [] } });
+  const doc = { type: 'document' };
+  const steps = [
+    { network: [doc], coverage: cov('app/public/list.js') },
+    { network: [doc], coverage: cov('app/public/form.js') },
+    { network: [{ type: 'fetch' }], coverage: cov('app/public/form.js') },
+    { network: [], coverage: {} },
+    { network: [{ type: 'fetch' }, doc, { type: 'script' }], coverage: cov('app/public/detail.js') },
+  ];
+  const left = leftPages('creation', steps);
+  assert.deepEqual([...left.keys()], ['app/public/form.js']);
+  assert.deepEqual(left.get('app/public/form.js'), [{ journey: 'creation', step: 5 }]);
 });

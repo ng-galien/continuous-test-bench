@@ -147,7 +147,8 @@ cause reste dite dans la réponse des changements suivants tant que le fichier d
 référence, quel que soit le fichier changé ensuite. Chaque groupe donne les fonctions modifiées exécutées dans le
 pas, ou dans un pas précédent (marquées `inEarlierStep`), y compris celles des fichiers changés par d'autres changements
 depuis la version vue par la référence (marquées `change`, le numéro du changement) ; un écart déjà apparu à un pas
-précédent garde les désignations de sa première apparition. Une exécution en écart peut être proposée en remplacement par
+précédent garde les désignations de sa première apparition. Dans `uncovered`, le code d'un script dont la page a été
+quittée pendant un pas où il agissait porte `pageLeft` (parcours et pas) : il a pu s'exécuter sans être mesuré. Une exécution en écart peut être proposée en remplacement par
 `propose_replacement`, avec une explication pour chacun de ses écarts, pour chaque groupe, ou pour tous les écarts venant
 d'un fichier (`{"file": "…", "explanation": "…"}`). Chaque écart y reçoit son origine : fichiers désignés, ou fichier servi
 à l'adresse d'une requête, avec les changements qui les ont touchés. Avec `files` (les fichiers du proposant), les écarts

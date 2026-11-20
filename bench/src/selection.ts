@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { root } from './config.ts';
+import { contractPath, loadContract, root, type Contract } from './config.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { storeBlob } from './browser.ts';
-import { changedLines, expandSourcePaths, functionIndex, moduleLevelLines, sourceDirOf } from './sources.ts';
+import { changedLines, expandSourcePaths, functionIndex, listSources, moduleLevelLines, sourceDirOf } from './sources.ts';
 import { isScript, servedPath, type ChangedFile } from './common.ts';
 import * as designation from './designation.ts';
 import * as replays from './replay.ts';
@@ -173,7 +173,13 @@ async function handleChange(
       await b.pool.query('delete from source_head where path = $1', [h.path]);
     }
   }
-  const uncovered = appDown ? [] : await designation.withoutCauseEffects(b, designation.uncovered(files, runs.flatMap((r) => r.executed), runs.flatMap((r) => r.notExecuted)), runs);
+  const uncovered = appDown
+    ? []
+    : await designation.markLeftPages(
+        b,
+        await designation.withoutCauseEffects(b, designation.uncovered(files, runs.flatMap((r) => r.executed), runs.flatMap((r) => r.notExecuted)), runs),
+        runs.map((r) => r.run),
+      );
   await response.recordResponse(b, { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs }, appDown, uncovered, unlinked);
 }
 
@@ -280,4 +286,79 @@ async function standingFiles(b: Bench, files: ChangedFile[]): Promise<ChangedFil
     out.push({ path: r.path, side: dir.side, fromHash: r.seen, toHash: r.head, newChanged: [], functions: [], standing: true });
   }
   return out;
+}
+
+/** Remplace le contrat en place, pour chaque module qui le tient ; faux quand il n'a pas changé. */
+export function replaceContract(current: Contract, next: Contract): boolean {
+  const before = JSON.stringify(current);
+  if (before === JSON.stringify(next)) return false;
+  for (const key of Object.keys(current)) delete (current as any)[key];
+  Object.assign(current, next);
+  return true;
+}
+
+/**
+ * Surveillance des sources déclarées par le contrat, et du contrat lui-même : un contrat changé est relu sans relance,
+ * la surveillance suit ses répertoires, et les fichiers devenus sources sont pris comme un changement.
+ */
+export function startWatching(b: Bench, quietMs = 250): { close(): void } {
+  const pendingPaths = new Set<string>();
+  let firstEvent: Date | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const watchers = new Map<string, fs.FSWatcher>();
+  const onEvent = (top: string) => (_event: string, filename: string | Buffer | null) => {
+    if (!filename) return;
+    const rel = `${top}/${String(filename).split(path.sep).join('/')}`;
+    if (path.join(root, rel) === contractPath) void reload();
+    if (!sourceDirOf(b.contract, rel)) return;
+    noteSourceActivity(b);
+    pendingPaths.add(rel);
+    firstEvent ||= new Date();
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const paths = [...pendingPaths];
+      const detectedAt = firstEvent!;
+      pendingPaths.clear();
+      firstEvent = undefined;
+      onSourcesChanged(b, paths, detectedAt);
+    }, quietMs);
+  };
+  const follow = () => {
+    const tops = new Set(b.contract.sources.map((s) => s.dir.split('/')[0]));
+    const contractTop = path.relative(root, contractPath).split(path.sep)[0];
+    if (contractTop && !contractTop.startsWith('..')) tops.add(contractTop);
+    for (const [top, w] of watchers) if (!tops.has(top)) (w.close(), watchers.delete(top));
+    for (const top of tops) {
+      if (watchers.has(top) || !fs.existsSync(path.join(root, top))) continue;
+      watchers.set(top, fs.watch(path.join(root, top), { recursive: true }, onEvent(top)));
+    }
+  };
+  let reloading = Promise.resolve();
+  const reload = () =>
+    (reloading = reloading.then(async () => {
+      let next: Contract;
+      try {
+        next = loadContract();
+      } catch (error) {
+        await b.event('contract-error', { detail: { path: path.relative(root, contractPath), error: String((error as Error).message || error) } }).catch(() => {});
+        return;
+      }
+      const sourcesBefore = JSON.stringify(b.contract.sources);
+      if (!replaceContract(b.contract, next)) return;
+      follow();
+      await b.event('contract-reloaded', { detail: { path: path.relative(root, contractPath), sources: b.contract.sources } }).catch(() => {});
+      console.log('contrat relu');
+      if (sourcesBefore === JSON.stringify(b.contract.sources)) return;
+      const known = new Set((await all<{ path: string }>(b.pool, 'select path from source_head')).map((r) => r.path));
+      const added = listSources(b.contract).filter((p) => !known.has(p));
+      if (added.length) onSourcesChanged(b, added, new Date());
+    }));
+  follow();
+  return {
+    close() {
+      clearTimeout(timer);
+      for (const w of watchers.values()) w.close();
+      watchers.clear();
+    },
+  };
 }

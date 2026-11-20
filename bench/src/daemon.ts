@@ -1,11 +1,9 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { loadContract, ports, root } from './config.ts';
+import { loadContract, ports } from './config.ts';
 import { connect, migrate } from './db.ts';
 import { Bench } from './engine.ts';
 import { startMcpHttp } from './mcp.ts';
 import { startOtlpReceiver } from './otlp.ts';
-import { sourceDirOf } from './sources.ts';
+import { startWatching } from './selection.ts';
 
 const contract = loadContract();
 const pool = connect('bench', 10);
@@ -17,27 +15,7 @@ const { drift, closedRuns } = await bench.init();
 const otlp = startOtlpReceiver(pool, ports.otlp, () => {});
 const mcp = startMcpHttp(bench, ports.mcp);
 
-const pendingPaths = new Set<string>();
-let firstEvent: Date | undefined;
-let timer: NodeJS.Timeout | undefined;
-const watchers = [...new Set(contract.sources.map((s) => s.dir.split('/')[0]))].map((top) =>
-  fs.watch(path.join(root, top), { recursive: true }, (_event, filename) => {
-    if (!filename) return;
-    const rel = `${top}/${String(filename).split(path.sep).join('/')}`;
-    if (!sourceDirOf(contract, rel)) return;
-    bench.noteSourceActivity();
-    pendingPaths.add(rel);
-    firstEvent ||= new Date();
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      const paths = [...pendingPaths];
-      const detectedAt = firstEvent!;
-      pendingPaths.clear();
-      firstEvent = undefined;
-      bench.onSourcesChanged(paths, detectedAt);
-    }, 250);
-  }),
-);
+const watching = startWatching(bench);
 
 await bench.publishState();
 const monitor = setInterval(() => void bench.monitorApp().catch(() => {}), 1000);
@@ -60,7 +38,7 @@ console.log(`banc prêt : MCP http://127.0.0.1:${ports.mcp}/mcp, OTLP http://127
 
 async function stop() {
   clearInterval(monitor);
-  watchers.forEach((w) => w.close());
+  watching.close();
   otlp.close();
   mcp.close();
   await bench.shutdown();

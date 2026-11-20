@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { isScript, servedPath } from '../src/common.ts';
-import { journeyTouched, pageWideReach } from '../src/selection.ts';
+import { journeyTouched, pageWideReach, replaceContract } from '../src/selection.ts';
 import { withTimeout } from '../src/replay.ts';
 import { ServerCoverage } from '../src/inspector.ts';
 import { changedLines, moduleLevelLines } from '../src/sources.ts';
@@ -128,4 +128,14 @@ test('un lien, un script ou une feuille ajoutés à une page rejouent les parcou
   assert.deepEqual(pageWideReach(css, '/static/book-edit/book-edit.css', '', refs), ['creation', 'recherche']);
   assert.equal(pageWideReach({ ...css, fromHash: 'x' }, '/static/book-edit/book-edit.css', '', refs), null);
   assert.equal(pageWideReach({ ...css, path: 'app/public/loans/loan-status.js' }, '/static/loans/loan-status.js', '', refs), null);
+});
+
+test('un contrat relu remplace le contrat en place, pour chaque module qui le tient', () => {
+  const held = { name: 'app', sources: [{ dir: 'app', side: 'server' }], extra: 1 } as any;
+  const view = { contract: held };
+  assert.equal(replaceContract(held, JSON.parse(JSON.stringify(held))), false);
+  const next = { name: 'app', sources: [{ dir: 'app', side: 'server' }, { dir: 'app/features/loans/public', side: 'browser', urlPrefix: '/static/loans/' }] } as any;
+  assert.equal(replaceContract(held, next), true);
+  assert.deepEqual(view.contract, next);
+  assert.equal('extra' in view.contract, false);
 });

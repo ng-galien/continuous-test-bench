@@ -259,3 +259,47 @@ export async function settleRunDesignations(b: Bench, runs: { deviations: any[];
     }
   }
 }
+
+type StepTrace = { url?: string; network?: { type?: string }[]; coverage: StepCoverage };
+
+/**
+ * Pages quittées pendant un pas : un document chargé au pas k remplace la page des pas précédents ; quand ses scripts
+ * ont agi pendant ce pas (une requête de script avant le document), ce qu'ils ont exécuté n'est plus mesurable. Rend,
+ * par script du navigateur, les pas où sa page a été quittée ainsi.
+ */
+export function leftPages(journey: string, steps: StepTrace[]): Map<string, { journey: string; step: number }[]> {
+  const out = new Map<string, { journey: string; step: number }[]>();
+  let live = new Set<string>();
+  steps.forEach((s, i) => {
+    const network = s.network || [];
+    const doc = network.findIndex((n) => n.type === 'document');
+    if (i > 0 && doc >= 0) {
+      if (network.slice(0, doc).some((n) => n.type === 'fetch' || n.type === 'xhr')) {
+        for (const file of live) out.set(file, [...(out.get(file) || []), { journey, step: i + 1 }]);
+      }
+      live = new Set();
+    }
+    for (const [file, c] of Object.entries(s.coverage || {})) if (c.side === 'browser') live.add(file);
+  });
+  return out;
+}
+
+/** Code modifié non exercé d'un script dont la page a été quittée pendant un pas : marqué pageLeft, il a pu s'exécuter sans mesure. */
+export async function markLeftPages(b: Bench, uncovered: { file: string; function: string; lines: number[] }[], runIds: number[]) {
+  const browser = uncovered.filter((u) => sourceDirOf(b.contract, u.file)?.side === 'browser');
+  if (!browser.length || !runIds.length) return uncovered;
+  const rows = await all<{ run: number; journey: string; measures: any; coverage: StepCoverage }>(
+    b.pool,
+    `select r.id as run, j.name as journey, s.measures, s.coverage from run r join journey j on j.id = r.journey_id
+       join capture_step s on s.capture_id = r.capture_id and s.ordinal > 0 where r.id = any($1) order by r.id, s.ordinal`,
+    [runIds],
+  );
+  const left = new Map<string, { journey: string; step: number }[]>();
+  for (const run of [...new Set(rows.map((r) => r.run))]) {
+    const steps = rows.filter((r) => r.run === run);
+    for (const [file, at] of leftPages(steps[0].journey, steps.map((s) => ({ url: s.measures?.url, network: s.measures?.network, coverage: s.coverage })))) {
+      left.set(file, [...(left.get(file) || []), ...at]);
+    }
+  }
+  return uncovered.map((u) => (left.has(u.file) ? { ...u, pageLeft: left.get(u.file)! } : u));
+}
