@@ -38,7 +38,7 @@ export async function insertSpans(pool: pg.Pool, rows: SpanRow[]): Promise<void>
   );
 }
 
-export function startOtlpReceiver(pool: pg.Pool, port: number, onSpans: (traceIds: string[]) => void): http.Server {
+export function startOtlpReceiver(pool: pg.Pool, port: number, onSpans: (rows: SpanRow[]) => void): http.Server {
   const server = http.createServer(async (req, res) => {
     if (req.method !== 'POST' || !req.url?.startsWith('/v1/traces')) {
       res.writeHead(404);
@@ -71,7 +71,7 @@ export function startOtlpReceiver(pool: pg.Pool, port: number, onSpans: (traceId
         }
       }
       await insertSpans(pool, rows);
-      onSpans([...new Set(rows.map((r) => r.trace_id))]);
+      onSpans(rows);
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{}');
     } catch (error) {

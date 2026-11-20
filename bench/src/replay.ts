@@ -10,6 +10,7 @@ import { activeReference, BenchError, generateValues, journeyByName, saveStep, s
 import * as designation from './designation.ts';
 import { groupDeviations, zoneGroups } from './response.ts';
 import type { Bench } from './engine.ts';
+import { placeOf } from './live.ts';
 
 const appLog = () => path.join(runDir, 'app.log');
 
@@ -110,8 +111,14 @@ export async function replay(
   if (trigger === 'agent' && !b.changeRunning) b.setPhase(`rejeu de ${journeyName} demandé par ${options.by || 'un agent'}`);
   b.active.set(run!.id, { journey: journeyName, trigger, startedAt: new Date(), step: 0, steps: refSteps.length, by: options.by ?? null });
   await b.publishState();
-  const browser = await headlessBrowser(b);
-  const tab = await Tab.open(browser);
+  const live = b.live.begin({ kind: trigger, journey: journeyName, by: options.by, change: options.change?.id, run: run!.id, total: refSteps.length });
+  const tab = await headlessBrowser(b)
+    .then((browser) => Tab.open(browser))
+    .catch((e: Error) => {
+      b.live.end(live, { outcome: 'error', error: e.message });
+      throw e;
+    });
+  b.live.attach(live, tab.frames());
   const deadline = Date.now() + runTimeoutMs;
   let error: string | null = null;
   const deviations: (Deviation & { id?: number; step: number; action: string; traceId: string; changedFunctions: unknown[] })[] = [];
@@ -141,6 +148,7 @@ export async function replay(
       }
       b.active.get(run!.id)!.step = ref.ordinal;
       void b.publishState();
+      b.live.stepStart(live, ref.ordinal, describeAction(ref.action));
       const stepStart = Date.now();
       let down: () => void = () => {};
       const appDown = new Promise<'down'>((resolve) => {
@@ -156,6 +164,7 @@ export async function replay(
             server: b.server,
             lock: b.lock,
             visited,
+            onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
             ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
           }),
           Math.min(remaining, stepTimeoutMs),
@@ -172,19 +181,23 @@ export async function replay(
       b.downWaiters = b.downWaiters.filter((w) => w !== down);
       if (!step) {
         outcome = 'error';
+        b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error });
         break;
       }
       if (step === 'down' || !b.app.reachable || b.lastDownAt >= stepStart || unreachableIn(step.measures, step.error)) {
         outcome = 'error';
         error = `application injoignable (${b.contract.baseUrl}${b.contract.health}) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`;
+        b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error });
         break;
       }
       const late = options.shouldAbort?.();
       if (late) {
         outcome = 'interrupted';
         error = late;
+        b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error, durationMs: step.durationMs });
         break;
       }
+      const stepFacts = { durationMs: step.durationMs, place: placeOf(step.measures.url) };
       step.action = ref.action;
       const breaches = checkInvariants(step.measures, b.invariants);
       await saveStep(b.pool, capture!.id, ref.ordinal, step, breaches);
@@ -199,10 +212,13 @@ export async function replay(
       if (step.outcome === 'failed') {
         deviations.push({ ...base, measure: 'action', class: 'strict', kind: 'impossible', reference: describeAction(ref.action), observed: step.error });
         outcome = 'failed';
+        b.live.stepEnd(live, ref.ordinal, { ...stepFacts, state: 'impossible', error: step.error, deviations: 1 });
         break;
       }
       const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values);
       for (const d of [...comparison.deviations, ...breaches]) deviations.push({ ...base, ...d });
+      const stepDeviations = comparison.deviations.length + breaches.length;
+      b.live.stepEnd(live, ref.ordinal, { ...stepFacts, state: stepDeviations ? 'écarts' : 'fait', deviations: stepDeviations });
       for (const v of comparison.volatileIgnored) volatile.push({ step: ref.ordinal, ...v });
       await b.pool.query('insert into run_step (run_id, ordinal, volatile_ignored) values ($1, $2, $3)', [
         run!.id,
@@ -210,7 +226,12 @@ export async function replay(
         JSON.stringify(comparison.volatileIgnored),
       ]);
     }
+  } catch (e) {
+    outcome = 'error';
+    error = (e as Error).message;
+    throw e;
   } finally {
+    b.live.end(live, { outcome: outcome === 'clean' && deviations.length ? 'deviations' : outcome, error });
     b.active.delete(run!.id);
     if (trigger === 'agent' && !b.changeRunning) b.status = { phase: b.active.size ? b.status.phase : 'au repos', since: new Date() };
     await withTimeout(tab.close(), 3000).catch(() => {});
@@ -346,6 +367,7 @@ export async function errorRun(b: Bench, journeyName: string, changeId: number, 
     [journey!.id, reference!.id, capture!.id, changeId, message],
   );
   await b.event('replay-finished', { run: run!.id, change: changeId, journey: journeyName, detail: { outcome: 'error', error: message } });
+  b.live.end(b.live.begin({ kind: 'change', journey: journeyName, change: changeId, run: run!.id }), { outcome: 'error', error: message });
   return { run: run!.id, journey: journeyName, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], executed: [] as StepCoverage[], notExecuted: [] as string[] };
 }
 
@@ -388,20 +410,23 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
   let journey: string;
   let captureId: number;
   let spec: Record<string, { kind: 'unique'; prefix: string }>;
+  let by: string | null = null;
   if (input.session !== undefined) {
     const s = b.session(input.session);
+    by = s.agent;
     journey = s.journey;
     captureId = s.captureId;
     spec = s.variables;
   } else {
-    const p = await one<{ journey_name: string; capture_id: number; status: string; definition: { variables: typeof spec } }>(
+    const p = await one<{ journey_name: string; capture_id: number; status: string; proposed_by: string; definition: { variables: typeof spec } }>(
       b.pool,
-      'select journey_name, capture_id, status, definition from proposal where id = $1',
+      'select journey_name, capture_id, status, proposed_by, definition from proposal where id = $1',
       [input.proposal],
     );
     if (!p) throw new BenchError(`Proposition inconnue : ${input.proposal}.`);
     if (p.status !== 'pending') throw new BenchError(`La proposition ${input.proposal} n'est plus en attente : replay rejoue la référence du parcours.`);
     journey = p.journey_name;
+    by = p.proposed_by;
     captureId = p.capture_id;
     spec = p.definition?.variables ?? {};
   }
@@ -414,7 +439,14 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
   const recordedVars = (await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [captureId]))?.variables ?? {};
   const values = generateValues(spec);
   const t0 = Date.now();
-  const tab = await Tab.open(await headlessBrowser(b));
+  const live = b.live.begin({ kind: 'rehearsal', journey, by, total: recorded.length });
+  const tab = await headlessBrowser(b)
+    .then((browser) => Tab.open(browser))
+    .catch((e: Error) => {
+      b.live.end(live, { outcome: 'error', error: e.message });
+      throw e;
+    });
+  b.live.attach(live, tab.frames());
   const deviations: any[] = [];
   const volatile: Record<string, number> = {};
   const visited: string[] = [];
@@ -422,8 +454,17 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
   let error: string | null = null;
   try {
     for (const ref of recorded) {
+      b.live.stepStart(live, ref.ordinal, describeAction(ref.action));
       const step = await withTimeout(
-        tab.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, lock: b.lock, visited }),
+        tab.step({
+          action: substitute(ref.action, values),
+          contract: b.contract,
+          pool: b.pool,
+          server: b.server,
+          lock: b.lock,
+          visited,
+          onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
+        }),
         stepTimeoutMs,
       ).catch((e: Error) => {
         error = `pas ${ref.ordinal} (${describeAction(ref.action)}) : ${e.message}`;
@@ -431,20 +472,30 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
       });
       if (!step) {
         outcome = 'error';
+        b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error });
         break;
       }
       visited.push(step.measures.url);
+      const stepFacts = { durationMs: step.durationMs, place: placeOf(step.measures.url) };
       const base = { step: ref.ordinal, action: describeAction(ref.action), traceId: step.traceId, changedFunctions: [] };
       if (step.outcome === 'failed') {
         deviations.push({ ...base, measure: 'action', class: 'strict', kind: 'impossible', reference: describeAction(ref.action), observed: step.error });
         outcome = 'failed';
+        b.live.stepEnd(live, ref.ordinal, { ...stepFacts, state: 'impossible', error: step.error, deviations: 1 });
         break;
       }
       const comparison = compareStep(ref.measures, step.measures, b.rules, recordedVars, values);
-      for (const d of [...comparison.deviations, ...checkInvariants(step.measures, b.invariants)]) deviations.push({ ...base, ...d });
+      const found = [...comparison.deviations, ...checkInvariants(step.measures, b.invariants)];
+      for (const d of found) deviations.push({ ...base, ...d });
       for (const v of comparison.volatileIgnored) for (const rule of v.rules) volatile[rule] = (volatile[rule] || 0) + 1;
+      b.live.stepEnd(live, ref.ordinal, { ...stepFacts, state: found.length ? 'écarts' : 'fait', deviations: found.length });
     }
+  } catch (e) {
+    outcome = 'error';
+    error = (e as Error).message;
+    throw e;
   } finally {
+    b.live.end(live, { outcome: outcome === 'clean' && deviations.length ? 'deviations' : outcome, error });
     await withTimeout(tab.close(), 3000).catch(() => {});
   }
   if (outcome === 'clean' && deviations.length) outcome = 'deviations';

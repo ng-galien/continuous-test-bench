@@ -1,4 +1,5 @@
 import { createExplorer, sharePercent, type Explorer } from './explorer.ts';
+import { createLive } from './live.ts';
 
 const byId = (id: string) => document.getElementById(id) as HTMLElement;
 declare global {
@@ -12,6 +13,7 @@ declare global {
 
 const views = [
   { id: 'boucle', name: 'Boucle' },
+  { id: 'direct', name: 'Direct' },
   { id: 'validations', name: 'Validations' },
   { id: 'parcours', name: 'Parcours' },
   { id: 'couverture', name: 'Couverture' },
@@ -102,6 +104,7 @@ const empty = (title: any, sub = '') => `<div class="empty"><strong>${esc(title)
 /* Icônes */
 
 const ICON: Record<string, any> = {
+  direct: '<rect x="2.5" y="3.5" width="15" height="10.5" rx="1.5"/><path d="M7 17h6M10 14v3"/><path d="m8.6 6.4 3.6 2.35-3.6 2.35z"/>',
   boucle: '<path d="M4 10a6 6 0 0 1 10.2-4.3L16 7.5"/><path d="M16 3.5v4h-4"/><path d="M16 10a6 6 0 0 1-10.2 4.3L4 12.5"/><path d="M4 16.5v-4h4"/>',
   validations: '<rect x="3" y="3" width="14" height="14" rx="2"/><path d="m6.5 10.2 2.4 2.4 4.6-5"/>',
   parcours: '<circle cx="5" cy="5" r="1.8"/><circle cx="15" cy="15" r="1.8"/><path d="M6.8 5H13a2.5 2.5 0 0 1 0 5H7a2.5 2.5 0 0 0 0 5h6.2"/>',
@@ -322,7 +325,8 @@ function renderNav() {
   const s = state.snap;
   const pending = s?.pending?.length || 0;
   const uncovered = s?.coverage?.uncovered?.length || 0;
-  const counts: Record<string, string> = { validations: pending ? `<span class="count blue">${pending}</span>` : '', couverture: uncovered ? `<span class="count red">${uncovered}</span>` : '' };
+  const runningNow = (s?.activeRuns?.length || 0) + (s?.bench?.sessions?.length || 0);
+  const counts: Record<string, string> = { direct: runningNow ? `<span class="count blue">${runningNow}</span>` : '', validations: pending ? `<span class="count blue">${pending}</span>` : '', couverture: uncovered ? `<span class="count red">${uncovered}</span>` : '' };
   const gutter = menu.mode === 'gouttière';
   const html = views
     .map((v) => `<a href="#${v.id}" ${v.id === current ? 'aria-current="page"' : ''} ${gutter ? `title="${v.name}"` : ''}>${svg(v.id)}<span>${v.name}</span>${counts[v.id] || ''}</a>`)
@@ -1653,9 +1657,21 @@ function viewDelais(s: any) {
     <h2>Dernières réponses</h2>${table}`;
 }
 
+/* Direct */
+
+const live = createLive({ esc, time, dur, tag, plural, onChange: () => render() });
+
+function viewDirect() {
+  const ls = liveStatus();
+  const bench = probeState(ls.probes.bench);
+  return live.html(bench && bench !== 'en marche' ? `banc ${bench}` : null);
+}
+
 /* Cycle de rendu */
 
 function render() {
+  if (currentView() === 'direct') live.connect();
+  else live.disconnect();
   renderBand();
   renderNav();
   const main = byId('main');
@@ -1668,7 +1684,7 @@ function render() {
   }
   else {
     const v = currentView();
-    html = ({ boucle: viewBoucle, validations: viewValidations, parcours: viewParcours, couverture: viewCouverture, agents: viewAgents, retours: viewRetours, delais: viewDelais } as Record<string, (s: any) => string>)[v](s);
+    html = ({ boucle: viewBoucle, direct: viewDirect, validations: viewValidations, parcours: viewParcours, couverture: viewCouverture, agents: viewAgents, retours: viewRetours, delais: viewDelais } as Record<string, (s: any) => string>)[v](s);
     if (state.flash && v === 'validations') html = `<div class="decision" style="margin-bottom:12px"><span class="dot ok"></span><strong>${esc(state.flash)}</strong></div>` + html;
   }
   if (html === state.rendered) {
@@ -1682,6 +1698,7 @@ function render() {
   const scroll = window.scrollY;
   main.innerHTML = html;
   state.rendered = html;
+  live.paint();
   if (currentView() === 'couverture') {
     mountExplorer();
     mountEditor();
@@ -1793,6 +1810,7 @@ function connect() {
 }
 
 document.addEventListener('click', (ev) => {
+  if (currentView() === 'direct' && live.click(ev.target as HTMLElement)) return;
   const srcLink = (ev.target as HTMLElement).closest<HTMLElement>('[data-source]');
   if (srcLink) {
     ev.preventDefault();
@@ -1878,7 +1896,7 @@ document.addEventListener('keydown', (ev) => {
       return;
     }
   }
-  if ((ev.key === 'Enter' || ev.key === ' ') && (ev.target as HTMLElement).matches('[data-toggle]')) {
+  if ((ev.key === 'Enter' || ev.key === ' ') && (ev.target as HTMLElement).matches('[data-toggle],[data-live-pick],[data-live-step]')) {
     ev.preventDefault();
     (ev.target as HTMLElement).click();
   }
@@ -1940,6 +1958,7 @@ setInterval(() => {
   followTheme();
   if (reloadPending) checkPageVersion(state.pulse?.page);
   renderBand();
+  if (currentView() === 'direct' && live.running()) render();
   const heard = Math.max(state.pulseAt, state.receivedAt);
   if (source && (source.readyState === 2 || (heard && Date.now() - heard > 10000 && Date.now() - state.connectAt > 10000))) {
     state.connected = false;

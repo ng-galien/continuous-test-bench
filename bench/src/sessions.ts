@@ -7,6 +7,7 @@ import { describeAction, Tab, type Action, type StepResult } from './browser.ts'
 import { BenchError, generateValues, journeyByName, placeholders, saveStep, substitute, validateAction, type JourneyDefinition } from './common.ts';
 import { unreachableIn, waitReachable } from './replay.ts';
 import type { Bench } from './engine.ts';
+import { placeOf } from './live.ts';
 
 const restartWaitMs = Number(process.env.CTB_SESSION_RESTART_WAIT_MS || 15000);
 
@@ -23,6 +24,8 @@ export type Session = {
   steps: StepResult[];
   startedAt: Date;
   lastActionAt: Date | null;
+  /** Exécution suivie en direct. */
+  live?: string;
   /** Dernière action refusée ou impossible, non enregistrée : l'action suivante d'une autre sorte est retenue une fois. */
   refused?: { action: string; kind: string } | null;
 };
@@ -148,7 +151,9 @@ export async function openSession(b: Bench, input: { journey: string; agent: str
     [existing?.id ?? null, input.journey, input.agent, values, b.rulesHash],
   );
   const id = crypto.randomBytes(6).toString('hex');
-  b.sessions.set(id, { id, agent: input.agent, journey: input.journey, title, variables, values, captureId: capture!.id, tab, browser, steps: [], startedAt: new Date(), lastActionAt: null });
+  const live = b.live.begin({ kind: 'session', journey: input.journey, by: input.agent });
+  b.live.attach(live, tab.frames());
+  b.sessions.set(id, { id, agent: input.agent, journey: input.journey, title, variables, values, captureId: capture!.id, tab, browser, steps: [], startedAt: new Date(), lastActionAt: null, live });
   await b.event('session-opened', { journey: input.journey, actor: input.agent, detail: { session: id, capture: capture!.id } });
   await b.publishState();
   return {
@@ -190,12 +195,31 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
     throw new BenchError(`Application injoignable (${b.contract.baseUrl}${b.contract.health}) depuis ${restartWaitMs / 1000} s : action non exécutée ; réessayez quand elle répond.`);
   }
   const stepStart = Date.now();
-  const step = await s.tab.step({ action: substitute(recorded, s.values), contract: b.contract, pool: b.pool, server: b.server, lock: b.lock, visited: s.steps.map((st) => st.measures.url) });
+  const ordinal = s.steps.length + 1;
+  b.live.stepStart(s.live, ordinal, describeAction(recorded));
+  const step = await s.tab.step({
+    action: substitute(recorded, s.values),
+    contract: b.contract,
+    pool: b.pool,
+    server: b.server,
+    lock: b.lock,
+    visited: s.steps.map((st) => st.measures.url),
+    onTrace: (traceId) => b.live.trace(s.live, ordinal, traceId),
+  });
   step.action = recorded;
   const unreachable = unreachableIn(step.measures, step.error) || (b.lastDownAt >= stepStart ? 'application signalée injoignable pendant le pas' : null);
-  if (unreachable) return refuseDuringRestart(b, s, step, unreachable);
+  if (unreachable) {
+    b.live.stepEnd(s.live, ordinal, { state: 'non enregistré', error: unreachable, durationMs: step.durationMs });
+    return refuseDuringRestart(b, s, step, unreachable);
+  }
   const breaches = checkInvariants(step.measures, b.invariants);
-  const ordinal = s.steps.length + 1;
+  b.live.stepEnd(s.live, ordinal, {
+    state: step.outcome === 'failed' ? 'impossible' : breaches.length ? 'écarts' : 'fait',
+    error: step.error,
+    durationMs: step.durationMs,
+    place: placeOf(step.measures.url),
+    deviations: breaches.length,
+  });
   const previous = s.steps.at(-1);
   if (step.outcome === 'done') {
     s.steps.push(step);
@@ -316,6 +340,7 @@ export async function undo(b: Bench, sessionId: string) {
   if (!last) throw new BenchError('Aucun pas enregistré dans cette session.');
   const ordinal = s.steps.length + 1;
   await b.pool.query('delete from capture_step where capture_id = $1 and ordinal = $2', [s.captureId, ordinal]);
+  b.live.dropStep(s.live, ordinal);
   s.refused = null;
   s.lastActionAt = new Date();
   await b.event('session-step-removed', { journey: s.journey, actor: s.agent, detail: { session: s.id, step: ordinal, action: describeAction(last.action) } });
@@ -341,6 +366,7 @@ export async function observe(b: Bench, sessionId: string) {
 export async function closeSession(b: Bench, sessionId: string, reason: 'fermée' | 'proposée' | 'arrêt du banc' = 'fermée') {
   const s = b.session(sessionId);
   b.sessions.delete(sessionId);
+  b.live.end(s.live, { outcome: reason });
   await s.tab.close();
   await recordingVersions(b.pool, s.captureId);
   await b.pool.query('update capture set finished_at = now() where id = $1', [s.captureId]);

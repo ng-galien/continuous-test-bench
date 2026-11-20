@@ -12,7 +12,8 @@ const reader = connect('bench_reader', 3);
 const bench = new Bench(pool, reader, contract);
 const { drift, closedRuns } = await bench.init();
 
-const otlp = startOtlpReceiver(pool, ports.otlp, () => {});
+await bench.live.seed(pool).catch((error) => console.error(`exécutions récentes non relues : ${error.message}`));
+const otlp = startOtlpReceiver(pool, ports.otlp, (rows) => bench.live.spans(rows));
 const mcp = startMcpHttp(bench, ports.mcp);
 
 const watching = startWatching(bench);

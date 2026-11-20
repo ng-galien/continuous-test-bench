@@ -313,6 +313,7 @@ export function buildServer(bench: Bench): McpServer {
 
 export function startMcpHttp(bench: Bench, port: number): http.Server {
   const httpServer = http.createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/live') return bench.live.serve(req, res);
     if (!req.url?.startsWith('/mcp')) {
       res.writeHead(404);
       res.end();

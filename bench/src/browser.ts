@@ -163,6 +163,30 @@ export class Tab {
     await this.context.close().catch(() => {});
   }
 
+  private onFrame: ((jpeg: string) => void) | null = null;
+  private handleFrame = (frame: { data: string; sessionId: number }) => {
+    void this.cdp.send('Page.screencastFrameAck', { sessionId: frame.sessionId }).catch(() => {});
+    this.onFrame?.(frame.data);
+  };
+
+  /** Images de la page en JPEG, émises par Chromium à chaque repeint, tant que la source est démarrée. */
+  frames(): { start(onFrame: (jpeg: string) => void): Promise<void>; stop(): Promise<void> } {
+    return {
+      start: async (onFrame) => {
+        if (this.onFrame) return;
+        this.onFrame = onFrame;
+        this.cdp.on('Page.screencastFrame', this.handleFrame);
+        await this.cdp.send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 1100, maxHeight: 800 });
+      },
+      stop: async () => {
+        if (!this.onFrame) return;
+        this.onFrame = null;
+        this.cdp.off('Page.screencastFrame', this.handleFrame);
+        await this.cdp.send('Page.stopScreencast');
+      },
+    };
+  }
+
   private async settle(): Promise<void> {
     const deadline = Date.now() + 10000;
     const actionEnd = Date.now();
@@ -226,10 +250,13 @@ export class Tab {
     actionTimeoutMs?: number;
     /** Adresse de chaque pas précédent de l'exécution, pour revisit. */
     visited?: string[];
+    /** Reçoit l'identifiant de trace du pas avant l'action. */
+    onTrace?: (traceId: string) => void;
   }): Promise<StepResult> {
-    const { action, contract, pool, server, lock, actionTimeoutMs = actionTimeoutDefaultMs, visited = [] } = options;
+    const { action, contract, pool, server, lock, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace } = options;
     return lock(async () => {
       const traceId = hex(16);
+      onTrace?.(traceId);
       const actionSpanId = hex(8);
       await this.page.setExtraHTTPHeaders({ traceparent: `00-${traceId}-${actionSpanId}-01` });
       await this.cdp.send('Profiler.takePreciseCoverage').catch(() => null);

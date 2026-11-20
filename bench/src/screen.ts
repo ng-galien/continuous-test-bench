@@ -56,6 +56,7 @@ const staticFiles: Record<string, string> = {
   '/screen.css': 'screen.css',
   '/screen.ts': 'screen.ts',
   '/explorer.ts': 'explorer.ts',
+  '/live.ts': 'live.ts',
 };
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.ts': 'text/javascript; charset=utf-8' };
 
@@ -569,6 +570,7 @@ export class Screen {
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/snapshot') return json(res, 200, await this.snapshot());
+      if (req.method === 'GET' && url.pathname === '/api/live') return relayLive(req, res);
       if (req.method === 'GET' && url.pathname.startsWith('/monaco/')) {
         if (!serveFile(res, monacoDir, decodeURIComponent(url.pathname.slice('/monaco'.length)))) json(res, 404, { error: 'Fichier inconnu.' });
         return;
@@ -648,6 +650,24 @@ function slimProposal(p: any) {
     createdAt: p.created_at,
     decision: p.decision ? { decision: p.decision, by: p.validated_by, reason: p.decision_reason, at: p.decided_at } : null,
   };
+}
+
+/** Fil des exécutions en direct : relayé tel quel depuis le banc, qui le tient en mémoire. */
+function relayLive(req: http.IncomingMessage, res: http.ServerResponse) {
+  const upstream = http.get({ host: '127.0.0.1', port: ports.mcp, path: '/live' }, (live) => {
+    if (live.statusCode !== 200) {
+      live.resume();
+      return json(res, 503, { error: 'Banc injoignable.' });
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+    live.pipe(res);
+    live.on('end', () => res.end());
+  });
+  upstream.on('error', () => {
+    if (!res.headersSent) json(res, 503, { error: 'Banc injoignable.' });
+    else res.end();
+  });
+  req.on('close', () => upstream.destroy());
 }
 
 function json(res: http.ServerResponse, status: number, value: unknown) {

@@ -5,6 +5,7 @@ import { ServerCoverage } from './inspector.ts';
 import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
 import type { ChangedFile, JourneyDefinition } from './common.ts';
 import * as feedbacks from './feedback.ts';
+import { Live } from './live.ts';
 import * as proposals from './proposals.ts';
 import * as readings from './readings.ts';
 import * as replays from './replay.ts';
@@ -56,6 +57,9 @@ export class Bench {
 
   // response.ts
   responseWaiters: (() => void)[] = [];
+
+  // live.ts
+  live = new Live();
 
   constructor(pool: pg.Pool, reader: pg.Pool, contract: Contract, sources?: SourceProvider) {
     this.pool = pool;
