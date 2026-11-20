@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { chromium, type Browser } from 'playwright';
 import { checkInvariants, type Deviation, type Variables } from './compare.ts';
-import { one } from './db.ts';
+import type pg from 'pg';
+import { all, one } from './db.ts';
 import { describeAction, Tab, type Action, type StepResult } from './browser.ts';
 import { BenchError, generateValues, journeyByName, placeholders, saveStep, substitute, validateAction, type JourneyDefinition } from './common.ts';
 import { unreachableIn, waitReachable } from './replay.ts';
@@ -104,13 +105,56 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
     s.steps.push(step);
     await saveStep(b.pool, s.captureId, ordinal, step, breaches);
   }
+  const versions = await recordingVersions(b.pool, s.captureId);
   s.lastActionAt = new Date();
   await b.publishState();
   return {
     step: step.outcome === 'done' ? ordinal : null,
     recorded: step.outcome === 'done',
+    ...(step.outcome === 'done' ? { codeVersion: versions.steps.at(-1)?.codeVersion ?? null } : {}),
+    ...(versions.mixed ? { codeVersions: versions.groups, codeVersionsNote: versions.note } : {}),
     ...summarizeStep(step, breaches),
     ...(step.outcome === 'failed' ? { note: "Action impossible : le pas n'est pas enregistré ; la page est dans l'état observé." } : {}),
+  };
+}
+
+type VersionGroup = { steps: string; codeVersion: number | null };
+
+/** Regroupe les pas consécutifs mesurés sur la même version du code (numéro du dernier changement consigné avant le pas). */
+export function versionGroups(steps: { ordinal: number; codeVersion: number | null }[]): VersionGroup[] {
+  const groups: { from: number; to: number; codeVersion: number | null }[] = [];
+  for (const st of steps) {
+    const last = groups.at(-1);
+    if (last && last.codeVersion === st.codeVersion) last.to = st.ordinal;
+    else groups.push({ from: st.ordinal, to: st.ordinal, codeVersion: st.codeVersion });
+  }
+  return groups.map((g) => ({ steps: g.from === g.to ? String(g.from) : `${g.from}-${g.to}`, codeVersion: g.codeVersion }));
+}
+
+/**
+ * Version du code de chaque pas d'un enregistrement : capture_step.code_version, numéro du dernier code_change détecté
+ * au plus tard au début du pas (null : aucun changement consigné avant). Recalculée à chaque lecture, un changement
+ * pouvant être consigné après le pas qu'il précède.
+ */
+export async function recordingVersions(pool: pg.Pool, captureId: number) {
+  await pool.query(
+    `update capture_step s set code_version = (select max(c.id) from code_change c where c.detected_at <= s.started_at)
+      where s.capture_id = $1 and s.code_version is distinct from (select max(c.id) from code_change c where c.detected_at <= s.started_at)`,
+    [captureId],
+  );
+  const rows = await all<{ ordinal: number; code_version: number | null }>(
+    pool,
+    'select ordinal, code_version from capture_step where capture_id = $1 and ordinal > 0 order by ordinal',
+    [captureId],
+  );
+  const steps = rows.map((r) => ({ ordinal: r.ordinal, codeVersion: r.code_version }));
+  const groups = versionGroups(steps);
+  const mixed = groups.length > 1;
+  return {
+    steps,
+    groups,
+    mixed,
+    note: mixed ? `Pas mesurés sur ${groups.length} versions du code (codeVersions) : réenregistrez le parcours sur la version courante avant de proposer.` : null,
   };
 }
 
@@ -150,6 +194,7 @@ export async function closeSession(b: Bench, sessionId: string, reason: 'fermée
   const s = b.session(sessionId);
   b.sessions.delete(sessionId);
   await s.tab.close();
+  await recordingVersions(b.pool, s.captureId);
   await b.pool.query('update capture set finished_at = now() where id = $1', [s.captureId]);
   await b.event('session-closed', { journey: s.journey, actor: s.agent, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason } });
   await b.publishState();

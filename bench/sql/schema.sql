@@ -178,6 +178,8 @@ create table if not exists feedback (
 alter table code_change add column if not exists origin text not null default 'watch';
 alter table code_change add column if not exists includes jsonb not null default '[]';
 alter table run add column if not exists error text;
+alter table capture_step add column if not exists code_version int;
+comment on column capture_step.code_version is 'Version du code au moment du pas : numéro du dernier code_change détecté au plus tard au début du pas (null : aucun avant).';
 alter table run drop constraint if exists run_outcome_check;
 alter table run add constraint run_outcome_check check (outcome in ('clean', 'deviations', 'failed', 'interrupted', 'error'));
 
