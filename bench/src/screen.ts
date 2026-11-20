@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import { stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
 import type pg from 'pg';
 import { describeAction } from './browser.ts';
 import { loadContract, ports, root, runDir } from './config.ts';
 import { all, connect, one } from './db.ts';
 import { Bench, BenchError, groupDeviations, withTimeout } from './engine.ts';
-import { fileCoverage } from './source-coverage.ts';
+import { coverageTree, fileCoverage, type CoverageMapView } from './source-coverage.ts';
 import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
 
 const monacoDir = path.join(root, 'node_modules', 'monaco-editor', 'min');
@@ -48,9 +49,23 @@ const staticDir = path.join(root, 'bench', 'screen');
 const staticFiles: Record<string, string> = {
   '/': 'index.html',
   '/screen.css': 'screen.css',
-  '/screen.js': 'screen.js',
+  '/screen.ts': 'screen.ts',
+  '/explorer.ts': 'explorer.ts',
 };
-const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.ts': 'text/javascript; charset=utf-8' };
+
+/** Le code de la page est en TypeScript : ses types sont retirés à la lecture, sans étape de compilation. */
+const stripped = new Map<string, { stamp: string; body: string }>();
+function pageFile(file: string): string | Buffer {
+  if (!file.endsWith('.ts')) return fs.readFileSync(file);
+  const st = fs.statSync(file);
+  const stamp = `${st.size}-${st.mtimeMs}`;
+  const hit = stripped.get(file);
+  if (hit?.stamp === stamp) return hit.body;
+  const body = stripTypeScriptTypes(fs.readFileSync(file, 'utf8'), { mode: 'strip' });
+  stripped.set(file, { stamp, body });
+  return body;
+}
 
 type Probe = { process: 'en marche' | 'ne répond pas' | 'arrêté'; state: 'en marche' | 'ne répond pas' | 'arrêté'; checkedAt: string };
 type BaseState = 'en marche' | 'injoignable' | 'lecture trop lente' | 'lecture en erreur';
@@ -119,7 +134,7 @@ export class Screen {
   private clients = new Set<http.ServerResponse>();
   private signature = '';
   private last: unknown = null;
-  private coverageCache: { key: string; value: unknown } | null = null;
+  private coverageCache: { key: string; value: unknown; map: CoverageMapView } | null = null;
   private pendingCache = new Map<number, any>();
 
   constructor() {
@@ -412,9 +427,48 @@ export class Screen {
         uncovered.push({ ...u, change: c.id, at: c.at });
       }
     }
-    const value = { exercisedShare: map.exercisedShare, files: map.files, otherFiles: map.otherFiles, journeys: Object.keys(map.journeys), uncovered };
-    this.coverageCache = { key: key?.k, value };
+    const fns = map.files.flatMap((f) => f.functions);
+    const value = {
+      key: String(key?.k ?? ''),
+      exercisedShare: map.exercisedShare,
+      lines: map.files.reduce((n, f) => n + f.lines, 0),
+      exercised: map.files.reduce((n, f) => n + f.exercised, 0),
+      functions: fns.length,
+      functionsHit: fns.filter((f) => f.exercised > 0).length,
+      journeys: Object.keys(map.journeys),
+      uncovered,
+    };
+    this.coverageCache = { key: key?.k, value, map };
+    this.treeCache = null;
     return value;
+  }
+
+  private treeCache: { key: string; body: string } | null = null;
+
+  /** Arbre de couverture du dépôt, servi à part de l'instantané : il grandit avec le dépôt. */
+  async coverageTreeBody(): Promise<string> {
+    const cache = this.coverageCache;
+    if (!cache) {
+      await this.tick(true);
+      if (!this.coverageCache) throw new BenchError('Couverture indisponible.');
+    }
+    const { key, map, value } = this.coverageCache!;
+    if (this.treeCache?.key === key) return this.treeCache.body;
+    const rows = await all<{ path: string; hash: string }>(
+      this.reader,
+      `select distinct e.key as path, e.value->>'hash' as hash
+         from reference r join capture_step s on s.capture_id = r.capture_id and s.ordinal > 0, jsonb_each(s.coverage) e
+        where r.replaced_at is null`,
+    );
+    const list = await this.sources.list();
+    const heads = new Map(list.map((f) => [f.path, f.version]));
+    const modified = new Set(rows.filter((r) => r.hash && heads.has(r.path) && heads.get(r.path) !== r.hash).map((r) => r.path));
+    const uncovered = (value as any).uncovered as { file: string; lines: number[] }[];
+    for (const u of uncovered) modified.add(u.file);
+    const tree = coverageTree(list, map, modified, uncovered);
+    const body = JSON.stringify({ key, ...tree });
+    this.treeCache = { key, body };
+    return body;
   }
 
   async pendingDetail(id: number) {
@@ -492,8 +546,9 @@ export class Screen {
     try {
       if (req.method === 'GET' && staticFiles[url.pathname]) {
         const file = path.join(staticDir, staticFiles[url.pathname]);
+        const body = pageFile(file);
         res.writeHead(200, { 'content-type': mime[path.extname(file)], 'cache-control': 'no-store' });
-        return res.end(fs.readFileSync(file));
+        return res.end(body);
       }
       if (req.method === 'GET' && url.pathname === '/api/events') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
@@ -515,6 +570,11 @@ export class Screen {
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/sources') return json(res, 200, await this.sources.list());
+      if (req.method === 'GET' && url.pathname === '/api/coverage/tree') {
+        const body = await this.coverageTreeBody();
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(body);
+      }
       if (req.method === 'GET' && url.pathname === '/api/source') {
         const source = await this.sources.read(url.searchParams.get('path') || '', url.searchParams.get('version') || undefined);
         return source ? json(res, 200, source) : json(res, 404, { error: 'Source inconnue.' });
