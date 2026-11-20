@@ -242,7 +242,11 @@ function renderBand() {
   const band = document.getElementById('band');
   const ls = liveStatus();
   renderLive(ls);
-  if (s?.app) document.getElementById('brand-app').textContent = `${s.app.name} ${s.app.url}`;
+  if (s?.app) {
+    const el = document.getElementById('brand-app');
+    el.textContent = s.app.name;
+    el.title = `${s.app.name}, ${s.app.url}`;
+  }
   if (!s) {
     band.innerHTML = '';
     return;
@@ -289,7 +293,7 @@ function renderBand() {
   const lc = s.lastChange;
   const files = lc ? lc.files.map(short).join(', ') : '';
   const noData = s.error && !Array.isArray(s.loop);
-  cells.push(st('Dernier changement de code', lc ? `n° ${lc.id} à ${time(lc.at)}` : noData ? 'inconnu' : 'aucun', `<span class="mono">${esc(files)}</span>`, stale ? 'stale' : '', stale ? 'hollow' : lc && !lc.responded ? 'busy pulse' : '', files));
+  cells.push(st('Dernier changement', lc ? `n° ${lc.id} à ${time(lc.at)}` : noData ? 'inconnu' : 'aucun', `<span class="mono">${esc(files)}</span>`, stale ? 'stale' : '', stale ? 'hollow' : lc && !lc.responded ? 'busy pulse' : '', files));
 
   const staleRow = stale
     ? `<div class="stale-row"><span class="dot bad"></span><b>${esc(ls.reason)}</b><span>${ls.dataAt ? `état daté de ${time(ls.dataAt)}, périmé` : 'aucun état reçu'}</span></div>`
@@ -325,10 +329,20 @@ function value(v) {
   return `<pre>${esc(text.replace(/^\s+/, ''))}</pre>`;
 }
 
+const clean = (t) => String(t ?? '').replace(/\s*\(https?:\/\/[^)]*\)/g, '').replace(/\s+https?:\/\/\S+/g, '');
+const fnLabel = (name) => (/^\(.*\)$/.test(name) ? `<span class="fn-state">${esc(name.slice(1, -1))}</span>` : `<b>${esc(name)}</b>`);
+function causeHtml(cause) {
+  if (!cause) return '';
+  const [where, ...rest] = String(cause).split('\n');
+  const msg = rest.filter(Boolean).pop() || '';
+  const located = /:\d+$/.test(where);
+  return `<div class="cause"><span class="cause-label">Cause</span>${located ? `<span class="mono">${esc(short(where))}</span>` : ''}<span>${esc(located ? msg : String(cause).split('\n').filter(Boolean).pop())}</span></div>`;
+}
+
 function blame(fns) {
   if (!fns?.length) return '<span class="faint">aucune fonction modifiée exécutée dans ce pas</span>';
   return fns
-    .map((f) => `<span class="blame">${esc(short(f.file))} <b>${esc(f.function)}</b>${f.lines?.length ? ` <span class="faint">lignes ${esc(f.lines.join(', '))}</span>` : ''}${f.inEarlierStep ? ` <span class="faint">exécutée au pas ${f.inEarlierStep}</span>` : ''}</span>`)
+    .map((f) => `<span class="blame">${esc(short(f.file))} ${fnLabel(f.function)}${f.lines?.length ? ` <span class="faint">lignes ${esc(f.lines.join(', '))}</span>` : ''}${f.inEarlierStep ? ` <span class="faint">exécutée au pas ${f.inEarlierStep}</span>` : ''}</span>`)
     .join('<br>');
 }
 
@@ -365,7 +379,7 @@ function runDetailHtml(runId) {
   for (const p of d.proposals) for (const e of p.explanations || []) explain.set(Number(e.deviation), e.explanation);
   const hasExplain = explain.size > 0;
   let html = '';
-  if (d.run.error) html += `<div class="block-title">Erreur</div><div class="warn">${esc(d.run.error)}</div>`;
+  if (d.run.error) html += `<div class="block-title">Erreur</div><div class="warn">${esc(clean(d.run.error))}</div>`;
   if (d.groups.length) {
     html += `<div class="block-title">${plural(d.groups.length, "groupe d'écarts", "groupes d'écarts")}<span>${plural(d.groups.reduce((n, g) => n + g.ids.length, 0), 'écart', 'écarts')}</span></div>`;
     html += d.groups.map((g) => groupHtml(g, hasExplain ? explain.get(g.ids[0]) ?? null : undefined)).join('');
@@ -413,16 +427,15 @@ function changeRow(c) {
   if (runs.length) lines.push(`<div class="runs">${runs.join('')}</div>`);
   else if (c.responded && !c.interrupted) lines.push(`<div class="faint">aucun parcours rejoué</div>`);
   const fnBlamed = c.runs.flatMap((r) => r.functions).filter((f, i, a) => a.findIndex((x) => x.file === f.file && x.function === f.function) === i);
-  if (fnBlamed.length) lines.push(`<div class="blame"><span class="faint">désignée</span> ${fnBlamed.map((f) => `${esc(short(f.file))} <b>${esc(f.function)}</b>`).join(', ')}</div>`);
-  if (c.appDown) lines.push(`<div class="warn">${esc(c.appDown.message)}${c.appDown.cause ? ` : ${esc(c.appDown.cause.split('\n').pop())}` : ''}</div>`);
+  if (fnBlamed.length) lines.push(`<div class="blame"><span class="faint">désignée</span> ${fnBlamed.map((f) => `${esc(short(f.file))} ${fnLabel(f.function)}`).join(', ')}</div>`);
+  if (c.appDown?.cause) lines.push(causeHtml(c.appDown.cause));
   if (c.uncovered.length) lines.push(`<div class="warn">${plural(c.uncovered.length, 'fonction modifiée non exercée', 'fonctions modifiées non exercées')}</div>`);
   let body = '';
   if (open) {
     body += `<div class="block-title">Fichiers modifiés</div><ul class="plain-list">${c.files.map((f) => `<li class="file">${esc(f.path)} ${f.functions?.length ? `<span class="fn">${esc(f.functions.join(', '))}</span>` : ''} <span class="faint">${f.lines?.length ? `lignes ${esc(f.lines.join(', '))}` : 'aucune ligne'}</span></li>`).join('')}</ul>`;
     if (c.includes?.length) body += `<div class="block-title">Reprend les changements</div><div>${esc(c.includes.join(', '))}</div>`;
     if (c.interrupted) body += `<div class="block-title">Interruption</div><div>${esc(c.interrupted)}</div>`;
-    if (c.appDown) body += `<div class="block-title">Application en panne</div><div class="warn">${esc(c.appDown.message)}</div>${c.appDown.cause ? `<pre class="mono">${esc(c.appDown.cause)}</pre>` : ''}`;
-    for (const r of c.runs.filter((x) => x.error)) body += `<div class="faint">exécution ${r.run} (${esc(r.journey)}) : ${esc(r.error)}</div>`;
+    if (c.appDown) body += `<div class="block-title">Application en panne</div>${c.appDown.cause ? causeHtml(c.appDown.cause) : '<div class="muted">aucune cause lue</div>'}`;
     if (c.responded) body += `<div class="block-title">Réponse</div><div>${time(c.responseAt)}, ${dur(c.delayMs)} après la détection${c.notReplayed.length ? `<span class="muted">, non rejoués : ${esc(c.notReplayed.join(', '))}</span>` : ''}</div>`;
     for (const r of c.runs) {
       body += `<h3 style="margin-top:16px" class="run-chip"><span>Exécution ${r.run}</span><span class="mono">${esc(r.journey)}</span>${outcomeTag(r.outcome)}</h3>`;
@@ -450,7 +463,7 @@ function replayRow(r) {
       <span class="row-time">${time(r.at)}</span>
       <span class="row-title"><strong>Rejeu demandé</strong><span class="mono">${esc(r.journey)}</span><span class="muted">par ${esc(r.by || 'inconnu')}</span></span>
       <span class="row-side">${outcomeTag(r.outcome)}${r.finishedAt ? `<span class="num">${dur(new Date(r.finishedAt) - new Date(r.at))}</span>` : ''}</span>
-      <span class="row-lines">${r.outcome === 'deviations' ? `<span class="faint">${plural(r.deviations, 'écart', 'écarts')}</span>` : ''}${r.error ? `<span class="warn">${esc(r.error)}</span>` : ''}${r.proposals.length ? `<span class="runs">${r.proposals.map((p) => tag(`proposition ${p.proposal} ${PROPOSAL_STATUS[p.status][0]}`, PROPOSAL_STATUS[p.status][1])).join('')}</span>` : ''}</span>
+      <span class="row-lines">${r.outcome === 'deviations' ? `<span class="faint">${plural(r.deviations, 'écart', 'écarts')}</span>` : ''}${r.error ? `<span class="warn">${esc(clean(r.error))}</span>` : ''}${r.proposals.length ? `<span class="runs">${r.proposals.map((p) => tag(`proposition ${p.proposal} ${PROPOSAL_STATUS[p.status][0]}`, PROPOSAL_STATUS[p.status][1])).join('')}</span>` : ''}</span>
     </div>
     ${open ? `<div class="row-body"><h3 class="run-chip"><span>Exécution ${r.id}</span></h3>${r.outcome === null ? '<div class="loading">rejeu en cours</div>' : runDetailHtml(r.id)}</div>` : ''}
   </div>`;
@@ -549,8 +562,8 @@ function viewValidations(s) {
   const decisions = s.decisions || [];
   const list = pending.length ? pending.map(proposalCard).join('') : empty('Aucune proposition en attente', '');
   const table = decisions.length
-    ? `<div class="table-wrap"><table><thead><tr><th class="tight sticky">Date</th><th class="tight">Proposition</th><th class="tight">Parcours</th><th class="tight">Décision</th><th>Proposant</th><th>Par</th><th>Raison</th></tr></thead><tbody>
-      ${decisions.map((d) => `<tr><td class="time sticky">${time(d.at)}</td><td class="tight"><b class="num">${d.proposal_id}</b> <span class="faint">${esc(KINDP[d.kind])}</span></td><td class="mono tight">${esc(d.journey_name)}</td><td class="tight">${d.decision === 'validated' ? tag('validée', 'green') : tag('refusée')}</td><td class="mono">${esc(d.proposed_by)}</td><td>${esc(d.validated_by)}</td><td><div class="clamp" title="${esc(d.reason)}">${esc(d.reason)}</div></td></tr>`).join('')}
+    ? `<div class="table-wrap"><table class="stack"><thead><tr><th class="tight">Date</th><th class="tight">Proposition</th><th class="tight">Parcours</th><th class="tight">Décision</th><th>Proposant</th><th>Par</th><th>Raison</th></tr></thead><tbody>
+      ${decisions.map((d) => `<tr><td class="time lead">${time(d.at)}</td><td class="tight lead"><b class="num">Proposition ${d.proposal_id}</b> <span class="faint">${esc(KINDP[d.kind])}</span></td><td class="mono tight lead">${esc(d.journey_name)}</td><td class="tight lead">${d.decision === 'validated' ? tag('validée', 'green') : tag('refusée')}</td><td class="mono" data-label="Proposant">${esc(d.proposed_by)}</td><td data-label="Par">${esc(d.validated_by)}</td><td class="full"><div class="clamp" title="${esc(d.reason)}">${esc(d.reason)}</div></td></tr>`).join('')}
       </tbody></table></div>`
     : empty('Aucune décision', '');
   return `<div class="view-head"><h1>Validations</h1><span class="faint">${plural(pending.length, 'proposition en attente', 'propositions en attente')} ${info('La décision enregistre le nom déclaré, la raison et la date. Une décision sous le nom du proposant est refusée, comme la validation d\'un remplacement comparé à une référence qui n\'est plus active.')}</span></div>
@@ -712,8 +725,8 @@ function viewAgents(s) {
   const legend = `<div class="legend">${Object.entries(EVENT).map(([k, [l, c]]) => `<span><i style="${shape(k, c)}"></i>${l}</span>`).join('')}</div>`;
   const chart = lanes.length ? `<div class="chart"><svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Activité des agents dans le temps">${svg}</svg>${legend}</div>` : empty('Aucune activité sur cette période', '');
   const table = agents.length
-    ? `<div class="table-wrap"><table><thead><tr><th class="sticky">Agent</th><th>Session ouverte</th><th class="n">Sessions</th><th class="n">Actions</th><th class="n">Propositions</th><th class="n">Rejeux demandés</th><th class="n">Décisions</th><th class="n">Retours</th><th>Dernière activité</th></tr></thead><tbody>
-      ${agents.map((a) => `<tr><td class="mono sticky">${esc(a.agent)}</td><td>${a.open.length ? a.open.map((o) => `${tag(o.journey, 'blue')} <span class="faint">${plural(o.steps, 'pas', 'pas')}, depuis ${time(o.startedAt)}</span>`).join('<br>') : '<span class="faint">aucune</span>'}</td><td class="n ${a.sessions ? '' : 'zero'}">${a.sessions}</td><td class="n ${a.actions ? '' : 'zero'}">${a.actions}</td><td class="n ${a.proposals ? '' : 'zero'}">${a.proposals}</td><td class="n ${a.replays ? '' : 'zero'}">${a.replays}</td><td class="n ${a.decisions ? '' : 'zero'}">${a.decisions}</td><td class="n ${a.feedback ? '' : 'zero'}">${a.feedback}</td><td class="time">${time(a.last)}</td></tr>`).join('')}
+    ? `<div class="table-wrap"><table class="stack"><thead><tr><th>Agent</th><th>Session ouverte</th><th class="n">Sessions</th><th class="n">Actions</th><th class="n">Propositions</th><th class="n">Rejeux demandés</th><th class="n">Décisions</th><th class="n">Retours</th><th>Dernière activité</th></tr></thead><tbody>
+      ${agents.map((a) => `<tr><td class="mono lead title">${esc(a.agent)}</td><td class="lead" data-label="session ouverte">${a.open.length ? a.open.map((o) => `${tag(o.journey, 'blue')} <span class="faint">${plural(o.steps, 'pas', 'pas')}, depuis ${time(o.startedAt)}</span>`).join('<br>') : '<span class="faint">aucune</span>'}</td><td class="n ${a.sessions ? '' : 'zero'}" data-label="sessions">${a.sessions}</td><td class="n ${a.actions ? '' : 'zero'}" data-label="actions">${a.actions}</td><td class="n ${a.proposals ? '' : 'zero'}" data-label="propositions">${a.proposals}</td><td class="n ${a.replays ? '' : 'zero'}" data-label="rejeux demandés">${a.replays}</td><td class="n ${a.decisions ? '' : 'zero'}" data-label="décisions">${a.decisions}</td><td class="n ${a.feedback ? '' : 'zero'}" data-label="retours">${a.feedback}</td><td class="time" data-label="dernière activité">${time(a.last)}</td></tr>`).join('')}
       </tbody></table></div>`
     : empty('Aucune activité d\'agent', '');
   return `<div class="view-head"><h1>Agents</h1>${seg}</div>${chart}<h2>Par agent</h2>${table}`;
@@ -803,8 +816,8 @@ function viewDelais(s) {
   }
   const legend = `<div class="legend"><span><i style="background:var(--green)"></i>rejeux propres ou aucun rejeu</span><span><i style="background:var(--red)"></i>au moins un rejeu en écart</span><span><i style="border:1.5px solid var(--slate-mark);background:var(--surface)"></i>interrompu</span>${all.some((d) => d.delayMs > niceMax) ? '<span><i style="background:var(--red);clip-path:polygon(50% 0,100% 100%,0 100%)"></i>hors échelle</span>' : ''}</div>`;
   const recent = all.slice(-30).reverse();
-  const table = `<div class="table-wrap"><table><thead><tr><th class="tight">Changement</th><th class="tight">Détecté</th><th class="n" style="width:40%">Délai</th><th class="n tight">Parcours rejoués</th><th>Issue</th></tr></thead><tbody>
-    ${recent.map((d) => `<tr><td class="num tight"><b>${d.change}</b></td><td class="time">${time(d.at)}</td><td><div class="share"><div class="bar delay ${d.deviations && !d.interrupted ? 'low' : ''}"><i style="width:${Math.min(100, Math.round((d.delayMs / Math.max(...recent.map((x) => x.delayMs), 1)) * 100))}%"></i></div><span>${dur(d.delayMs)}</span></div></td><td class="n">${d.replayed}</td><td>${d.interrupted ? tag('interrompu') : d.deviations ? tag('écarts', 'red') : tag('propre', 'green')}</td></tr>`).join('')}
+  const table = `<div class="table-wrap"><table class="stack narrow"><thead><tr><th class="tight">Changement</th><th class="tight">Détecté</th><th class="n" style="width:40%">Délai</th><th class="n tight">Parcours rejoués</th><th>Issue</th></tr></thead><tbody>
+    ${recent.map((d) => `<tr><td class="num tight lead"><b>Changement ${d.change}</b></td><td class="time lead">${time(d.at)}</td><td class="full"><div class="share"><div class="bar delay ${d.deviations && !d.interrupted ? 'low' : ''}"><i style="width:${Math.min(100, Math.round((d.delayMs / Math.max(...recent.map((x) => x.delayMs), 1)) * 100))}%"></i></div><span>${dur(d.delayMs)}</span></div></td><td class="n" data-label="parcours rejoués">${d.replayed}</td><td>${d.interrupted ? tag('interrompu') : d.deviations ? tag('écarts', 'red') : tag('propre', 'green')}</td></tr>`).join('')}
     </tbody></table></div>`;
   return `<div class="view-head"><h1>Délais</h1><span class="faint">${plural(all.length, 'réponse', 'réponses')} ${info('Délai : temps entre la détection du changement de code et la réponse du banc, rejeux compris.')}</span></div>${figures}
     <div class="chart"><svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Délai de réponse par changement de code">${svg}</svg>${legend}</div>
