@@ -153,15 +153,13 @@ export function createLive(h: LiveHelpers) {
   }
 
   const running = () => [...state.executions.values()].filter((e) => !e.finishedAt);
-  const activity = (e: Execution) => Math.max(new Date(e.startedAt).getTime(), ...e.steps.map((s) => new Date(s.startedAt).getTime()));
+  const activity = (e: Execution) =>
+    Math.max(new Date(e.startedAt).getTime(), e.finishedAt ? new Date(e.finishedAt).getTime() : 0, ...e.steps.map((s) => new Date(s.startedAt).getTime()));
 
-  /** Exécution affichée : celle choisie, sinon la plus récemment active parmi celles en cours, sinon la dernière close. */
+  /** Exécution affichée : celle choisie, sinon celle dont le dernier événement (début, pas, fin) est le plus récent. */
   function shown(): Execution | null {
     if (state.pinned && state.executions.has(state.pinned)) return state.executions.get(state.pinned)!;
-    const live = running().sort((a, b) => activity(b) - activity(a));
-    if (live.length) return live[0];
-    const all = [...state.executions.values()].sort((a, b) => new Date(b.finishedAt || b.startedAt).getTime() - new Date(a.finishedAt || a.startedAt).getTime());
-    return all[0] ?? null;
+    return [...state.executions.values()].sort((a, b) => activity(b) - activity(a))[0] ?? null;
   }
 
   const outcomeTag = (e: Execution) => {
