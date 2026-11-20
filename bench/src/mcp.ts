@@ -2,7 +2,7 @@ import http from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import * as z from 'zod';
-import { BenchError, type Bench } from './engine.ts';
+import { BenchError, groupDeviations, type Bench } from './engine.ts';
 
 const action = z
   .record(z.string(), z.any())
@@ -103,8 +103,8 @@ export function buildServer(bench: Bench): McpServer {
       inputSchema: { journey: z.string(), agent: z.string().optional() },
     },
     guarded(async (a: any) => {
-      const { executed, ...rest } = await bench.replay(a.journey, 'agent', { by: a.agent });
-      return rest;
+      const { executed, deviations, ...rest } = await bench.replay(a.journey, 'agent', { by: a.agent });
+      return { ...rest, deviationCount: deviations.length, deviations: groupDeviations(deviations as any) };
     }),
   );
 
@@ -112,12 +112,14 @@ export function buildServer(bench: Bench): McpServer {
     'propose_replacement',
     {
       title: 'Proposer un remplacement',
-      description: 'Propose une exécution comme nouvelle référence. Chaque écart de l\'exécution doit recevoir une explication ; sinon la proposition est refusée. Arguments : run, agent, reason, explanations [{deviation, explanation}].',
+      description: 'Propose une exécution comme nouvelle référence. Chaque écart de l\'exécution doit recevoir une explication ; sinon la proposition est refusée. Arguments : run, agent, reason, explanations [{deviation ou deviations, explanation}].',
       inputSchema: {
         run: z.number().int(),
         agent: z.string(),
         reason: z.string(),
-        explanations: z.array(z.object({ deviation: z.number().int(), explanation: z.string() })),
+        explanations: z.array(
+          z.object({ deviation: z.number().int().optional(), deviations: z.array(z.number().int()).optional(), explanation: z.string() }),
+        ).describe('Une explication par écart, ou par groupe d\'écarts identiques : {"deviations": [ids], "explanation": "…"}'),
       },
     },
     guarded((a: any) => bench.proposeReplacement(a)),

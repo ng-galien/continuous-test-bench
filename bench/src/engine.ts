@@ -87,6 +87,25 @@ function generateValues(variables: JourneyDefinition['variables']): Variables {
   return out;
 }
 
+type RunDeviation = { id?: number; step: number; action: string; measure: string; class: string; kind: string; reference: unknown; observed: unknown; traceId: string; changedFunctions: unknown[] };
+
+export function groupDeviations(deviations: RunDeviation[]) {
+  const groups: any[] = [];
+  for (const d of deviations) {
+    const key = JSON.stringify([d.measure, d.class, d.kind, d.reference, d.observed]);
+    const g = groups.find((x) => x.key === key);
+    if (g) {
+      g.ids.push(d.id);
+      g.steps.push(d.step);
+      g.traceIds.push(d.traceId);
+      for (const f of d.changedFunctions as any[]) if (!g.changedFunctions.some((x: any) => x.file === f.file && x.function === f.function)) g.changedFunctions.push(f);
+    } else {
+      groups.push({ key, ids: [d.id], steps: [d.step], firstAction: d.action, measure: d.measure, class: d.class, kind: d.kind, reference: d.reference, observed: d.observed, traceIds: [d.traceId], changedFunctions: [...(d.changedFunctions as any[])] });
+    }
+  }
+  return groups.map(({ key, ...g }) => g);
+}
+
 export function summarizeStep(step: StepResult, breaches: Deviation[]) {
   return {
     action: describeAction(step.action),
@@ -326,6 +345,7 @@ export class Bench {
     const volatile: { step: number; measure: string; rules: string[]; reference: string; observed: string }[] = [];
     const executed: StepCoverage[] = [];
     let outcome: 'clean' | 'deviations' | 'failed' = 'clean';
+    const earlierChanged: { file: string; function: string; lines: number[]; step: number }[] = [];
     try {
       for (const ref of refSteps) {
         const step = await tab.step({ action: substitute(ref.action, values), contract: this.contract, pool: this.pool, server: this.server, lock: this.lock });
@@ -333,7 +353,10 @@ export class Bench {
         const breaches = checkInvariants(step.measures, this.invariants);
         await this.saveStep(capture!.id, ref.ordinal, step, breaches);
         executed.push(step.coverage);
-        const changedFunctions = options.change ? this.changedFunctionsIn(step.coverage, options.change.files) : [];
+        const inStep = options.change ? this.changedFunctionsIn(step.coverage, options.change.files) : [];
+        const earlier = earlierChanged.filter((e) => !inStep.some((f) => f.file === e.file && f.function === e.function));
+        const changedFunctions = [...inStep, ...earlier.map((e) => ({ ...e, inEarlierStep: e.step }))];
+        for (const f of inStep) if (!earlierChanged.some((e) => e.file === f.file && e.function === f.function)) earlierChanged.push({ ...f, step: ref.ordinal });
         const base = { step: ref.ordinal, action: describeAction(ref.action), traceId: step.traceId, changedFunctions };
         if (step.outcome === 'failed') {
           deviations.push({ ...base, measure: 'action', class: 'strict', kind: 'impossible', reference: describeAction(ref.action), observed: step.error });
@@ -406,7 +429,7 @@ export class Bench {
     return out;
   }
 
-  async proposeReplacement(input: { run: number; agent: string; reason: string; explanations: { deviation: number; explanation: string }[] }) {
+  async proposeReplacement(input: { run: number; agent: string; reason: string; explanations: { deviation?: number; deviations?: number[]; explanation: string }[] }) {
     if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
     if (!input.reason?.trim()) throw new BenchError('Une raison est obligatoire.');
     const run = await one<{ id: number; journey_id: number; capture_id: number; outcome: string }>(this.pool, 'select * from run where id = $1', [input.run]);
@@ -415,7 +438,11 @@ export class Bench {
     if (run.outcome !== 'deviations') throw new BenchError('Cette exécution ne présente aucun écart : rien à remplacer.');
     const active = await this.activeReference(run.journey_id);
     const ofRun = await all<{ id: number }>(this.pool, 'select id from deviation where run_id = $1 order by id', [run.id]);
-    const explained = new Map((input.explanations || []).filter((e) => e.explanation?.trim()).map((e) => [Number(e.deviation), e.explanation]));
+    const explained = new Map<number, string>();
+    for (const e of input.explanations || []) {
+      if (!e.explanation?.trim()) continue;
+      for (const id of [e.deviation, ...((e as any).deviations || [])].filter((x) => x !== undefined)) explained.set(Number(id), e.explanation);
+    }
     const missing = ofRun.filter((d) => !explained.has(d.id)).map((d) => d.id);
     if (missing.length) throw new BenchError(`Écarts sans explication : ${missing.join(', ')}. Une référence ne change jamais sur un écart inexpliqué.`);
     const journey = await one<{ name: string; definition: JourneyDefinition }>(this.pool, 'select name, definition from journey where id = $1', [run.journey_id]);
@@ -423,7 +450,7 @@ export class Bench {
       this.pool,
       `insert into proposal (journey_name, kind, capture_id, run_id, proposed_by, reason, explanations, definition)
        values ($1, 'replacement', $2, $3, $4, $5, $6, $7) returning id`,
-      [journey!.name, run.capture_id, run.id, input.agent, input.reason, JSON.stringify(input.explanations), journey!.definition],
+      [journey!.name, run.capture_id, run.id, input.agent, input.reason, JSON.stringify([...explained].map(([deviation, explanation]) => ({ deviation, explanation }))), journey!.definition],
     );
     await this.event('proposal', { proposal: proposal!.id, run: run.id, journey: journey!.name, actor: input.agent, detail: { kind: 'replacement', replaces: active?.id } });
     return {
@@ -448,6 +475,19 @@ export class Bench {
       ).rows[0];
       await client.query('update proposal set status = $2 where id = $1', [proposalId, decision]);
       let referenceId: number | null = null;
+      if (decision === 'validated' && proposal.kind === 'replacement') {
+        const base = (
+          await client.query(
+            'select r.reference_id, (select id from reference a where a.journey_id = r.journey_id and a.replaced_at is null) as active from run r where r.id = $1',
+            [proposal.run_id],
+          )
+        ).rows[0];
+        if (base.reference_id !== base.active) {
+          throw new BenchError(
+            `L'exécution ${proposal.run_id} a été comparée à la référence ${base.reference_id}, qui n'est plus la référence active (${base.active}) : rejouez et proposez de nouveau.`,
+          );
+        }
+      }
       if (decision === 'validated') {
         const def = proposal.definition as JourneyDefinition;
         const journey = (
@@ -634,7 +674,24 @@ export class Bench {
         after === undefined ? 'select * from response order by id desc limit 1' : 'select * from response where change_id > $1 order by change_id asc limit 1',
         after === undefined ? [] : [after],
       );
-      if (row) return { change: row.change_id, readyAt: row.ready_at, delayMs: row.delay_ms, ...row.body };
+      if (row) {
+        const body = row.body;
+        return {
+          changeId: row.change_id,
+          readyAt: row.ready_at,
+          delayMs: row.delay_ms,
+          ...body,
+          runs: body.runs.map((r: any) => ({
+            journey: r.journey,
+            run: r.run,
+            outcome: r.outcome,
+            deviationCount: r.deviations.length,
+            deviations: groupDeviations(r.deviations),
+            volatileIgnored: r.volatileIgnored,
+          })),
+          note: 'Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id.',
+        };
+      }
       if (Date.now() >= deadline) return { pending: true, status: this.status.phase, since: this.status.since };
       await new Promise<void>((resolve) => {
         const t = setTimeout(resolve, Math.max(0, deadline - Date.now()));
@@ -684,9 +741,11 @@ export class Bench {
     const changeId = change!.id;
     await this.event('code-change', { change: changeId, detail: { files: files.map((f) => ({ path: f.path, functions: f.functions })) } });
 
+    const serverChanged = files.some((f) => f.side === 'server');
+    if (serverChanged) this.server.close();
     const selected = await this.select(files);
     const journeys = (await all<{ name: string }>(this.pool, 'select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null order by j.name')).map((j) => j.name);
-    if (files.some((f) => f.side === 'server')) await this.waitForRestart();
+    if (serverChanged) await this.waitForRestart();
     await this.pool.query('update code_change set ready_at = now() where id = $1', [changeId]);
     const runs = [];
     for (const name of selected) {
@@ -737,9 +796,13 @@ export class Bench {
       for (const r of refs) {
         if (selected.has(r.name)) continue;
         const c = r.coverage[f.path];
-        if (!c || c.hash === f.toHash) continue;
-        const delta = changedLines(await blob(c.hash), current);
+        if (!c) continue;
         const lines = new Set(c.lines);
+        if (c.hash === f.toHash) {
+          if (f.newChanged.some((l) => lines.has(l))) selected.add(r.name);
+          continue;
+        }
+        const delta = changedLines(await blob(c.hash), current);
         const touched = delta.oldChanged.some((l) => lines.has(l));
         const inserted = delta.oldInsertions.some((k) => c.functions.some((fn) => fn.start <= k && k + 1 <= fn.end));
         if (touched || inserted) selected.add(r.name);
@@ -755,8 +818,11 @@ export class Bench {
       const content = fs.readFileSync(path.join(root, f.path), 'utf8');
       const hit = new Set<number>();
       for (const cov of executed) if (cov[f.path]?.hash === f.toHash) cov[f.path].lines.forEach((l) => hit.add(l));
-      const missing = significantLines(content, f.newChanged).filter((l) => !hit.has(l));
       const index = functionIndex(content);
+      const loaded = executed.some((cov) => cov[f.path]?.hash === f.toHash);
+      const missing = significantLines(content, f.newChanged).filter(
+        (l) => !hit.has(l) && !(f.side === 'server' && loaded && !innermostFunction(index, l)),
+      );
       const byFn = new Map<string, number[]>();
       for (const l of missing) {
         const name = innermostFunction(index, l)?.name || '(niveau module)';
@@ -775,7 +841,8 @@ export class Bench {
       await this.server.ensure().catch(() => {});
       const restarted = this.server.connected && this.server.pid !== before;
       if (restarted || (Date.now() > restartWindow && this.server.connected)) break;
-      await sleep(100);
+      if (this.server.connected) this.server.close();
+      await sleep(150);
     }
     while (Date.now() < deadline) {
       try {

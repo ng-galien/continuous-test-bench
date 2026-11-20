@@ -117,7 +117,7 @@ async function decide(decision: 'validated' | 'rejected') {
   print(await withBench((b) => b.decide(id, decision, values.by || '', values.reason || '')));
 }
 
-const show = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
+const show = (v: unknown) => (v === null || v === undefined ? '(absent)' : typeof v === 'string' ? v : JSON.stringify(v));
 
 async function proposal() {
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' } } });
@@ -139,8 +139,17 @@ async function proposal() {
   console.log(`Variables de cette exécution : ${Object.entries(detail.variables).map(([k, v]) => `\${${k}} = ${v}`).join(', ') || 'aucune'}`);
   if (detail.deviations.length) {
     console.log(`\nÉcarts de l'exécution ${p.run} par rapport à la référence active, avec l'explication du proposant :`);
+    const groups: any[] = [];
     for (const d of detail.deviations) {
-      console.log(`\n  écart ${d.id}, pas ${d.step}, ${d.measure}, ${d.class}, ${d.kind}`);
+      const key = JSON.stringify([d.measure, d.class, d.kind, d.before, d.after, d.explanation]);
+      const g = groups.find((x) => x.key === key);
+      if (g) {
+        g.ids.push(d.id);
+        g.steps.push(d.step);
+      } else groups.push({ ...d, key, ids: [d.id], steps: [d.step] });
+    }
+    for (const d of groups) {
+      console.log(`\n  écart${d.ids.length > 1 ? 's' : ''} ${d.ids.join(', ')}, pas ${d.steps.join(', ')} : ${d.measure}, ${d.class}, ${d.kind}`);
       console.log(`     avant : ${show(d.before) ?? '(absent)'}`);
       console.log(`     après : ${show(d.after) ?? '(absent)'}`);
       if (d.changed_functions?.length) console.log(`     fonctions modifiées exécutées : ${d.changed_functions.map((f: any) => `${f.file} ${f.function}`).join(', ')}`);

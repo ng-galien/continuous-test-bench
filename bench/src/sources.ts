@@ -9,6 +9,7 @@ import { root, type Contract, type SourceDir } from './config.ts';
 export const hashOf = (content: string) => crypto.createHash('sha256').update(content).digest('hex').slice(0, 16);
 
 export function sourceDirOf(contract: Contract, relPath: string): SourceDir | undefined {
+  if (path.posix.basename(relPath).startsWith('.')) return undefined;
   const matches = contract.sources.filter((s) => {
     if (!relPath.startsWith(s.dir + '/')) return false;
     const rest = relPath.slice(s.dir.length + 1);
