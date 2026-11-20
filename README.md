@@ -66,7 +66,14 @@ réponse. Il porte le geste de validation de l'humain.
 L'écran ne fait aucune requête vers l'extérieur : Monaco et les polices IBM Plex sont des dépendances du projet, servies
 par lui. Une page ouverte se recharge seule quand ses fichiers changent.
 
-Dans la rubrique Couverture, le code source s'ouvre dans Monaco, servi par le projet (dépendance `monaco-editor`) :
+La page est écrite en TypeScript (`bench/screen/screen.ts`, `bench/screen/explorer.ts`) et couverte par
+`npm run typecheck` ; le serveur de l'écran en retire les types à la lecture (`stripTypeScriptTypes` de Node), sans
+étape de compilation.
+
+Dans la rubrique Couverture, un explorateur présente les fichiers du fournisseur de sources en arborescence, avec la
+part exercée de chaque dossier et de chaque fichier ; il atteint un fichier ou une fonction par son nom (`/` ou
+`Cmd+P`), filtre le code non exercé, modifié ou d'un parcours, et liste les fonctions du fichier ouvert. L'arbre est
+servi par `/api/coverage/tree`. Le code source s'ouvre dans Monaco, servi par le projet (dépendance `monaco-editor`) :
 lignes exécutées, non exécutées, exécutées au démarrage et modifiées sans parcours qui les exerce, en marge, en fond, dans
 la règle et la mini-carte ; au survol d'une ligne, les parcours et les pas qui l'exécutent ; la version vue par la
 référence et sa différence avec la version courante.
