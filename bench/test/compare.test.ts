@@ -1,0 +1,110 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { checkInvariants, compareStep, type Measures } from '../src/compare.ts';
+import type { Invariants, Rules } from '../src/config.ts';
+
+const rules: Rules = {
+  version: 1,
+  volatile: [
+    { name: 'date-heure', pattern: '\\d{2}/\\d{2}/\\d{4} \\d{2}:\\d{2}:\\d{2}', measures: ['aria', 'text'] },
+    { name: 'identifiant-livre', pattern: '(?<=/books/)\\d+', measures: ['aria', 'text', 'network', 'url'] },
+  ],
+  budgets: {
+    requests: { ratio: 0.5, absolute: 2 },
+    latencyMs: { ratio: 3, absolute: 2500 },
+    pageHeight: { ratio: 0.25, absolute: 40 },
+  },
+};
+
+const invariants: Invariants = {
+  version: 1,
+  consoleErrors: { max: 0 },
+  failedRequests: { minStatus: 500 },
+  requestsPerStep: { max: 40 },
+  latencyPerStepMs: { max: 8000 },
+};
+
+function measures(overrides: Partial<Measures> = {}): Measures {
+  return {
+    url: 'http://127.0.0.1:4460/books/12',
+    aria: ['- heading "Dune" [level=1]', '- term: Titre', '- definition: Dune', '- paragraph: Consulté le 20/11/2026 11:00:00'],
+    text: ['Dune', 'Titre', 'Dune', 'Consulté le 20/11/2026 11:00:00'],
+    network: [
+      { method: 'GET', path: '/books/12', status: 200, type: 'document', durationMs: 20 },
+      { method: 'GET', path: '/api/books/12', status: 200, type: 'fetch', durationMs: 15 },
+    ],
+    console: [],
+    pageHeight: 600,
+    durationMs: 300,
+    ...overrides,
+  };
+}
+
+test('un texte ajouté est un écart strict', () => {
+  const ref = measures();
+  const obs = measures({ text: [...ref.text, 'ISBN'] });
+  const { deviations } = compareStep(ref, obs, rules, {}, {});
+  assert.deepEqual(deviations, [{ measure: 'text', class: 'strict', kind: 'added', reference: null, observed: 'ISBN' }]);
+});
+
+test('un nœud manquant ou changé est un écart strict', () => {
+  const ref = measures();
+  const obs = measures({ aria: ['- heading "Dune" [level=1]', '- term: Titre'] });
+  const { deviations } = compareStep(ref, obs, rules, {}, {});
+  assert.equal(deviations.length, 2);
+  assert.ok(deviations.every((d) => d.class === 'strict' && d.kind === 'removed'));
+  const changed = compareStep(ref, measures({ aria: ref.aria.map((l) => l.replace('Titre', 'Intitulé')) }), rules, {}, {});
+  assert.equal(changed.deviations[0].kind, 'changed');
+});
+
+test('une date volatile est ignorée tant que son élément est présent', () => {
+  const ref = measures();
+  const later = (l: string) => l.replace('11:00:00', '11:07:42').replace('20/11/2026', '21/11/2026');
+  const obs = measures({ aria: ref.aria.map(later), text: ref.text.map(later), url: 'http://127.0.0.1:4460/books/57' });
+  const result = compareStep(ref, obs, rules, {}, {});
+  assert.deepEqual(result.deviations.filter((d) => d.measure !== 'network'), []);
+  assert.ok(result.volatileIgnored.some((v) => v.measure === 'text' && v.rules.includes('date-heure')));
+  const without = measures({ text: ref.text.slice(0, 3) });
+  const missing = compareStep(ref, without, rules, {}, {});
+  assert.deepEqual(missing.deviations, [
+    { measure: 'text', class: 'strict', kind: 'removed', reference: 'Consulté le 20/11/2026 11:00:00', observed: null },
+  ]);
+});
+
+test('les identifiants et les variables du parcours sont neutralisés', () => {
+  const ref = measures({ text: ['Étagère etagere-aaaa'] });
+  const obs = measures({ text: ['Étagère etagere-bbbb'], url: 'http://127.0.0.1:4460/books/99' });
+  obs.network = obs.network.map((e) => ({ ...e, path: e.path.replace('12', '99') }));
+  const result = compareStep(ref, obs, rules, { shelf: 'etagere-aaaa' }, { shelf: 'etagere-bbbb' });
+  assert.deepEqual(result.deviations, []);
+});
+
+test('un budget sous sa tolérance n est pas signalé, au-delà il l est', () => {
+  const ref = measures();
+  assert.deepEqual(compareStep(ref, measures({ durationMs: 2700 }), rules, {}, {}).deviations, []);
+  const over = compareStep(ref, measures({ durationMs: 2900 }), rules, {}, {}).deviations;
+  assert.deepEqual(over, [{ measure: 'latencyMs', class: 'budget', kind: 'exceeded', reference: 300, observed: { value: 2900, allowed: 2800 } }]);
+  assert.deepEqual(compareStep(ref, measures({ pageHeight: 740 }), rules, {}, {}).deviations, []);
+  assert.equal(compareStep(ref, measures({ pageHeight: 800 }), rules, {}, {}).deviations[0].measure, 'pageHeight');
+});
+
+test('un statut de requête changé est un écart strict', () => {
+  const ref = measures();
+  const obs = measures();
+  obs.network = [ref.network[0], { ...ref.network[1], status: 404 }];
+  const { deviations } = compareStep(ref, obs, rules, {}, {});
+  assert.deepEqual(deviations, [
+    { measure: 'network', class: 'strict', kind: 'changed', reference: 'GET /api/books/⟨identifiant-livre⟩ → 200', observed: 'GET /api/books/⟨identifiant-livre⟩ → 404' },
+  ]);
+});
+
+test('les invariants globaux signalent une erreur console et une requête en statut 500', () => {
+  const m = measures({ console: ['TypeError: x is undefined'] });
+  m.network = [...m.network, { method: 'POST', path: '/api/x', status: 500, type: 'fetch', durationMs: 3 }];
+  const breaches = checkInvariants(m, invariants);
+  assert.deepEqual(
+    breaches.map((b) => b.kind),
+    ['console-error', 'failed-request'],
+  );
+  assert.deepEqual(checkInvariants(measures({ network: [{ method: 'POST', path: '/api/x', status: 422, type: 'fetch', durationMs: 3 }] }), invariants), []);
+});

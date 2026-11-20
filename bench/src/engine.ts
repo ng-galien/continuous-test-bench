@@ -1,0 +1,749 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Ajv } from 'ajv';
+import { chromium, type Browser } from 'playwright';
+import type pg from 'pg';
+import { loadInvariants, loadRules, root, type Contract, type Invariants, type Rules } from './config.ts';
+import { checkInvariants, compareStep, type Deviation, type Measures, type Variables } from './compare.ts';
+import type { StepCoverage } from './coverage.ts';
+import { all, one, readOnlyQuery } from './db.ts';
+import { actionSchema, describeAction, storeBlob, Tab, type Action, type StepResult } from './browser.ts';
+import { ServerCoverage } from './inspector.ts';
+import { changedLines, functionIndex, hashOf, innermostFunction, listSources, significantLines, sourceDirOf } from './sources.ts';
+
+export type JourneyDefinition = {
+  name: string;
+  title: string;
+  variables: Record<string, { kind: 'unique'; prefix: string }>;
+  actions: Action[];
+};
+
+const journeySchema = {
+  type: 'object',
+  required: ['name', 'title', 'variables', 'actions'],
+  additionalProperties: false,
+  properties: {
+    name: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]*$' },
+    title: { type: 'string', minLength: 1 },
+    variables: {
+      type: 'object',
+      additionalProperties: {
+        type: 'object',
+        required: ['kind', 'prefix'],
+        additionalProperties: false,
+        properties: { kind: { const: 'unique' }, prefix: { type: 'string', pattern: '^[a-z0-9-]+$' } },
+      },
+    },
+    actions: { type: 'array', minItems: 1, items: actionSchema },
+  },
+};
+
+const ajv = new Ajv({ allErrors: true });
+export const validateAction = ajv.compile(actionSchema);
+export const validateJourney = ajv.compile(journeySchema);
+
+export class BenchError extends Error {
+  name = 'BenchError';
+}
+
+type ChangedFile = {
+  path: string;
+  side: 'server' | 'browser';
+  fromHash: string | null;
+  toHash: string | null;
+  newChanged: number[];
+  functions: string[];
+};
+
+type Session = {
+  id: string;
+  agent: string;
+  journey: string;
+  title: string;
+  variables: Record<string, { kind: 'unique'; prefix: string }>;
+  values: Variables;
+  captureId: number;
+  tab: Tab;
+  browser: Browser;
+  steps: StepResult[];
+};
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function substitute<T>(value: T, vars: Variables): T {
+  return JSON.parse(JSON.stringify(value).replace(/\$\{([a-zA-Z0-9_]+)\}/g, (m, name) => (name in vars ? vars[name] : m)));
+}
+
+function placeholders<T>(value: T, vars: Variables): T {
+  let text = JSON.stringify(value);
+  for (const [name, v] of Object.entries(vars)) if (v) text = text.split(v).join('${' + name + '}');
+  return JSON.parse(text);
+}
+
+function generateValues(variables: JourneyDefinition['variables']): Variables {
+  const out: Variables = {};
+  for (const [name, spec] of Object.entries(variables)) out[name] = `${spec.prefix}-${crypto.randomBytes(4).toString('hex')}`;
+  return out;
+}
+
+export function summarizeStep(step: StepResult, breaches: Deviation[]) {
+  return {
+    action: describeAction(step.action),
+    outcome: step.outcome,
+    error: step.error,
+    url: step.measures.url,
+    aria: step.measures.aria,
+    network: step.measures.network.filter((n) => n.type !== 'stylesheet').map((n) => `${n.method} ${n.path} → ${n.failure || n.status} (${n.durationMs} ms)`),
+    console: step.measures.console,
+    pageHeight: step.measures.pageHeight,
+    durationMs: step.durationMs,
+    traceId: step.traceId,
+    breaches,
+    ...(step.warnings.length ? { warnings: step.warnings } : {}),
+    executed: Object.fromEntries(Object.entries(step.coverage).map(([file, c]) => [file, c.functions.map((f) => f.name)])),
+  };
+}
+
+export class Bench {
+  pool: pg.Pool;
+  reader: pg.Pool;
+  contract: Contract;
+  rules: Rules;
+  invariants: Invariants;
+  rulesHash = '';
+  invariantsHash = '';
+  server: ServerCoverage;
+  private headless: Browser | undefined;
+  private sessions = new Map<string, Session>();
+  private chain: Promise<unknown> = Promise.resolve();
+  private changeChain: Promise<unknown> = Promise.resolve();
+  private responseWaiters: (() => void)[] = [];
+  status: { phase: string; since: Date } = { phase: 'au repos', since: new Date() };
+
+  constructor(pool: pg.Pool, reader: pg.Pool, contract: Contract) {
+    this.pool = pool;
+    this.reader = reader;
+    this.contract = contract;
+    this.rules = loadRules(contract);
+    this.invariants = loadInvariants(contract);
+    this.server = new ServerCoverage(contract.coverage.server?.address || '127.0.0.1:9229');
+  }
+
+  lock = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = this.chain.then(fn, fn);
+    this.chain = next.catch(() => {});
+    return next;
+  };
+
+  async init(): Promise<void> {
+    this.rulesHash = await this.storeRuleset('rules', this.rules);
+    this.invariantsHash = await this.storeRuleset('invariants', this.invariants);
+    for (const rel of listSources(this.contract)) {
+      const content = fs.readFileSync(path.join(root, rel), 'utf8');
+      const hash = await storeBlob(this.pool, rel, content);
+      await this.pool.query(
+        'insert into source_head (path, hash) values ($1, $2) on conflict (path) do update set hash = excluded.hash, observed_at = now()',
+        [rel, hash],
+      );
+    }
+  }
+
+  private async storeRuleset(kind: string, content: unknown): Promise<string> {
+    const hash = hashOf(JSON.stringify(content));
+    await this.pool.query('insert into ruleset (hash, kind, content) values ($1, $2, $3) on conflict do nothing', [hash, kind, content]);
+    return hash;
+  }
+
+  async event(kind: string, fields: { change?: number; run?: number; proposal?: number; journey?: string; actor?: string; detail?: unknown }) {
+    await this.pool.query(
+      'insert into loop_event (kind, change_id, run_id, proposal_id, journey_name, actor, detail) values ($1, $2, $3, $4, $5, $6, $7)',
+      [kind, fields.change ?? null, fields.run ?? null, fields.proposal ?? null, fields.journey ?? null, fields.actor ?? null, fields.detail ?? {}],
+    );
+  }
+
+  private headed: Browser | undefined;
+
+  private async headedBrowser(): Promise<Browser> {
+    if (!this.headed || !this.headed.isConnected()) this.headed = await chromium.launch({ headless: process.env.CTB_HEADLESS_SESSIONS === '1' });
+    return this.headed;
+  }
+
+  private async headlessBrowser(): Promise<Browser> {
+    if (!this.headless || !this.headless.isConnected()) this.headless = await chromium.launch({ headless: true });
+    return this.headless;
+  }
+
+  private async journey(name: string) {
+    return one<{ id: number; name: string; title: string; definition: JourneyDefinition }>(this.pool, 'select * from journey where name = $1', [name]);
+  }
+
+  private async activeReference(journeyId: number) {
+    return one<{ id: number; capture_id: number; selection_capture_id: number }>(
+      this.pool,
+      'select id, capture_id, selection_capture_id from reference where journey_id = $1 and replaced_at is null',
+      [journeyId],
+    );
+  }
+
+  async listJourneys() {
+    return all(
+      this.pool,
+      `select j.name, j.title, jsonb_array_length(j.definition->'actions') as steps, r.id as reference, r.created_at as reference_since,
+              v.validated_by, (select count(*) from proposal p where p.journey_name = j.name and p.status = 'pending')::int as pending_proposals
+         from journey j left join reference r on r.journey_id = j.id and r.replaced_at is null
+         left join validation v on v.id = r.validation_id order by j.name`,
+    );
+  }
+
+  async openSession(input: { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables'] }) {
+    if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(input.journey)) throw new BenchError('Nom de parcours invalide : minuscules, chiffres et tirets.');
+    const existing = await this.journey(input.journey);
+    const title = input.title || existing?.title;
+    if (!title) throw new BenchError('Nouveau parcours : donnez un titre.');
+    const variables = input.variables || existing?.definition.variables || {};
+    const values = generateValues(variables);
+    const browser = await this.headedBrowser();
+    const tab = await Tab.open(browser);
+    const capture = await one<{ id: number }>(
+      this.pool,
+      `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash) values ($1, $2, 'session', $3, $4, $5) returning id`,
+      [existing?.id ?? null, input.journey, input.agent, values, this.rulesHash],
+    );
+    const id = crypto.randomBytes(6).toString('hex');
+    this.sessions.set(id, { id, agent: input.agent, journey: input.journey, title, variables, values, captureId: capture!.id, tab, browser, steps: [] });
+    await this.event('session-opened', { journey: input.journey, actor: input.agent, detail: { session: id, capture: capture!.id } });
+    return {
+      session: id,
+      journey: input.journey,
+      existingReference: Boolean(existing),
+      variables: values,
+      hint: 'Écrivez ${nom} dans les actions pour une variable du parcours ; le banc la remplace à chaque exécution.',
+    };
+  }
+
+  private session(id: string): Session {
+    const s = this.sessions.get(id);
+    if (!s) throw new BenchError(`Session inconnue ou fermée : ${id}.`);
+    return s;
+  }
+
+  async act(sessionId: string, rawAction: unknown) {
+    const s = this.session(sessionId);
+    if (!validateAction(rawAction)) {
+      throw new BenchError(
+        'Action refusée : une action sémantique est attendue, avec une seule clé parmi goto, click {role, name}, fill {label, value}, ' +
+          `select {label, option}, press {key, label?} ; aucune coordonnée n'est acceptée. Reçu : ${JSON.stringify(rawAction)}`,
+      );
+    }
+    const recorded = placeholders(rawAction as Action, s.values);
+    const step = await s.tab.step({ action: substitute(recorded, s.values), contract: this.contract, pool: this.pool, server: this.server, lock: this.lock });
+    step.action = recorded;
+    const breaches = checkInvariants(step.measures, this.invariants);
+    const ordinal = s.steps.length + 1;
+    if (step.outcome === 'done') {
+      s.steps.push(step);
+      await this.saveStep(s.captureId, ordinal, step, breaches);
+    }
+    return {
+      step: step.outcome === 'done' ? ordinal : null,
+      recorded: step.outcome === 'done',
+      ...summarizeStep(step, breaches),
+      ...(step.outcome === 'failed' ? { note: "Action impossible : le pas n'est pas enregistré ; la page est dans l'état observé." } : {}),
+    };
+  }
+
+  async observe(sessionId: string) {
+    const s = this.session(sessionId);
+    const m = await s.tab.measure();
+    return { url: m.url, aria: m.aria, pageHeight: m.pageHeight, steps: s.steps.length };
+  }
+
+  async closeSession(sessionId: string) {
+    const s = this.session(sessionId);
+    this.sessions.delete(sessionId);
+    await s.tab.close();
+    await this.pool.query('update capture set finished_at = now() where id = $1', [s.captureId]);
+    return { closed: sessionId };
+  }
+
+  private async saveStep(captureId: number, ordinal: number, step: StepResult, breaches: Deviation[]) {
+    await this.pool.query(
+      `insert into capture_step (capture_id, ordinal, action, outcome, error, measures, breaches, coverage, trace_id, started_at, duration_ms)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [captureId, ordinal, step.action, step.outcome, step.error, step.measures, JSON.stringify(breaches), step.coverage, step.traceId, step.startedAt, step.durationMs],
+    );
+  }
+
+  async proposeReference(sessionId: string, agent: string, reason: string) {
+    const s = this.session(sessionId);
+    if (!reason?.trim()) throw new BenchError('Une raison est obligatoire.');
+    if (!s.steps.length) throw new BenchError('La session ne contient aucun pas réussi.');
+    const definition: JourneyDefinition = { name: s.journey, title: s.title, variables: s.variables, actions: s.steps.map((st) => st.action) };
+    if (!validateJourney(definition)) throw new BenchError(`Parcours invalide : ${ajv.errorsText(validateJourney.errors)}`);
+    const proposal = await one<{ id: number }>(
+      this.pool,
+      `insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition) values ($1, 'reference', $2, $3, $4, $5) returning id`,
+      [s.journey, s.captureId, agent || s.agent, reason, definition],
+    );
+    await this.event('proposal', { proposal: proposal!.id, journey: s.journey, actor: agent || s.agent, detail: { kind: 'reference', steps: s.steps.length } });
+    await this.closeSession(sessionId);
+    return {
+      proposal: proposal!.id,
+      status: 'pending',
+      steps: definition.actions.map(describeAction),
+      validation: `En attente de l'autorité : ctb validate ${proposal!.id} --by "<nom>" --reason "<raison>" (geste hors des outils des agents).`,
+    };
+  }
+
+  async replay(journeyName: string, trigger: 'change' | 'agent', options: { change?: { id: number; files: ChangedFile[] }; by?: string } = {}) {
+    const journey = await this.journey(journeyName);
+    if (!journey) throw new BenchError(`Parcours inconnu : ${journeyName}.`);
+    const reference = await this.activeReference(journey.id);
+    if (!reference) throw new BenchError(`Le parcours ${journeyName} n'a pas de référence validée.`);
+    const refCapture = await one<{ variables: Variables }>(this.pool, 'select variables from capture where id = $1', [reference.capture_id]);
+    const refSteps = await all<{ ordinal: number; action: Action; measures: Measures; trace_id: string }>(
+      this.pool,
+      'select ordinal, action, measures, trace_id from capture_step where capture_id = $1 and ordinal > 0 order by ordinal',
+      [reference.capture_id],
+    );
+    const values = generateValues(journey.definition.variables);
+    const capture = await one<{ id: number }>(
+      this.pool,
+      `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash) values ($1, $2, 'run', $3, $4, $5) returning id`,
+      [journey.id, journeyName, options.by ?? null, values, this.rulesHash],
+    );
+    const run = await one<{ id: number }>(
+      this.pool,
+      `insert into run (journey_id, reference_id, capture_id, change_id, trigger, requested_by) values ($1, $2, $3, $4, $5, $6) returning id`,
+      [journey.id, reference.id, capture!.id, options.change?.id ?? null, trigger, options.by ?? null],
+    );
+    await this.event('replay-started', { run: run!.id, change: options.change?.id, journey: journeyName, actor: options.by });
+    const browser = await this.headlessBrowser();
+    const tab = await Tab.open(browser);
+    const deviations: (Deviation & { id?: number; step: number; action: string; traceId: string; changedFunctions: unknown[] })[] = [];
+    const volatile: { step: number; measure: string; rules: string[]; reference: string; observed: string }[] = [];
+    const executed: StepCoverage[] = [];
+    let outcome: 'clean' | 'deviations' | 'failed' = 'clean';
+    try {
+      for (const ref of refSteps) {
+        const step = await tab.step({ action: substitute(ref.action, values), contract: this.contract, pool: this.pool, server: this.server, lock: this.lock });
+        step.action = ref.action;
+        const breaches = checkInvariants(step.measures, this.invariants);
+        await this.saveStep(capture!.id, ref.ordinal, step, breaches);
+        executed.push(step.coverage);
+        const changedFunctions = options.change ? this.changedFunctionsIn(step.coverage, options.change.files) : [];
+        const base = { step: ref.ordinal, action: describeAction(ref.action), traceId: step.traceId, changedFunctions };
+        if (step.outcome === 'failed') {
+          deviations.push({ ...base, measure: 'action', class: 'strict', kind: 'impossible', reference: describeAction(ref.action), observed: step.error });
+          outcome = 'failed';
+          break;
+        }
+        const comparison = compareStep(ref.measures, step.measures, this.rules, refCapture!.variables, values);
+        for (const d of [...comparison.deviations, ...breaches]) deviations.push({ ...base, ...d });
+        for (const v of comparison.volatileIgnored) volatile.push({ step: ref.ordinal, ...v });
+        await this.pool.query('insert into run_step (run_id, ordinal, volatile_ignored) values ($1, $2, $3)', [
+          run!.id,
+          ref.ordinal,
+          JSON.stringify(comparison.volatileIgnored),
+        ]);
+      }
+    } finally {
+      await tab.close();
+    }
+    if (outcome === 'clean' && deviations.length) outcome = 'deviations';
+    for (const d of deviations) {
+      const row = await one<{ id: number }>(
+        this.pool,
+        `insert into deviation (run_id, ordinal, measure, class, kind, reference, observed, trace_id, changed_functions)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
+        [run!.id, d.step, d.measure, d.class, d.kind, JSON.stringify(d.reference), JSON.stringify(d.observed), d.traceId, JSON.stringify(d.changedFunctions)],
+      );
+      d.id = row!.id;
+    }
+    await this.pool.query('update run set outcome = $2, finished_at = now() where id = $1', [run!.id, outcome]);
+    await this.pool.query('update capture set finished_at = now() where id = $1', [capture!.id]);
+    if (outcome === 'clean') await this.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
+    await this.event('replay-finished', { run: run!.id, change: options.change?.id, journey: journeyName, detail: { outcome, deviations: deviations.length } });
+    return {
+      run: run!.id,
+      journey: journeyName,
+      outcome,
+      deviations: deviations.map((d) => ({
+        id: d.id,
+        step: d.step,
+        action: d.action,
+        measure: d.measure,
+        class: d.class,
+        kind: d.kind,
+        reference: d.reference,
+        observed: d.observed,
+        traceId: d.traceId,
+        changedFunctions: d.changedFunctions,
+      })),
+      volatileIgnored: volatile,
+      executed,
+    };
+  }
+
+  private changedFunctionsIn(coverage: StepCoverage, files: ChangedFile[]) {
+    const out: { file: string; function: string; lines: number[] }[] = [];
+    for (const f of files) {
+      const c = coverage[f.path];
+      if (!c || !f.toHash || c.hash !== f.toHash) continue;
+      const hit = f.newChanged.filter((l) => c.lines.includes(l));
+      if (!hit.length) continue;
+      const content = fs.readFileSync(path.join(root, f.path), 'utf8');
+      const index = functionIndex(content);
+      const byFn = new Map<string, number[]>();
+      for (const l of hit) {
+        const name = innermostFunction(index, l)?.name || '(niveau module)';
+        byFn.set(name, [...(byFn.get(name) || []), l]);
+      }
+      for (const [fn, lines] of byFn) out.push({ file: f.path, function: fn, lines });
+    }
+    return out;
+  }
+
+  async proposeReplacement(input: { run: number; agent: string; reason: string; explanations: { deviation: number; explanation: string }[] }) {
+    if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
+    if (!input.reason?.trim()) throw new BenchError('Une raison est obligatoire.');
+    const run = await one<{ id: number; journey_id: number; capture_id: number; outcome: string }>(this.pool, 'select * from run where id = $1', [input.run]);
+    if (!run) throw new BenchError(`Exécution inconnue : ${input.run}.`);
+    if (run.outcome === 'failed') throw new BenchError('Un pas de cette exécution n\'a pas pu être rejoué : réenregistrez le parcours en session.');
+    if (run.outcome !== 'deviations') throw new BenchError('Cette exécution ne présente aucun écart : rien à remplacer.');
+    const active = await this.activeReference(run.journey_id);
+    const ofRun = await all<{ id: number }>(this.pool, 'select id from deviation where run_id = $1 order by id', [run.id]);
+    const explained = new Map((input.explanations || []).filter((e) => e.explanation?.trim()).map((e) => [Number(e.deviation), e.explanation]));
+    const missing = ofRun.filter((d) => !explained.has(d.id)).map((d) => d.id);
+    if (missing.length) throw new BenchError(`Écarts sans explication : ${missing.join(', ')}. Une référence ne change jamais sur un écart inexpliqué.`);
+    const journey = await one<{ name: string; definition: JourneyDefinition }>(this.pool, 'select name, definition from journey where id = $1', [run.journey_id]);
+    const proposal = await one<{ id: number }>(
+      this.pool,
+      `insert into proposal (journey_name, kind, capture_id, run_id, proposed_by, reason, explanations, definition)
+       values ($1, 'replacement', $2, $3, $4, $5, $6, $7) returning id`,
+      [journey!.name, run.capture_id, run.id, input.agent, input.reason, JSON.stringify(input.explanations), journey!.definition],
+    );
+    await this.event('proposal', { proposal: proposal!.id, run: run.id, journey: journey!.name, actor: input.agent, detail: { kind: 'replacement', replaces: active?.id } });
+    return {
+      proposal: proposal!.id,
+      status: 'pending',
+      validation: `En attente de l'autorité : ctb validate ${proposal!.id} --by "<nom>" --reason "<raison>" (geste hors des outils des agents).`,
+    };
+  }
+
+  async decide(proposalId: number, decision: 'validated' | 'rejected', by: string, reason: string) {
+    if (!by?.trim()) throw new BenchError('Le nom de celui qui valide est obligatoire (--by).');
+    if (!reason?.trim()) throw new BenchError('Une raison est obligatoire (--reason).');
+    const proposal = await one<any>(this.pool, 'select * from proposal where id = $1', [proposalId]);
+    if (!proposal) throw new BenchError(`Proposition inconnue : ${proposalId}.`);
+    if (proposal.status !== 'pending') throw new BenchError(`La proposition ${proposalId} est déjà ${proposal.status === 'validated' ? 'validée' : 'refusée'}.`);
+    if (by.trim() === proposal.proposed_by.trim()) throw new BenchError('Aucun agent ne valide sa propre proposition : le nom de celui qui valide est celui du proposant.');
+    const client = await this.pool.connect();
+    try {
+      await client.query('begin');
+      const validation = (
+        await client.query('insert into validation (proposal_id, decision, validated_by, reason) values ($1, $2, $3, $4) returning id', [proposalId, decision, by, reason])
+      ).rows[0];
+      await client.query('update proposal set status = $2 where id = $1', [proposalId, decision]);
+      let referenceId: number | null = null;
+      if (decision === 'validated') {
+        const def = proposal.definition as JourneyDefinition;
+        const journey = (
+          await client.query(
+            `insert into journey (name, title, definition) values ($1, $2, $3)
+             on conflict (name) do update set title = excluded.title, definition = excluded.definition returning id`,
+            [def.name, def.title, def],
+          )
+        ).rows[0];
+        await client.query('update capture set journey_id = $2 where id = $1', [proposal.capture_id, journey.id]);
+        const previous = (await client.query('select id from reference where journey_id = $1 and replaced_at is null', [journey.id])).rows[0];
+        if (previous) await client.query('update reference set replaced_at = now() where id = $1', [previous.id]);
+        referenceId = (
+          await client.query(
+            `insert into reference (journey_id, capture_id, proposal_id, validation_id, selection_capture_id) values ($1, $2, $3, $4, $2) returning id`,
+            [journey.id, proposal.capture_id, proposalId, validation.id],
+          )
+        ).rows[0].id;
+        if (previous) await client.query('update reference set replaced_by = $2 where id = $1', [previous.id, referenceId]);
+      }
+      await client.query(
+        'insert into loop_event (kind, proposal_id, run_id, journey_name, actor, detail) values ($1, $2, $3, $4, $5, $6)',
+        [decision === 'validated' ? 'validation' : 'rejection', proposalId, proposal.run_id, proposal.journey_name, by, { reason, reference: referenceId }],
+      );
+      await client.query('commit');
+      return { proposal: proposalId, decision, by, reason, reference: referenceId };
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async proposalDetail(id: number) {
+    const proposal = await one<any>(this.pool, 'select * from proposal where id = $1', [id]);
+    if (!proposal) throw new BenchError(`Proposition inconnue : ${id}.`);
+    const steps = await all(
+      this.pool,
+      `select ordinal, action, measures->'url' as url, measures->'aria' as aria, measures->'network' as network,
+              measures->'console' as console, breaches, duration_ms, trace_id
+         from capture_step where capture_id = $1 and ordinal > 0 order by ordinal`,
+      [proposal.capture_id],
+    );
+    const deviations = proposal.run_id
+      ? await all(this.pool, 'select id, ordinal as step, measure, class, kind, reference, observed, changed_functions from deviation where run_id = $1 order by id', [proposal.run_id])
+      : [];
+    const validation = await one(this.pool, 'select decision, validated_by, reason, at from validation where proposal_id = $1', [id]);
+    return { proposal, steps, deviations, validation };
+  }
+
+  async pendingProposals() {
+    return all(this.pool, `select id, journey_name, kind, run_id, proposed_by, reason, created_at from proposal where status = 'pending' order by id`);
+  }
+
+  async deviationDetail(id: number) {
+    const d = await one<any>(this.pool, 'select d.*, r.capture_id, r.reference_id from deviation d join run r on r.id = d.run_id where d.id = $1', [id]);
+    if (!d) throw new BenchError(`Écart inconnu : ${id}.`);
+    const ref = await one<any>(
+      this.pool,
+      'select s.action, s.measures, s.trace_id from capture_step s join reference r on r.capture_id = s.capture_id where r.id = $1 and s.ordinal = $2',
+      [d.reference_id, d.ordinal],
+    );
+    const obs = await one<any>(this.pool, 'select measures, coverage, trace_id from capture_step where capture_id = $1 and ordinal = $2', [d.capture_id, d.ordinal]);
+    const spans = await all(
+      this.pool,
+      `select source, service, name, kind, round((end_ns - start_ns) / 1e6, 1) as duration_ms, status_code, attributes, span_id, parent_span_id
+         from span where trace_id = $1 order by start_ns`,
+      [d.trace_id],
+    );
+    return { deviation: d, referenceStep: ref, observedStep: obs, trace: spans };
+  }
+
+  async coverage() {
+    const refs = await all<{ name: string; coverage: StepCoverage }>(
+      this.pool,
+      `select j.name, s.coverage from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
+         join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0`,
+    );
+    const perJourney: Record<string, Record<string, string[]>> = {};
+    const linesByFile = new Map<string, Set<number>>();
+    const heads = new Map((await all<{ path: string; hash: string }>(this.pool, 'select path, hash from source_head')).map((h) => [h.path, h.hash]));
+    for (const r of refs) {
+      perJourney[r.name] ||= {};
+      for (const [file, c] of Object.entries(r.coverage)) {
+        perJourney[r.name][file] = [...new Set([...(perJourney[r.name][file] || []), ...c.functions.map((f) => f.name)])];
+        if (heads.get(file) === c.hash) {
+          const set = linesByFile.get(file) || new Set<number>();
+          c.lines.forEach((l) => set.add(l));
+          linesByFile.set(file, set);
+        }
+      }
+    }
+    const files = [];
+    let total = 0;
+    let covered = 0;
+    for (const rel of listSources(this.contract)) {
+      const content = fs.readFileSync(path.join(root, rel), 'utf8');
+      const significant = significantLines(content, content.split('\n').map((_, i) => i + 1));
+      const hit = significant.filter((l) => linesByFile.get(rel)?.has(l));
+      total += significant.length;
+      covered += hit.length;
+      files.push({ file: rel, lines: significant.length, exercised: hit.length });
+    }
+    const last = await one<{ body: any }>(this.pool, 'select body from response order by id desc limit 1');
+    return {
+      exercisedShare: total ? Math.round((covered / total) * 1000) / 10 : 0,
+      files,
+      journeys: perJourney,
+      lastUncovered: last?.body?.uncovered || [],
+      note: 'Part exercée : lignes significatives exécutées par les dernières exécutions propres des références actives, rapportées à la version courante des fichiers.',
+    };
+  }
+
+  async query(sql: string) {
+    return readOnlyQuery(this.reader, sql);
+  }
+
+  async feedback(input: { agent: string; nature: string; text: string; about?: string; delayMs?: number }) {
+    const natures = ['lent', 'pénible', 'ambigu', 'manquant', 'utile'];
+    if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
+    if (!natures.includes(input.nature)) throw new BenchError(`Nature attendue : ${natures.join(', ')}.`);
+    if (!input.text?.trim()) throw new BenchError('Le texte du retour est obligatoire.');
+    const row = await one<{ id: number; at: Date }>(
+      this.pool,
+      'insert into feedback (agent, nature, text, about, delay_ms) values ($1, $2, $3, $4, $5) returning id, at',
+      [input.agent, input.nature, input.text, input.about ?? null, input.delayMs ?? null],
+    );
+    await this.event('feedback', { actor: input.agent, detail: { feedback: row!.id, nature: input.nature } });
+    return { feedback: row!.id, at: row!.at };
+  }
+
+  async awaitResponse(after: number | undefined, timeoutMs: number) {
+    const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), 120000);
+    for (;;) {
+      const row = await one<any>(
+        this.pool,
+        after === undefined ? 'select * from response order by id desc limit 1' : 'select * from response where change_id > $1 order by change_id asc limit 1',
+        after === undefined ? [] : [after],
+      );
+      if (row) return { change: row.change_id, readyAt: row.ready_at, delayMs: row.delay_ms, ...row.body };
+      if (Date.now() >= deadline) return { pending: true, status: this.status.phase, since: this.status.since };
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+        this.responseWaiters.push(() => {
+          clearTimeout(t);
+          resolve();
+        });
+      });
+    }
+  }
+
+  onSourcesChanged(paths: string[], detectedAt: Date): void {
+    this.changeChain = this.changeChain.then(() => this.handleChange(paths, detectedAt)).catch((error) => {
+      console.error('changement non traité', error);
+      this.status = { phase: 'au repos', since: new Date() };
+    });
+  }
+
+  private async handleChange(paths: string[], detectedAt: Date): Promise<void> {
+    const files: ChangedFile[] = [];
+    for (const rel of [...new Set(paths)].sort()) {
+      const dir = sourceDirOf(this.contract, rel);
+      if (!dir) continue;
+      const head = await one<{ hash: string }>(this.pool, 'select hash from source_head where path = $1', [rel]);
+      const abs = path.join(root, rel);
+      const exists = fs.existsSync(abs);
+      const content = exists ? fs.readFileSync(abs, 'utf8') : '';
+      const toHash = exists ? await storeBlob(this.pool, rel, content) : null;
+      if (head?.hash === toHash) continue;
+      const before = head ? (await one<{ content: string }>(this.pool, 'select content from source_blob where hash = $1', [head.hash]))!.content : '';
+      const change = changedLines(before, content);
+      const index = functionIndex(content);
+      const functions = [...new Set(change.newChanged.map((l) => innermostFunction(index, l)?.name || '(niveau module)'))];
+      files.push({ path: rel, side: dir.side, fromHash: head?.hash ?? null, toHash, newChanged: change.newChanged, functions });
+      if (toHash) {
+        await this.pool.query(
+          'insert into source_head (path, hash) values ($1, $2) on conflict (path) do update set hash = excluded.hash, observed_at = now()',
+          [rel, toHash],
+        );
+      } else {
+        await this.pool.query('delete from source_head where path = $1', [rel]);
+      }
+    }
+    if (!files.length) return;
+    this.status = { phase: 'changement détecté', since: new Date() };
+    const change = await one<{ id: number }>(this.pool, 'insert into code_change (detected_at, files) values ($1, $2) returning id', [detectedAt, JSON.stringify(files)]);
+    const changeId = change!.id;
+    await this.event('code-change', { change: changeId, detail: { files: files.map((f) => ({ path: f.path, functions: f.functions })) } });
+
+    const selected = await this.select(files);
+    const journeys = (await all<{ name: string }>(this.pool, 'select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null order by j.name')).map((j) => j.name);
+    if (files.some((f) => f.side === 'server')) await this.waitForRestart();
+    await this.pool.query('update code_change set ready_at = now() where id = $1', [changeId]);
+    const runs = [];
+    for (const name of selected) {
+      this.status = { phase: `rejeu de ${name}`, since: new Date() };
+      runs.push(await this.replay(name, 'change', { change: { id: changeId, files } }));
+    }
+    const uncovered = this.uncovered(files, runs.flatMap((r) => r.executed));
+    const readyAt = new Date();
+    const body = {
+      change: { id: changeId, detectedAt, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
+      replayed: selected,
+      notReplayed: journeys.filter((j) => !selected.includes(j)),
+      runs: runs.map((r) => ({
+        journey: r.journey,
+        run: r.run,
+        outcome: r.outcome,
+        deviations: r.deviations,
+        volatileIgnored: r.volatileIgnored.map((v) => ({ step: v.step, measure: v.measure, rules: v.rules, reference: v.reference, observed: v.observed })),
+      })),
+      uncovered,
+    };
+    const delayMs = readyAt.getTime() - detectedAt.getTime();
+    await this.pool.query('insert into response (change_id, ready_at, delay_ms, body) values ($1, $2, $3, $4)', [changeId, readyAt, delayMs, body]);
+    await this.event('response', {
+      change: changeId,
+      detail: { delayMs, replayed: selected, deviations: runs.reduce((n, r) => n + r.deviations.length, 0), uncovered: uncovered.length },
+    });
+    this.status = { phase: 'au repos', since: new Date() };
+    const waiters = this.responseWaiters.splice(0);
+    waiters.forEach((w) => w());
+    console.log(`changement ${changeId} : ${selected.length ? 'rejoué ' + selected.join(', ') : 'aucun parcours rejoué'}, réponse en ${delayMs} ms`);
+  }
+
+  private async select(files: ChangedFile[]): Promise<string[]> {
+    const refs = await all<{ name: string; coverage: StepCoverage }>(
+      this.pool,
+      `select j.name, s.coverage from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
+         join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0 order by j.name, s.ordinal`,
+    );
+    const blobs = new Map<string, string>();
+    const blob = async (hash: string) => {
+      if (!blobs.has(hash)) blobs.set(hash, (await one<{ content: string }>(this.pool, 'select content from source_blob where hash = $1', [hash]))?.content ?? '');
+      return blobs.get(hash)!;
+    };
+    const selected = new Set<string>();
+    for (const f of files) {
+      const current = f.toHash ? await blob(f.toHash) : '';
+      for (const r of refs) {
+        if (selected.has(r.name)) continue;
+        const c = r.coverage[f.path];
+        if (!c || c.hash === f.toHash) continue;
+        const delta = changedLines(await blob(c.hash), current);
+        const lines = new Set(c.lines);
+        const touched = delta.oldChanged.some((l) => lines.has(l));
+        const inserted = delta.oldInsertions.some((k) => c.functions.some((fn) => fn.start <= k && k + 1 <= fn.end));
+        if (touched || inserted) selected.add(r.name);
+      }
+    }
+    return [...selected].sort();
+  }
+
+  private uncovered(files: ChangedFile[], executed: StepCoverage[]) {
+    const out: { file: string; function: string; lines: number[] }[] = [];
+    for (const f of files) {
+      if (!f.toHash) continue;
+      const content = fs.readFileSync(path.join(root, f.path), 'utf8');
+      const hit = new Set<number>();
+      for (const cov of executed) if (cov[f.path]?.hash === f.toHash) cov[f.path].lines.forEach((l) => hit.add(l));
+      const missing = significantLines(content, f.newChanged).filter((l) => !hit.has(l));
+      const index = functionIndex(content);
+      const byFn = new Map<string, number[]>();
+      for (const l of missing) {
+        const name = innermostFunction(index, l)?.name || '(niveau module)';
+        byFn.set(name, [...(byFn.get(name) || []), l]);
+      }
+      for (const [fn, lines] of byFn) out.push({ file: f.path, function: fn, lines });
+    }
+    return out;
+  }
+
+  private async waitForRestart(): Promise<void> {
+    const before = this.server.pid;
+    const deadline = Date.now() + 15000;
+    const restartWindow = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      await this.server.ensure().catch(() => {});
+      const restarted = this.server.connected && this.server.pid !== before;
+      if (restarted || (Date.now() > restartWindow && this.server.connected)) break;
+      await sleep(100);
+    }
+    while (Date.now() < deadline) {
+      try {
+        const res = await fetch(this.contract.baseUrl + this.contract.health);
+        if (res.ok) return;
+      } catch {}
+      await sleep(100);
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    for (const id of [...this.sessions.keys()]) await this.closeSession(id).catch(() => {});
+    await this.headless?.close().catch(() => {});
+    await this.headed?.close().catch(() => {});
+    this.server.close();
+  }
+}

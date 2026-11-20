@@ -1,0 +1,223 @@
+import http from 'node:http';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import * as z from 'zod';
+import { BenchError, type Bench } from './engine.ts';
+
+const action = z
+  .record(z.string(), z.any())
+  .describe(
+    'Une action sémantique, une seule clé : {"goto": "/chemin"}, {"click": {"role": "button", "name": "Enregistrer"}}, ' +
+      '{"fill": {"label": "Titre", "value": "Dune"}}, {"select": {"label": "…", "option": "…"}}, {"press": {"key": "Enter", "label": "…"}}. Aucune coordonnée.',
+  );
+
+function reply(value: unknown) {
+  return { content: [{ type: 'text' as const, text: JSON.stringify(value, null, 1) }] };
+}
+
+function guarded<A>(fn: (args: A) => Promise<unknown>) {
+  return async (args: A) => {
+    try {
+      return reply(await fn(args));
+    } catch (error) {
+      const message = error instanceof BenchError ? error.message : `Erreur du banc : ${(error as Error).message}`;
+      return { content: [{ type: 'text' as const, text: message }], isError: true };
+    }
+  };
+}
+
+export function buildServer(bench: Bench): McpServer {
+  const server = new McpServer(
+    { name: 'continuous-test-bench', version: '0.1.0' },
+    {
+      instructions:
+        "Banc de test continu. Vous vérifiez un parcours de l'application observée en pilotant le navigateur par session_open puis session_act ; " +
+        'chaque action renvoie les mesures du pas. Quand le comportement est correct, session_propose en fait une proposition de référence. ' +
+        "Une autorité valide hors de ces outils. À chaque changement de code, le banc rejoue les parcours concernés : change_response donne sa réponse. " +
+        'Donnez votre retour d\'expérience par feedback.',
+    },
+  );
+
+  server.registerTool(
+    'journeys',
+    { title: 'Parcours', description: 'Liste les parcours, leur référence active, son validateur et les propositions en attente.', inputSchema: {} },
+    guarded(async () => ({ journeys: await bench.listJourneys(), pendingProposals: await bench.pendingProposals(), status: bench.status })),
+  );
+
+  server.registerTool(
+    'session_open',
+    {
+      title: 'Ouvrir une session',
+      description:
+        "Ouvre une fenêtre de navigateur visible pour vérifier un parcours, nouveau (title obligatoire) ou existant (réenregistrement). " +
+        'variables déclare les espaces de données propres à chaque exécution, par exemple {"shelf": {"kind": "unique", "prefix": "etagere"}} ; écrivez ensuite ${shelf} dans les actions.',
+      inputSchema: {
+        journey: z.string().describe('Nom du parcours : minuscules, chiffres et tirets'),
+        agent: z.string().describe('Votre nom d\'agent'),
+        title: z.string().optional(),
+        variables: z.record(z.string(), z.object({ kind: z.literal('unique'), prefix: z.string() })).optional(),
+      },
+    },
+    guarded((a: any) => bench.openSession(a)),
+  );
+
+  server.registerTool(
+    'session_act',
+    {
+      title: 'Agir',
+      description:
+        'Exécute une action sémantique dans la session (jamais de coordonnées), attend la fin de l\'activité réseau et renvoie les mesures du pas : ' +
+        'arbre d\'accessibilité, requêtes, erreurs console, hauteur, durée, écarts aux invariants globaux, identifiant de trace, fonctions exécutées.',
+      inputSchema: { session: z.string(), action },
+    },
+    guarded((a: any) => bench.act(a.session, a.action)),
+  );
+
+  server.registerTool(
+    'session_observe',
+    { title: 'Observer', description: 'Renvoie l\'état courant de la page de la session, sans enregistrer de pas.', inputSchema: { session: z.string() } },
+    guarded((a: any) => bench.observe(a.session)),
+  );
+
+  server.registerTool(
+    'session_propose',
+    {
+      title: 'Proposer une référence',
+      description: 'Propose les pas enregistrés de la session comme référence du parcours, avec une raison, puis ferme la session. La validation se fait hors des outils des agents.',
+      inputSchema: { session: z.string(), agent: z.string(), reason: z.string() },
+    },
+    guarded((a: any) => bench.proposeReference(a.session, a.agent, a.reason)),
+  );
+
+  server.registerTool(
+    'session_close',
+    { title: 'Fermer une session', description: 'Ferme la session sans rien proposer.', inputSchema: { session: z.string() } },
+    guarded((a: any) => bench.closeSession(a.session)),
+  );
+
+  server.registerTool(
+    'replay',
+    {
+      title: 'Rejouer',
+      description: 'Rejoue un parcours sur l\'instance vivante et le compare pas à pas à sa référence active.',
+      inputSchema: { journey: z.string(), agent: z.string().optional() },
+    },
+    guarded(async (a: any) => {
+      const { executed, ...rest } = await bench.replay(a.journey, 'agent', { by: a.agent });
+      return rest;
+    }),
+  );
+
+  server.registerTool(
+    'propose_replacement',
+    {
+      title: 'Proposer un remplacement',
+      description: 'Propose une exécution comme nouvelle référence. Chaque écart de l\'exécution doit recevoir une explication ; sinon la proposition est refusée.',
+      inputSchema: {
+        run: z.number().int(),
+        agent: z.string(),
+        reason: z.string(),
+        explanations: z.array(z.object({ deviation: z.number().int(), explanation: z.string() })),
+      },
+    },
+    guarded((a: any) => bench.proposeReplacement(a)),
+  );
+
+  server.registerTool(
+    'change_response',
+    {
+      title: 'Réponse au changement',
+      description:
+        'Donne la réponse du banc au dernier changement de code, ou attend la réponse au premier changement après le numéro after. ' +
+        'La réponse dit les parcours rejoués, chaque écart pas à pas avec sa classe, ses valeurs, sa trace et les fonctions modifiées exécutées, et le code modifié non exercé.',
+      inputSchema: {
+        after: z.number().int().optional().describe('Numéro du dernier changement déjà lu'),
+        waitMs: z.number().int().optional().describe('Attente maximale, 60000 par défaut'),
+      },
+    },
+    guarded((a: any) => bench.awaitResponse(a.after, a.waitMs ?? 60000)),
+  );
+
+  server.registerTool(
+    'deviation_read',
+    { title: 'Lire un écart', description: 'Détail d\'un écart : pas de référence, pas observé, couverture et trace complète du pas.', inputSchema: { deviation: z.number().int() } },
+    guarded((a: any) => bench.deviationDetail(a.deviation)),
+  );
+
+  server.registerTool(
+    'proposal_read',
+    { title: 'Lire une proposition', description: 'Détail d\'une proposition : pas, mesures, écarts expliqués, décision.', inputSchema: { proposal: z.number().int() } },
+    guarded((a: any) => bench.proposalDetail(a.proposal)),
+  );
+
+  server.registerTool(
+    'coverage_read',
+    { title: 'Couverture', description: 'Part de l\'application exercée par les références actives, fonctions par parcours, code modifié non exercé au dernier changement.', inputSchema: {} },
+    guarded(() => bench.coverage()),
+  );
+
+  server.registerTool(
+    'query',
+    {
+      title: 'Interroger la base',
+      description:
+        'Requête SQL en lecture seule sur la base du banc (tables journey, reference, proposal, validation, capture, capture_step, run, deviation, span, code_change, response, loop_event, feedback).',
+      inputSchema: { sql: z.string() },
+    },
+    guarded((a: any) => bench.query(a.sql)),
+  );
+
+  server.registerTool(
+    'feedback',
+    {
+      title: 'Retour d\'expérience',
+      description: 'Enregistre votre retour sur le banc : ce qui a été lent, pénible, ambigu, manquant ou utile, avec le fait précis.',
+      inputSchema: {
+        agent: z.string(),
+        nature: z.enum(['lent', 'pénible', 'ambigu', 'manquant', 'utile']),
+        text: z.string(),
+        about: z.string().optional().describe('Outil, réponse ou exécution concernés'),
+        delayMs: z.number().int().optional(),
+      },
+    },
+    guarded((a: any) => bench.feedback(a)),
+  );
+
+  return server;
+}
+
+export function startMcpHttp(bench: Bench, port: number): http.Server {
+  const httpServer = http.createServer(async (req, res) => {
+    if (!req.url?.startsWith('/mcp')) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    if (req.method !== 'POST') {
+      res.writeHead(405, { allow: 'POST' });
+      res.end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    let body: unknown;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      res.writeHead(400);
+      res.end();
+      return;
+    }
+    const server = buildServer(bench);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    res.on('close', () => {
+      void transport.close();
+      void server.close();
+    });
+    await server.connect(transport);
+    await transport.handleRequest(req, res, body);
+  });
+  httpServer.requestTimeout = 0;
+  httpServer.listen(port, '127.0.0.1');
+  return httpServer;
+}

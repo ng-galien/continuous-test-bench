@@ -2,3 +2,7 @@
 .env
 node_modules/
 dist/
+.data/
+.run/
+test-results/
+playwright-report/

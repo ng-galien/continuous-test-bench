@@ -1,0 +1,186 @@
+create table if not exists journey (
+  id serial primary key,
+  name text not null unique,
+  title text not null,
+  definition jsonb not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists ruleset (
+  hash text primary key,
+  kind text not null check (kind in ('rules', 'invariants')),
+  content jsonb not null,
+  first_seen timestamptz not null default now()
+);
+
+create table if not exists source_blob (
+  hash text primary key,
+  path text not null,
+  content text not null
+);
+
+create table if not exists source_head (
+  path text primary key,
+  hash text not null references source_blob (hash),
+  observed_at timestamptz not null default now()
+);
+
+create table if not exists capture (
+  id serial primary key,
+  journey_id int references journey (id),
+  journey_name text not null,
+  origin text not null check (origin in ('session', 'run')),
+  agent text,
+  variables jsonb not null default '{}',
+  rules_hash text references ruleset (hash),
+  started_at timestamptz not null default now(),
+  finished_at timestamptz
+);
+
+create table if not exists capture_step (
+  capture_id int not null references capture (id) on delete cascade,
+  ordinal int not null,
+  action jsonb not null,
+  outcome text not null check (outcome in ('done', 'failed')),
+  error text,
+  measures jsonb not null,
+  breaches jsonb not null default '[]',
+  coverage jsonb not null default '{}',
+  trace_id text not null,
+  started_at timestamptz not null,
+  duration_ms int not null,
+  primary key (capture_id, ordinal)
+);
+
+create table if not exists span (
+  trace_id text not null,
+  span_id text not null,
+  parent_span_id text,
+  source text not null check (source in ('bench', 'browser', 'server')),
+  service text,
+  name text not null,
+  kind int,
+  start_ns numeric not null,
+  end_ns numeric not null,
+  status_code int,
+  attributes jsonb not null default '{}',
+  received_at timestamptz not null default now(),
+  primary key (trace_id, span_id)
+);
+
+create table if not exists code_change (
+  id serial primary key,
+  detected_at timestamptz not null,
+  files jsonb not null,
+  ready_at timestamptz
+);
+
+create table if not exists proposal (
+  id serial primary key,
+  journey_name text not null,
+  kind text not null check (kind in ('reference', 'replacement')),
+  capture_id int not null references capture (id),
+  run_id int,
+  proposed_by text not null,
+  reason text not null,
+  explanations jsonb not null default '[]',
+  definition jsonb not null,
+  status text not null default 'pending' check (status in ('pending', 'validated', 'rejected')),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists validation (
+  id serial primary key,
+  proposal_id int not null references proposal (id),
+  decision text not null check (decision in ('validated', 'rejected')),
+  validated_by text not null,
+  reason text not null,
+  at timestamptz not null default now()
+);
+
+create table if not exists reference (
+  id serial primary key,
+  journey_id int not null references journey (id),
+  capture_id int not null references capture (id),
+  proposal_id int not null references proposal (id),
+  validation_id int not null references validation (id),
+  selection_capture_id int not null references capture (id),
+  created_at timestamptz not null default now(),
+  replaced_at timestamptz,
+  replaced_by int references reference (id)
+);
+
+create unique index if not exists reference_active on reference (journey_id) where replaced_at is null;
+
+create table if not exists run (
+  id serial primary key,
+  journey_id int not null references journey (id),
+  reference_id int not null references reference (id),
+  capture_id int not null references capture (id),
+  change_id int references code_change (id),
+  trigger text not null check (trigger in ('change', 'agent')),
+  requested_by text,
+  outcome text check (outcome in ('clean', 'deviations', 'failed')),
+  started_at timestamptz not null default now(),
+  finished_at timestamptz
+);
+
+create table if not exists run_step (
+  run_id int not null references run (id) on delete cascade,
+  ordinal int not null,
+  volatile_ignored jsonb not null default '[]',
+  primary key (run_id, ordinal)
+);
+
+create table if not exists deviation (
+  id serial primary key,
+  run_id int not null references run (id) on delete cascade,
+  ordinal int not null,
+  measure text not null,
+  class text not null check (class in ('strict', 'budget', 'invariant')),
+  kind text not null,
+  reference jsonb,
+  observed jsonb,
+  trace_id text,
+  changed_functions jsonb not null default '[]'
+);
+
+create table if not exists response (
+  id serial primary key,
+  change_id int not null unique references code_change (id),
+  ready_at timestamptz not null default now(),
+  delay_ms int not null,
+  body jsonb not null
+);
+
+create table if not exists loop_event (
+  id serial primary key,
+  at timestamptz not null default now(),
+  kind text not null,
+  change_id int,
+  run_id int,
+  proposal_id int,
+  journey_name text,
+  actor text,
+  detail jsonb not null default '{}'
+);
+
+create table if not exists feedback (
+  id serial primary key,
+  at timestamptz not null default now(),
+  agent text not null,
+  nature text not null check (nature in ('lent', 'pénible', 'ambigu', 'manquant', 'utile')),
+  text text not null,
+  about text,
+  delay_ms int
+);
+
+do $$
+begin
+  if not exists (select 1 from pg_roles where rolname = 'bench_reader') then
+    create role bench_reader login;
+  end if;
+end $$;
+
+grant usage on schema public to bench_reader;
+grant select on all tables in schema public to bench_reader;

@@ -1,0 +1,132 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import * as acorn from 'acorn';
+import * as walk from 'acorn-walk';
+import { diffArrays } from 'diff';
+import { root, type Contract, type SourceDir } from './config.ts';
+
+export const hashOf = (content: string) => crypto.createHash('sha256').update(content).digest('hex').slice(0, 16);
+
+export function sourceDirOf(contract: Contract, relPath: string): SourceDir | undefined {
+  const matches = contract.sources.filter((s) => {
+    if (!relPath.startsWith(s.dir + '/')) return false;
+    const rest = relPath.slice(s.dir.length + 1);
+    if ((s.exclude || []).some((e) => rest === e || rest.startsWith(e + '/'))) return false;
+    return s.extensions.some((ext) => relPath.endsWith(ext));
+  });
+  return matches.sort((a, b) => b.dir.length - a.dir.length)[0];
+}
+
+export function listSources(contract: Contract): string[] {
+  const files: string[] = [];
+  const visit = (dir: string) => {
+    for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+      const rel = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) visit(rel);
+      else if (sourceDirOf(contract, rel)) files.push(rel);
+    }
+  };
+  for (const s of contract.sources) if (fs.existsSync(path.join(root, s.dir))) visit(s.dir);
+  return [...new Set(files)].sort();
+}
+
+export function urlToSource(contract: Contract, url: string): { path: string; side: 'server' | 'browser' } | undefined {
+  if (url.startsWith('file://')) {
+    const abs = new URL(url).pathname;
+    const rel = path.relative(root, abs).split(path.sep).join('/');
+    const dir = sourceDirOf(contract, rel);
+    return dir && dir.side === 'server' ? { path: rel, side: 'server' } : undefined;
+  }
+  try {
+    const u = new URL(url);
+    if (u.origin !== new URL(contract.baseUrl).origin) return undefined;
+    for (const s of contract.sources) {
+      if (s.side === 'browser' && s.urlPrefix && u.pathname.startsWith(s.urlPrefix)) {
+        const rel = `${s.dir}/${u.pathname.slice(s.urlPrefix.length)}`;
+        return sourceDirOf(contract, rel) ? { path: rel, side: 'browser' } : undefined;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export type LineChange = {
+  oldChanged: number[];
+  oldInsertions: number[];
+  newChanged: number[];
+};
+
+export function changedLines(oldText: string, newText: string): LineChange {
+  const oldLines = oldText.split('\n');
+  const newLines = newText.split('\n');
+  const parts = diffArrays(oldLines, newLines);
+  const oldChanged: number[] = [];
+  const oldInsertions: number[] = [];
+  const newChanged: number[] = [];
+  let o = 0;
+  let n = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    const count = part.value.length;
+    if (part.removed) {
+      for (let k = 1; k <= count; k++) oldChanged.push(o + k);
+      o += count;
+    } else if (part.added) {
+      const replacing = i > 0 && parts[i - 1].removed;
+      if (!replacing) oldInsertions.push(o);
+      for (let k = 1; k <= count; k++) newChanged.push(n + k);
+      n += count;
+    } else {
+      o += count;
+      n += count;
+    }
+  }
+  return { oldChanged, oldInsertions, newChanged };
+}
+
+export type FunctionSpan = { name: string; start: number; end: number };
+
+export function functionIndex(source: string): FunctionSpan[] {
+  let ast: acorn.Node;
+  try {
+    ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true, allowHashBang: true });
+  } catch {
+    try {
+      ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', locations: true, allowHashBang: true });
+    } catch {
+      return [];
+    }
+  }
+  const spans: FunctionSpan[] = [];
+  const nameOf = (node: any, ancestors: any[]): string => {
+    if (node.id?.name) return node.id.name;
+    const parent = ancestors[ancestors.length - 2];
+    if (parent?.type === 'VariableDeclarator' && parent.id?.name) return parent.id.name;
+    if (parent?.type === 'Property' && parent.key) return parent.key.name || parent.key.value;
+    if (parent?.type === 'MethodDefinition' && parent.key) return parent.key.name;
+    return '(anonyme)';
+  };
+  walk.ancestor(ast, {
+    Function(node: any, _state: unknown, ancestors: any[]) {
+      spans.push({ name: nameOf(node, ancestors), start: node.loc.start.line, end: node.loc.end.line });
+    },
+  });
+  return spans.sort((a, b) => a.start - b.start);
+}
+
+export function innermostFunction(index: FunctionSpan[], line: number): FunctionSpan | undefined {
+  return index
+    .filter((f) => f.start <= line && line <= f.end)
+    .sort((a, b) => a.end - a.start - (b.end - b.start))[0];
+}
+
+const insignificant = /^\s*(\}|\}\)|\}\);|\);|\]|\];|\/\/.*|\/\*.*|\*.*|)\s*$/;
+
+export function significantLines(source: string, lines: number[]): number[] {
+  const all = source.split('\n');
+  return lines.filter((l) => l >= 1 && l <= all.length && !insignificant.test(all[l - 1]));
+}
