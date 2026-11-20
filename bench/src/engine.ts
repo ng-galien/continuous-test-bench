@@ -16,6 +16,7 @@ import * as recording from './sessions.ts';
 import type { Session } from './sessions.ts';
 import * as designation from './designation.ts';
 import * as readings from './readings.ts';
+import * as response from './response.ts';
 import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
 import { changedLines, functionIndex, hashOf, innermostFunction, listSources, significantLines, sourceDirOf } from './sources.ts';
 
@@ -102,24 +103,7 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-type RunDeviation = { id?: number; step: number; action: string; measure: string; class: string; kind: string; reference: unknown; observed: unknown; traceId: string; changedFunctions: unknown[] };
 
-export function groupDeviations(deviations: RunDeviation[]) {
-  const groups: any[] = [];
-  for (const d of deviations) {
-    const key = JSON.stringify([d.measure, d.class, d.kind, d.reference, d.observed]);
-    const g = groups.find((x) => x.key === key);
-    if (g) {
-      g.ids.push(d.id);
-      g.steps.push(d.step);
-      g.traceIds.push(d.traceId);
-      for (const f of d.changedFunctions as any[]) if (!g.changedFunctions.some((x: any) => x.file === f.file && x.function === f.function)) g.changedFunctions.push(f);
-    } else {
-      groups.push({ key, ids: [d.id], steps: [d.step], firstAction: d.action, measure: d.measure, class: d.class, kind: d.kind, reference: d.reference, observed: d.observed, traceIds: [d.traceId], changedFunctions: [...(d.changedFunctions as any[])] });
-    }
-  }
-  return groups.map(({ key, ...g }) => g);
-}
 
 
 export class Bench {
@@ -135,7 +119,7 @@ export class Bench {
   sessions = new Map<string, Session>();
   private chain: Promise<unknown> = Promise.resolve();
   private changeChain: Promise<unknown> = Promise.resolve();
-  private responseWaiters: (() => void)[] = [];
+  responseWaiters: (() => void)[] = [];
   status: { phase: string; since: Date } = { phase: 'au repos', since: new Date() };
   app: { reachable: boolean; since: Date } = { reachable: false, since: new Date() };
   private lastDownAt = 0;
@@ -479,60 +463,8 @@ export class Bench {
     return feedbacks.listFeedback(this, filter);
   }
 
-  async awaitResponse(after: number | undefined, timeoutMs: number, change?: number) {
-    if (change !== undefined && after !== undefined) throw new BenchError('change_response : after et change s\'excluent ; change lit la réponse d\'un changement donné, after attend le premier changement suivant.');
-    if (change !== undefined && !(await one(this.pool, 'select 1 from code_change where id = $1', [change]))) {
-      const last = await one<{ id: number }>(this.pool, 'select max(id) as id from code_change');
-      throw new BenchError(`Aucun changement ${change} : le dernier changement enregistré est le ${last?.id ?? 'aucun'}.`);
-    }
-    const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), 120000);
-    for (;;) {
-      const row = await one<any>(
-        this.pool,
-        change !== undefined
-          ? `select * from response where change_id = $1 order by id desc limit 1`
-          : after === undefined
-            ? `select * from response where not (body ? 'interrupted') order by id desc limit 1`
-            : `select * from response where change_id > $1 and not (body ? 'interrupted') order by change_id asc limit 1`,
-        change !== undefined ? [change] : after === undefined ? [] : [after],
-      );
-      if (row) {
-        const body = row.body;
-        const { causes, perRun } = designation.summarizeFromCauses(body.runs.map((r: any) => ({ journey: r.journey, groups: groupDeviations(r.deviations ?? []) })));
-        const { inEveryGroup, groupsByRun } = designation.hoistCommonDesignations(perRun.map((r) => r.groups));
-        return {
-          changeId: row.change_id,
-          readyAt: row.ready_at,
-          delayMs: row.delay_ms,
-          ...body,
-          ...(causes.length ? { causes } : {}),
-          ...(inEveryGroup.length ? { changedFunctionsInEveryGroup: inEveryGroup } : {}),
-          runs: body.runs.map((r: any, i: number) => ({
-            journey: r.journey,
-            run: r.run,
-            outcome: r.outcome,
-            ...(r.error ? { error: r.error } : {}),
-            deviationCount: (r.deviations ?? []).length,
-            ...(perRun[i].fromCause ? { fromCause: perRun[i].fromCause } : {}),
-            deviations: groupsByRun[i],
-            volatileIgnored: r.volatileIgnored,
-          })),
-          note:
-            (body.interrupted && body.note ? `${body.note} ` : '') +
-            'Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id.' +
-            (causes.length ? ' causes : fichier supprimé ou script qui ne s\'exécute plus, dit une fois ; fromCause résume par exécution les écarts qui en découlent (ids pour deviation_read) au lieu de les lister.' : '') +
-            (inEveryGroup.length ? ' changedFunctionsInEveryGroup : désignations communes à tous les groupes, retirées de chaque groupe.' : ''),
-        };
-      }
-      if (Date.now() >= deadline) return { pending: true, state: this.state() };
-      await new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, Math.max(0, deadline - Date.now()));
-        this.responseWaiters.push(() => {
-          clearTimeout(t);
-          resolve();
-        });
-      });
-    }
+  awaitResponse(after: number | undefined, timeoutMs: number, change?: number) {
+    return response.awaitResponse(this, after, timeoutMs, change);
   }
 
   noteSourceActivity(): void {
@@ -715,19 +647,7 @@ export class Bench {
     if (interruption) {
       this.carriedPaths.push(...files.map((f) => f.path));
       this.carriedChanges.push(...carriedChanges, changeId);
-      const body = {
-        change: { id: changeId, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
-        interrupted: interruption,
-        replayed: [],
-        notReplayed: journeys,
-        runs: runs.map((r) => ({ journey: r.journey, run: r.run, outcome: r.outcome, error: (r as any).error, deviations: [], volatileIgnored: [] })),
-        uncovered: [],
-        unlinked: [],
-        note: 'Changement repris avec le suivant : la réponse au changement suivant porte aussi ces fichiers.',
-      };
-      await this.pool.query('insert into response (change_id, ready_at, delay_ms, body) values ($1, $2, $3, $4)', [changeId, readyAt, delayMs, body]);
-      await this.event('response', { change: changeId, detail: { delayMs, interrupted: interruption } });
-      console.log(`changement ${changeId} : interrompu (${interruption}), repris au suivant`);
+      await response.recordInterruptedResponse(this, { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs }, interruption);
       return;
     }
     for (const h of newHeads) {
@@ -741,30 +661,7 @@ export class Bench {
       }
     }
     const uncovered = appDown ? [] : await designation.withoutCauseEffects(this, designation.uncovered(files, runs.flatMap((r) => r.executed), runs.flatMap((r) => r.notExecuted)), runs);
-    const body = {
-      change: { id: changeId, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
-      ...(appDown ? { appDown } : {}),
-      replayed: appDown && !appDown.during ? [] : runs.map((r) => r.journey),
-      notReplayed: appDown && !appDown.during ? [] : journeys.filter((j) => !runs.some((r) => r.journey === j)),
-      runs: runs.map((r) => ({
-        journey: r.journey,
-        run: r.run,
-        outcome: r.outcome,
-        ...((r as any).error ? { error: (r as any).error } : {}),
-        deviations: r.deviations,
-        volatileIgnored: r.volatileIgnored.map((v) => ({ step: v.step, measure: v.measure, rules: v.rules, reference: v.reference, observed: v.observed })),
-      })),
-      uncovered,
-      unlinked,
-    };
-    await this.pool.query('insert into response (change_id, ready_at, delay_ms, body) values ($1, $2, $3, $4)', [changeId, readyAt, delayMs, body]);
-    await this.event('response', {
-      change: changeId,
-      detail: { delayMs, replayed: body.replayed, deviations: runs.reduce((n, r) => n + r.deviations.length, 0), uncovered: uncovered.length, unlinked: unlinked.length },
-    });
-    const waiters = this.responseWaiters.splice(0);
-    waiters.forEach((w) => w());
-    console.log(`changement ${changeId} : ${body.replayed.length ? 'rejoué ' + body.replayed.join(', ') : 'aucun parcours rejoué'}, réponse en ${delayMs} ms`);
+    await response.recordResponse(this, { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs }, appDown, uncovered, unlinked);
   }
 
   private async select(files: ChangedFile[]): Promise<{ selected: string[]; unlinked: { file: string; reason: string }[] }> {

@@ -3,7 +3,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import * as z from 'zod';
 import { BenchError } from './common.ts';
-import { groupDeviations, type Bench } from './engine.ts';
+import type { Bench } from './engine.ts';
+import { groupDeviations } from './response.ts';
 
 const action = z
   .record(z.string(), z.any())

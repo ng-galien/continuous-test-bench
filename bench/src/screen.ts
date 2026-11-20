@@ -7,7 +7,8 @@ import { describeAction } from './browser.ts';
 import { loadContract, ports, root, runDir } from './config.ts';
 import { all, connect, one } from './db.ts';
 import { BenchError } from './common.ts';
-import { Bench, groupDeviations, withTimeout } from './engine.ts';
+import { Bench, withTimeout } from './engine.ts';
+import { groupDeviations } from './response.ts';
 import { coverageTree, fileCoverage, type CoverageMapView } from './source-coverage.ts';
 import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
 
