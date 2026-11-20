@@ -105,3 +105,14 @@ test('un rejeu demandé rend la forme courte de change_response avec ses désign
   assert.deepEqual(short.runs[0].volatileIgnored, { 'date-heure': 1 });
   assert.equal(short.runs[0].deviations[0].traceIds, undefined);
 });
+
+test('la réponse dit quand un changement plus récent porte les mêmes fichiers', async () => {
+  const { bench } = fakeBench((sql) =>
+    sql.includes('from response')
+      ? [{ change_id: 158, ready_at: new Date(), delay_ms: 900, body: body(158, ['sample-app/lib/page.js']) }]
+      : sql.includes('from code_change c') ? [{ id: 162, files: ['sample-app/lib/page.js'] }] : [],
+  );
+  const r: any = await awaitResponse(bench, 157, 100);
+  assert.deepEqual(r.supersededBy, { change: 162, files: ['sample-app/lib/page.js'] });
+  assert.match(r.note, /changement 162, plus récent/);
+});

@@ -261,17 +261,25 @@ export async function awaitResponse(b: Bench, after: number | undefined, timeout
     if (row) {
       const body = row.body;
       const { causes, inEveryGroup, runs } = shapeRuns(body.runs);
+      const later = await one<{ id: number; files: string[] }>(
+        b.pool,
+        `select c.id, array(select f->>'path' from jsonb_array_elements(c.files) f where f->>'path' = any($2)) as files from code_change c
+          where c.id > $1 and exists (select 1 from jsonb_array_elements(c.files) f where f->>'path' = any($2)) order by c.id desc limit 1`,
+        [row.change_id, (body.change?.files ?? []).map((f: any) => f.path)],
+      );
       const full = {
         changeId: row.change_id,
         readyAt: row.ready_at,
         delayMs: row.delay_ms,
         ...body,
+        ...(later ? { supersededBy: { change: later.id, files: later.files } } : {}),
         ...(causes.length ? { causes } : {}),
         ...(inEveryGroup.length ? { changedFunctionsInEveryGroup: inEveryGroup } : {}),
         runs,
         note:
           (body.interrupted && body.note ? `${body.note} ` : '') +
           'Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id. why : raison du rejeu de chaque parcours.' +
+          (later ? ` supersededBy : le changement ${later.id}, plus récent, porte aussi ${later.files.join(', ')} ; sa réponse ({"change": ${later.id}}) donne l\'état le plus récent de ces fichiers.` : '') +
           (body.notCleanNotReplayed?.length ? ' notCleanNotReplayed : parcours non touchés par ce changement dont la dernière exécution n\'est pas propre ; leur état n\'est pas vérifié par cette réponse.' : '') +
           (causes.length ? ' causes : fichier supprimé ou script qui ne s\'exécute plus, dit une fois ; fromCause résume par exécution les écarts qui en découlent (ids pour deviation_read) au lieu de les lister.' : '') +
           (inEveryGroup.length ? ' changedFunctionsInEveryGroup : désignations communes à tous les groupes, retirées de chaque groupe.' : ''),
