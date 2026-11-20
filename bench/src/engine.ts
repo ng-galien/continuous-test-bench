@@ -121,6 +121,59 @@ export function journeyTouched(
 export type Designation = { file: string; function: string; lines: number[]; pageErrors?: string[] };
 
 export const notExecutedLabel = '(fichier chargé dans ce pas, non exécuté)';
+export const deletedRequestedLabel = '(fichier supprimé, demandé dans ce pas)';
+export const deletedLabel = '(fichier supprimé)';
+
+const causeFacts: Record<string, string> = {
+  [notExecutedLabel]: 'script chargé par la page sans s\'exécuter',
+  [deletedRequestedLabel]: 'fichier supprimé, demandé par la page',
+  [deletedLabel]: 'fichier supprimé',
+};
+
+export function summarizeFromCauses<G extends { ids: number[]; steps: number[]; firstAction: string; measure: string; kind: string; reference: unknown; observed: unknown; changedFunctions: any[] }>(
+  runs: { journey: string; groups: G[] }[],
+) {
+  const causes = new Map<string, { file: string; fact: string; lines: number[]; pageErrors?: string[]; journeys: string[] }>();
+  const perRun = runs.map(({ journey, groups }) => {
+    const derived: G[] = [];
+    const rest: G[] = [];
+    for (const g of groups) {
+      const found = g.changedFunctions.filter((f) => causeFacts[f.function]);
+      if (!found.length) {
+        rest.push(g);
+        continue;
+      }
+      derived.push(g);
+      for (const f of found) {
+        const c = causes.get(f.file) || { file: f.file, fact: causeFacts[f.function], lines: f.lines, ...(f.pageErrors ? { pageErrors: f.pageErrors } : {}), journeys: [] as string[] };
+        if (!c.journeys.includes(journey)) c.journeys.push(journey);
+        causes.set(f.file, c);
+      }
+    }
+    if (!derived.length) return { groups: rest };
+    const ids = derived.flatMap((g) => g.ids).sort((a, b) => a - b);
+    const byMeasure: Record<string, number> = {};
+    for (const g of derived) byMeasure[g.measure] = (byMeasure[g.measure] || 0) + g.ids.length;
+    const first = [...derived].sort((a, b) => Math.min(...a.steps) - Math.min(...b.steps) || a.ids[0] - b.ids[0])[0];
+    const files = [...new Set(derived.flatMap((g) => g.changedFunctions.filter((f) => causeFacts[f.function]).map((f) => f.file)))];
+    return {
+      groups: rest,
+      fromCause: {
+        files,
+        deviationCount: ids.length,
+        steps: [...new Set(derived.flatMap((g) => g.steps))].sort((a, b) => a - b),
+        byMeasure,
+        first: { step: Math.min(...first.steps), action: first.firstAction, measure: first.measure, kind: first.kind, reference: first.reference, observed: first.observed },
+        ids,
+      },
+    };
+  });
+  const causeFiles = new Set(causes.keys());
+  return {
+    causes: [...causes.values()],
+    perRun: perRun.map((r) => ({ ...r, groups: r.groups.map((g) => ({ ...g, changedFunctions: g.changedFunctions.filter((f) => !(causeFacts[f.function] && causeFiles.has(f.file))) })) })),
+  };
+}
 
 export function changedFunctionsInStep(
   contract: Contract,
@@ -136,8 +189,8 @@ export function changedFunctionsInStep(
   for (const f of files) {
     const url = servedPath(contract, f.path);
     if (!f.toHash) {
-      if (requested(url)) out.push({ file: f.path, function: '(fichier supprimé, demandé dans ce pas)', lines: [] });
-      else if (coverage[f.path] === undefined && url === null) out.push({ file: f.path, function: '(fichier supprimé)', lines: [] });
+      if (requested(url)) out.push({ file: f.path, function: deletedRequestedLabel, lines: [] });
+      else if (coverage[f.path] === undefined && url === null) out.push({ file: f.path, function: deletedLabel, lines: [] });
       continue;
     }
     if (!isScript(f.path)) {
@@ -1017,12 +1070,14 @@ export class Bench {
       );
       if (row) {
         const body = row.body;
-        const { inEveryGroup, groupsByRun } = hoistCommonDesignations(body.runs.map((r: any) => groupDeviations(r.deviations ?? [])));
+        const { causes, perRun } = summarizeFromCauses(body.runs.map((r: any) => ({ journey: r.journey, groups: groupDeviations(r.deviations ?? []) })));
+        const { inEveryGroup, groupsByRun } = hoistCommonDesignations(perRun.map((r) => r.groups));
         return {
           changeId: row.change_id,
           readyAt: row.ready_at,
           delayMs: row.delay_ms,
           ...body,
+          ...(causes.length ? { causes } : {}),
           ...(inEveryGroup.length ? { changedFunctionsInEveryGroup: inEveryGroup } : {}),
           runs: body.runs.map((r: any, i: number) => ({
             journey: r.journey,
@@ -1030,12 +1085,14 @@ export class Bench {
             outcome: r.outcome,
             ...(r.error ? { error: r.error } : {}),
             deviationCount: (r.deviations ?? []).length,
+            ...(perRun[i].fromCause ? { fromCause: perRun[i].fromCause } : {}),
             deviations: groupsByRun[i],
             volatileIgnored: r.volatileIgnored,
           })),
           note:
             (body.interrupted && body.note ? `${body.note} ` : '') +
             'Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id.' +
+            (causes.length ? ' causes : fichier supprimé ou script qui ne s\'exécute plus, dit une fois ; fromCause résume par exécution les écarts qui en découlent (ids pour deviation_read) au lieu de les lister.' : '') +
             (inEveryGroup.length ? ' changedFunctionsInEveryGroup : désignations communes à tous les groupes, retirées de chaque groupe.' : ''),
         };
       }

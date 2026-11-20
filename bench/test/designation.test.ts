@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { changedFunctionsInStep, hoistCommonDesignations, notExecutedLabel } from '../src/engine.ts';
+import { changedFunctionsInStep, hoistCommonDesignations, notExecutedLabel, summarizeFromCauses } from '../src/engine.ts';
 
 const contract = {
   sources: [
@@ -34,4 +34,31 @@ test('une désignation commune à tous les groupes figure une fois', () => {
   const partial = hoistCommonDesignations([[{ changedFunctions: [gone] }, { changedFunctions: [other] }]]);
   assert.deepEqual(partial.inEveryGroup, []);
   assert.deepEqual(hoistCommonDesignations([[{ changedFunctions: [gone] }]]).inEveryGroup, []);
+});
+
+test('un script qui ne s exécute plus est dit une fois et les écarts qui en découlent sont résumés', () => {
+  const broken = { file: 'app/public/detail.js', function: notExecutedLabel, lines: [1], pageErrors: ['pageerror: x'] };
+  const other = { file: 'app/server.js', function: 'route', lines: [3] };
+  const group = (id: number, step: number, measure: string, changedFunctions: any[]) => ({
+    ids: [id], steps: [step], firstAction: `pas ${step}`, measure, kind: 'changed', reference: 'a', observed: 'b', changedFunctions,
+  });
+  const { causes, perRun } = summarizeFromCauses([
+    { journey: 'creation', groups: [group(2, 6, 'text', [broken]), group(1, 6, 'aria', [{ ...broken, inEarlierStep: 6 }, other]), group(3, 7, 'url', [other])] },
+    { journey: 'recherche', groups: [group(4, 5, 'aria', [broken])] },
+  ]);
+  assert.deepEqual(causes, [{ file: 'app/public/detail.js', fact: "script chargé par la page sans s'exécuter", lines: [1], pageErrors: ['pageerror: x'], journeys: ['creation', 'recherche'] }]);
+  assert.deepEqual(perRun[0].fromCause, {
+    files: ['app/public/detail.js'], deviationCount: 2, steps: [6], byMeasure: { text: 1, aria: 1 },
+    first: { step: 6, action: 'pas 6', measure: 'aria', kind: 'changed', reference: 'a', observed: 'b' }, ids: [1, 2],
+  });
+  assert.deepEqual(perRun[0].groups.map((g) => g.ids), [[3]]);
+  assert.deepEqual(perRun[1].groups, []);
+  assert.equal(perRun[1].fromCause?.deviationCount, 1);
+});
+
+test('sans fichier supprimé ni script cassé, les écarts restent listés', () => {
+  const { causes, perRun } = summarizeFromCauses([{ journey: 'j', groups: [{ ids: [1], steps: [1], firstAction: 'a', measure: 'aria', kind: 'changed', reference: 'a', observed: 'b', changedFunctions: [] }] }]);
+  assert.deepEqual(causes, []);
+  assert.equal(perRun[0].fromCause, undefined);
+  assert.equal(perRun[0].groups.length, 1);
 });
