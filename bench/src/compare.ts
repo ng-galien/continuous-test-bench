@@ -77,15 +77,23 @@ function compareLines(
       const next = parts[p + 1];
       if (next?.added) {
         const m = next.value.length;
-        const paired = Math.min(n, m);
-        for (let k = 0; k < paired; k++) {
-          out.deviations.push({ measure, class: 'strict', kind: 'changed', reference: ref[i + k], observed: obs[j + k] });
-        }
-        for (let k = paired; k < n; k++) {
-          out.deviations.push({ measure, class: 'strict', kind: 'removed', reference: ref[i + k], observed: null });
-        }
-        for (let k = paired; k < m; k++) {
-          out.deviations.push({ measure, class: 'strict', kind: 'added', reference: null, observed: obs[j + k] });
+        if (measure === 'aria') {
+          for (const [r, o] of alignAria(part.value, next.value)) {
+            if (r !== null && o !== null) out.deviations.push({ measure, class: 'strict', kind: 'changed', reference: ref[i + r], observed: obs[j + o] });
+            else if (r !== null) out.deviations.push({ measure, class: 'strict', kind: 'removed', reference: ref[i + r], observed: null });
+            else out.deviations.push({ measure, class: 'strict', kind: 'added', reference: null, observed: obs[j + o!] });
+          }
+        } else {
+          const paired = Math.min(n, m);
+          for (let k = 0; k < paired; k++) {
+            out.deviations.push({ measure, class: 'strict', kind: 'changed', reference: ref[i + k], observed: obs[j + k] });
+          }
+          for (let k = paired; k < n; k++) {
+            out.deviations.push({ measure, class: 'strict', kind: 'removed', reference: ref[i + k], observed: null });
+          }
+          for (let k = paired; k < m; k++) {
+            out.deviations.push({ measure, class: 'strict', kind: 'added', reference: null, observed: obs[j + k] });
+          }
         }
         i += n;
         j += m;
@@ -103,6 +111,59 @@ function compareLines(
       j += n;
     }
   }
+}
+
+type AriaNode = { depth: number; role: string; name: string };
+
+/** Lit une ligne d'arbre d'accessibilité : profondeur, rôle, nom (entre guillemets ou valeur après « : »). */
+export function parseAriaLine(line: string): AriaNode {
+  const m = /^(\s*)- ([^\s:"]+)(?: "((?:[^"\\]|\\.)*)")?(.*)$/.exec(line);
+  if (!m) return { depth: (/^\s*/.exec(line)?.[0].length ?? 0) / 2, role: '', name: line.trim() };
+  const rest = m[4];
+  const value = /^(?: \[[^\]]*\])*: (.*)$/.exec(rest)?.[1];
+  return { depth: m[1].length / 2, role: m[2], name: m[3] ?? value ?? '' };
+}
+
+function similarity(a: AriaNode, b: AriaNode): number {
+  const sameRole = a.role === b.role;
+  const sameName = a.name !== '' && a.name === b.name;
+  const nearName = !sameName && a.name !== '' && b.name !== '' && (a.name.startsWith(b.name) || b.name.startsWith(a.name));
+  if (!sameName && !(sameRole && (nearName || a.depth === b.depth))) return 0;
+  return (sameRole ? 3 : 0) + (sameName ? 2 : nearName ? 1 : 0) + (a.depth === b.depth ? 1 : 0);
+}
+
+/**
+ * Aligne un bloc de lignes retirées sur un bloc de lignes ajoutées : un nœud de même nom, ou de même rôle à la même
+ * profondeur ou d'un nom voisin, est apparié (changé), de préférence à la même profondeur ; les autres sont retirés ou ajoutés. L'ordre des lignes est conservé.
+ */
+export function alignAria(removed: string[], added: string[]): [number | null, number | null][] {
+  const a = removed.map(parseAriaLine);
+  const b = added.map(parseAriaLine);
+  const n = a.length;
+  const m = b.length;
+  const score: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let x = n - 1; x >= 0; x--) {
+    for (let y = m - 1; y >= 0; y--) {
+      const s = similarity(a[x], b[y]);
+      score[x][y] = Math.max(score[x + 1][y], score[x][y + 1], s ? s + score[x + 1][y + 1] : 0);
+    }
+  }
+  const ops: [number | null, number | null][] = [];
+  let x = 0;
+  let y = 0;
+  while (x < n || y < m) {
+    if (x < n && y < m) {
+      const s = similarity(a[x], b[y]);
+      if (s && score[x][y] === s + score[x + 1][y + 1]) {
+        ops.push([x++, y++]);
+        continue;
+      }
+      if (score[x][y] === score[x + 1][y]) ops.push([x++, null]);
+      else ops.push([null, y++]);
+    } else if (x < n) ops.push([x++, null]);
+    else ops.push([null, y++]);
+  }
+  return ops;
 }
 
 function signature(e: NetworkEntry, rules: Rules, vars: Variables): { key: string; status: string } {

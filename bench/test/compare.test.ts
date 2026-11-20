@@ -108,3 +108,60 @@ test('les invariants globaux signalent une erreur console et une requête en sta
   );
   assert.deepEqual(checkInvariants(measures({ network: [{ method: 'POST', path: '/api/x', status: 422, type: 'fetch', durationMs: 3 }] }), invariants), []);
 });
+
+const table = (header: string[]) => [
+  '- main:',
+  '  - table:',
+  '    - rowgroup:',
+  ...header,
+  '    - rowgroup:',
+  '      - row "Dune Herbert":',
+  '        - cell "Dune"',
+  '        - cell "Herbert"',
+];
+
+test('un intitulé de colonne devenu bouton donne un écart sur cet intitulé seulement', () => {
+  const ref = measures({ aria: table(['      - row "Titre Écrit par":', '        - columnheader "Titre"', '        - columnheader "Écrit par"']) });
+  const obs = measures({ aria: table(['      - row "Titre Écrit par":', '        - button "Titre"', '        - columnheader "Écrit par"']) });
+  const { deviations } = compareStep(ref, obs, rules, {}, {});
+  assert.deepEqual(
+    deviations.map((d) => [d.kind, d.reference, d.observed]),
+    [['changed', '        - columnheader "Titre"', '        - button "Titre"']],
+  );
+});
+
+test('un bouton inséré dans les intitulés de colonne ne décale pas leurs voisins', () => {
+  const ref = measures({ aria: table(['      - row "Titre Écrit par":', '        - columnheader "Titre"', '        - columnheader "Écrit par"']) });
+  const obs = measures({
+    aria: table([
+      '      - row "Titre ▲ Écrit par":',
+      '        - columnheader "Titre ▲":',
+      '          - button "Titre"',
+      '          - text: ▲',
+      '        - columnheader "Écrit par":',
+      '          - button "Écrit par"',
+    ]),
+  });
+  const { deviations } = compareStep(ref, obs, rules, {}, {});
+  assert.deepEqual(
+    deviations.map((d) => [d.kind, d.reference, d.observed]),
+    [
+      ['changed', '      - row "Titre Écrit par":', '      - row "Titre ▲ Écrit par":'],
+      ['changed', '        - columnheader "Titre"', '        - columnheader "Titre ▲":'],
+      ['added', null, '          - button "Titre"'],
+      ['added', null, '          - text: ▲'],
+      ['changed', '        - columnheader "Écrit par"', '        - columnheader "Écrit par":'],
+      ['added', null, '          - button "Écrit par"'],
+    ],
+  );
+});
+
+test('un nœud sans rôle ni nom commun est retiré puis ajouté, pas apparié', () => {
+  const ref = measures({ aria: ['- main:', '  - paragraph: Aucun livre', '  - button "Ajouter"'] });
+  const obs = measures({ aria: ['- main:', '  - heading "Étagère" [level=2]', '  - button "Ajouter"'] });
+  const { deviations } = compareStep(ref, obs, rules, {}, {});
+  assert.deepEqual(
+    deviations.map((d) => d.kind),
+    ['removed', 'added'],
+  );
+});
