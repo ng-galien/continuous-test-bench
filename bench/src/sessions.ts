@@ -4,7 +4,10 @@ import { checkInvariants, type Deviation, type Variables } from './compare.ts';
 import { one } from './db.ts';
 import { describeAction, Tab, type Action, type StepResult } from './browser.ts';
 import { BenchError, generateValues, journeyByName, placeholders, saveStep, substitute, validateAction, type JourneyDefinition } from './common.ts';
+import { unreachableIn, waitReachable } from './replay.ts';
 import type { Bench } from './engine.ts';
+
+const restartWaitMs = Number(process.env.CTB_SESSION_RESTART_WAIT_MS || 15000);
 
 export type Session = {
   id: string;
@@ -87,8 +90,14 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
     );
   }
   const recorded = placeholders(rawAction as Action, s.values);
+  if (!(await waitReachable(b, restartWaitMs))) {
+    throw new BenchError(`Application injoignable (${b.contract.baseUrl}${b.contract.health}) depuis ${restartWaitMs / 1000} s : action non exécutée ; réessayez quand elle répond.`);
+  }
+  const stepStart = Date.now();
   const step = await s.tab.step({ action: substitute(recorded, s.values), contract: b.contract, pool: b.pool, server: b.server, lock: b.lock });
   step.action = recorded;
+  const unreachable = unreachableIn(step.measures, step.error) || (b.lastDownAt >= stepStart ? 'application signalée injoignable pendant le pas' : null);
+  if (unreachable) return refuseDuringRestart(b, s, step, unreachable);
   const breaches = checkInvariants(step.measures, b.invariants);
   const ordinal = s.steps.length + 1;
   if (step.outcome === 'done') {
@@ -102,6 +111,32 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
     recorded: step.outcome === 'done',
     ...summarizeStep(step, breaches),
     ...(step.outcome === 'failed' ? { note: "Action impossible : le pas n'est pas enregistré ; la page est dans l'état observé." } : {}),
+  };
+}
+
+async function refuseDuringRestart(b: Bench, s: Session, step: StepResult, signal: string) {
+  const back = await waitReachable(b, restartWaitMs);
+  const previous = s.steps.at(-1)?.measures.url;
+  let restored: string | null = null;
+  if (back) {
+    const target = previous && !previous.startsWith('chrome-error://') ? previous : null;
+    restored = await b.lock(() =>
+      target ? s.tab.page.goto(target, { timeout: 5000 }).then(() => target, () => null) : s.tab.page.goto('about:blank').then(() => null, () => null),
+    );
+  }
+  s.lastActionAt = new Date();
+  await b.event('session-step-refused', { journey: s.journey, actor: s.agent, detail: { session: s.id, action: describeAction(step.action), signal } });
+  await b.publishState();
+  return {
+    step: null,
+    recorded: false,
+    refused: `application injoignable pendant le pas (redémarrage probable) : ${signal}`,
+    action: describeAction(step.action),
+    note: back
+      ? `Pas non enregistré. L'application répond de nouveau ; ${
+          restored ? `la page est rechargée sur ${restored}, adresse du pas ${s.steps.length}` : 'la page est vide, aucun pas précédent'
+        } : rejouez votre action. Les champs remplis depuis le dernier chargement de cette page sont vides : remplissez-les de nouveau (session_observe montre la page).`
+      : `Pas non enregistré. L'application ne répond toujours pas après ${restartWaitMs / 1000} s : réessayez plus tard, la page est dans l'état observé.`,
   };
 }
 

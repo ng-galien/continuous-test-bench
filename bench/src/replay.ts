@@ -170,7 +170,7 @@ export async function replay(
         outcome = 'error';
         break;
       }
-      if (step === 'down' || !b.app.reachable || b.lastDownAt >= stepStart) {
+      if (step === 'down' || !b.app.reachable || b.lastDownAt >= stepStart || unreachableIn(step.measures, step.error)) {
         outcome = 'error';
         error = `application injoignable (${b.contract.baseUrl}${b.contract.health}) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`;
         break;
@@ -275,6 +275,30 @@ export async function monitorApp(b: Bench): Promise<void> {
       await b.publishState();
     }
   }
+}
+
+const unreachableErrors = /ERR_CONNECTION_(REFUSED|RESET|CLOSED)|ERR_EMPTY_RESPONSE/;
+
+/** Signe, dans les mesures d'un pas, que l'application ne répondait pas : page d'erreur du navigateur ou connexion refusée. */
+export function unreachableIn(measures: Pick<Measures, 'url' | 'network'>, error: string | null): string | null {
+  const failed = measures.network.find((n) => n.failure && unreachableErrors.test(n.failure));
+  if (failed) return `${failed.method} ${failed.path} → ${failed.failure}`;
+  if (measures.url.startsWith('chrome-error://')) return `page d'erreur du navigateur (${measures.url})`;
+  if (error && unreachableErrors.test(error)) return error;
+  return null;
+}
+
+/** Attend que l'application réponde de nouveau, inspecteur rejoint ; rend false après le délai. */
+export async function waitReachable(b: Bench, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (await healthy(b)) {
+      await b.server.ensure().catch(() => {});
+      return true;
+    }
+    await sleep(150);
+  }
+  return false;
 }
 
 export async function healthy(b: Bench): Promise<boolean> {
