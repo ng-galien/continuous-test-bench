@@ -131,7 +131,13 @@ async function restartBench() {
   await stopProcess('bench');
   if (alive('bench')) throw new Error(`le processus du banc ${before} ne s'arrête pas`);
   await launchBench(serviceEnv());
-  console.log(`banc relancé (processus ${before ?? 'absent'} → ${alive('bench')}, ${Date.now() - t0} ms) ; base, application et écran inchangés`);
+  const screenBefore = alive('screen');
+  await stopProcess('screen');
+  launch('screen', process.execPath, [path.join(root, 'bench/bin/ctb.ts'), 'screen'], root, serviceEnv());
+  if (!(await waitFor(`http://127.0.0.1:${ports.screen}/`, undefined, 10000))) throw new Error("l'écran de suivi ne répond pas : voir .run/screen.log");
+  console.log(
+    `banc relancé (processus ${before ?? 'absent'} → ${alive('bench')}), écran relancé (processus ${screenBefore ?? 'absent'} → ${alive('screen')}), ${Date.now() - t0} ms ; base et application inchangées`,
+  );
 }
 
 async function responds(url: string, init?: RequestInit): Promise<boolean> {
@@ -458,7 +464,7 @@ async function sql() {
 }
 
 const usage = `ctb up | down | status
-ctb restart-bench [--force] relance le processus du banc seul (base, application et écran restent en marche) ; attend la fin des sessions d'enregistrement actives (action depuis moins de 5 min), sauf --force
+ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend la fin des sessions d'enregistrement actives (action depuis moins de 5 min), sauf --force
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
 ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>]
 ctb validate <id> --by "<nom>" --reason "<raison>"
