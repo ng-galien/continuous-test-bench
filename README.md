@@ -324,4 +324,9 @@ Le banc se détache de l'inspecteur dès que le processus observé se termine : 
 
 Le code de niveau module d'un fichier serveur s'exécute au démarrage de l'application ; il compte comme exercé.
 
+Une ligne changée de niveau module d'un script serveur (route, lien, script de page, `module.exports`, `require`, appel)
+fait rejouer tous les parcours. Seule exception : une déclaration de variable non exportée, initialisée sans appel ni
+affectation et lue seulement dans des corps de fonction (`const notFound = { … }`). Elle ne fait rejouer que les
+parcours dont la référence exécute une ligne qui la lit, nommée dans `why`.
+
 La version des sources vue par une référence est celle de son dernier passage propre : l'enregistrement validé, puis chaque rejeu sans écart ; la sélection des parcours, la part exercée et la vue reference_seen_source la suivent. L'éditeur de la rubrique Couverture montre cette version et sa différence avec la version courante.

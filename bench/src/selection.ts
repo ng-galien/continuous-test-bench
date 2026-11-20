@@ -4,7 +4,7 @@ import { contractPath, loadContract, root, type Contract } from './config.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { storeBlob } from './browser.ts';
-import { changedLines, expandSourcePaths, urlToSource, functionIndex, listSources, moduleLevelLines, sourceDirOf } from './sources.ts';
+import { bindingReaders, changedLines, expandSourcePaths, urlToSource, functionIndex, listSources, moduleLevelLines, moduleLocalBindings, sourceDirOf } from './sources.ts';
 import { isScript, servedPath, type ChangedFile } from './common.ts';
 import * as designation from './designation.ts';
 import * as replays from './replay.ts';
@@ -232,7 +232,10 @@ export function chooseJourneys(
   for (const f of files) {
     const current = f.toHash ? contentOf(f.toHash) : '';
     const url = servedPath(contract, f.path);
-    const reach = pageWideReach(f, url, current, refs, f.fromHash ? contentOf(f.fromHash) : '');
+    const before = f.fromHash ? contentOf(f.fromHash) : '';
+    const local = moduleLocalChange(f, before, current);
+    const readersOf = new Map<string, Map<number, string>>();
+    const reach = local ? null : pageWideReach(f, url, current, refs, before);
     if (reach) {
       const reason = pageWideReason(f);
       for (const name of reach === 'all' ? everyJourney : reach) pick(name, reason);
@@ -254,7 +257,17 @@ export function chooseJourneys(
         pick(s.name, `${f.path} chargé par la référence a changé`);
         continue;
       }
-      const moduleLines = isScript(f.path) && f.toHash ? moduleLevelLines(current, f.newChanged) : [];
+      if (local) {
+        if (!readersOf.has(c.hash)) readersOf.set(c.hash, bindingReaders(contentOf(c.hash), local));
+        const readers = readersOf.get(c.hash)!;
+        const line = c.lines.find((l) => readers.has(l));
+        if (line !== undefined) {
+          const fn = designation.functionName(functionIndex(contentOf(c.hash)), line);
+          pick(s.name, `${readers.get(line)}, de niveau module dans ${f.path}, changé ; lu ligne ${line}${c.hash === f.toHash ? '' : ' (version vue par la référence)'}, ${fn}, exécutée par la référence${s.ordinal ? ` au pas ${s.ordinal}` : ''}`);
+          continue;
+        }
+      }
+      const moduleLines = !local && isScript(f.path) && f.toHash ? moduleLevelLines(current, f.newChanged) : [];
       if (moduleLines.length) {
         pick(s.name, `niveau module de ${f.path} changé (ligne ${moduleLines[0]}), exécuté au chargement par la référence`);
         continue;
@@ -274,6 +287,19 @@ export function chooseJourneys(
     }
   }
   return { selected: [...why].map(([journey, reason]) => ({ journey, why: reason })).sort((x, y) => x.journey.localeCompare(y.journey)), unlinked };
+}
+
+/**
+ * Changement de niveau module d'un script serveur limité à des liaisons qui n'agissent que par les fonctions qui les
+ * lisent (moduleLocalBindings), dans la version d'avant comme dans la courante : leurs noms ; null sinon.
+ */
+export function moduleLocalChange(f: Pick<ChangedFile, 'path' | 'side' | 'fromHash' | 'toHash' | 'newChanged'>, before: string, current: string): string[] | null {
+  if (f.side !== 'server' || !isScript(f.path) || !f.fromHash || !f.toHash) return null;
+  const now = moduleLocalBindings(current, f.newChanged);
+  const then = moduleLocalBindings(before, changedLines(before, current).oldChanged);
+  if (!now || !then) return null;
+  const names = [...new Set([...now, ...then])];
+  return names.length ? names : null;
 }
 
 export function pageWideReason(f: Pick<ChangedFile, 'path' | 'side' | 'fromHash' | 'toHash'>): string {

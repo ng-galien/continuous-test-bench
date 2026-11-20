@@ -199,3 +199,72 @@ export function significantLines(source: string, lines: number[]): number[] {
   const all = source.split('\n');
   return lines.filter((l) => l >= 1 && l <= all.length && !insignificant.test(all[l - 1]));
 }
+
+function parseLocated(source: string): any | null {
+  for (const sourceType of ['script', 'module'] as const) {
+    try {
+      return acorn.parse(source, { ecmaVersion: 'latest', sourceType, locations: true, allowHashBang: true, ...(sourceType === 'script' ? { allowReturnOutsideFunction: true } : {}) });
+    } catch {
+      /* forme suivante */
+    }
+  }
+  return null;
+}
+
+const functionTypes = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
+const effectTypes = new Set(['CallExpression', 'NewExpression', 'TaggedTemplateExpression', 'AssignmentExpression', 'UpdateExpression', 'AwaitExpression', 'YieldExpression', 'ImportExpression', 'ClassExpression', 'DeleteUnaryExpression']);
+
+/** Initialisation sans effet au chargement : ni appel, ni construction, ni affectation hors des corps de fonction. */
+function effectFree(node: any): boolean {
+  if (!node || typeof node.type !== 'string' || functionTypes.has(node.type)) return true;
+  if (effectTypes.has(node.type) || (node.type === 'UnaryExpression' && node.operator === 'delete')) return false;
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'loc') continue;
+    if (Array.isArray(value)) {
+      if (!value.every((v) => effectFree(v))) return false;
+    } else if (value && typeof (value as any).type === 'string' && !effectFree(value)) return false;
+  }
+  return true;
+}
+
+/**
+ * Liaisons de niveau module que portent les lignes changées, quand elles ne peuvent agir que par les fonctions qui les
+ * lisent : déclarations de variables non exportées, initialisées sans effet, et lues seulement dans des corps de
+ * fonction. Rend leurs noms ; null quand une ligne de niveau module changée sort de ce cas (route, lien, script de
+ * page, module.exports, require, appel) : toute page peut alors en dépendre.
+ */
+export function moduleLocalBindings(source: string, lines: number[]): string[] | null {
+  const changed = moduleLevelLines(source, lines);
+  if (!changed.length) return [];
+  const ast = parseLocated(source);
+  if (!ast) return null;
+  const names = new Set<string>();
+  for (const line of changed) {
+    const top = ast.body.find((n: any) => n.loc.start.line <= line && line <= n.loc.end.line);
+    if (!top || top.type !== 'VariableDeclaration') return null;
+    for (const d of top.declarations) {
+      if (d.id.type !== 'Identifier' || !effectFree(d.init)) return null;
+      names.add(d.id.name);
+    }
+  }
+  let outside = false;
+  walk.ancestor(ast, {
+    Identifier(node: any, _state: unknown, ancestors: any[]) {
+      if (names.has(node.name) && !ancestors.some((a) => functionTypes.has(a.type))) outside = true;
+    },
+  });
+  return outside ? null : [...names];
+}
+
+/** Lignes qui lisent une de ces liaisons, dans les corps de fonction. */
+export function bindingReaders(source: string, names: string[]): Map<number, string> {
+  const out = new Map<number, string>();
+  const ast = names.length ? parseLocated(source) : null;
+  if (!ast) return out;
+  walk.ancestor(ast, {
+    Identifier(node: any, _state: unknown, ancestors: any[]) {
+      if (names.includes(node.name) && ancestors.some((a) => functionTypes.has(a.type))) out.set(node.loc.start.line, node.name);
+    },
+  });
+  return out;
+}

@@ -185,3 +185,47 @@ test('des lignes de niveau module insérées dans un script exécuté par la ré
   blobs.n3 = notes + 'function other() {\n  return 2;\n}\n';
   assert.deepEqual(chooseJourneys(contract, [{ ...added, toHash: 'n3' }], steps, (h) => blobs[h] ?? '').selected, []);
 });
+
+test('une constante de niveau module lue par des fonctions ne fait rejouer que les parcours qui la lisent ; une route, un lien ou un script de page les fait tous rejouer', async () => {
+  const { moduleLocalChange } = await import('../src/selection.ts');
+  const v1 = [
+    "const { render } = require('../../lib/page');",
+    "const notFound = { error: 'Livre introuvable.' };",
+    'function show(res) {',
+    '  return render(res, notFound);',
+    '}',
+    'function list(res) {',
+    '  return render(res, []);',
+    '}',
+    'module.exports = {',
+    "  routes: { 'GET /a': ({ res }) => show(res), 'GET /b': ({ res }) => list(res) },",
+    "  links: [{ slot: 'shelf', label: 'Étiquettes', href: () => '/a' }],",
+    "  scripts: [{ page: 'book', src: 'tags.js' }],",
+    '};',
+    '',
+  ].join('\n');
+  const blobs: Record<string, string> = {
+    v1,
+    notFound: v1.replace('Livre introuvable.', 'Livre absent.'),
+    route: v1.replace("'GET /a'", '"GET /a"'),
+    link: v1.replace("label: 'Étiquettes'", 'label: "Étiquettes"'),
+    script: v1.replace("src: 'tags.js'", 'src: "tags.js"'),
+    require: v1.replace("require('../../lib/page')", "require('../../lib/page.js')"),
+  };
+  const path = 'sample-app/features/tags/routes.js';
+  const cov = (lines: number[]) => ({ [path]: { hash: 'v1', side: 'server' as const, lines, functions: [] } });
+  const steps = [
+    { name: 'lit-notfound', ordinal: 2, coverage: cov([3, 4, 10]), network: [] },
+    { name: 'liste', ordinal: 1, coverage: cov([6, 7, 10]), network: [] },
+    { name: 'autre', ordinal: 1, coverage: {}, network: [] },
+  ];
+  const choose = (to: string) => {
+    const newChanged = changedLines(v1, blobs[to]).newChanged;
+    return chooseJourneys(contract, [{ path, side: 'server', fromHash: 'v1', toHash: to, newChanged, functions: [] }], steps, (h) => blobs[h] ?? '');
+  };
+  assert.deepEqual(moduleLocalChange({ path, side: 'server', fromHash: 'v1', toHash: 'notFound', newChanged: [2] }, v1, blobs.notFound), ['notFound']);
+  const local = choose('notFound');
+  assert.deepEqual(local.selected.map((s) => s.journey), ['lit-notfound']);
+  assert.match(local.selected[0].why, /^notFound, de niveau module dans .*routes\.js, changé ; lu ligne 4 \(version vue par la référence\), show, exécutée par la référence au pas 2$/);
+  for (const to of ['route', 'link', 'script', 'require']) assert.deepEqual(choose(to).selected.map((s) => s.journey), ['autre', 'liste', 'lit-notfound'], to);
+});
