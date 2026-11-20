@@ -58,7 +58,8 @@ test('une action refusée ne laisse pas enregistrer l action suivante d une autr
   const { act, undo } = await import('../src/sessions.ts');
   const queries: unknown[][] = [];
   const s: any = { id: 'x', journey: 'j', agent: 'a', steps: [{ action: { goto: '/a' }, measures: { url: 'http://h/a' } }, { action: { click: { role: 'button', name: 'Ok' } }, measures: { url: 'http://h/b' } }], captureId: 7, values: {} };
-  const b: any = { session: () => s, pool: { query: async (...q: unknown[]) => queries.push(q) }, event: async () => {}, publishState: async () => {} };
+  const { Live } = await import('../src/live.ts');
+  const b: any = { session: () => s, pool: { query: async (...q: unknown[]) => queries.push(q) }, event: async () => {}, publishState: async () => {}, live: new Live() };
   await assert.rejects(act(b, 'x', { fill: { role: 'textbox', name: 'Titre', value: 'Dune' } }), /fill \{"fill": \{"label"/);
   const held: any = await act(b, 'x', { click: { role: 'button', name: 'Enregistrer' } });
   assert.equal(held.recorded, false);
