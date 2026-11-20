@@ -63,6 +63,24 @@ ouvertes, fil des changements de code avec leurs rejeux, écarts, propositions e
 leurs références, couverture par fichier et par fonction, activité des agents, retours d'expérience et délais de
 réponse. Il porte le geste de validation de l'humain.
 
+Dans la rubrique Couverture, le code source s'ouvre dans Monaco, servi par le projet (dépendance `monaco-editor`) :
+lignes exécutées, non exécutées, exécutées au démarrage et modifiées sans parcours qui les exerce, en marge, en fond, dans
+la règle et la mini-carte ; au survol d'une ligne, les parcours et les pas qui l'exécutent ; la version vue par la
+référence et sa différence avec la version courante.
+
+### Fournisseur de sources
+
+L'écran lit le code par l'interface `SourceProvider` (`bench/src/source-provider.ts`) :
+
+- `list()` rend les fichiers suivis : chemin relatif au dépôt, côté (`server` ou `browser`), version courante, langage ;
+- `read(path, version?)` rend le contenu d'un fichier dans une version donnée, ou dans sa version courante sans
+  version ; `null` quand le fichier ou la version est inconnu.
+
+Une version est un identifiant opaque du fournisseur. L'implémentation livrée, `BenchSourceProvider`, lit les versions
+que le banc garde en base : `source_head` pour la version courante, `source_blob` pour toutes ; sa version est
+l'empreinte du contenu, celle que portent les relevés de couverture. Une autre implémentation (dépôt Git, service
+distant) remplace celle-ci dans `bench/src/screen.ts` sans toucher à la page.
+
 Vérifications du banc, sans navigateur :
 
 ```sh

@@ -342,7 +342,7 @@ function causeHtml(cause) {
 function blame(fns) {
   if (!fns?.length) return '<span class="faint">aucune fonction modifiée exécutée dans ce pas</span>';
   return fns
-    .map((f) => `<span class="blame">${esc(short(f.file))} ${fnLabel(f.function)}${f.lines?.length ? ` <span class="faint">lignes ${esc(f.lines.join(', '))}</span>` : ''}${f.inEarlierStep ? ` <span class="faint">exécutée au pas ${f.inEarlierStep}</span>` : ''}</span>`)
+    .map((f) => `<span class="blame"><a href="#couverture" class="src-link" data-source="${esc(f.file)}|${f.lines?.[0] || 1}">${esc(short(f.file))} ${fnLabel(f.function)}</a>${f.lines?.length ? ` <span class="faint">lignes ${esc(f.lines.join(', '))}</span>` : ''}${f.inEarlierStep ? ` <span class="faint">exécutée au pas ${f.inEarlierStep}</span>` : ''}</span>`)
     .join('<br>');
 }
 
@@ -427,7 +427,7 @@ function changeRow(c) {
   if (runs.length) lines.push(`<div class="runs">${runs.join('')}</div>`);
   else if (c.responded && !c.interrupted) lines.push(`<div class="faint">aucun parcours rejoué</div>`);
   const fnBlamed = c.runs.flatMap((r) => r.functions).filter((f, i, a) => a.findIndex((x) => x.file === f.file && x.function === f.function) === i);
-  if (fnBlamed.length) lines.push(`<div class="blame"><span class="faint">désignée</span> ${fnBlamed.map((f) => `${esc(short(f.file))} ${fnLabel(f.function)}`).join(', ')}</div>`);
+  if (fnBlamed.length) lines.push(`<div class="blame"><span class="faint">désignée</span> ${fnBlamed.map((f) => `<a href="#couverture" class="src-link" data-source="${esc(f.file)}|${f.lines?.[0] || 1}">${esc(short(f.file))} ${fnLabel(f.function)}</a>`).join(', ')}</div>`);
   if (c.appDown?.cause) lines.push(causeHtml(c.appDown.cause));
   if (c.uncovered.length) lines.push(`<div class="warn">${plural(c.uncovered.length, 'fonction modifiée non exercée', 'fonctions modifiées non exercées')}</div>`);
   let body = '';
@@ -441,7 +441,7 @@ function changeRow(c) {
       body += `<h3 style="margin-top:16px" class="run-chip"><span>Exécution ${r.run}</span><span class="mono">${esc(r.journey)}</span>${outcomeTag(r.outcome)}</h3>`;
       body += r.outcome === null ? '<div class="loading">rejeu en cours</div>' : runDetailHtml(r.run);
     }
-    if (c.uncovered.length) body += `<div class="block-title">Code modifié non exercé</div><ul class="plain-list">${c.uncovered.map((u) => `<li class="blame">${esc(short(u.file))} <b>${esc(u.function)}</b> <span class="faint">lignes ${esc(u.lines.join(', '))}</span></li>`).join('')}</ul>`;
+    if (c.uncovered.length) body += `<div class="block-title">Code modifié non exercé</div><ul class="plain-list">${c.uncovered.map((u) => `<li class="blame"><a href="#couverture" class="src-link" data-source="${esc(u.file)}|${u.lines?.[0] || 1}">${esc(short(u.file))} ${fnLabel(u.function)}</a> <span class="faint">lignes ${esc(u.lines.join(', '))}</span></li>`).join('')}</ul>`;
     if (c.unlinked.length) body += `<div class="block-title">Fichiers reliés à aucun parcours</div><ul class="plain-list">${c.unlinked.map((u) => `<li><span class="file">${esc(short(u.file))}</span> <span class="faint">${esc(u.reason)}</span></li>`).join('')}</ul>`;
   }
   return `<div class="row ${open ? 'open' : ''}">
@@ -657,7 +657,7 @@ function viewCouverture(s) {
     <div class="figure"><div class="figure-value num ${c.uncovered.length ? 'red' : 'green'}">${c.uncovered.length}</div><div class="figure-name">fonctions modifiées non exercées</div></div>
   </div>`;
   const unc = c.uncovered.length
-    ? `<div class="table-wrap"><table><thead><tr><th class="sticky">Fichier</th><th>Fonction</th><th>Lignes modifiées</th><th class="tight">Changement</th></tr></thead><tbody>${c.uncovered.map((u) => `<tr><td class="mono sticky">${esc(short(u.file))}</td><td class="mono warn">${esc(u.function)}</td><td class="num">${esc(u.lines.join(', '))}</td><td class="tight num">${u.change} <span class="faint">${time(u.at)}</span></td></tr>`).join('')}</tbody></table></div>`
+    ? `<div class="table-wrap"><table><thead><tr><th class="sticky">Fichier</th><th>Fonction</th><th>Lignes modifiées</th><th class="tight">Changement</th></tr></thead><tbody>${c.uncovered.map((u) => `<tr class="click" data-source="${esc(u.file)}|${u.lines?.[0] || 1}" tabindex="0"><td class="mono sticky">${esc(short(u.file))}</td><td class="mono warn">${esc(u.function)}</td><td class="num">${esc(u.lines.join(', '))}</td><td class="tight num">${u.change} <span class="faint">${time(u.at)}</span></td></tr>`).join('')}</tbody></table></div>`
     : empty('Tout code modifié est exercé', '');
   const files = c.files
     .slice()
@@ -670,15 +670,374 @@ function viewCouverture(s) {
         <td class="n">${f.functions.filter((x) => x.exercised > 0).length} / ${f.functions.length}</td><td class="n">${f.exercised} / ${f.lines}</td>
         <td><div class="share"><div class="bar ${share < 0.5 ? 'low' : ''}"><i style="width:${Math.round(share * 100)}%"></i></div><span>${Math.round(share * 100)} %</span></div></td></tr>`;
       const detail = open
-        ? `<tr class="sub"><td colspan="5"><div class="fn-list">${f.functions.length ? f.functions.map((fn) => `<div class="fn-name"><span class="dot ${fn.exercised ? 'ok' : 'bad'}"></span>${esc(fn.name)} <span class="faint">lignes ${fn.start} à ${fn.end}</span></div><div class="num">${fn.exercised} / ${fn.lines}</div><div class="faint">${esc(fn.journeys.join(', ') || 'aucun parcours')}</div>`).join('') : '<div class="faint">aucune fonction</div><div></div><div></div>'}</div></td></tr>`
+        ? `<tr class="sub"><td colspan="5"><div class="fn-list">${f.functions.length ? f.functions.map((fn) => `<div class="fn-name"><span class="dot ${fn.exercised ? 'ok' : 'bad'}"></span><a href="#couverture" class="fn-link" data-source="${esc(f.file)}|${fn.start}">${esc(fn.name)}</a> <span class="faint">lignes ${fn.start} à ${fn.end}</span></div><div class="num">${fn.exercised} / ${fn.lines}</div><div class="faint">${esc(fn.journeys.join(', ') || 'aucun parcours')}</div>`).join('') : '<div class="faint">aucune fonction</div><div></div><div></div>'}</div></td></tr>`
         : '';
       return row + detail;
     })
     .join('');
   return `<div class="view-head"><h1>Couverture</h1><span class="faint">références ${esc(c.journeys.join(', ') || 'aucune')}</span></div>${figures}
+    ${sourcePanel(c)}
     <h2>Code modifié non exercé</h2>${unc}
     <h2>Fichiers</h2><div class="table-wrap"><table><thead><tr><th class="sticky">Fichier</th><th class="tight">Côté</th><th class="n tight">Fonctions</th><th class="n tight">Lignes</th><th class="n" style="width:30%">Part exercée</th></tr></thead><tbody>${files}</tbody></table></div>
     ${(c.otherFiles || []).length ? `<h2>Autres fichiers ${info('Fichiers sans code exécutable : ils ne comptent pas dans la part exercée.')}</h2><div class="table-wrap"><table><thead><tr><th>Fichier</th><th>Côté</th><th>Lien aux parcours</th></tr></thead><tbody>${c.otherFiles.map((f) => `<tr><td class="mono">${esc(short(f.file))}</td><td>${f.side === 'server' ? 'serveur' : 'navigateur'}</td><td>${esc(f.kind)}${f.journeys.length ? ` <span class="faint">${esc(f.journeys.join(', '))}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+}
+
+/* Source et couverture dans l'éditeur */
+
+const src = { path: null, mode: 'courante', line: null, data: null, loading: null, key: '', error: null };
+
+function sourceFiles(c) {
+  const scripts = c.files.map((f) => ({ file: f.file, side: f.side, share: f.lines ? f.exercised / f.lines : 0 }));
+  const others = (c.otherFiles || []).map((f) => ({ file: f.file, side: f.side, share: null }));
+  const flagged = new Set(c.uncovered.map((u) => u.file));
+  return [...scripts, ...others].map((f) => ({ ...f, flagged: flagged.has(f.file) })).sort((a, b) => a.file.localeCompare(b.file));
+}
+
+function defaultSource(c) {
+  if (c.uncovered[0]) return c.uncovered[0].file;
+  const scripts = c.files.slice().sort((a, b) => a.exercised / (a.lines || 1) - b.exercised / (b.lines || 1));
+  return scripts[0]?.file || null;
+}
+
+function sourcePanel(c) {
+  if (!src.path) src.path = defaultSource(c);
+  if (!src.path) return '';
+  const files = sourceFiles(c);
+  const d = src.data && src.data.path === src.path ? src.data : null;
+  const cur = d?.current;
+  const explorer = files
+    .map(
+      (f) => `<button type="button" class="src-file ${f.file === src.path ? 'on' : ''}" data-source="${esc(f.file)}|" title="${esc(f.file)}">
+      <span class="src-file-name">${esc(short(f.file))}</span>${f.flagged ? '<span class="dot bad"></span>' : ''}
+      ${f.share === null ? '<span class="src-file-share faint">sans code</span>' : `<span class="src-file-share"><span class="mini-bar ${f.share < 0.5 ? 'low' : ''}"><i style="width:${Math.round(f.share * 100)}%"></i></span><span class="num faint">${Math.round(f.share * 100)} %</span></span>`}
+    </button>`,
+    )
+    .join('');
+  const select = `<select class="btn src-select" data-source-select aria-label="Fichier">${files.map((f) => `<option value="${esc(f.file)}" ${f.file === src.path ? 'selected' : ''}>${esc(short(f.file))}${f.share === null ? '' : `, ${Math.round(f.share * 100)} %`}</option>`).join('')}</select>`;
+  const modes = d?.seen ? ['courante', 'référence', 'différence'] : ['courante'];
+  if (!modes.includes(src.mode)) src.mode = 'courante';
+  const names = { courante: 'courante', référence: 'référence', différence: 'différence' };
+  const seg = d?.seen
+    ? `<span class="seg" role="group" aria-label="Version">${modes.map((m) => `<button type="button" data-source-mode="${m}" aria-pressed="${m === src.mode}">${names[m]}</button>`).join('')}</span>`
+    : d
+      ? `<span class="faint src-same">version de la référence identique ${info('La version du fichier enregistrée par les références actives est la version courante.')}</span>`
+      : '';
+  const changed = d?.unexercisedChanges || [];
+  let legend = '<div class="src-legend"><span class="faint">chargement</span></div>';
+  if (src.error) legend = '<div class="src-legend"></div>';
+  else if (cur) {
+    const shown = src.mode === 'référence' ? d.previous : cur;
+    legend = `<div class="src-legend">
+        ${src.mode === 'différence' ? '<span class="diff-sides"><b>référence</b><span class="faint">|</span><b>courante</b></span>' : ''}
+        <span><i class="lg hit"></i>exécutées <b class="num">${Object.keys(shown.hits).length}</b></span>
+        ${shown.startup.length ? `<span><i class="lg boot"></i>au démarrage <b class="num">${shown.startup.length}</b></span>` : ''}
+        <span><i class="lg miss"></i>non exécutées <b class="num">${shown.missed.length}</b></span>
+        ${src.mode === 'référence' ? '' : `<span><i class="lg changed"></i>modifiées non exercées <b class="num">${changed.reduce((n, u) => n + u.lines.length, 0)}</b></span>`}
+        <span class="src-journeys">${esc((src.mode === 'référence' ? d.seen.journeys : d.journeys).join(', ') || 'aucun parcours')}</span>
+      </div>`;
+  } else if (d && !d.script) {
+    legend = `<div class="src-legend"><span>${d.loadedBy?.length ? `chargé par <b>${esc(d.loadedBy.join(', '))}</b>` : 'chargé par aucun parcours'}</span></div>`;
+  }
+  return `<section class="source" aria-label="Source">
+    <nav class="src-explorer" aria-label="Fichiers">${explorer}</nav>
+    <div class="src-main">
+      <div class="src-bar">
+        <div class="src-title">${select}<span class="mono src-path">${esc(short(src.path))}</span>${d ? tag(d.side === 'server' ? 'serveur' : 'navigateur') : ''}</div>
+        ${seg}
+      </div>
+      ${legend}
+      <div id="editor-slot" class="editor-slot">${src.error ? `<div class="empty"><strong>${esc(src.error)}</strong></div>` : ''}</div>
+    </div>
+  </section>`;
+}
+
+let monacoReady = null;
+function loadMonaco() {
+  if (monacoReady) return monacoReady;
+  monacoReady = new Promise((resolve, reject) => {
+    window.MonacoEnvironment = {
+      getWorkerUrl: () =>
+        URL.createObjectURL(
+          new Blob([`self.MonacoEnvironment={baseUrl:'${location.origin}/monaco/'};importScripts('${location.origin}/monaco/vs/base/worker/workerMain.js');`], { type: 'text/javascript' }),
+        ),
+    };
+    const script = document.createElement('script');
+    script.src = '/monaco/vs/loader.js';
+    script.onload = () => {
+      window.require.config({ paths: { vs: '/monaco/vs' } });
+      const main = () => window.require(['vs/editor/editor.main'], () => resolve(window.monaco), reject);
+      window.require(['vs/nls.messages.fr'], main, main);
+    };
+    script.onerror = reject;
+    document.head.appendChild(script);
+  });
+  monacoReady.catch(() => (monacoReady = null));
+  return monacoReady;
+}
+
+const ed = { host: null, single: null, diff: null, models: new Map(), decos: new Map(), lens: null, theme: '' };
+const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+function applyTheme(monaco) {
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches && document.documentElement.dataset.theme !== 'light';
+  const name = dark ? 'ctb-dark' : 'ctb-light';
+  if (ed.theme === name) return;
+  monaco.editor.defineTheme(name, {
+    base: dark ? 'vs-dark' : 'vs',
+    inherit: true,
+    rules: [{ token: 'comment', foreground: cssVar('--ink-3').replace('#', ''), fontStyle: 'italic' }],
+    colors: {
+      'editor.background': cssVar('--surface'),
+      'editorGutter.background': cssVar('--surface'),
+      'editorLineNumber.foreground': cssVar('--ink-3'),
+      'editorLineNumber.activeForeground': cssVar('--ink'),
+      'editor.lineHighlightBackground': dark ? '#ffffff08' : '#0f172a07',
+      'editor.lineHighlightBorder': '#00000000',
+      'editorCodeLens.foreground': cssVar('--ink-3'),
+      'minimap.background': cssVar('--surface-2'),
+      'editorOverviewRuler.border': '#00000000',
+      'diffEditor.insertedTextBackground': dark ? '#6699ee33' : '#2560c422',
+      'diffEditor.removedTextBackground': dark ? '#ec6a6e2e' : '#bd32371c',
+      'diffEditor.insertedLineBackground': dark ? '#6699ee16' : '#2560c40e',
+      'diffEditor.removedLineBackground': dark ? '#ec6a6e14' : '#bd32370c',
+      'editorHoverWidget.background': cssVar('--surface'),
+      'editorHoverWidget.border': cssVar('--line-strong'),
+      'editorStickyScroll.background': cssVar('--surface-2'),
+      'scrollbarSlider.background': dark ? '#ffffff1f' : '#0f172a1c',
+    },
+  });
+  monaco.editor.setTheme(name);
+  ed.theme = name;
+}
+
+const narrowEditor = () => (document.getElementById('editor-slot')?.clientWidth || 800) < 620;
+
+function editorOptions() {
+  const n = narrowEditor();
+  return {
+    readOnly: true,
+    domReadOnly: true,
+    automaticLayout: true,
+    fontFamily: "'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace",
+    fontSize: n ? 12 : 12.5,
+    lineHeight: n ? 18 : 20,
+    glyphMargin: !n,
+    folding: !n,
+    lineNumbersMinChars: 3,
+    lineDecorationsWidth: 8,
+    minimap: { enabled: !n, renderCharacters: false, showSlider: 'mouseover', scale: 2, maxColumn: 60 },
+    scrollBeyondLastLine: false,
+    renderLineHighlight: 'line',
+    codeLens: !n,
+    stickyScroll: { enabled: !n },
+    hover: { delay: 150 },
+    contextmenu: false,
+    overviewRulerLanes: 2,
+    padding: { top: 8, bottom: 8 },
+    scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10, alwaysConsumeMouseWheel: false },
+    wordWrap: n ? 'on' : 'off',
+  };
+}
+
+function modelFor(monaco, path, version, content, language) {
+  const key = `${version}/${path}`;
+  if (!ed.models.has(key)) ed.models.set(key, monaco.editor.createModel(content, language, monaco.Uri.parse(`file:///${version}/${path}`)));
+  return ed.models.get(key);
+}
+
+const md = (t) => String(t).replace(/([\\`*_{}\[\]()#+\-.!|<>])/g, '\\$1');
+
+function hitsHover(hits) {
+  const byJourney = new Map();
+  for (const h of hits) byJourney.set(h.journey, [...(byJourney.get(h.journey) || []), h]);
+  return [...byJourney].map(([j, hs]) => `**${md(j)}**\n\n${hs.map((h) => `- pas ${h.step} : ${md(h.action)}`).join('\n')}`).join('\n\n');
+}
+
+function decorationsFor(monaco, analysis, changed) {
+  if (!analysis) return [];
+  const R = monaco.editor.OverviewRulerLane;
+  const M = monaco.editor.MinimapPosition;
+  const green = cssVar('--green');
+  const red = cssVar('--red');
+  const slate = cssVar('--slate-mark');
+  const list = [];
+  const changedLines = new Map();
+  for (const u of changed || []) for (const l of u.lines) changedLines.set(l, u);
+  const changedHover = (u) => ({ value: `**Modifiée, exercée par aucun parcours**${u.change ? `\n\nchangement ${u.change}` : ''}` });
+  for (const [line, hits] of Object.entries(analysis.hits)) {
+    const l = Number(line);
+    const journeys = [...new Set(hits.map((h) => h.journey))];
+    list.push({
+      range: new monaco.Range(l, 1, l, 1),
+      options: {
+        isWholeLine: true,
+        className: 'cov-hit-line',
+        linesDecorationsClassName: 'cov-gutter cov-gutter-hit',
+        overviewRuler: { color: green, position: R.Left },
+        minimap: { color: green, position: M.Gutter },
+        hoverMessage: { value: `**Exécutée** par ${plural(journeys.length, 'parcours', 'parcours')}, ${plural(hits.length, 'pas', 'pas')}\n\n${hitsHover(hits)}` },
+      },
+    });
+  }
+  for (const l of analysis.startup) {
+    list.push({
+      range: new monaco.Range(l, 1, l, 1),
+      options: { isWholeLine: true, linesDecorationsClassName: 'cov-gutter cov-gutter-boot', overviewRuler: { color: slate, position: R.Left }, hoverMessage: { value: "**Exécutée au démarrage** de l'application" } },
+    });
+  }
+  for (const l of analysis.missed) {
+    const u = changedLines.get(l);
+    list.push({
+      range: new monaco.Range(l, 1, l, 1),
+      options: {
+        isWholeLine: true,
+        className: u ? 'cov-changed-line' : 'cov-miss-line',
+        linesDecorationsClassName: `cov-gutter ${u ? 'cov-gutter-changed' : 'cov-gutter-miss'}`,
+        glyphMarginClassName: u ? 'cov-glyph-changed' : undefined,
+        overviewRuler: { color: red, position: u ? R.Full : R.Left },
+        minimap: { color: red, position: M.Gutter },
+        hoverMessage: u ? changedHover(u) : { value: '**Non exécutée** par les références' },
+      },
+    });
+  }
+  for (const [l, u] of changedLines) {
+    if (analysis.missed.includes(l)) continue;
+    list.push({ range: new monaco.Range(l, 1, l, 1), options: { isWholeLine: true, className: 'cov-changed-line', glyphMarginClassName: 'cov-glyph-changed', hoverMessage: changedHover(u) } });
+  }
+  return list;
+}
+
+function lensesFor(analysis) {
+  return (analysis?.functions || [])
+    .filter((f) => f.lines)
+    .map((f) => ({ line: f.start, title: f.exercised ? `${f.exercised} / ${f.lines} lignes exécutées, ${f.journeys.join(', ')}` : `non exécutée, ${f.lines} lignes` }));
+}
+
+function setDecorations(editor, list) {
+  const old = ed.decos.get(editor) || [];
+  ed.decos.set(editor, editor.deltaDecorations(old, list));
+}
+
+async function mountEditor() {
+  const slot = document.getElementById('editor-slot');
+  if (!slot || src.error) return;
+  if (!ed.host) {
+    ed.host = document.createElement('div');
+    ed.host.className = 'editor-host';
+    ed.host.innerHTML = '<div class="ed-single"></div><div class="ed-diff"></div>';
+  }
+  if (ed.host.parentElement !== slot) slot.appendChild(ed.host);
+  const d = src.data && src.data.path === src.path ? src.data : null;
+  if (!d) {
+    loadSource();
+    return;
+  }
+  let monaco;
+  try {
+    monaco = await loadMonaco();
+  } catch {
+    src.error = 'Éditeur indisponible';
+    state.rendered = '';
+    render();
+    return;
+  }
+  if (!ed.host.isConnected) return;
+  applyTheme(monaco);
+  if (!ed.lens) {
+    ed.lens = {};
+    for (const defaults of [monaco.languages.typescript?.javascriptDefaults, monaco.languages.typescript?.typescriptDefaults].filter(Boolean)) {
+      defaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: true });
+      defaults.setModeConfiguration({ ...defaults.modeConfiguration, hovers: false, completionItems: false, signatureHelp: false, codeActions: false, diagnostics: false, inlayHints: false, rename: false });
+    }
+    const emitter = new monaco.Emitter();
+    ed.lensChanged = emitter;
+    for (const lang of ['javascript', 'typescript']) {
+      monaco.languages.registerCodeLensProvider(lang, {
+        onDidChange: emitter.event,
+        provideCodeLenses: (model) => ({
+          lenses: (ed.lens[model.uri.toString()] || []).map((l, i) => ({ range: new monaco.Range(l.line, 1, l.line, 1), id: String(i), command: { id: '', title: l.title } })),
+          dispose() {},
+        }),
+      });
+    }
+  }
+  const singleEl = ed.host.querySelector('.ed-single');
+  const diffEl = ed.host.querySelector('.ed-diff');
+  if (!ed.single) ed.single = monaco.editor.create(singleEl, editorOptions());
+  const head = modelFor(monaco, d.path, d.head.version, d.head.content, d.language);
+  ed.lens[head.uri.toString()] = lensesFor(d.current);
+  const seen = d.seen ? modelFor(monaco, d.path, d.seen.version, d.seen.content, d.language) : null;
+  if (seen) ed.lens[seen.uri.toString()] = lensesFor(d.previous);
+  ed.lensChanged.fire();
+  const diffMode = src.mode === 'différence' && seen;
+  singleEl.style.display = diffMode ? 'none' : 'block';
+  diffEl.style.display = diffMode ? 'block' : 'none';
+  ed.single.updateOptions(editorOptions());
+  if (diffMode) {
+    if (!ed.diff) ed.diff = monaco.editor.createDiffEditor(diffEl, { ...editorOptions(), renderSideBySide: !narrowEditor(), originalEditable: false, ignoreTrimWhitespace: false, renderIndicators: true });
+    ed.diff.updateOptions({ ...editorOptions(), renderSideBySide: !narrowEditor() });
+    const cur = ed.diff.getModel();
+    if (!cur || cur.original !== seen || cur.modified !== head) ed.diff.setModel({ original: seen, modified: head });
+    setDecorations(ed.diff.getOriginalEditor(), decorationsFor(monaco, d.previous, []));
+    setDecorations(ed.diff.getModifiedEditor(), decorationsFor(monaco, d.current, d.unexercisedChanges));
+    ed.diff.layout();
+  } else {
+    const model = src.mode === 'référence' && seen ? seen : head;
+    if (ed.single.getModel() !== model) ed.single.setModel(model);
+    setDecorations(ed.single, decorationsFor(monaco, model === head ? d.current : d.previous, model === head ? d.unexercisedChanges : []));
+    ed.single.layout();
+  }
+  if (src.line) {
+    const target = diffMode ? ed.diff.getModifiedEditor() : ed.single;
+    const line = src.line;
+    src.line = null;
+    target.revealLineInCenter(line);
+    target.setPosition({ lineNumber: line, column: 1 });
+    const flash = target.deltaDecorations([], [{ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className: 'cov-target-line' } }]);
+    setTimeout(() => target.deltaDecorations(flash, []), 1800);
+  }
+}
+
+async function loadSource(force = false) {
+  const path = src.path;
+  if (!path || (!force && src.loading === path)) return;
+  src.loading = path;
+  try {
+    const res = await fetch(`/api/coverage/file?path=${encodeURIComponent(path)}`);
+    if (src.path !== path) return;
+    if (res.ok) {
+      src.data = await res.json();
+      src.error = null;
+    } else src.error = res.status >= 500 ? 'Base du banc injoignable' : 'Fichier absent des sources suivies';
+  } catch {
+    src.error = 'Écran de suivi injoignable';
+  } finally {
+    if (src.loading === path) src.loading = null;
+  }
+  state.rendered = '';
+  render();
+}
+
+function openSource(path, line) {
+  if (!path) return;
+  if (src.path !== path) {
+    src.path = path;
+    src.data = null;
+    src.error = null;
+    src.mode = 'courante';
+  }
+  src.line = line ? Number(line) : null;
+  if (currentView() !== 'couverture') location.hash = '#couverture';
+  else {
+    state.rendered = '';
+    render();
+  }
+  requestAnimationFrame(() => document.querySelector('.source')?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+}
+
+function coverageKey(s) {
+  const c = s?.coverage;
+  return c ? JSON.stringify([c.exercisedShare, c.files.map((f) => [f.file, f.exercised, f.lines]), c.uncovered.length, c.journeys]) : '';
 }
 
 /* Agents */
@@ -842,13 +1201,17 @@ function render() {
     html = { boucle: viewBoucle, validations: viewValidations, parcours: viewParcours, couverture: viewCouverture, agents: viewAgents, retours: viewRetours, delais: viewDelais }[v](s);
     if (state.flash && v === 'validations') html = `<div class="decision" style="margin-bottom:12px"><span class="dot ok"></span><strong>${esc(state.flash)}</strong></div>` + html;
   }
-  if (html === state.rendered) return;
+  if (html === state.rendered) {
+    if (currentView() === 'couverture' && ed.host && !ed.host.isConnected) mountEditor();
+    return;
+  }
   const active = document.activeElement;
   const activeId = active && active.id;
   const sel = active && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
   const scroll = window.scrollY;
   main.innerHTML = html;
   state.rendered = html;
+  if (currentView() === 'couverture') mountEditor();
   if (activeId) {
     const el = document.getElementById(activeId);
     if (el) {
@@ -889,6 +1252,13 @@ function connect() {
       }
       for (const [id, d] of state.runs) if (!d.error && outcomes.has(id) && d.run.outcome !== outcomes.get(id)) state.runs.delete(id);
       for (const [id, d] of state.runs) if (d.error) state.runs.delete(id);
+      const key = coverageKey(snap);
+      if (key && key !== src.key) {
+        const first = !src.key;
+        src.key = key;
+        if (!first && src.path && currentView() === 'couverture') loadSource(true);
+        else if (!first) src.data = null;
+      }
     }
     render();
   });
@@ -903,6 +1273,20 @@ function connect() {
 }
 
 document.addEventListener('click', (ev) => {
+  const srcLink = ev.target.closest('[data-source]');
+  if (srcLink) {
+    ev.preventDefault();
+    const [path, line] = srcLink.dataset.source.split('|');
+    openSource(path, line);
+    return;
+  }
+  const modeBtn = ev.target.closest('[data-source-mode]');
+  if (modeBtn) {
+    src.mode = modeBtn.dataset.sourceMode;
+    state.rendered = '';
+    render();
+    return;
+  }
   const t = ev.target.closest('[data-toggle],[data-decide],[data-range],[data-nature],[data-more]');
   if (!t || ev.target.closest('a')) return;
   if (t.dataset.more !== undefined) {
@@ -943,6 +1327,10 @@ document.addEventListener('input', (ev) => {
   }
 });
 document.addEventListener('change', (ev) => {
+  if (ev.target.matches('[data-source-select]')) {
+    openSource(ev.target.value, null);
+    return;
+  }
   if (ev.target.matches('[data-agent-filter]')) {
     state.feedbackAgent = ev.target.value;
     render();
