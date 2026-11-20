@@ -4,7 +4,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import * as z from 'zod';
 import { BenchError } from './common.ts';
 import type { Bench } from './engine.ts';
-import { groupDeviations } from './response.ts';
+import { awaitResponse, groupDeviations } from './response.ts';
 import * as proposals from './proposals.ts';
 
 const action = z
@@ -151,14 +151,16 @@ export function buildServer(bench: Bench): McpServer {
       title: 'Réponse au changement',
       description:
         'Donne la réponse du banc au dernier changement de code, attend la réponse au premier changement après le numéro after, ou lit la réponse du changement numéro change. ' +
-        'La réponse dit les parcours rejoués, chaque écart pas à pas avec sa classe, ses valeurs, sa trace et les fonctions modifiées exécutées, et le code modifié non exercé. Arguments : after, change, waitMs, tous facultatifs.',
+        'La réponse dit les parcours rejoués, chaque écart pas à pas avec sa classe, ses valeurs, sa trace et les fonctions modifiées exécutées, et le code modifié non exercé. ' +
+        'Avec paths, seuls comptent les changements qui portent un de ces fichiers ou dossiers (les changements des autres agents sont sautés). Arguments : after, change, paths, waitMs, tous facultatifs.',
       inputSchema: {
+        paths: z.array(z.string()).optional().describe('Vos fichiers ou dossiers, par exemple ["sample-app/features/shelf/"] ou ["features/shelf"]'),
         after: z.number().int().optional().describe('Numéro du dernier changement déjà lu'),
         change: z.number().int().optional().describe('Numéro du changement dont lire la réponse'),
         waitMs: z.number().int().optional().describe('Attente maximale, 60000 par défaut'),
       },
     },
-    guarded((a: any) => bench.awaitResponse(a.after, a.waitMs ?? 60000, a.change)),
+    guarded((a: any) => awaitResponse(bench, a.after, a.waitMs ?? 60000, a.change, a.paths)),
   );
 
   register(

@@ -88,7 +88,14 @@ export async function recordResponse(
   console.log(`changement ${changeId} : ${body.replayed.length ? 'rejoué ' + body.replayed.join(', ') : 'aucun parcours rejoué'}, réponse en ${delayMs} ms`);
 }
 
-export async function awaitResponse(b: Bench, after: number | undefined, timeoutMs: number, change?: number) {
+/** Condition SQL : la réponse porte un fichier désigné par un des chemins ($n), en préfixe depuis la racine ou à partir d'un dossier. */
+export const touchesPaths = (n: number) =>
+  `exists (select 1 from jsonb_array_elements(body->'change'->'files') f, unnest($${n}::text[]) p
+            where starts_with(f->>'path', p) or position('/' || ltrim(p, '/') in f->>'path') > 0)`;
+
+export async function awaitResponse(b: Bench, after: number | undefined, timeoutMs: number, change?: number, paths?: string[]) {
+  if (paths?.length && change !== undefined) throw new BenchError('change_response : paths et change s\'excluent ; paths choisit le premier changement qui porte un de ces fichiers.');
+  const wanted = paths?.map((p) => p.trim()).filter(Boolean) ?? [];
   if (change !== undefined && after !== undefined) throw new BenchError('change_response : after et change s\'excluent ; change lit la réponse d\'un changement donné, after attend le premier changement suivant.');
   if (change !== undefined && !(await one(b.pool, 'select 1 from code_change where id = $1', [change]))) {
     const last = await one<{ id: number }>(b.pool, 'select max(id) as id from code_change');
@@ -96,14 +103,15 @@ export async function awaitResponse(b: Bench, after: number | undefined, timeout
   }
   const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), 120000);
   for (;;) {
+    const byPath = wanted.length ? ` and ${touchesPaths(after === undefined ? 1 : 2)}` : '';
     const row = await one<any>(
       b.pool,
       change !== undefined
         ? `select * from response where change_id = $1 order by id desc limit 1`
         : after === undefined
-          ? `select * from response where not (body ? 'interrupted') order by id desc limit 1`
-          : `select * from response where change_id > $1 and not (body ? 'interrupted') order by change_id asc limit 1`,
-      change !== undefined ? [change] : after === undefined ? [] : [after],
+          ? `select * from response where not (body ? 'interrupted')${byPath} order by id desc limit 1`
+          : `select * from response where change_id > $1 and not (body ? 'interrupted')${byPath} order by change_id asc limit 1`,
+      change !== undefined ? [change] : [...(after === undefined ? [] : [after]), ...(wanted.length ? [wanted] : [])],
     );
     if (row) {
       const body = row.body;
@@ -133,7 +141,11 @@ export async function awaitResponse(b: Bench, after: number | undefined, timeout
           (inEveryGroup.length ? ' changedFunctionsInEveryGroup : désignations communes à tous les groupes, retirées de chaque groupe.' : ''),
       };
     }
-    if (Date.now() >= deadline) return { pending: true, state: b.state() };
+    if (Date.now() >= deadline) {
+      if (!wanted.length) return { pending: true, state: b.state() };
+      const last = await one<{ id: number }>(b.pool, `select max(change_id) as id from response`);
+      return { pending: true, paths: wanted, lastChange: last?.id ?? null, note: `Aucune réponse à un changement qui porte ${wanted.join(', ')}${after !== undefined ? ` après le changement ${after}` : ''} pendant l'attente.`, state: b.state() };
+    }
     await new Promise<void>((resolve) => {
       const t = setTimeout(resolve, Math.max(0, deadline - Date.now()));
       b.responseWaiters.push(() => {
