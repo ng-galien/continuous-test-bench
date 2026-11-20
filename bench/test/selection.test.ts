@@ -167,11 +167,11 @@ test('une référence propre qui n exécute pas la fonction changée n est pas r
   const both = { 'sample-app/public/notes/notes.js': { hash: 'n1', side: 'browser' as const, lines: [1, 2, 3, 4, 5, 6], functions: [{ name: 'load', start: 1, end: 3 }, { name: 'noteItem', start: 4, end: 6 }] } };
   const steps = [
     { name: 'creation-livre', coverage: loadOnly, network: [{ path: '/static/notes/notes.js' }] },
-    { name: 'notes-lecture', coverage: both, network: [{ path: '/static/notes/notes.js' }] },
+    { name: 'notes-lecture', ordinal: 3, coverage: both, network: [{ path: '/static/notes/notes.js' }] },
   ];
   const file = { path: 'sample-app/public/notes/notes.js', side: 'browser' as const, fromHash: 'n1', toHash: 'n2', newChanged: [5], functions: ['noteItem'] };
   const out = chooseJourneys(contract, [file], steps, (h) => blobs[h] ?? '');
-  assert.deepEqual(out.selected, [{ journey: 'notes-lecture', why: 'lignes changées de sample-app/public/notes/notes.js exécutées par la référence' }]);
+  assert.deepEqual(out.selected, [{ journey: 'notes-lecture', why: 'ligne 5 de sample-app/public/notes/notes.js (version vue par la référence), noteItem, changée et exécutée par la référence au pas 3' }]);
 });
 
 test('des lignes de niveau module insérées dans un script exécuté par la référence le font rejouer', () => {

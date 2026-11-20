@@ -15,11 +15,23 @@ export function journeyTouched(
   c: { hash: string; lines: number[]; functions: { start: number; end: number }[] },
   f: { toHash: string | null; newChanged: number[] },
   delta: { oldChanged: number[]; oldInsertions: number[] } | null,
-): boolean {
+): { line: number; inserted?: true } | null {
   const lines = new Set(c.lines);
-  if (!delta) return f.newChanged.some((l) => lines.has(l));
-  if (delta.oldChanged.some((l) => lines.has(l))) return true;
-  return delta.oldInsertions.some((k) => c.functions.some((fn) => fn.start <= k && k + 1 <= fn.end));
+  if (!delta) {
+    const line = f.newChanged.find((l) => lines.has(l));
+    return line === undefined ? null : { line };
+  }
+  const line = delta.oldChanged.find((l) => lines.has(l));
+  if (line !== undefined) return { line };
+  const k = delta.oldInsertions.find((k) => c.functions.some((fn) => fn.start <= k && k + 1 <= fn.end));
+  return k === undefined ? null : { line: k, inserted: true };
+}
+
+/** Raison d'un rejeu par une ligne exécutée : la ligne, sa fonction, la version où elle se lit et le pas de la référence. */
+export function touchedReason(file: string, hit: { line: number; inserted?: true }, content: string, ofReference: boolean, step?: number) {
+  const fn = designation.functionName(functionIndex(content), hit.line);
+  const where = `${hit.inserted ? `lignes insérées après la ligne ${hit.line}` : `ligne ${hit.line}`} de ${file}${ofReference ? ' (version vue par la référence)' : ''}, ${fn}`;
+  return `${where}, ${hit.inserted ? 'dans une fonction exécutée' : 'changée et exécutée'} par la référence${step ? ` au pas ${step}` : ''}`;
 }
 
 export function noteSourceActivity(b: Bench): void {
@@ -193,7 +205,7 @@ async function handleChange(
 }
 
 /** Pas d'un parcours lus par la sélection : ceux de la version vue par sa référence, et ceux de sa dernière exécution quand elle n'est pas propre. */
-export type SelectionStep = { name: string; coverage: StepCoverage; network: { path: string }[] | null; run?: { id: number; outcome: string } };
+export type SelectionStep = { name: string; ordinal?: number; coverage: StepCoverage; network: { path: string }[] | null; run?: { id: number; outcome: string } };
 
 /** Parcours rejoué et sa raison, dite dans la réponse. */
 export type Selected = { journey: string; why: string };
@@ -242,11 +254,14 @@ export function chooseJourneys(
         pick(s.name, `${f.path} chargé par la référence a changé`);
         continue;
       }
-      if (isScript(f.path) && f.toHash && moduleLevelLines(current, f.newChanged).length) {
-        pick(s.name, `niveau module de ${f.path} changé, exécuté au chargement par la référence`);
+      const moduleLines = isScript(f.path) && f.toHash ? moduleLevelLines(current, f.newChanged) : [];
+      if (moduleLines.length) {
+        pick(s.name, `niveau module de ${f.path} changé (ligne ${moduleLines[0]}), exécuté au chargement par la référence`);
         continue;
       }
-      if (journeyTouched(c, f, c.hash === f.toHash ? null : changedLines(contentOf(c.hash), current))) pick(s.name, `lignes changées de ${f.path} exécutées par la référence`);
+      const same = c.hash === f.toHash;
+      const hit = journeyTouched(c, f, same ? null : changedLines(contentOf(c.hash), current));
+      if (hit) pick(s.name, touchedReason(f.path, hit, same ? current : contentOf(c.hash), !same, s.ordinal));
     }
     if (!linked && !isScript(f.path)) {
       unlinked.push({
@@ -284,14 +299,15 @@ function loadedServerScripts(b: Bench, since: Date): Set<string> {
 async function select(b: Bench, files: ChangedFile[]): Promise<{ selected: Selected[]; unlinked: { file: string; reason: string }[] }> {
   const steps = await all<SelectionStep & { run_id: number | null; run_outcome: string | null }>(
     b.pool,
-    `select j.name, s.coverage, s.measures->'network' as network, null::int as run_id, null::text as run_outcome
+    `select j.name, s.ordinal, s.coverage, s.measures->'network' as network, null::int as run_id, null::text as run_outcome
        from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
        join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0
      union all
-     select j.name, s.coverage, s.measures->'network', last.id, last.outcome
+     select j.name, s.ordinal, s.coverage, s.measures->'network', last.id, last.outcome
        from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
        join lateral (select id, outcome, capture_id from run where journey_id = j.id and reference_id = r.id order by id desc limit 1) last on last.outcome <> 'clean'
-       join capture_step s on s.capture_id = last.capture_id and s.ordinal > 0`,
+       join capture_step s on s.capture_id = last.capture_id and s.ordinal > 0
+     order by 1, 5 nulls first, 2`,
   );
   for (const s of steps) if (s.run_id !== null) s.run = { id: s.run_id, outcome: s.run_outcome! };
   const hashes = new Set<string>();

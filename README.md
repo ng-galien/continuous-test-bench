@@ -152,7 +152,8 @@ refusé avec le numéro du dernier changement. Les écarts identiques sur plusie
 son changement même quand d'autres changent le code en même temps. Quand un changement plus récent porte aussi
 des fichiers de la réponse lue, `supersededBy` donne son numéro et ces fichiers : plusieurs écritures espacées se lisent
 à leur dernier état. Chaque exécution de la réponse porte `why`, la raison de son
-rejeu. Un parcours dont la dernière exécution n'est pas propre est rejoué dès qu'un fichier que traverse cette exécution
+rejeu : pour une ligne changée, la ligne exécutée qui l'a fait choisir, sa fonction et le pas de la référence. Une ligne
+d'un rappel anonyme est désignée avec la fonction nommée qui l'englobe (`shelfTags › (anonyme, ligne 35)`). Un parcours dont la dernière exécution n'est pas propre est rejoué dès qu'un fichier que traverse cette exécution
 ou sa référence change ; `notCleanNotReplayed` nomme ceux que le changement ne touche pas, dont l'état reste à vérifier.
 Une ligne de niveau module changée dans un script exécuté par une référence fait rejouer ce parcours. Dans `uncovered`,
 le niveau module d'un script serveur que l'application a chargé après le changement (dossier chargé à chaud compris)

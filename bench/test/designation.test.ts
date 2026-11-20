@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { changedFunctionsInStep, deletedLabel, hoistCommonDesignations, leftPages, notExecutedLabel, settleDesignations, summarizeFromCauses } from '../src/designation.ts';
+import { changedFunctionsInStep, functionName, deletedLabel, hoistCommonDesignations, leftPages, notExecutedLabel, settleDesignations, summarizeFromCauses } from '../src/designation.ts';
 
 const contract = {
   sources: [
@@ -141,4 +141,13 @@ test('le niveau module d un script serveur chargé par le processus observé n e
   const after = uncovered([file], [], [], new Set([rel]));
   assert.ok(!after.some((u) => u.function === '(niveau module)'));
   assert.ok(after.some((u) => u.function === 'bookExists'));
+});
+
+test('une ligne d un rappel anonyme nomme la fonction nommée qui l englobe', async () => {
+  const { functionIndex } = await import('../src/sources.ts');
+  const source = 'async function shelfTags(shelf) {\n  const rows = await q(shelf);\n  return rows.map((row) => ({\n    name: row.name,\n  }));\n}\nconst x = [1].map((n) => n);\n';
+  const index = functionIndex(source);
+  assert.equal(functionName(index, 2), 'shelfTags');
+  assert.equal(functionName(index, 4), 'shelfTags › (anonyme, ligne 3)');
+  assert.equal(functionName(index, 7), '(anonyme, ligne 7)');
 });

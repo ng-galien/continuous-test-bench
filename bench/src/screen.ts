@@ -9,6 +9,7 @@ import { all, connect, one } from './db.ts';
 import { BenchError } from './common.ts';
 import { Bench } from './engine.ts';
 import { withTimeout } from './replay.ts';
+import { ownName } from './designation.ts';
 import { groupDeviations } from './response.ts';
 import { coverageTree, fileCoverage, type CoverageMapView } from './source-coverage.ts';
 import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
@@ -431,7 +432,7 @@ export class Screen {
         seen.add(k);
         const file = map.files.find((f) => f.file === u.file);
         if (!file) continue;
-        const fn = file.functions.find((f) => f.name === u.function);
+        const fn = file.functions.find((f) => f.name === ownName(u.function));
         if (fn ? fn.exercised > 0 : u.function !== '(niveau module)' || file.side === 'server' || file.exercised > 0) continue;
         uncovered.push({ ...u, change: c.id, at: c.at });
       }

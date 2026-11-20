@@ -7,9 +7,22 @@ import { changedLines, functionIndex, hashOf, innermostFunction, significantLine
 import { isScript, servedPath, type ChangedFile } from './common.ts';
 import type { Bench } from './engine.ts';
 
+const anonymous = (name: string) => name.startsWith('(anonyme');
+
+/**
+ * Fonction qui contient une ligne : la plus intérieure ; quand elle est anonyme (un rappel), précédée de la fonction
+ * nommée qui l'englobe, « shelfTags › (anonyme, ligne 35) ».
+ */
 export function functionName(index: ReturnType<typeof functionIndex>, line: number): string {
-  return innermostFunction(index, line)?.name || '(niveau module)';
+  const inner = innermostFunction(index, line);
+  if (!inner) return '(niveau module)';
+  if (!anonymous(inner.name)) return inner.name;
+  const named = index.filter((f) => f.start <= line && line <= f.end && !anonymous(f.name)).sort((a, b) => a.end - a.start - (b.end - b.start))[0];
+  return named ? `${named.name} › ${inner.name}` : inner.name;
 }
+
+/** Nom propre de la fonction désignée, sans sa fonction englobante : celui que porte la couverture. */
+export const ownName = (label: string) => label.split(' › ').pop()!;
 
 export type Designation = { file: string; function: string; lines: number[]; pageErrors?: string[]; change?: number };
 
@@ -139,7 +152,7 @@ export async function withoutCauseEffects(b: Bench, uncovered: { file: string; f
     [affected],
   );
   const exercised = new Set(rows.map((r) => `${r.path}\u0000${r.fn}`));
-  return uncovered.filter((u) => !exercised.has(`${u.file}\u0000${u.function}`));
+  return uncovered.filter((u) => !exercised.has(`${u.file}\u0000${ownName(u.function)}`));
 }
 
 /**
