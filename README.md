@@ -139,7 +139,9 @@ autres écarts restent listés en groupes. Une fois la cause établie, l'action 
 (`CTB_ACTION_TIMEOUT_AFTER_CAUSE_MS`) au lieu de 5 s : la réponse arrive dans le délai d'un changement ordinaire. La
 cause reste dite dans la réponse des changements suivants tant que le fichier diffère de la version vue par la
 référence, quel que soit le fichier changé ensuite. Chaque groupe donne les fonctions modifiées exécutées dans le
-pas, ou dans un pas précédent (marquées `inEarlierStep`). Une exécution en écart peut être proposée en remplacement par
+pas, ou dans un pas précédent (marquées `inEarlierStep`), y compris celles des fichiers changés par d'autres changements
+depuis la version vue par la référence (marquées `change`, le numéro du changement) ; un écart déjà apparu à un pas
+précédent garde les désignations de sa première apparition. Une exécution en écart peut être proposée en remplacement par
 `propose_replacement`, avec une explication pour chacun de ses écarts ou pour chaque groupe. Les autres outils sont `replay`, `deviation_read`, `proposal_read`, `coverage_read`, `query` (lecture seule
 de la base du banc), `journeys`, `feedback` et `feedback_follow_up`. Chaque outil refuse un argument inconnu en donnant
 les arguments admis.

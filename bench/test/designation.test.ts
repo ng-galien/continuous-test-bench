@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { changedFunctionsInStep, hoistCommonDesignations, notExecutedLabel, summarizeFromCauses } from '../src/designation.ts';
+import { changedFunctionsInStep, deletedLabel, hoistCommonDesignations, notExecutedLabel, settleDesignations, summarizeFromCauses } from '../src/designation.ts';
 
 const contract = {
   sources: [
@@ -21,18 +21,22 @@ test('sans erreur de page, un script chargé sans couverture n est pas désigné
   assert.deepEqual(changedFunctionsInStep(contract, {}, [detail], [], ['pageerror: x'], () => ''), []);
 });
 
-test('une désignation commune à tous les groupes figure une fois', () => {
+test('une désignation exécutée dans le pas de chaque groupe figure une fois, sans vider un groupe', () => {
   const gone = { file: 'app/public/detail.js', function: '(fichier supprimé, demandé dans ce pas)', lines: [] };
   const other = { file: 'app/server.js', function: 'route', lines: [3] };
+  const own = { file: 'app/public/list.js', function: 'load', lines: [9] };
   const runs = [
-    [{ id: 1, changedFunctions: [gone, other] }, { id: 2, changedFunctions: [{ ...gone, step: 6, inEarlierStep: 6 }] }],
-    [{ id: 3, changedFunctions: [gone] }],
+    [{ id: 1, changedFunctions: [gone, other] }, { id: 2, changedFunctions: [gone, own] }],
+    [{ id: 3, changedFunctions: [gone, own] }],
   ];
   const { inEveryGroup, groupsByRun } = hoistCommonDesignations(runs);
   assert.deepEqual(inEveryGroup, [gone]);
-  assert.deepEqual(groupsByRun, [[{ id: 1, changedFunctions: [other] }, { id: 2, changedFunctions: [] }], [{ id: 3, changedFunctions: [] }]]);
-  const partial = hoistCommonDesignations([[{ changedFunctions: [gone] }, { changedFunctions: [other] }]]);
-  assert.deepEqual(partial.inEveryGroup, []);
+  assert.deepEqual(groupsByRun, [[{ id: 1, changedFunctions: [other] }, { id: 2, changedFunctions: [own] }], [{ id: 3, changedFunctions: [own] }]]);
+  const alone = [[{ changedFunctions: [gone] }, { changedFunctions: [gone, other] }]];
+  assert.deepEqual(hoistCommonDesignations(alone).inEveryGroup, []);
+  assert.deepEqual(hoistCommonDesignations(alone).groupsByRun, alone);
+  const earlier = [[{ changedFunctions: [gone, other] }, { changedFunctions: [{ ...gone, inEarlierStep: 1 }, own] }]];
+  assert.deepEqual(hoistCommonDesignations(earlier).inEveryGroup, []);
   assert.deepEqual(hoistCommonDesignations([[{ changedFunctions: [gone] }]]).inEveryGroup, []);
 });
 
@@ -73,4 +77,38 @@ test('une cause restée en vigueur hors du changement courant est désignée seu
   assert.deepEqual(changedFunctionsInStep(contract, running, [{ ...standing, newChanged: [1, 2] }], network, [], () => 'function load() {\n}\n'), []);
   const gone = { ...standing, toHash: null };
   assert.deepEqual(changedFunctionsInStep(contract, {}, [gone], network, [], () => ''), [{ file: 'app/public/detail.js', function: '(fichier supprimé, demandé dans ce pas)', lines: [] }]);
+});
+
+test('une désignation venue d un changement antérieur nomme ce changement', () => {
+  const earlier = { ...detail, change: 205 };
+  const running = { 'app/public/detail.js': { hash: 'b', side: 'browser' as const, lines: [22], functions: [] } };
+  assert.deepEqual(changedFunctionsInStep(contract, running, [earlier], network, [], () => 'x\n'.repeat(21) + 'function load() {}\n'), [
+    { file: 'app/public/detail.js', function: 'load', lines: [22], change: 205 },
+  ]);
+});
+
+test('une feuille supprimée que la page ne demande plus est désignée comme cause de la requête disparue', () => {
+  const css = { path: 'app/public/book-edit/book-edit.css', side: 'browser' as const, fromHash: 'a', toHash: null, newChanged: [], functions: [] };
+  const removed = { id: 1, step: 1, measure: 'network', class: 'strict', kind: 'removed', reference: 'GET /static/book-edit/book-edit.css → 200', observed: null, changedFunctions: [] as any[] };
+  const before = { id: 3, step: 0, measure: 'aria', class: 'strict', kind: 'added', reference: null, observed: 'x', changedFunctions: [] as any[] };
+  const later = { id: 2, step: 3, measure: 'aria', class: 'strict', kind: 'added', reference: null, observed: '- navigation "Pages"', changedFunctions: [] as any[] };
+  const changed = settleDesignations(contract, [removed, later, before], [{ ...css, change: 182 }]);
+  assert.deepEqual(changed, [removed, later]);
+  assert.deepEqual(removed.changedFunctions, [{ file: 'app/public/book-edit/book-edit.css', function: deletedLabel, lines: [], change: 182 }]);
+  assert.deepEqual(later.changedFunctions, [{ file: 'app/public/book-edit/book-edit.css', function: deletedLabel, lines: [], change: 182, inEarlierStep: 1 }]);
+  assert.deepEqual(before.changedFunctions, []);
+  const { causes } = summarizeFromCauses([{ journey: 'tri', groups: [{ ids: [1], steps: [1], firstAction: 'a', measure: 'network', kind: 'removed', reference: removed.reference, observed: null, changedFunctions: removed.changedFunctions }] }]);
+  assert.deepEqual(causes.map((c) => [c.file, c.fact]), [['app/public/book-edit/book-edit.css', 'fichier supprimé']]);
+});
+
+test('un écart déjà apparu à un pas précédent garde les désignations de sa première apparition', () => {
+  const nav = (id: number, step: number, changedFunctions: any[]) => ({ id, step, measure: 'aria', class: 'strict', kind: 'removed', reference: '- navigation "Pages"', observed: null, changedFunctions });
+  const shelfCss = { file: 'app/public/shelf/shelf.css', function: '(fichier chargé dans ce pas)', lines: [3], change: 180 };
+  const deleteJs = { file: 'app/public/book-edit/delete.js', function: '(niveau module)', lines: [1], inEarlierStep: 6 };
+  const first = nav(1, 1, [shelfCss]);
+  const later = nav(2, 14, [shelfCss, deleteJs]);
+  const changed = settleDesignations(contract, [later, first], []);
+  assert.deepEqual(changed, [later]);
+  assert.deepEqual(later.changedFunctions, [{ ...shelfCss, inEarlierStep: 1 }]);
+  assert.deepEqual(first.changedFunctions, [shelfCss]);
 });

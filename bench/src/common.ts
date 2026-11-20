@@ -50,6 +50,8 @@ export type ChangedFile = {
   functions: string[];
   /** Fichier hors du changement courant qui diffère encore de la version vue par la référence : seule sa cause est désignée. */
   standing?: true;
+  /** Fichier changé par un changement antérieur depuis la version vue par la référence du parcours rejoué : ce changement. */
+  change?: number;
 };
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

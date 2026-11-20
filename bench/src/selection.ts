@@ -133,10 +133,14 @@ async function handleChange(
     b.appFailure = null;
   }
   const standing = await standingFiles(b, files);
+  const settled: { deviations: any[]; files: ChangedFile[] }[] = [];
   for (const name of interruption || appDown ? [] : selected) {
     b.setPhase(`rejeu de ${name}`);
-    const run = await b.replay(name, 'change', { change: { id: changeId, files: [...files, ...standing] }, shouldAbort: superseded });
+    const since = await designation.sinceReference(b, name, files);
+    const runFiles = [...files, ...standing.filter((s) => !since.some((f) => f.path === s.path)), ...since];
+    const run = await b.replay(name, 'change', { change: { id: changeId, files: runFiles }, shouldAbort: superseded });
     runs.push(run);
+    settled.push({ deviations: run.deviations, files: runFiles });
     if (run.outcome === 'interrupted') {
       interruption = run.error ?? 'interrompu';
       break;
@@ -150,6 +154,7 @@ async function handleChange(
       await b.event('app-stopped', { change: changeId, detail: appDown });
     }
   }
+  await designation.settleRunDesignations(b, settled);
   const readyAt = new Date();
   const delayMs = readyAt.getTime() - detectedAt.getTime();
   if (interruption) {
