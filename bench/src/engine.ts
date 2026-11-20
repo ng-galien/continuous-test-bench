@@ -73,10 +73,19 @@ function appLogCrashed(offset: number): boolean {
 export function failureFromLog(text: string, rootDir = root): string | null {
   const lines = text.split('\n');
   const i = lines.findIndex((l) => /^\w*(Error|Exception)\b.*:/.test(l) || /^\w+Error: /.test(l));
-  if (i < 0) return /Failed running/.test(text) ? "l'application s'est arrêtée au démarrage" : null;
+  if (i < 0) {
+    const stop = lines.find((l) => /Failed running/.test(l));
+    return stop ? `processus arrêté sans erreur dans le journal (arrêt demandé par le code, process.exit par exemple) : ${stop.trim()}` : null;
+  }
   const location = [...lines.slice(0, i)].reverse().find((l) => /:\d+$/.test(l.trim()));
   const where = location ? location.trim().replace(rootDir + '/', '') : null;
   return [where, lines[i].trim()].filter(Boolean).join('\n');
+}
+
+export function lastFailureFromLog(text: string, rootDir = root): string | null {
+  const start = text.lastIndexOf("Restarting '");
+  const segment = start < 0 ? text : text.slice(start);
+  return /Failed running/.test(segment) ? failureFromLog(segment, rootDir) : null;
 }
 
 function appLogFailure(offset: number): string | null {
@@ -106,6 +115,62 @@ export function journeyTouched(
   if (!delta) return f.newChanged.some((l) => lines.has(l));
   if (delta.oldChanged.some((l) => lines.has(l))) return true;
   return delta.oldInsertions.some((k) => c.functions.some((fn) => fn.start <= k && k + 1 <= fn.end));
+}
+
+export type Designation = { file: string; function: string; lines: number[]; pageErrors?: string[] };
+
+export const notExecutedLabel = '(fichier chargé dans ce pas, non exécuté)';
+
+export function changedFunctionsInStep(
+  contract: Contract,
+  coverage: StepCoverage,
+  files: ChangedFile[],
+  network: { path: string }[],
+  consoleErrors: string[],
+  contentOf: (f: ChangedFile) => string,
+): Designation[] {
+  const out: Designation[] = [];
+  const requested = (url: string | null) => url !== null && network.some((n) => n.path.split('?')[0] === url);
+  const pageErrors = consoleErrors.filter((m) => m.startsWith('pageerror:'));
+  for (const f of files) {
+    const url = servedPath(contract, f.path);
+    if (!f.toHash) {
+      if (requested(url)) out.push({ file: f.path, function: '(fichier supprimé, demandé dans ce pas)', lines: [] });
+      else if (coverage[f.path] === undefined && url === null) out.push({ file: f.path, function: '(fichier supprimé)', lines: [] });
+      continue;
+    }
+    if (!isScript(f.path)) {
+      if (requested(url)) out.push({ file: f.path, function: '(fichier chargé dans ce pas)', lines: f.newChanged });
+      continue;
+    }
+    const c = coverage[f.path];
+    if (!c && f.side === 'browser' && requested(url) && pageErrors.length) {
+      out.push({ file: f.path, function: notExecutedLabel, lines: f.newChanged, pageErrors });
+      continue;
+    }
+    if (!c || c.hash !== f.toHash) continue;
+    const hit = f.newChanged.filter((l) => c.lines.includes(l));
+    if (!hit.length) continue;
+    const index = functionIndex(contentOf(f));
+    const byFn = new Map<string, number[]>();
+    for (const l of hit) {
+      const name = functionName(index, l);
+      byFn.set(name, [...(byFn.get(name) || []), l]);
+    }
+    for (const [fn, lines] of byFn) out.push({ file: f.path, function: fn, lines });
+  }
+  return out;
+}
+
+export function hoistCommonDesignations<G extends { changedFunctions: any[] }>(groupsByRun: G[][]) {
+  const groups = groupsByRun.flat();
+  if (groups.length < 2) return { inEveryGroup: [] as Designation[], groupsByRun };
+  const key = (f: any) => `${f.file}\u0000${f.function}`;
+  const common = groups[0].changedFunctions.filter((f) => groups.every((g) => g.changedFunctions.some((x) => key(x) === key(f))));
+  if (!common.length) return { inEveryGroup: [] as Designation[], groupsByRun };
+  const keys = new Set(common.map(key));
+  const inEveryGroup = common.map(({ inEarlierStep, step, ...f }: any) => f as Designation);
+  return { inEveryGroup, groupsByRun: groupsByRun.map((gs) => gs.map((g) => ({ ...g, changedFunctions: g.changedFunctions.filter((f) => !keys.has(key(f))) }))) };
 }
 
 export class BenchError extends Error {
@@ -479,6 +544,7 @@ export class Bench {
     const executed: StepCoverage[] = [];
     let outcome: 'clean' | 'deviations' | 'failed' | 'interrupted' | 'error' = 'clean';
     const earlierChanged: { file: string; function: string; lines: number[]; step: number }[] = [];
+    const notExecuted: string[] = [];
     try {
       if (!this.app.reachable) {
         outcome = 'error';
@@ -539,7 +605,8 @@ export class Bench {
         const breaches = checkInvariants(step.measures, this.invariants);
         await this.saveStep(capture!.id, ref.ordinal, step, breaches);
         executed.push(step.coverage);
-        const inStep = options.change ? this.changedFunctionsIn(step.coverage, options.change.files, step.measures.network) : [];
+        const inStep = options.change ? this.changedFunctionsIn(step.coverage, options.change.files, step.measures.network, step.measures.console) : [];
+        for (const f of inStep) if (f.function === notExecutedLabel && !notExecuted.includes(f.file)) notExecuted.push(f.file);
         const earlier = earlierChanged.filter((e) => !inStep.some((f) => f.file === e.file && f.function === e.function));
         const changedFunctions = [...inStep, ...earlier.map((e) => ({ ...e, inEarlierStep: e.step }))];
         for (const f of inStep) if (!earlierChanged.some((e) => e.file === f.file && e.function === f.function)) earlierChanged.push({ ...f, step: ref.ordinal });
@@ -601,37 +668,12 @@ export class Bench {
       })),
       volatileIgnored: volatile,
       executed,
+      notExecuted,
     };
   }
 
-  private changedFunctionsIn(coverage: StepCoverage, files: ChangedFile[], network: { path: string }[] = []) {
-    const out: { file: string; function: string; lines: number[] }[] = [];
-    for (const f of files) {
-      if (!f.toHash) {
-        const url = servedPath(this.contract, f.path);
-        if (url && network.some((n) => n.path.split('?')[0] === url)) out.push({ file: f.path, function: '(fichier supprimé, demandé dans ce pas)', lines: [] });
-        else if (coverage[f.path] === undefined && url === null) out.push({ file: f.path, function: '(fichier supprimé)', lines: [] });
-        continue;
-      }
-      if (!isScript(f.path)) {
-        const url = servedPath(this.contract, f.path);
-        if (url && network.some((n) => n.path.split('?')[0] === url)) out.push({ file: f.path, function: '(fichier chargé dans ce pas)', lines: f.newChanged });
-        continue;
-      }
-      const c = coverage[f.path];
-      if (!c || !f.toHash || c.hash !== f.toHash) continue;
-      const hit = f.newChanged.filter((l) => c.lines.includes(l));
-      if (!hit.length) continue;
-      const content = this.blobContent.get(f.toHash) ?? fs.readFileSync(path.join(root, f.path), 'utf8');
-      const index = functionIndex(content);
-      const byFn = new Map<string, number[]>();
-      for (const l of hit) {
-        const name = functionName(index, l);
-        byFn.set(name, [...(byFn.get(name) || []), l]);
-      }
-      for (const [fn, lines] of byFn) out.push({ file: f.path, function: fn, lines });
-    }
-    return out;
+  private changedFunctionsIn(coverage: StepCoverage, files: ChangedFile[], network: { path: string }[] = [], consoleErrors: string[] = []) {
+    return changedFunctionsInStep(this.contract, coverage, files, network, consoleErrors, (f) => this.blobContent.get(f.toHash!) ?? fs.readFileSync(path.join(root, f.path), 'utf8'));
   }
 
   async proposeReplacement(input: { run: number; agent: string; reason: string; explanations: { deviation?: number; deviations?: number[]; explanation: string }[] }) {
@@ -926,21 +968,25 @@ export class Bench {
       );
       if (row) {
         const body = row.body;
+        const { inEveryGroup, groupsByRun } = hoistCommonDesignations(body.runs.map((r: any) => groupDeviations(r.deviations)));
         return {
           changeId: row.change_id,
           readyAt: row.ready_at,
           delayMs: row.delay_ms,
           ...body,
-          runs: body.runs.map((r: any) => ({
+          ...(inEveryGroup.length ? { changedFunctionsInEveryGroup: inEveryGroup } : {}),
+          runs: body.runs.map((r: any, i: number) => ({
             journey: r.journey,
             run: r.run,
             outcome: r.outcome,
             ...(r.error ? { error: r.error } : {}),
             deviationCount: r.deviations.length,
-            deviations: groupDeviations(r.deviations),
+            deviations: groupsByRun[i],
             volatileIgnored: r.volatileIgnored,
           })),
-          note: 'Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id.',
+          note:
+            'Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id.' +
+            (inEveryGroup.length ? ' changedFunctionsInEveryGroup : désignations communes à tous les groupes, retirées de chaque groupe.' : ''),
         };
       }
       if (Date.now() >= deadline) return { pending: true, state: this.state() };
@@ -1101,9 +1147,9 @@ export class Bench {
     await this.pool.query('update code_change set ready_at = now() where id = $1', [changeId]);
     const runs: Awaited<ReturnType<Bench["replay"]>>[] = [];
     let interruption = superseded();
-    let appDown: { message: string; cause: string | null } | null = null;
+    let appDown: { message: string; cause: string | null; during?: string } | null = null;
     if (!interruption && !(await this.healthy())) {
-      const cause = appLogFailure(logOffset);
+      const cause = appLogFailure(logOffset) ?? lastFailureFromLog(appLogSince(0)) ?? this.appFailure?.cause ?? null;
       appDown = { message: "l'application ne démarre plus ou ne répond plus après ce changement : aucun parcours n'a pu être vérifié", cause };
       this.appFailure = { ...appDown, at: new Date() };
       await this.event('app-start-failed', { change: changeId, detail: appDown });
@@ -1121,6 +1167,13 @@ export class Bench {
       }
     }
     interruption ||= superseded();
+    if (!interruption && !appDown && runs.some((r) => r.outcome === 'error' && /^application injoignable/.test((r as any).error || ''))) {
+      appDown = await this.stoppedDuringReplay(logOffset, runs);
+      if (appDown) {
+        this.appFailure = { ...appDown, at: new Date() };
+        await this.event('app-stopped', { change: changeId, detail: appDown });
+      }
+    }
     const readyAt = new Date();
     const delayMs = readyAt.getTime() - detectedAt.getTime();
     if (interruption) {
@@ -1151,12 +1204,12 @@ export class Bench {
         await this.pool.query('delete from source_head where path = $1', [h.path]);
       }
     }
-    const uncovered = appDown ? [] : this.uncovered(files, runs.flatMap((r) => r.executed));
+    const uncovered = appDown ? [] : this.uncovered(files, runs.flatMap((r) => r.executed), runs.flatMap((r) => r.notExecuted));
     const body = {
       change: { id: changeId, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
       ...(appDown ? { appDown } : {}),
-      replayed: appDown ? [] : runs.map((r) => r.journey),
-      notReplayed: appDown ? [] : journeys.filter((j) => !runs.some((r) => r.journey === j)),
+      replayed: appDown && !appDown.during ? [] : runs.map((r) => r.journey),
+      notReplayed: appDown && !appDown.during ? [] : journeys.filter((j) => !runs.some((r) => r.journey === j)),
       runs: runs.map((r) => ({
         journey: r.journey,
         run: r.run,
@@ -1230,10 +1283,10 @@ export class Bench {
     return { selected: [...selected].sort(), unlinked };
   }
 
-  private uncovered(files: ChangedFile[], executed: StepCoverage[]) {
+  private uncovered(files: ChangedFile[], executed: StepCoverage[], notExecuted: string[] = []) {
     const out: { file: string; function: string; lines: number[] }[] = [];
     for (const f of files) {
-      if (!f.toHash || !isScript(f.path)) continue;
+      if (!f.toHash || !isScript(f.path) || notExecuted.includes(f.path)) continue;
       const content = fs.readFileSync(path.join(root, f.path), 'utf8');
       if (hashOf(content) !== f.toHash) continue;
       const hit = new Set<number>();
@@ -1260,6 +1313,22 @@ export class Bench {
     }
   }
 
+  private async stoppedDuringReplay(logOffset: number, runs: { journey: string; outcome: string; error?: string }[]) {
+    const deadline = Date.now() + 2500;
+    while (!appLogCrashed(logOffset) && Date.now() < deadline) {
+      if (await this.healthy()) break;
+      await sleep(100);
+    }
+    const crashed = appLogCrashed(logOffset);
+    if (!crashed && (await this.healthy())) return null;
+    const first = runs.find((r) => r.outcome === 'error' && /^application injoignable/.test(r.error || ''))!;
+    return {
+      message: `l'application s'est arrêtée pendant le rejeu de ${first.journey} : les parcours suivants n'ont pas pu être vérifiés, et le code modifié non exercé n'est pas établi`,
+      cause: crashed ? appLogFailure(logOffset) : null,
+      during: first.journey,
+    };
+  }
+
   private async errorRun(journeyName: string, changeId: number, message: string) {
     const journey = await this.journey(journeyName);
     const reference = journey ? await this.activeReference(journey.id) : undefined;
@@ -1275,7 +1344,7 @@ export class Bench {
       [journey!.id, reference!.id, capture!.id, changeId, message],
     );
     await this.event('replay-finished', { run: run!.id, change: changeId, journey: journeyName, detail: { outcome: 'error', error: message } });
-    return { run: run!.id, journey: journeyName, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], executed: [] as StepCoverage[] };
+    return { run: run!.id, journey: journeyName, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], executed: [] as StepCoverage[], notExecuted: [] as string[] };
   }
 
   private async waitForRestart(superseded: () => string | null, logOffset = appLogSize()): Promise<void> {
