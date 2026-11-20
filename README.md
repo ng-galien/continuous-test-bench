@@ -173,7 +173,9 @@ précédent garde les désignations de sa première apparition. Dans `uncovered`
 quittée pendant un pas où il agissait porte `pageLeft` (parcours et pas) : il a pu s'exécuter sans être mesuré. Une exécution en écart peut être proposée en remplacement par
 `propose_replacement`, avec une explication pour chacun de ses écarts, pour chaque groupe, ou pour tous les écarts venant
 d'un fichier (`{"file": "…", "explanation": "…"}`). Chaque écart y reçoit son origine : fichiers désignés, ou fichier servi
-à l'adresse d'une requête, avec les changements qui les ont touchés. Avec `files` (les fichiers du proposant), les écarts
+à l'adresse d'une requête, avec les changements qui les ont touchés. Une explication de fichier ne couvre que les écarts dont toutes les origines sont des
+fichiers expliqués : un écart qui a aussi une autre origine garde cette explication mais reste non expliqué au validateur
+(`partlyExplained` : fichier, explication, autres origines, écarts ; `ctb proposal` et l'écran le disent). Avec `files` (les fichiers du proposant), les écarts
 qui ne tiennent qu'aux fichiers des autres sont montrés comme tels au validateur ; un écart sans origine reste à
 expliquer. Le proposant est prévenu d'une autre proposition en attente sur le parcours ; un remplacement sur une
 exécution comparée à une référence remplacée depuis est refusé. La vue d'un remplacement dit en tête le nombre d'écarts et s'ils sont tous expliqués,

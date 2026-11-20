@@ -496,13 +496,13 @@ export class Screen {
     const d: any = await this.bench.proposalDetail(id);
     const groups: any[] = [];
     for (const x of d.deviations) {
-      const key = JSON.stringify([x.measure, x.class, x.kind, x.before, x.after, x.explanation]);
+      const key = JSON.stringify([x.measure, x.class, x.kind, x.before, x.after, x.explanation, x.partlyExplainedBy]);
       const g = groups.find((y) => y.key === key);
       if (g) {
         g.ids.push(x.id);
         if (!g.steps.includes(x.step)) g.steps.push(x.step);
         for (const f of x.changed_functions || []) if (!g.functions.some((y: any) => y.file === f.file && y.function === f.function)) g.functions.push(f);
-      } else groups.push({ key, ids: [x.id], steps: [x.step], measure: x.measure, class: x.class, kind: x.kind, before: x.before, after: x.after, explanation: x.explanation, functions: [...(x.changed_functions || [])] });
+      } else groups.push({ key, ids: [x.id], steps: [x.step], measure: x.measure, class: x.class, kind: x.kind, before: x.before, after: x.after, explanation: x.explanation, ...(x.partlyExplainedBy ? { partlyExplainedBy: x.partlyExplainedBy } : {}), functions: [...(x.changed_functions || [])] });
     }
     return { ...d.proposal, variables: d.variables, groups: groups.map(({ key, ...g }) => g), steps: d.steps };
   }
