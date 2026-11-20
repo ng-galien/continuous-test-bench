@@ -134,7 +134,10 @@ Après un changement de code, `change_response` donne la réponse du banc au der
 (`{"after": <dernier changement lu>}`) ou lit celle d'un changement donné (`{"change": <numéro>}`) ; un numéro inconnu est
 refusé avec le numéro du dernier changement. Les écarts identiques sur plusieurs pas y sont regroupés. Avec
 `{"paths": ["features/shelf"]}`, seuls comptent les changements qui portent un de ces fichiers ou dossiers : un agent lit
-son changement même quand d'autres changent le code en même temps. La réponse est courte : lignes modifiées en plages,
+son changement même quand d'autres changent le code en même temps. Chaque exécution de la réponse porte `why`, la raison de son
+rejeu. Un parcours dont la dernière exécution n'est pas propre est rejoué dès qu'un fichier que traverse cette exécution
+ou sa référence change ; `notCleanNotReplayed` nomme ceux que le changement ne touche pas, dont l'état reste à vérifier.
+Une ligne de niveau module changée dans un script exécuté par une référence fait rejouer ce parcours. La réponse est courte : lignes modifiées en plages,
 écarts consécutifs d'une même zone de la page en un groupe (nombre par sorte, nœuds les moins profonds), valeurs ignorées
 comptées par règle ; `{"detail": true}` la rend complète.
 

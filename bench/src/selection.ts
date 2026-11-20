@@ -134,7 +134,7 @@ async function handleChange(
   }
   const standing = await standingFiles(b, files);
   const settled: { deviations: any[]; files: ChangedFile[] }[] = [];
-  for (const name of interruption || appDown ? [] : selected) {
+  for (const { journey: name } of interruption || appDown ? [] : selected) {
     b.setPhase(`rejeu de ${name}`);
     const since = await designation.sinceReference(b, name, files);
     const runFiles = [...files, ...standing.filter((s) => !since.some((f) => f.path === s.path)), ...since];
@@ -180,53 +180,73 @@ async function handleChange(
         await designation.withoutCauseEffects(b, designation.uncovered(files, runs.flatMap((r) => r.executed), runs.flatMap((r) => r.notExecuted)), runs),
         runs.map((r) => r.run),
       );
-  await response.recordResponse(b, { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs }, appDown, uncovered, unlinked);
+  const notClean = (
+    await all<{ journey: string; run: number; outcome: string }>(
+      b.pool,
+      `select j.name as journey, last.id as run, last.outcome from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
+         join lateral (select id, outcome from run where journey_id = j.id and reference_id = r.id order by id desc limit 1) last on last.outcome <> 'clean'
+        order by j.name`,
+    )
+  ).filter((n) => !runs.some((r) => r.journey === n.journey));
+  const why = Object.fromEntries(selected.map((s) => [s.journey, s.why]));
+  await response.recordResponse(b, { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs, why, notClean }, appDown, uncovered, unlinked);
 }
 
-async function select(b: Bench, files: ChangedFile[]): Promise<{ selected: string[]; unlinked: { file: string; reason: string }[] }> {
-  const refs = await all<{ name: string; coverage: StepCoverage; network: { path: string }[] }>(
-    b.pool,
-    `select j.name, s.coverage, s.measures->'network' as network from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
-       join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0 order by j.name, s.ordinal`,
-  );
-  const inDeviation = new Set(
-    (
-      await all<{ name: string }>(
-        b.pool,
-        `select j.name from journey j join lateral (select outcome from run where journey_id = j.id order by id desc limit 1) last on true
-          where last.outcome <> 'clean'`,
-      )
-    ).map((r) => r.name),
-  );
-  const blobs = new Map<string, string>();
-  const blob = async (hash: string) => {
-    if (!blobs.has(hash)) blobs.set(hash, (await one<{ content: string }>(b.pool, 'select content from source_blob where hash = $1', [hash]))?.content ?? '');
-    return blobs.get(hash)!;
+/** Pas d'un parcours lus par la sélection : ceux de la version vue par sa référence, et ceux de sa dernière exécution quand elle n'est pas propre. */
+export type SelectionStep = { name: string; coverage: StepCoverage; network: { path: string }[] | null; run?: { id: number; outcome: string } };
+
+/** Parcours rejoué et sa raison, dite dans la réponse. */
+export type Selected = { journey: string; why: string };
+
+/**
+ * Choix des parcours à rejouer pour les fichiers d'un changement. Un parcours dont la dernière exécution n'est pas propre
+ * est rejoué dès qu'un fichier que traverse cette exécution ou sa référence change ; dans le doute, il est rejoué.
+ */
+export function chooseJourneys(
+  contract: Contract,
+  files: ChangedFile[],
+  steps: SelectionStep[],
+  contentOf: (hash: string) => string,
+): { selected: Selected[]; unlinked: { file: string; reason: string }[] } {
+  const why = new Map<string, string>();
+  const pick = (name: string, reason: string) => {
+    if (!why.has(name)) why.set(name, reason);
   };
-  const selected = new Set<string>();
-  const unlinked: { file: string; reason: string }[] = [];
+  const refs = steps.filter((s) => !s.run);
+  const lastRun = new Map<string, { id: number; outcome: string }>();
+  for (const s of steps) if (s.run) lastRun.set(s.name, s.run);
   const everyJourney = [...new Set(refs.map((r) => r.name))];
+  const unlinked: { file: string; reason: string }[] = [];
   for (const f of files) {
-    const current = f.toHash ? await blob(f.toHash) : '';
-    const url = servedPath(b.contract, f.path);
-    const reach = pageWideReach(f, url, current, refs, f.fromHash ? await blob(f.fromHash) : '');
+    const current = f.toHash ? contentOf(f.toHash) : '';
+    const url = servedPath(contract, f.path);
+    const reach = pageWideReach(f, url, current, refs, f.fromHash ? contentOf(f.fromHash) : '');
     if (reach) {
-      for (const name of reach === 'all' ? everyJourney : reach) selected.add(name);
+      const reason = pageWideReason(f);
+      for (const name of reach === 'all' ? everyJourney : reach) pick(name, reason);
       continue;
     }
     let linked = false;
-    for (const r of refs) {
-      const c = r.coverage[f.path];
-      const loads = url !== null && (r.network || []).some((n) => n.path.split('?')[0] === url);
+    for (const s of steps) {
+      const c = s.coverage?.[f.path];
+      const loads = url !== null && (s.network || []).some((n) => n.path.split('?')[0] === url);
       if (!c && !loads) continue;
       linked = true;
-      if (selected.has(r.name)) continue;
-      if (inDeviation.has(r.name) || (!c && loads)) {
-        selected.add(r.name);
+      if (why.has(s.name)) continue;
+      const last = lastRun.get(s.name);
+      if (last) {
+        pick(s.name, `dernière exécution non propre (exécution ${last.id}, ${last.outcome}), ${f.path} traversé par ${s.run ? 'cette exécution' : 'la référence'} a changé`);
         continue;
       }
-      if (!c) continue;
-      if (journeyTouched(c, f, c.hash === f.toHash ? null : changedLines(await blob(c.hash), current))) selected.add(r.name);
+      if (!c) {
+        pick(s.name, `${f.path} chargé par la référence a changé`);
+        continue;
+      }
+      if (isScript(f.path) && f.toHash && moduleLevelLines(current, f.newChanged).length) {
+        pick(s.name, `niveau module de ${f.path} changé, exécuté au chargement par la référence`);
+        continue;
+      }
+      if (journeyTouched(c, f, c.hash === f.toHash ? null : changedLines(contentOf(c.hash), current))) pick(s.name, `lignes changées de ${f.path} exécutées par la référence`);
     }
     if (!linked && !isScript(f.path)) {
       unlinked.push({
@@ -238,7 +258,40 @@ async function select(b: Bench, files: ChangedFile[]): Promise<{ selected: strin
       });
     }
   }
-  return { selected: [...selected].sort(), unlinked };
+  return { selected: [...why].map(([journey, reason]) => ({ journey, why: reason })).sort((x, y) => x.journey.localeCompare(y.journey)), unlinked };
+}
+
+export function pageWideReason(f: Pick<ChangedFile, 'path' | 'side' | 'fromHash' | 'toHash'>): string {
+  if (f.side === 'server') {
+    if (!f.toHash) return `script serveur ${f.path} supprimé : ses déclarations pouvaient toucher toute page`;
+    if (!f.fromHash) return `script serveur nouveau ${f.path} : ses déclarations de niveau module (routes, liens, scripts de page) peuvent toucher toute page`;
+    return `niveau module de ${f.path} changé (routes, liens, scripts de page) : toute page peut en dépendre`;
+  }
+  return `${f.path} nouveau, de la sorte ${path.extname(f.path)} que chargent les pages de ce parcours`;
+}
+
+async function select(b: Bench, files: ChangedFile[]): Promise<{ selected: Selected[]; unlinked: { file: string; reason: string }[] }> {
+  const steps = await all<SelectionStep & { run_id: number | null; run_outcome: string | null }>(
+    b.pool,
+    `select j.name, s.coverage, s.measures->'network' as network, null::int as run_id, null::text as run_outcome
+       from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
+       join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0
+     union all
+     select j.name, s.coverage, s.measures->'network', last.id, last.outcome
+       from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
+       join lateral (select id, outcome, capture_id from run where journey_id = j.id and reference_id = r.id order by id desc limit 1) last on last.outcome <> 'clean'
+       join capture_step s on s.capture_id = last.capture_id and s.ordinal > 0`,
+  );
+  for (const s of steps) if (s.run_id !== null) s.run = { id: s.run_id, outcome: s.run_outcome! };
+  const hashes = new Set<string>();
+  for (const f of files) {
+    if (f.toHash) hashes.add(f.toHash);
+    if (f.fromHash) hashes.add(f.fromHash);
+    for (const s of steps) if (s.coverage?.[f.path]) hashes.add(s.coverage[f.path].hash);
+  }
+  const blobs = new Map<string, string>();
+  for (const hash of hashes) blobs.set(hash, b.blobContent.get(hash) ?? (await one<{ content: string }>(b.pool, 'select content from source_blob where hash = $1', [hash]))?.content ?? '');
+  return chooseJourneys(b.contract, files, steps, (hash) => blobs.get(hash) ?? '');
 }
 
 /**

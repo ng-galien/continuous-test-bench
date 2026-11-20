@@ -16,6 +16,10 @@ export type ChangeOutcome = {
   runs: ReplayResult[];
   readyAt: Date;
   delayMs: number;
+  /** Raison de chaque parcours rejoué. */
+  why?: Record<string, string>;
+  /** Parcours non rejoués dont la dernière exécution, comparée à leur référence, n'est pas propre. */
+  notClean?: { journey: string; run: number; outcome: string }[];
 };
 
 type RunDeviation = { id?: number; step: number; action: string; measure: string; class: string; kind: string; reference: unknown; observed: unknown; traceId: string; changedFunctions: unknown[] };
@@ -162,9 +166,11 @@ export async function recordResponse(
     ...(appDown ? { appDown } : {}),
     replayed: appDown && !appDown.during ? [] : runs.map((r) => r.journey),
     notReplayed: appDown && !appDown.during ? [] : journeys.filter((j) => !runs.some((r) => r.journey === j)),
+    ...(c.notClean?.length ? { notCleanNotReplayed: c.notClean } : {}),
     runs: runs.map((r) => ({
       journey: r.journey,
       run: r.run,
+      ...(c.why?.[r.journey] ? { why: c.why[r.journey] } : {}),
       outcome: r.outcome,
       ...((r as any).error ? { error: (r as any).error } : {}),
       deviations: r.deviations,
@@ -222,6 +228,7 @@ export async function awaitResponse(b: Bench, after: number | undefined, timeout
         runs: body.runs.map((r: any, i: number) => ({
           journey: r.journey,
           run: r.run,
+          ...(r.why ? { why: r.why } : {}),
           outcome: r.outcome,
           ...(r.error ? { error: r.error } : {}),
           deviationCount: (r.deviations ?? []).length,
@@ -231,7 +238,8 @@ export async function awaitResponse(b: Bench, after: number | undefined, timeout
         })),
         note:
           (body.interrupted && body.note ? `${body.note} ` : '') +
-          'Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id.' +
+          'Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id. why : raison du rejeu de chaque parcours.' +
+          (body.notCleanNotReplayed?.length ? ' notCleanNotReplayed : parcours non touchés par ce changement dont la dernière exécution n\'est pas propre ; leur état n\'est pas vérifié par cette réponse.' : '') +
           (causes.length ? ' causes : fichier supprimé ou script qui ne s\'exécute plus, dit une fois ; fromCause résume par exécution les écarts qui en découlent (ids pour deviation_read) au lieu de les lister.' : '') +
           (inEveryGroup.length ? ' changedFunctionsInEveryGroup : désignations communes à tous les groupes, retirées de chaque groupe.' : ''),
       };

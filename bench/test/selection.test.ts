@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { isScript, servedPath } from '../src/common.ts';
-import { journeyTouched, pageWideReach, replaceContract } from '../src/selection.ts';
+import { chooseJourneys, journeyTouched, pageWideReach, replaceContract } from '../src/selection.ts';
 import { withTimeout } from '../src/replay.ts';
 import { ServerCoverage } from '../src/inspector.ts';
 import { changedLines, moduleLevelLines } from '../src/sources.ts';
@@ -138,4 +138,50 @@ test('un contrat relu remplace le contrat en place, pour chaque module qui le ti
   assert.equal(replaceContract(held, next), true);
   assert.deepEqual(view.contract, next);
   assert.equal('extra' in view.contract, false);
+});
+
+test('une dernière exécution non propre fait rejouer son parcours quand un fichier qu elle traverse change', () => {
+  const notes = 'function load() {\n  return 1;\n}\nfunction submit() {\n  return 2;\n}\n';
+  const changed = notes.replace('return 2', 'return 3');
+  const blobs: Record<string, string> = { n1: notes, n2: changed };
+  const cov = { 'sample-app/public/notes/notes.js': { hash: 'n1', side: 'browser' as const, lines: [1, 2, 3], functions: [{ name: 'load', start: 1, end: 3 }] } };
+  const steps = [
+    { name: 'pret-livre', coverage: {}, network: [{ path: '/static/books/detail.js' }] },
+    { name: 'pret-livre', coverage: cov, network: [{ path: '/static/notes/notes.js' }, { path: '/static/notes/notes.css' }], run: { id: 442, outcome: 'deviations' } },
+    { name: 'recherche-auteur', coverage: {}, network: [{ path: '/static/style.css' }] },
+  ];
+  const file = { path: 'sample-app/public/notes/notes.js', side: 'browser' as const, fromHash: 'n1', toHash: 'n2', newChanged: [5], functions: ['submit'] };
+  const out = chooseJourneys(contract, [file], steps, (h) => blobs[h] ?? '');
+  assert.deepEqual(out.selected.map((s) => s.journey), ['pret-livre']);
+  assert.match(out.selected[0].why, /exécution 442/);
+  const css = { path: 'sample-app/public/notes/notes.css', side: 'browser' as const, fromHash: 'c1', toHash: null, newChanged: [], functions: [] };
+  const gone = chooseJourneys(contract, [css], steps, (h) => blobs[h] ?? '');
+  assert.deepEqual(gone.selected.map((s) => s.journey), ['pret-livre']);
+  assert.deepEqual(gone.unlinked, []);
+});
+
+test('une référence propre qui n exécute pas la fonction changée n est pas rejouée, et chaque rejeu a sa raison', () => {
+  const notes = 'function load() {\n  return 1;\n}\nfunction noteItem() {\n  return 2;\n}\n';
+  const blobs: Record<string, string> = { n1: notes, n2: notes.replace('return 2', 'return 3') };
+  const loadOnly = { 'sample-app/public/notes/notes.js': { hash: 'n1', side: 'browser' as const, lines: [1, 2, 3], functions: [{ name: 'load', start: 1, end: 3 }] } };
+  const both = { 'sample-app/public/notes/notes.js': { hash: 'n1', side: 'browser' as const, lines: [1, 2, 3, 4, 5, 6], functions: [{ name: 'load', start: 1, end: 3 }, { name: 'noteItem', start: 4, end: 6 }] } };
+  const steps = [
+    { name: 'creation-livre', coverage: loadOnly, network: [{ path: '/static/notes/notes.js' }] },
+    { name: 'notes-lecture', coverage: both, network: [{ path: '/static/notes/notes.js' }] },
+  ];
+  const file = { path: 'sample-app/public/notes/notes.js', side: 'browser' as const, fromHash: 'n1', toHash: 'n2', newChanged: [5], functions: ['noteItem'] };
+  const out = chooseJourneys(contract, [file], steps, (h) => blobs[h] ?? '');
+  assert.deepEqual(out.selected, [{ journey: 'notes-lecture', why: 'lignes changées de sample-app/public/notes/notes.js exécutées par la référence' }]);
+});
+
+test('des lignes de niveau module insérées dans un script exécuté par la référence le font rejouer', () => {
+  const notes = 'const a = 1;\nfunction load() {\n  return a;\n}\n';
+  const blobs: Record<string, string> = { n1: notes, n2: "import './probe.js';\n" + notes };
+  const cov = { 'sample-app/public/notes/notes.js': { hash: 'n1', side: 'browser' as const, lines: [1, 2, 3, 4], functions: [{ name: 'load', start: 2, end: 4 }] } };
+  const steps = [{ name: 'notes-lecture', coverage: cov, network: [{ path: '/static/notes/notes.js' }] }];
+  const file = { path: 'sample-app/public/notes/notes.js', side: 'browser' as const, fromHash: 'n1', toHash: 'n2', newChanged: [1], functions: ['(niveau module)'] };
+  assert.deepEqual(chooseJourneys(contract, [file], steps, (h) => blobs[h] ?? '').selected.map((s) => s.journey), ['notes-lecture']);
+  const added = { ...file, newChanged: [5, 6, 7] };
+  blobs.n3 = notes + 'function other() {\n  return 2;\n}\n';
+  assert.deepEqual(chooseJourneys(contract, [{ ...added, toHash: 'n3' }], steps, (h) => blobs[h] ?? '').selected, []);
 });
