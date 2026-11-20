@@ -87,3 +87,19 @@ test('avec files, les écarts des fichiers des autres sont montrés comme tels',
   assert.equal(inserted[0].find((e: any) => e.deviation === 1).foreign, true);
   assert.equal(inserted[0].find((e: any) => e.deviation === 2).explanation, 'tri');
 });
+
+test('un fichier présent que la proposition n a pas exécuté n est pas rangé parmi les sources retirées', async () => {
+  const { compareSources, splitRemoved } = await import('../src/proposals.ts');
+  const before = new Map([['sample-app/otel.js', 'o1'], ['sample-app/public/notes/notes.css', 'c1'], ['sample-app/server.js', 's1']]);
+  const after = new Map([['sample-app/server.js', 's1']]);
+  const out = splitRemoved(compareSources(before, after), new Set(['sample-app/otel.js', 'sample-app/server.js']));
+  assert.deepEqual(out.removed, ['sample-app/public/notes/notes.css']);
+  assert.deepEqual(out.notSeen, ['sample-app/otel.js']);
+});
+
+test('une attente plafonnée le dit, une attente sous le plafond ne dit rien', async () => {
+  const { capNote, maxWaitMs } = await import('../src/proposals.ts');
+  assert.deepEqual(capNote(1000, maxWaitMs), {});
+  assert.equal((capNote(590000, maxWaitMs) as any).waitCappedMs, maxWaitMs);
+  assert.deepEqual(capNote(590000, Infinity), {});
+});

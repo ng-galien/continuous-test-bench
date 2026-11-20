@@ -209,7 +209,7 @@ async function proposal() {
   if (waitMs !== undefined && !(waitMs >= 0)) throw new UsageError('--wait <ms> : attente maximale en millisecondes');
   const proposals = await import('../src/proposals.ts');
   if (!id && waitMs !== undefined) {
-    const found: any = await withBench((b) => proposals.awaitProposal(b, values.after ? Number(values.after) : undefined, waitMs));
+    const found: any = await withBench((b) => proposals.awaitProposal(b, values.after ? Number(values.after) : undefined, waitMs, Infinity));
     if (values.json) return print(found);
     if (!found.proposal) {
       console.log(found.note);
@@ -220,7 +220,7 @@ async function proposal() {
     return console.log(`${p.id}  ${p.kind === 'reference' ? 'référence  ' : 'remplacement'}  ${p.journey}${p.run ? ` (exécution ${p.run})` : ''}  par ${p.proposedBy}  (attendue ${found.waitedMs} ms)`);
   }
   if (id && waitMs !== undefined) {
-    const wait = await withBench((b) => proposals.awaitDecision(b, id, waitMs));
+    const wait = await withBench((b) => proposals.awaitDecision(b, id, waitMs, Infinity));
     if (!values.json) console.log(wait.status === 'pending' ? `Toujours en attente après ${wait.waitedMs} ms.` : wait.status.startsWith('pending') ? `Toujours en attente, mais la référence comparée a été remplacée (après ${wait.waitedMs} ms).` : `Décision prise après ${wait.waitedMs} ms d'attente.`);
     if (wait.status.startsWith('pending')) process.exitCode = 3;
   }
@@ -303,10 +303,16 @@ function printProposalView(v: any) {
   const p = v.proposal;
   console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}, état ${p.status}`);
   console.log(`Proposée par ${p.proposedBy} : ${p.reason}`);
+  if (v.deviationCount !== undefined) console.log(`Écarts : ${v.deviationCount}, ${v.allExplained ? 'tous expliqués' : 'pas tous expliqués'}`);
+  if (v.siblings?.length) {
+    console.log(`Remplacements mesurés sur la même version du code (${v.siblings[0].codeVersion === null ? 'initiale' : `changement ${v.siblings[0].codeVersion}`}) :`);
+    for (const x of v.siblings) console.log(`  ${x.proposal}  ${x.journey}  ${x.status}  ${x.deviationCount} écarts  ${x.sameExplanations ? 'mêmes explications' : 'explications différentes'}`);
+  }
   const c = v.comparedTo;
   console.log(c.reference ? `Compare à la référence ${c.reference}${c.becameReference ? `, remplacée par celle-ci (référence ${c.becameReference})` : c.reference === c.active ? ', référence active' : `, référence active ${c.active ?? 'aucune'}`}` : c.note);
   if (c.reference && c.note) console.log(`ATTENTION : ${c.note}`);
   if (v.codeVersions) console.log(`ATTENTION : pas mesurés sur plusieurs versions du code : ${v.codeVersions.map((g: any) => `pas ${g.steps} sur la version ${g.codeVersion ?? 'initiale'}`).join(' ; ')}`);
+  else console.log(`Version du code : tous les pas mesurés sur une seule version (${v.codeVersion === null || v.codeVersion === undefined ? 'initiale' : `changement ${v.codeVersion}`})`);
   if (v.otherPending?.length) console.log(`Autres propositions en attente sur ce parcours : ${v.otherPending.map((o: any) => `${o.proposal} par ${o.proposedBy}${o.run ? ` (exécution ${o.run})` : ''}`).join(', ')}`);
   console.log(`Variables : ${Object.entries(v.variables).map(([k, x]) => `\${${k}} = ${x}`).join(', ') || 'aucune'}`);
   if (v.sources) {
@@ -314,7 +320,8 @@ function printProposalView(v: any) {
     console.log(`Sources vues, référence comparée → proposition : ${s.unchanged} inchangées${s.changed.length ? ` ; changées : ${s.changed.join(', ')}` : ''}`);
     for (const m of s.movedIdenticalContent) console.log(`  déplacée, contenu identique : ${m.from} → ${m.to}`);
     if (s.added.length) console.log(`  ajoutées : ${s.added.join(', ')}`);
-    if (s.removed.length) console.log(`  retirées : ${s.removed.join(', ')}`);
+    if (s.removed.length) console.log(`  retirées (fichiers supprimés) : ${s.removed.join(', ')}`);
+    if (s.notSeen?.length) console.log(`  non vues par cette exécution (fichiers présents) : ${s.notSeen.join(', ')}`);
   }
   if (v.byOrigin?.length) {
     console.log('Origine des écarts (fichiers désignés ou servis, changements depuis la version vue par la référence) :');

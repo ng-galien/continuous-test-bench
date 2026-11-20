@@ -310,8 +310,8 @@ export const maxWaitMs = 120000;
 const pollMs = 250;
 
 /** Attend, sans que l'appelant sonde, que `ready` rende une valeur ; rend undefined au délai. */
-export async function waitFor<T>(ready: () => Promise<T | undefined>, waitMs: number, interval = pollMs): Promise<T | undefined> {
-  const deadline = Date.now() + Math.min(Math.max(waitMs || 0, 0), maxWaitMs);
+export async function waitFor<T>(ready: () => Promise<T | undefined>, waitMs: number, interval = pollMs, max = maxWaitMs): Promise<T | undefined> {
+  const deadline = Date.now() + Math.min(Math.max(waitMs || 0, 0), max);
   for (;;) {
     const value = await ready();
     if (value !== undefined) return value;
@@ -322,7 +322,11 @@ export async function waitFor<T>(ready: () => Promise<T | undefined>, waitMs: nu
 }
 
 /** Première proposition en attente de numéro supérieur à `after`, attendue au plus `waitMs`. */
-export async function awaitProposal(b: Bench, after: number | undefined, waitMs: number) {
+/** Attente plafonnée : dite dans la réponse quand la durée demandée dépasse le plafond. */
+export const capNote = (waitMs: number, max: number) =>
+  waitMs > max ? { waitCappedMs: max, waitNote: `Attente demandée ${waitMs} ms, plafonnée à ${max} ms : rappelez pour attendre davantage.` } : {};
+
+export async function awaitProposal(b: Bench, after: number | undefined, waitMs: number, max = maxWaitMs) {
   const t0 = Date.now();
   const found = await waitFor(
     () =>
@@ -334,16 +338,18 @@ export async function awaitProposal(b: Bench, after: number | undefined, waitMs:
         [after ?? 0],
       ),
     waitMs,
+    pollMs,
+    max,
   );
   if (found) {
     const { pendingNow, ...proposal } = found;
-    return { proposal, pendingNow, waitedMs: Date.now() - t0, next: `proposal_wait {"after": ${proposal.id}} attend la suivante ; proposal_read {"proposal": ${proposal.id}} la montre.` };
+    return { proposal, pendingNow, waitedMs: Date.now() - t0, ...capNote(waitMs, max), next: `proposal_wait {"after": ${proposal.id}} attend la suivante ; proposal_read {"proposal": ${proposal.id}} la montre.` };
   }
-  return { proposal: null, waitedMs: Date.now() - t0, note: `Aucune proposition en attente de numéro supérieur à ${after ?? 0} pendant l'attente ; rappelez avec le même after.` };
+  return { proposal: null, waitedMs: Date.now() - t0, ...capNote(waitMs, max), note: `Aucune proposition en attente de numéro supérieur à ${after ?? 0} pendant l'attente ; rappelez avec le même after.` };
 }
 
 /** Attend la décision sur une proposition, au plus `waitMs` ; rend l'état atteint et la durée d'attente. */
-export async function awaitDecision(b: Bench, id: number, waitMs: number) {
+export async function awaitDecision(b: Bench, id: number, waitMs: number, max = maxWaitMs) {
   const t0 = Date.now();
   if (!(await one(b.pool, 'select 1 from proposal where id = $1', [id]))) throw new BenchError(`Proposition inconnue : ${id}.`);
   const status = await waitFor(async () => {
@@ -354,8 +360,8 @@ export async function awaitDecision(b: Bench, id: number, waitMs: number) {
       [id],
     );
     return row && row.status !== 'pending' ? row.status : row?.replaced ? 'pending, référence comparée remplacée' : undefined;
-  }, waitMs);
-  return { status: status ?? 'pending', waitedMs: Date.now() - t0 };
+  }, waitMs, pollMs, max);
+  return { status: status ?? 'pending', waitedMs: Date.now() - t0, ...capNote(waitMs, max) };
 }
 
 /** Référence contre laquelle une proposition compare, référence active du parcours et, si elles diffèrent, le remplacement survenu depuis. */
@@ -401,6 +407,16 @@ async function sourcesSeen(b: Bench, captureId: number) {
     [captureId],
   );
   return new Map(rows.map((r) => [r.path, r.hash]));
+}
+
+async function currentSources(b: Bench) {
+  return new Set((await all<{ path: string }>(b.pool, 'select path from source_head')).map((r) => r.path));
+}
+
+/** Un fichier vu par la référence et pas par la proposition n'est retiré que s'il n'existe plus ; sinon il est non vu par cette exécution. */
+export function splitRemoved<S extends { removed: string[] }>(sources: S, existing: Set<string>): S & { notSeen?: string[] } {
+  const notSeen = sources.removed.filter((p) => existing.has(p));
+  return { ...sources, removed: sources.removed.filter((p) => !existing.has(p)), ...(notSeen.length ? { notSeen } : {}) };
 }
 
 /** Fichiers vus par la référence comparée et par la proposition : changés, ajoutés, retirés, et déplacés au contenu identique. */
@@ -484,8 +500,8 @@ export async function proposalView(b: Bench, id: number) {
     };
   });
 
-  let sources: ReturnType<typeof compareSources> | undefined;
-  if (baseRef) sources = compareSources(await sourcesSeen(b, baseRef.selection_capture_id), await sourcesSeen(b, proposal.capture_id));
+  let sources: (ReturnType<typeof compareSources> & { notSeen?: string[] }) | undefined;
+  if (baseRef) sources = splitRemoved(compareSources(await sourcesSeen(b, baseRef.selection_capture_id), await sourcesSeen(b, proposal.capture_id)), await currentSources(b));
   const movedTo = new Map((sources?.movedIdenticalContent ?? []).map((m) => [m.to, m.from]));
   const markMoved = (fns: any[]) => fns.map((f) => (movedTo.has(f.file) ? { ...f, movedIdenticalContentFrom: movedTo.get(f.file) } : f));
 
@@ -526,10 +542,15 @@ export async function proposalView(b: Bench, id: number) {
   }
 
   const validation = await one(b.pool, 'select decision, validated_by, reason, at from validation where proposal_id = $1', [id]);
+  const versions = await recordingVersions(b.pool, proposal.capture_id);
+  const deviationIds = deviations.flatMap((e) => e.ids);
+  const explainedCount = proposal.run_id ? deviations.filter((e) => e.explanation).reduce((n, e) => n + e.ids.length, 0) : 0;
   return {
     proposal: { id: proposal.id, journey: proposal.journey_name, kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at },
+    ...(proposal.run_id ? { deviationCount: deviationIds.length, allExplained: explainedCount === deviationIds.length } : {}),
     comparedTo: base,
-    ...(await (async () => { const v = await recordingVersions(b.pool, proposal.capture_id); return v.mixed ? { codeVersions: v.groups, codeVersionsNote: v.note } : {}; })()),
+    ...(versions.mixed ? { codeVersions: versions.groups, codeVersionsNote: versions.note } : { codeVersion: versions.steps[0]?.codeVersion ?? null }),
+    ...(proposal.run_id ? await (async () => { const sib = await siblings(b, proposal); return sib.length ? { siblings: sib } : {}; })() : {}),
     ...(proposal.status === 'pending' ? await (async () => { const o = await pendingOn(b, proposal.journey_name, proposal.id); return o.length ? { otherPending: o } : {}; })() : {}),
     variables,
     ...(sources ? { sources } : {}),
@@ -540,10 +561,33 @@ export async function proposalView(b: Bench, id: number) {
     validation,
     note:
       'Vue courte : le pas 1 donne l\'arbre entier, chaque pas suivant ce qui change par rapport au précédent ; valeurs ignorées au rejeu regroupées par règle ; ' +
-      'sources : fichiers vus par la référence comparée et par la proposition, movedIdenticalContent pour un déplacement sans changement de contenu. ' +
+      'sources : fichiers vus par la référence comparée et par la proposition, movedIdenticalContent pour un déplacement sans changement de contenu, removed pour un fichier qui n\'existe plus, notSeen pour un fichier présent que cette exécution n\'a pas exécuté. ' +
+      'deviationCount et allExplained en tête ; siblings : remplacements mesurés sur la même version du code (codeVersion), avec sameExplanations. ' +
       (proposal.run_id ? '' : baseRef ? 'againstReference : comparaison pas à pas avec la référence comparée, comme au rejeu. ' : '') +
       'detail: true (ctb proposal <id> --full) rend chaque pas en entier.',
   };
+}
+
+/**
+ * Remplacements nés du même changement de code : propositions dont l'exécution a été mesurée sur la même version du code
+ * (dernier changement détecté avant son début), avec leur parcours, état, nombre d'écarts et si leurs explications sont
+ * les mêmes que celles de cette proposition.
+ */
+async function siblings(b: Bench, proposal: { id: number; run_id: number; explanations: any[] }) {
+  const texts = (e: any[]) => JSON.stringify([...new Set((e || []).map((x: any) => x.explanation))].sort());
+  const rows = await all<{ id: number; journey: string; status: string; run: number; explanations: any[]; deviations: number; version: number | null }>(
+    b.pool,
+    `with v as (select (select max(c.id) from code_change c where c.detected_at <= r.started_at) as version from run r where r.id = $1)
+     select p.id, p.journey_name as journey, p.status, p.run_id as run, p.explanations,
+            (select count(*)::int from deviation d where d.run_id = p.run_id) as deviations, v.version
+       from proposal p join run r on r.id = p.run_id, v
+      where p.kind = 'replacement' and p.id <> $2
+        and (select max(c.id) from code_change c where c.detected_at <= r.started_at) is not distinct from v.version
+      order by p.id`,
+    [proposal.run_id, proposal.id],
+  );
+  const own = texts(proposal.explanations);
+  return rows.map((r) => ({ proposal: r.id, journey: r.journey, status: r.status, run: r.run, deviationCount: r.deviations, codeVersion: r.version, sameExplanations: texts(r.explanations) === own }));
 }
 
 /** Écarts groupés par explication, puis par zone de la page. */

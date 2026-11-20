@@ -281,9 +281,10 @@ export async function awaitResponse(b: Bench, after: number | undefined, timeout
       return { ...short, note: `${full.note} ${short.note}` };
     }
     if (Date.now() >= deadline) {
-      if (!wanted.length) return { pending: true, state: b.state() };
+      const capped = timeoutMs > 120000 ? { waitCappedMs: 120000, waitNote: `Attente demandée ${timeoutMs} ms, plafonnée à 120000 ms : rappelez pour attendre davantage.` } : {};
+      if (!wanted.length) return { pending: true, ...capped, state: b.state() };
       const last = await one<{ id: number }>(b.pool, `select max(change_id) as id from response`);
-      return { pending: true, paths: wanted, lastChange: last?.id ?? null, note: `Aucune réponse à un changement qui porte ${wanted.join(', ')}${after !== undefined ? ` après le changement ${after}` : ''} pendant l'attente.`, state: b.state() };
+      return { pending: true, ...capped, paths: wanted, lastChange: last?.id ?? null, note: `Aucune réponse à un changement qui porte ${wanted.join(', ')}${after !== undefined ? ` après le changement ${after}` : ''} pendant l'attente.`, state: b.state() };
     }
     await new Promise<void>((resolve) => {
       const t = setTimeout(resolve, Math.max(0, deadline - Date.now()));
