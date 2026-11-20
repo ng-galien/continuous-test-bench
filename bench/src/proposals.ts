@@ -6,6 +6,7 @@ import { describeAction } from './browser.ts';
 import { activeReference, ajv, BenchError, validateJourney, type JourneyDefinition } from './common.ts';
 import type { Bench } from './engine.ts';
 import { urlToSource } from './sources.ts';
+import { recordingVersions } from './sessions.ts';
 
 /** Propositions en attente sur un parcours, pour prévenir un second proposant. */
 export async function pendingOn(b: Bench, journey: string, except?: number) {
@@ -37,10 +38,12 @@ export async function proposeReference(b: Bench, sessionId: string, agent: strin
     [s.journey, s.captureId, agent || s.agent, reason, definition],
   );
   await b.event('proposal', { proposal: proposal!.id, journey: s.journey, actor: agent || s.agent, detail: { kind: 'reference', steps: s.steps.length } });
+  const versions = await recordingVersions(b.pool, s.captureId);
   await b.closeSession(sessionId, 'proposée');
   return {
     proposal: proposal!.id,
     status: 'pending',
+    ...(versions.mixed ? { codeVersions: versions.groups, warning: versions.note } : {}),
     ...pendingWarning(s.journey, await pendingOn(b, s.journey, proposal!.id)),
     steps: definition.actions.map(describeAction),
     validation: `En attente de l'autorité : ctb validate ${proposal!.id} --by "<nom>" --reason "<raison>" (geste hors des outils des agents).`,
@@ -370,6 +373,7 @@ export async function comparedTo(b: Bench, proposal: { id: number; kind: string;
     'select r.id, r.proposal_id, r.created_at from reference r join journey j on j.id = r.journey_id where j.name = $1 and r.replaced_at is null',
     [proposal.journey_name],
   );
+  if (!base && active?.proposal_id === proposal.id) return { reference: null, active: active.id, becameReference: active.id, note: `Première référence du parcours : devenue la référence ${active.id}.` };
   if (!base) return { reference: null, active: active?.id ?? null, note: active ? `Parcours référencé depuis la proposition : référence active ${active.id}.` : 'Parcours sans référence : proposition d\'une première référence.' };
   if (base.id === active?.id) return { reference: base.id, active: active.id };
   const replaced = await one<{ replaced_at: Date; replaced_by: number; by_proposal: number }>(
@@ -525,6 +529,7 @@ export async function proposalView(b: Bench, id: number) {
   return {
     proposal: { id: proposal.id, journey: proposal.journey_name, kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at },
     comparedTo: base,
+    ...(await (async () => { const v = await recordingVersions(b.pool, proposal.capture_id); return v.mixed ? { codeVersions: v.groups, codeVersionsNote: v.note } : {}; })()),
     ...(proposal.status === 'pending' ? await (async () => { const o = await pendingOn(b, proposal.journey_name, proposal.id); return o.length ? { otherPending: o } : {}; })() : {}),
     variables,
     ...(sources ? { sources } : {}),

@@ -306,6 +306,7 @@ function printProposalView(v: any) {
   const c = v.comparedTo;
   console.log(c.reference ? `Compare à la référence ${c.reference}${c.becameReference ? `, remplacée par celle-ci (référence ${c.becameReference})` : c.reference === c.active ? ', référence active' : `, référence active ${c.active ?? 'aucune'}`}` : c.note);
   if (c.reference && c.note) console.log(`ATTENTION : ${c.note}`);
+  if (v.codeVersions) console.log(`ATTENTION : pas mesurés sur plusieurs versions du code : ${v.codeVersions.map((g: any) => `pas ${g.steps} sur la version ${g.codeVersion ?? 'initiale'}`).join(' ; ')}`);
   if (v.otherPending?.length) console.log(`Autres propositions en attente sur ce parcours : ${v.otherPending.map((o: any) => `${o.proposal} par ${o.proposedBy}${o.run ? ` (exécution ${o.run})` : ''}`).join(', ')}`);
   console.log(`Variables : ${Object.entries(v.variables).map(([k, x]) => `\${${k}} = ${x}`).join(', ') || 'aucune'}`);
   if (v.sources) {

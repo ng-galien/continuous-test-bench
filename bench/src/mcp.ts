@@ -97,7 +97,9 @@ export function buildServer(bench: Bench): McpServer {
       title: 'Agir',
       description:
         'Exécute une action sémantique dans la session (jamais de coordonnées), attend la fin de l\'activité réseau et renvoie les mesures du pas : ' +
-        'arbre d\'accessibilité, requêtes, erreurs console, hauteur, durée, écarts aux invariants globaux, identifiant de trace, fonctions exécutées. Arguments : session, action.',
+        'version du code (codeVersion), différence de l\'arbre d\'accessibilité avec le pas précédent sur la même page (ariaChanges) ou arbre d\'une page nouvelle borné à 60 lignes (aria, ariaTruncated), ' +
+        'requêtes, erreurs console, hauteur, durée, écarts aux invariants globaux, identifiant de trace, fonctions exécutées hors plomberie (executedOmitted), codeVersions quand les pas couvrent plusieurs versions du code, refused quand l\'application ne répondait pas. ' +
+        'session_observe rend l\'arbre entier. Arguments : session, action.',
       inputSchema: { session: z.string(), action },
     },
     guarded((a: any) => bench.act(a.session, a.action)),
@@ -105,7 +107,7 @@ export function buildServer(bench: Bench): McpServer {
 
   register(
     'session_observe',
-    { title: 'Observer', description: 'Renvoie l\'état courant de la page de la session, sans enregistrer de pas. Arguments : session.', inputSchema: { session: z.string() } },
+    { title: 'Observer', description: 'Renvoie l\'état courant de la page de la session, arbre d\'accessibilité entier, sans enregistrer de pas. Arguments : session.', inputSchema: { session: z.string() } },
     guarded((a: any) => bench.observe(a.session)),
   );
 
