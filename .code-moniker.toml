@@ -1,0 +1,97 @@
+default_rules = false
+
+[rules.taxonomy]
+patterns = ["dependency"]
+components = [
+  "bench",
+  "application",
+  "server",
+  "page",
+  "engine",
+  "assembly",
+  "mcp",
+  "screen",
+  "command",
+  "browser-driver",
+  "playwright",
+  "protocol-sdk",
+]
+
+[aliases]
+imports = "(kind = 'imports_symbol' OR kind = 'imports_module')"
+bench_source = "source ~ '**/dir:bench/**'"
+bench_target = "target ~ '**/dir:bench/**'"
+application_target = "target ~ '**/dir:sample-app/**'"
+page_source = "source ~ '**/dir:bench/dir:screen/**'"
+server_source = "source ~ '**/dir:bench/dir:src/**'"
+server_target = "target ~ '**/dir:bench/dir:src/**'"
+mcp_source = "source ~ '**/dir:src/module:mcp/**'"
+mcp_target = "target ~ '**/dir:src/module:mcp/**'"
+screen_source = "source ~ '**/dir:src/module:screen/**'"
+screen_target = "target ~ '**/dir:src/module:screen/**'"
+daemon_source = "source ~ '**/dir:src/module:daemon/**'"
+command_source = "source ~ '**/dir:bin/module:ctb/**'"
+assembly_source = "source ~ '**/dir:src/module:engine/**'"
+assembly_target = "target ~ '**/dir:src/module:engine/**'"
+browser_driver_source = "source ~ '**/dir:src/module:browser/**'"
+playwright_target = "target ~ '**/external_pkg:playwright/**'"
+protocol_sdk_target = "target ~ '**/external_pkg:@modelcontextprotocol/**'"
+engine_target = "(target ~ '**/dir:src/module:replay/**' OR target ~ '**/dir:src/module:selection/**' OR target ~ '**/dir:src/module:response/**' OR target ~ '**/dir:src/module:designation/**' OR target ~ '**/dir:src/module:sessions/**' OR target ~ '**/dir:src/module:proposals/**' OR target ~ '**/dir:src/module:browser/**' OR target ~ '**/dir:src/module:engine/**')"
+
+[[refs.where]]
+id        = "bench-dependency-avoids-application"
+expr      = "$bench_source AND $imports => NOT $application_target"
+message   = "Le banc n'importe rien de l'application observée."
+rationale = "Le contrat de l'application est le seul lien entre le banc et elle ; le banc doit pouvoir observer une application d'un autre langage."
+
+[[refs.where]]
+id        = "page-dependency-avoids-server"
+expr      = "$page_source AND $imports => NOT $server_target"
+message   = "La page de l'écran n'importe aucun module du serveur."
+rationale = "La page tourne dans le navigateur de l'humain et ne parle au banc que par l'API de l'écran."
+
+[[refs.where]]
+id        = "server-dependency-avoids-mcp"
+expr      = "$server_source AND NOT $daemon_source AND NOT $mcp_source AND $imports => NOT $mcp_target"
+message   = "Seul le démon assemble le serveur MCP."
+rationale = "Le serveur MCP est une surface posée sur le moteur ; le moteur ne dépend pas de sa surface."
+
+[[refs.where]]
+id        = "server-dependency-avoids-screen"
+expr      = "$server_source AND NOT $screen_source AND $imports => NOT $screen_target"
+message   = "Aucun module du serveur n'importe le serveur de l'écran."
+rationale = "L'écran est un processus à part, lancé par la commande."
+
+[[refs.where]]
+id        = "screen-dependency-avoids-engine"
+severity  = "warn"
+expr      = "$screen_source AND $imports => NOT $engine_target"
+message   = "Le serveur de l'écran importe un module du moteur."
+rationale = "Le schéma de composants montre l'écran comme un processus qui lit la base. Limite proposée : l'écran ne dépend que des lectures, pas du moteur. À promouvoir en erreur quand les lectures de l'écran sont séparées du moteur, ou à retirer si l'écran doit employer le moteur."
+
+[[refs.where]]
+id        = "command-dependency-avoids-engine"
+severity  = "warn"
+expr      = "$command_source AND $imports => NOT $engine_target"
+message   = "La commande ctb importe un module du moteur."
+rationale = "La commande parle au banc par le serveur MCP. Limite proposée : elle ne dépend que de la configuration, de la base et du démarrage. À promouvoir quand les lectures de la commande passent par le serveur ou par un module de lecture."
+
+[[refs.where]]
+id        = "playwright-dependency-stays-in-browser-driver"
+severity  = "warn"
+expr      = "$server_source AND NOT $browser_driver_source AND $imports => NOT $playwright_target"
+message   = "Playwright est importé hors du pilote de navigateur."
+rationale = "Un pilote HTTP et un pilote de commande arrivent à côté du pilote de navigateur ; le moteur ne doit connaître que l'interface d'un pilote. À promouvoir en erreur quand cette interface existe."
+
+[[refs.where]]
+id        = "engine-dependency-avoids-assembly"
+severity  = "warn"
+expr      = "$server_source AND NOT $assembly_source AND NOT $daemon_source AND NOT $mcp_source AND NOT $screen_source AND $imports => NOT $assembly_target"
+message   = "Un module du moteur importe l'assemblage (engine.ts)."
+rationale = "L'assemblage importe les modules ; un module qui importe l'assemblage ferme un cycle. Limite proposée : les modules reçoivent une interface étroite. À promouvoir quand cette interface remplace la classe d'assemblage."
+
+[[refs.where]]
+id        = "protocol-sdk-dependency-stays-in-mcp-and-command"
+expr      = "$server_source AND NOT $mcp_source AND $imports => NOT $protocol_sdk_target"
+message   = "Le SDK du protocole MCP est importé hors du serveur MCP."
+rationale = "Le protocole est porté par le serveur MCP côté banc et par la commande côté client."
