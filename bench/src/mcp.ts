@@ -142,14 +142,18 @@ export function buildServer(bench: Bench): McpServer {
     'propose_replacement',
     {
       title: 'Proposer un remplacement',
-      description: 'Propose une exécution comme nouvelle référence. Chaque écart de l\'exécution doit recevoir une explication ; sinon la proposition est refusée. Arguments : run, agent, reason, explanations [{deviation ou deviations, explanation}].',
+      description:
+        'Propose une exécution comme nouvelle référence. Chaque écart de l\'exécution doit recevoir une explication ; sinon la proposition est refusée, avec les écarts manquants groupés par fichier d\'origine et changement. ' +
+        'Avec files (vos fichiers ou dossiers), les écarts dont l\'origine désignée ne tient qu\'aux fichiers des autres sont montrés comme tels au validateur, sans votre explication ; un écart sans origine désignée reste à expliquer. ' +
+        'Prévient quand une autre proposition attend sur le parcours. Arguments : run, agent, reason, explanations [{deviation, deviations ou file, explanation}], files (facultatif).',
       inputSchema: {
         run: z.number().int(),
         agent: z.string(),
         reason: z.string(),
+        files: z.array(z.string()).optional().describe('Vos fichiers ou dossiers, par exemple ["features/shelf", "public/shelf"]'),
         explanations: z.array(
-          z.object({ deviation: z.number().int().optional(), deviations: z.array(z.number().int()).optional(), explanation: z.string() }),
-        ).describe('Une explication par écart, ou par groupe d\'écarts identiques : {"deviations": [ids], "explanation": "…"}'),
+          z.object({ deviation: z.number().int().optional(), deviations: z.array(z.number().int()).optional(), file: z.string().optional(), explanation: z.string() }),
+        ).describe('Une explication par écart, par groupe d\'écarts ({"deviations": [ids], "explanation": "…"}) ou pour tous les écarts venant d\'un fichier ({"file": "…", "explanation": "…"})'),
       },
     },
     guarded((a: any) => bench.proposeReplacement(a)),

@@ -5,6 +5,7 @@ import { all, one } from './db.ts';
 import { describeAction } from './browser.ts';
 import { activeReference, ajv, BenchError, validateJourney, type JourneyDefinition } from './common.ts';
 import type { Bench } from './engine.ts';
+import { urlToSource } from './sources.ts';
 
 /** Propositions en attente sur un parcours, pour prévenir un second proposant. */
 export async function pendingOn(b: Bench, journey: string, except?: number) {
@@ -46,7 +47,67 @@ export async function proposeReference(b: Bench, sessionId: string, agent: strin
   };
 }
 
-export async function proposeReplacement(b: Bench, input: { run: number; agent: string; reason: string; explanations: { deviation?: number; deviations?: number[]; explanation: string }[] }) {
+/** Un chemin d'agent désigne un fichier : préfixe depuis la racine, ou à partir d'un dossier. */
+export const matchesPath = (file: string, p: string) => file.startsWith(p) || file.includes('/' + p.replace(/^\/+/, ''));
+
+/**
+ * Origine de chaque écart d'une exécution : fichiers désignés (fonctions modifiées exécutées) et, pour une requête,
+ * le fichier servi à son adresse ; avec les changements qui ont touché ces fichiers depuis la version vue par la référence.
+ */
+export async function originsOf(b: Bench, runId: number) {
+  const rows = await all<{ id: number; measure: string; reference: unknown; observed: unknown; changed_functions: any[] }>(
+    b.pool,
+    'select id, measure, reference, observed, changed_functions from deviation where run_id = $1 order by id',
+    [runId],
+  );
+  const window = await one<{ since: Date | null; until: Date }>(
+    b.pool,
+    `select greatest(c.finished_at, (select max(k.finished_at) from run p join capture k on k.id = p.capture_id
+                                     where p.reference_id = r.reference_id and p.outcome = 'clean' and p.started_at < r.started_at)) as since,
+            r.started_at as until
+       from run r join reference f on f.id = r.reference_id join capture c on c.id = f.capture_id where r.id = $1`,
+    [runId],
+  );
+  const origins = new Map<number, string[]>();
+  for (const d of rows) {
+    const files = new Set<string>((d.changed_functions || []).map((f: any) => f.file));
+    if (d.measure === 'network') {
+      for (const v of [d.observed, d.reference]) {
+        const path = typeof v === 'string' ? v.split(' ')[1] : undefined;
+        const source = path?.startsWith('/') ? urlToSource(b.contract, new URL(path, b.contract.baseUrl).href) : undefined;
+        if (source) files.add(source.path);
+      }
+    }
+    origins.set(d.id, [...files]);
+  }
+  const allFiles = [...new Set([...origins.values()].flat())];
+  const changes = new Map<string, number[]>();
+  for (const file of allFiles) {
+    const ids = await all<{ id: number }>(
+      b.pool,
+      `select id from code_change where files @> jsonb_build_array(jsonb_build_object('path', $1::text))
+          and ($2::timestamptz is null or detected_at > $2) and ($3::timestamptz is null or detected_at <= $3) order by id`,
+      [file, window?.since ?? null, window?.until ?? null],
+    );
+    changes.set(file, ids.map((r) => r.id));
+  }
+  const byOrigin: { files: string[]; changes: number[]; deviations: number[] }[] = [];
+  for (const [id, files] of origins) {
+    const key = files.join(' ');
+    let g = byOrigin.find((x) => x.files.join(' ') === key);
+    if (!g) byOrigin.push((g = { files, changes: [...new Set(files.flatMap((f) => changes.get(f) ?? []))].sort((a, b) => a - b), deviations: [] }));
+    g.deviations.push(id);
+  }
+  return { origins, changes, byOrigin };
+}
+
+const originText = (files: string[], changes: Map<string, number[]>) =>
+  files.length ? files.map((f) => `${f}${changes.get(f)?.length ? ` (changement ${changes.get(f)!.join(', ')})` : ''}`).join(', ') : 'origine non désignée';
+
+export async function proposeReplacement(
+  b: Bench,
+  input: { run: number; agent: string; reason: string; files?: string[]; explanations: { deviation?: number; deviations?: number[]; file?: string; explanation: string }[] },
+) {
   if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
   if (!input.reason?.trim()) throw new BenchError('Une raison est obligatoire.');
   const run = await one<{ id: number; journey_id: number; capture_id: number; outcome: string }>(b.pool, 'select * from run where id = $1', [input.run]);
@@ -61,26 +122,47 @@ export async function proposeReplacement(b: Bench, input: { run: number; agent: 
       `L'exécution ${run.id} a été comparée à la référence ${runRef.reference_id}, remplacée depuis par la référence ${active.id} (proposition ${by?.proposal_id}) : rejouez le parcours ; s'il reste un écart, proposez sur la nouvelle exécution.`,
     );
   }
-  const ofRun = await all<{ id: number }>(b.pool, 'select id from deviation where run_id = $1 order by id', [run.id]);
-  const explained = new Map<number, string>();
+  const { origins, changes, byOrigin } = await originsOf(b, run.id);
+  const own = (input.files ?? []).map((p) => p.trim()).filter(Boolean);
+  const explained = new Map<number, { explanation: string; foreign?: true; origin?: string[] }>();
   for (const e of input.explanations || []) {
     if (!e.explanation?.trim()) continue;
-    for (const id of [e.deviation, ...((e as any).deviations || [])].filter((x) => x !== undefined)) explained.set(Number(id), e.explanation);
+    for (const id of [e.deviation, ...(e.deviations || [])].filter((x) => x !== undefined)) explained.set(Number(id), { explanation: e.explanation });
+    if (e.file) for (const [id, files] of origins) if (!explained.has(id) && files.some((f) => matchesPath(f, e.file!))) explained.set(id, { explanation: e.explanation });
   }
-  const missing = ofRun.filter((d) => !explained.has(d.id)).map((d) => d.id);
-  if (missing.length) throw new BenchError(`Écarts sans explication : ${missing.join(', ')}. Une référence ne change jamais sur un écart inexpliqué.`);
+  const foreign: number[] = [];
+  if (own.length) {
+    for (const [id, files] of origins) {
+      if (explained.has(id) || !files.length || files.some((f) => own.some((p) => matchesPath(f, p)))) continue;
+      explained.set(id, { explanation: `Hors des fichiers du proposant : écart venant de ${originText(files, changes)}.`, foreign: true, origin: files });
+      foreign.push(id);
+    }
+  }
+  const missing = [...origins.keys()].filter((id) => !explained.has(id));
+  if (missing.length) {
+    const parts = byOrigin
+      .map((g) => ({ ...g, deviations: g.deviations.filter((id) => missing.includes(id)) }))
+      .filter((g) => g.deviations.length)
+      .map((g) => `${g.deviations.join(', ')} (${originText(g.files, changes)})`);
+    throw new BenchError(
+      `Écarts sans explication : ${parts.join(' ; ')}. Une référence ne change jamais sur un écart inexpliqué. ` +
+        'Une explication peut couvrir tous les écarts venant d\'un fichier ({"file": "…", "explanation": "…"}) ; avec files (vos fichiers), les écarts venant seulement des fichiers des autres sont montrés comme tels sans votre explication.',
+    );
+  }
   const journey = await one<{ name: string; definition: JourneyDefinition }>(b.pool, 'select name, definition from journey where id = $1', [run.journey_id]);
   const proposal = await one<{ id: number }>(
     b.pool,
     `insert into proposal (journey_name, kind, capture_id, run_id, proposed_by, reason, explanations, definition)
      values ($1, 'replacement', $2, $3, $4, $5, $6, $7) returning id`,
-    [journey!.name, run.capture_id, run.id, input.agent, input.reason, JSON.stringify([...explained].map(([deviation, explanation]) => ({ deviation, explanation }))), journey!.definition],
+    [journey!.name, run.capture_id, run.id, input.agent, input.reason, JSON.stringify([...explained].map(([deviation, e]) => ({ deviation, ...e }))), journey!.definition],
   );
   await b.event('proposal', { proposal: proposal!.id, run: run.id, journey: journey!.name, actor: input.agent, detail: { kind: 'replacement', replaces: active?.id } });
   return {
     proposal: proposal!.id,
     status: 'pending',
     comparedTo: active?.id ?? null,
+    ...(foreign.length ? { foreign: { deviations: foreign, note: 'Écarts venant seulement des fichiers d\'autres changements, montrés comme tels au validateur.' } } : {}),
+    byOrigin: byOrigin.map((g) => ({ origin: originText(g.files, changes), deviations: g.deviations })),
     ...pendingWarning(journey!.name, await pendingOn(b, journey!.name, proposal!.id)),
     validation: `En attente de l'autorité : ctb validate ${proposal!.id} --by "<nom>" --reason "<raison>" (geste hors des outils des agents).`,
   };
@@ -405,8 +487,13 @@ export async function proposalView(b: Bench, id: number) {
 
   let deviations: any[] = [];
   let computedCount = 0;
+  let origins: { origin: string; deviations: number[] }[] | undefined;
+  let foreignIds = new Set<number>();
   if (proposal.run_id) {
     const explanations = new Map<number, string>((proposal.explanations || []).map((e: any) => [Number(e.deviation), e.explanation]));
+    const { changes, byOrigin } = await originsOf(b, proposal.run_id);
+    origins = byOrigin.map((g) => ({ origin: originText(g.files, changes), deviations: g.deviations }));
+    foreignIds = new Set((proposal.explanations || []).filter((e: any) => e.foreign).map((e: any) => Number(e.deviation)));
     const raw = await all<any>(
       b.pool,
       `select d.id, d.ordinal as step, d.measure, d.class, d.kind, d.reference, d.observed, d.changed_functions, s.action
@@ -441,7 +528,8 @@ export async function proposalView(b: Bench, id: number) {
     ...(proposal.status === 'pending' ? await (async () => { const o = await pendingOn(b, proposal.journey_name, proposal.id); return o.length ? { otherPending: o } : {}; })() : {}),
     variables,
     ...(sources ? { sources } : {}),
-    ...(proposal.run_id ? { deviations } : baseRef ? { againstReference: { reference: base.reference, deviationCount: computedCount, deviations } } : {}),
+    ...(origins ? { byOrigin: origins } : {}),
+    ...(proposal.run_id ? { deviations: deviations.map((e) => (e.ids.length && e.ids.every((x: number) => foreignIds.has(x)) ? { foreign: true, ...e } : e)) } : baseRef ? { againstReference: { reference: base.reference, deviationCount: computedCount, deviations } } : {}),
     ignoredAtReplay: [...ignored.values()].map((e) => ({ rule: e.rule, count: e.count, steps: [...e.steps], example: e.example })),
     steps,
     validation,

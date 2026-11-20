@@ -28,3 +28,62 @@ test('une nouvelle page compte les lignes de la précédente sans les répéter'
   assert.equal(r.url, '/b');
   assert.deepEqual(r.aria, { added: ['  - heading "B"'], removedFromPreviousPage: 1 });
 });
+
+import { matchesPath, proposeReplacement } from '../src/proposals.ts';
+
+test('un chemin d agent désigne ses fichiers depuis la racine ou à partir d un dossier', () => {
+  assert.ok(matchesPath('sample-app/features/shelf/routes.js', 'sample-app/features/shelf/'));
+  assert.ok(matchesPath('sample-app/features/shelf/routes.js', 'features/shelf'));
+  assert.ok(!matchesPath('sample-app/features/loans/routes.js', 'features/shelf'));
+});
+
+function sharedRun() {
+  const deviations = [
+    { id: 1, measure: 'network', reference: null, observed: 'GET /static/loans/loan-status.js → 200', changed_functions: [] },
+    { id: 2, measure: 'aria', reference: null, observed: '  - button "Trier"', changed_functions: [{ file: 'sample-app/public/shelf/list.js', function: 'renderSort' }] },
+    { id: 3, measure: 'aria', reference: null, observed: '  - region "Prêt":', changed_functions: [] },
+  ];
+  const inserted: any[] = [];
+  const pool = {
+    query: async (sql: string, params: any[] = []) => {
+      if (sql.startsWith('select * from run')) return { rows: [{ id: 9, journey_id: 1, capture_id: 5, outcome: 'deviations' }] };
+      if (sql.includes('from reference where journey_id')) return { rows: [{ id: 4, capture_id: 2, selection_capture_id: 2 }] };
+      if (sql.startsWith('select reference_id from run')) return { rows: [{ reference_id: 4 }] };
+      if (sql.includes('from deviation where run_id')) return { rows: deviations };
+      if (sql.includes('greatest(')) return { rows: [{ since: null, until: new Date() }] };
+      if (sql.includes('from code_change')) return { rows: params[0].includes('loans') ? [{ id: 174 }] : [{ id: 175 }] };
+      if (sql.includes('from journey where id')) return { rows: [{ name: 'creation-livre', definition: {} }] };
+      if (sql.startsWith('insert into proposal')) {
+        inserted.push(JSON.parse(params[5]));
+        return { rows: [{ id: 30 }] };
+      }
+      if (sql.includes("status = 'pending' and id <>")) return { rows: [{ proposal: 29, kind: 'replacement', run: 9, proposedBy: 'dev-c' }] };
+      return { rows: [] };
+    },
+  };
+  const bench = { pool, contract: { baseUrl: 'http://127.0.0.1:4460', sources: [{ dir: 'sample-app/public', side: 'browser', urlPrefix: '/static/' }] }, event: async () => {} } as any;
+  return { bench, inserted };
+}
+
+test('les écarts manquants sont groupés par fichier d origine et changement', async () => {
+  const { bench } = sharedRun();
+  await assert.rejects(
+    proposeReplacement(bench, { run: 9, agent: 'dev-b', reason: 'r', explanations: [{ deviation: 2, explanation: 'tri' }] }),
+    /Écarts sans explication : 1 \(sample-app\/public\/loans\/loan-status\.js \(changement 174\)\) ; 3 \(origine non désignée\)/,
+  );
+});
+
+test('avec files, les écarts des fichiers des autres sont montrés comme tels', async () => {
+  const { bench, inserted } = sharedRun();
+  const r: any = await proposeReplacement(bench, {
+    run: 9,
+    agent: 'dev-b',
+    reason: 'r',
+    files: ['public/shelf'],
+    explanations: [{ file: 'public/shelf/list.js', explanation: 'tri' }, { deviation: 3, explanation: 'région des prêts, vue sur la fiche' }],
+  });
+  assert.deepEqual(r.foreign.deviations, [1]);
+  assert.match(r.warning, /29 par dev-c/);
+  assert.equal(inserted[0].find((e: any) => e.deviation === 1).foreign, true);
+  assert.equal(inserted[0].find((e: any) => e.deviation === 2).explanation, 'tri');
+});

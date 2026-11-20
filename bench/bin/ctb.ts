@@ -315,8 +315,12 @@ function printProposalView(v: any) {
     if (s.added.length) console.log(`  ajoutées : ${s.added.join(', ')}`);
     if (s.removed.length) console.log(`  retirées : ${s.removed.join(', ')}`);
   }
+  if (v.byOrigin?.length) {
+    console.log('Origine des écarts (fichiers désignés ou servis, changements depuis la version vue par la référence) :');
+    for (const o of v.byOrigin) console.log(`  ${o.origin} : écarts ${o.deviations.join(', ')}`);
+  }
   for (const e of v.deviations ?? []) {
-    console.log(`\nExplication « ${e.explanation ?? '(aucune)'} » (écarts ${e.ids.join(', ')}) :`);
+    console.log(`\n${e.foreign ? 'Montré comme venant d\'autres changements' : 'Explication'} « ${e.explanation ?? '(aucune)'} » (écarts ${e.ids.join(', ')}) :`);
     for (const d of e.deviations) printZone(d, '  ');
   }
   if (v.againstReference) {
