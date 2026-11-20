@@ -19,7 +19,7 @@ ${nav('shelf', { shelf })}
 <thead><tr><th scope="col">Titre</th><th scope="col">Écrit par</th></tr></thead>
 <tbody></tbody>
 </table>`,
-    script: '/static/list.js',
+    script: '/static/shelf/list.js',
   };
 }
 

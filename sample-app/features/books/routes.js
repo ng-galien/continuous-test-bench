@@ -18,7 +18,7 @@ function formPage(shelf) {
 <button type="submit">Enregistrer</button>
 </form>
 <p><a href="/shelves/${encodeURIComponent(shelf)}">Retour à l'étagère</a></p>`,
-    script: '/static/form.js',
+    script: '/static/books/form.js',
   };
 }
 
@@ -33,7 +33,7 @@ function detailPage(id) {
 </article>
 <p id="consulted">Consulté le ${escapeHtml(consulted)}</p>
 ${nav('book', { id })}`,
-    script: '/static/detail.js',
+    script: '/static/books/detail.js',
   };
 }
 
