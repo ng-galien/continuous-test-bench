@@ -374,6 +374,7 @@ tr.click:hover td { background: var(--surface-2); }
 
 /* Retours */
 .filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 12px; }
+.filters select.btn { padding: 4px 8px; font-size: 12.5px; max-width: 100%; }
 .feedback { display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 4px 14px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .feedback:last-child { border-bottom: 0; }
 .feedback-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 12.5px; }
