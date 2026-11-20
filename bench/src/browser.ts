@@ -96,6 +96,8 @@ const hex = (bytes: number) => crypto.randomBytes(bytes).toString('hex');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const quietMs = Number(process.env.CTB_QUIET_MS || 60);
 const minWaitMs = Number(process.env.CTB_MIN_WAIT_MS || 40);
+export const actionTimeoutDefaultMs = 5000;
+export const actionTimeoutAfterCauseMs = Number(process.env.CTB_ACTION_TIMEOUT_AFTER_CAUSE_MS || 400);
 
 type Tracked = { entry: NetworkEntry; started: number; request: Request };
 
@@ -182,9 +184,8 @@ export class Tab {
     return scripts;
   }
 
-  private async perform(action: Action, baseUrl: string): Promise<void> {
+  private async perform(action: Action, baseUrl: string, timeout: number): Promise<void> {
     const page = this.page;
-    const timeout = 5000;
     if ('goto' in action) await page.goto(baseUrl + action.goto, { timeout });
     else if ('click' in action) await page.getByRole(action.click.role as any, { name: action.click.name, exact: true }).click({ timeout });
     else if ('fill' in action) await page.getByLabel(action.fill.label, { exact: true }).fill(action.fill.value, { timeout });
@@ -210,8 +211,9 @@ export class Tab {
     pool: pg.Pool;
     server: ServerCoverage;
     lock: <T>(fn: () => Promise<T>) => Promise<T>;
+    actionTimeoutMs?: number;
   }): Promise<StepResult> {
-    const { action, contract, pool, server, lock } = options;
+    const { action, contract, pool, server, lock, actionTimeoutMs = actionTimeoutDefaultMs } = options;
     return lock(async () => {
       const traceId = hex(16);
       const actionSpanId = hex(8);
@@ -226,7 +228,7 @@ export class Tab {
       const startNs = BigInt(startedAt.getTime()) * 1000000n;
       let error: string | null = null;
       try {
-        await this.perform(action, contract.baseUrl);
+        await this.perform(action, contract.baseUrl, actionTimeoutMs);
       } catch (e) {
         error = String((e as Error).message || e).split('\n')[0];
       }

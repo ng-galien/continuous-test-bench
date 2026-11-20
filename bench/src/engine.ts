@@ -9,7 +9,7 @@ import { loadInvariants, loadRules, root, runDir, type Contract, type Invariants
 import { checkInvariants, compareStep, mask, type Deviation, type Measures, type Variables } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one, readOnlyQuery } from './db.ts';
-import { actionSchema, describeAction, storeBlob, Tab, type Action, type StepResult } from './browser.ts';
+import { actionSchema, actionTimeoutAfterCauseMs, describeAction, storeBlob, Tab, type Action, type StepResult } from './browser.ts';
 import { ServerCoverage } from './inspector.ts';
 import { changedLines, functionIndex, hashOf, innermostFunction, listSources, significantLines, sourceDirOf } from './sources.ts';
 
@@ -639,7 +639,14 @@ export class Bench {
         });
         const step = await Promise.race([
           withTimeout(
-            tab.step({ action: substitute(ref.action, values), contract: this.contract, pool: this.pool, server: this.server, lock: this.lock }),
+            tab.step({
+              action: substitute(ref.action, values),
+              contract: this.contract,
+              pool: this.pool,
+              server: this.server,
+              lock: this.lock,
+              ...(earlierChanged.some((e) => causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
+            }),
             Math.min(remaining, stepTimeoutMs),
           ),
           appDown,
