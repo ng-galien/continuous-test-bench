@@ -383,7 +383,9 @@ tr.click:hover td { background: var(--surface-2); }
 .nature-pénible, .nature-manquant { background: var(--red-soft); color: var(--red); border-color: transparent; }
 .nature-utile { background: var(--green-soft); color: var(--green); border-color: transparent; }
 .feedback .fb-act { margin-left: auto; }
-.fb-reason { margin-top: 4px; color: var(--ink-2); font-size: 13px; }
+.fb-history { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; border-left: 2px solid var(--line); padding-left: 8px; }
+.fb-step { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; font-size: 12.5px; color: var(--ink-2); }
+.fb-step-reason { flex-basis: 100%; color: var(--ink-2); }
 .fb-form-wrap { grid-column: 1 / -1; }
 .fb-form { border: 1px solid var(--line); border-radius: var(--radius); }
 .fb-new .fb-form { border: 0; }

@@ -162,7 +162,7 @@ export class Screen {
       const row = await one<any>(
         this.reader,
         `select (select coalesce(max(id), 0) from loop_event) as e, (select updated_at from bench_state where id = 1) as s,
-                (select coalesce(max(id), 0) || '/' || coalesce(max(settled_at)::text, '') || '/' || count(*) filter (where status = 'ouvert') from feedback) as f, (select count(*) from capture_step) as c`,
+                (select coalesce(max(id), 0) || '/' || count(*) || '/' || coalesce(max(settled_at)::text, '') || '/' || count(*) filter (where status = 'ouvert') from feedback) as f, (select count(*) from capture_step) as c`,
       );
       this.verifiedAt = new Date();
       this.readingSince = null;
@@ -235,7 +235,10 @@ export class Screen {
       ),
       all<any>(
         this.reader,
-        'select id, at, agent, source, nature, text, about, delay_ms, status, fix_commit, reason, settled_by, settled_at from feedback order by id desc',
+        `select f.id, f.at, f.agent, f.source, f.nature, f.text, f.about, f.delay_ms, f.status, f.fix_commit, f.reason, f.settled_by, f.settled_at,
+                coalesce((select jsonb_agg(jsonb_build_object('at', e.at, 'by', e.actor, 'status', e.detail->>'status', 'commit', e.detail->>'commit', 'reason', e.detail->>'reason') order by e.at)
+                            from loop_event e where e.kind = 'feedback-follow-up' and (e.detail->>'feedback')::int = f.id), '[]') as history
+           from feedback f order by f.id desc`,
       ),
       all<any>(
         this.reader,

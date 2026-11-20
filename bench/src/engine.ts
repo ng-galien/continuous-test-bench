@@ -1058,6 +1058,10 @@ export class Bench {
        returning id, nature, status, fix_commit as commit, reason, settled_by as by, settled_at as at`,
       [input.feedback, input.status, commit, input.reason?.trim() || null, input.by.trim()],
     );
+    await this.event('feedback-follow-up', {
+      actor: input.by.trim(),
+      detail: { feedback: input.feedback, status: input.status, ...(commit ? { commit } : {}), ...(input.reason?.trim() ? { reason: input.reason.trim() } : {}) },
+    });
     return row;
   }
 

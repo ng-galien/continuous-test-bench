@@ -188,6 +188,12 @@ alter table feedback add column if not exists settled_by text;
 alter table feedback add column if not exists settled_at timestamptz;
 update feedback set status = 'ouvert' where status is null and nature <> 'utile';
 alter table feedback add column if not exists source text not null default 'agent' check (source in ('agent', 'humain'));
+insert into loop_event (at, kind, actor, detail)
+select f.settled_at, 'feedback-follow-up', f.settled_by,
+       jsonb_strip_nulls(jsonb_build_object('feedback', f.id, 'status', f.status, 'commit', f.fix_commit, 'reason', f.reason))
+  from feedback f
+ where f.settled_at is not null and f.settled_by is not null
+   and not exists (select 1 from loop_event e where e.kind = 'feedback-follow-up' and (e.detail->>'feedback')::int = f.id);
 alter table feedback drop constraint if exists feedback_status_check;
 alter table feedback add constraint feedback_status_check check (
   case

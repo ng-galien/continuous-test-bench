@@ -1453,7 +1453,15 @@ function feedbackRow(f: any) {
     status === 'corrigé'
       ? `<span class="mono" title="${esc(f.fix_commit)}">${esc(String(f.fix_commit || '').slice(0, 7))}</span>`
       : '';
-  const by = f.settled_by && status !== 'utile' && (status !== 'ouvert' || f.settled_at) ? `<span class="faint">${esc(f.settled_by)}, ${time(f.settled_at)}</span>` : '';
+  const history = (f.history || []) as { at: string; by: string; status: string; commit: string | null; reason: string | null }[];
+  const historyHtml = history.length
+    ? `<div class="fb-history" aria-label="Suites">${history
+        .map((h) => {
+          const [l, c] = FB_STATUS[h.status] || [h.status, ''];
+          return `<div class="fb-step"><span class="faint">suite</span>${tag(h.status === 'ouvert' ? 'rouvert' : l, h.status === 'ouvert' ? 'blue' : c)}${h.commit ? `<span class="mono" title="${esc(h.commit)}">${esc(h.commit.slice(0, 7))}</span>` : ''}<span><span class="faint">consignée par</span> ${esc(h.by)}</span><span class="faint num">${time(h.at)}</span>${h.reason ? `<span class="fb-step-reason">${esc(h.reason)}</span>` : ''}</div>`;
+        })
+        .join('')}</div>`
+    : '';
   const key = `fb-${f.id}`;
   const open = state.open.has(key);
   const action = status === 'utile' ? '' : `<button type="button" class="btn sm fb-act" data-toggle="${key}" aria-expanded="${open}">Suite</button>`;
@@ -1474,8 +1482,8 @@ function feedbackRow(f: any) {
       </form>`;
   }
   return `<div class="feedback" id="feedback-${f.id}"><div class="row-time"><b class="num">n° ${f.id}</b><br>${time(f.at)}</div>
-    <div class="feedback-meta"><span class="tag nature-${f.nature}">${esc(f.nature)}</span>${status === 'utile' ? '' : tag(label, color)}${settle}<span class="mono">${esc(f.agent)}</span>${f.source === 'humain' ? tag('humain') : ''}${f.about ? `<span class="muted">${esc(f.about)}</span>` : ''}${f.delay_ms ? `<span class="faint num">${dur(f.delay_ms)}</span>` : ''}${by}${action}</div>
-    <div class="feedback-text">${esc(f.text)}${status === 'non retenu' && f.reason ? `<div class="fb-reason"><span class="faint">raison</span> ${esc(f.reason)}</div>` : ''}</div>${form ? `<div class="fb-form-wrap">${form}</div>` : ''}</div>`;
+    <div class="feedback-meta"><span class="tag nature-${f.nature}">${esc(f.nature)}</span>${status === 'utile' ? '' : tag(label, color)}${settle}<span class="mono">${esc(f.agent)}</span>${f.source === 'humain' ? tag('humain') : ''}${f.about ? `<span class="muted">${esc(f.about)}</span>` : ''}${f.delay_ms ? `<span class="faint num">${dur(f.delay_ms)}</span>` : ''}${action}</div>
+    <div class="feedback-text">${esc(f.text)}${historyHtml}</div>${form ? `<div class="fb-form-wrap">${form}</div>` : ''}</div>`;
 }
 
 function viewRetours(s: any) {
