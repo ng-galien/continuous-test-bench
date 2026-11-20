@@ -42,9 +42,10 @@ export function executedLines(source: string, functions: V8Function[]): { lines:
     if (!head) continue;
     ranges.push(...fn.ranges);
     if (head.count > 0 && !isModuleFunction(fn)) {
+      const start = lineOf(starts, head.startOffset);
       executed.push({
-        name: fn.functionName || '(anonyme)',
-        start: lineOf(starts, head.startOffset),
+        name: fn.functionName || `(anonyme, ligne ${start})`,
+        start,
         end: lineOf(starts, Math.max(head.startOffset, Math.min(head.endOffset, source.length) - 1)),
       });
     }

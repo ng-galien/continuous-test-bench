@@ -109,7 +109,7 @@ export function functionIndex(source: string): FunctionSpan[] {
     if (parent?.type === 'VariableDeclarator' && parent.id?.name) return parent.id.name;
     if (parent?.type === 'Property' && parent.key) return parent.key.name || parent.key.value;
     if (parent?.type === 'MethodDefinition' && parent.key) return parent.key.name;
-    return '(anonyme)';
+    return `(anonyme, ligne ${node.loc.start.line})`;
   };
   walk.ancestor(ast, {
     Function(node: any, _state: unknown, ancestors: any[]) {
