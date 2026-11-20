@@ -160,7 +160,9 @@ d'un fichier (`{"file": "…", "explanation": "…"}`). Chaque écart y reçoit 
 qui ne tiennent qu'aux fichiers des autres sont montrés comme tels au validateur ; un écart sans origine reste à
 expliquer. Le proposant est prévenu d'une autre proposition en attente sur le parcours ; un remplacement sur une
 exécution comparée à une référence remplacée depuis est refusé. `proposal_wait` rend la prochaine proposition en attente
-(`{"after": <dernière vue>}`) dès qu'elle existe, et `proposal_read` avec `waitMs` attend sa décision. Les autres outils sont `replay`, `deviation_read`, `proposal_read`, `coverage_read`, `query` (lecture seule
+(`{"after": <dernière vue>}`) dès qu'elle existe, et `proposal_read` avec `waitMs` attend sa décision. `replay` rend la forme courte de `change_response` (`detail: true` : complète) et désigne les fonctions modifiées
+exécutées sur les fichiers changés depuis la version vue par la référence (`designatedFiles`), comme un rejeu après
+changement : une section ajoutée par un script reçoit ce script pour origine. Les autres outils sont `replay`, `deviation_read`, `proposal_read`, `coverage_read`, `query` (lecture seule
 de la base du banc), `journeys`, `feedback` et `feedback_follow_up`. Chaque outil refuse un argument inconnu en donnant
 les arguments admis.
 

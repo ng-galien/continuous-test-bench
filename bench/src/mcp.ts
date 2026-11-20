@@ -4,7 +4,8 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import * as z from 'zod';
 import { BenchError } from './common.ts';
 import type { Bench } from './engine.ts';
-import { awaitResponse, groupDeviations } from './response.ts';
+import { awaitResponse, replayReply } from './response.ts';
+import { agentReplay } from './selection.ts';
 import * as proposals from './proposals.ts';
 
 const action = z
@@ -131,12 +132,14 @@ export function buildServer(bench: Bench): McpServer {
     'replay',
     {
       title: 'Rejouer',
-      description: 'Rejoue un parcours sur l\'instance vivante et le compare pas à pas à sa référence active. Arguments : journey, agent (facultatif).',
-      inputSchema: { journey: z.string(), agent: z.string().optional() },
+      description:
+        'Rejoue un parcours sur l\'instance vivante et le compare pas à pas à sa référence active. Réponse de la forme de change_response : écarts groupés par zone, ' +
+        'fonctions modifiées désignées sur les fichiers changés depuis la version vue par la référence, causes ; detail: true rend tout. Arguments : journey, agent, detail, facultatifs sauf journey.',
+      inputSchema: { journey: z.string(), agent: z.string().optional(), detail: z.boolean().optional() },
     },
     guarded(async (a: any) => {
-      const { executed, deviations, ...rest } = await bench.replay(a.journey, 'agent', { by: a.agent });
-      return { ...rest, deviationCount: deviations.length, deviations: groupDeviations(deviations as any) };
+      const { run, files } = await agentReplay(bench, a.journey, a.agent);
+      return Object.assign(replayReply(run, files, a.detail === true), { [denseReply]: a.detail !== true });
     }),
   );
 

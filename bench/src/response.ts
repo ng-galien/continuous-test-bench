@@ -194,6 +194,50 @@ export const touchesPaths = (n: number) =>
   `exists (select 1 from jsonb_array_elements(body->'change'->'files') f, unnest($${n}::text[]) p
             where starts_with(f->>'path', p) or position('/' || ltrim(p, '/') in f->>'path') > 0)`;
 
+/** Exécutions d'une réponse : écarts groupés, causes dites une fois, désignations communes à tous les groupes retirées de chacun. */
+export function shapeRuns(bodyRuns: any[]) {
+  const { causes, perRun } = designation.summarizeFromCauses(bodyRuns.map((r: any) => ({ journey: r.journey, groups: groupDeviations(r.deviations ?? []) })));
+  const { inEveryGroup, groupsByRun } = designation.hoistCommonDesignations(perRun.map((r) => r.groups));
+  const runs = bodyRuns.map((r: any, i: number) => ({
+    journey: r.journey,
+    run: r.run,
+    ...(r.why ? { why: r.why } : {}),
+    outcome: r.outcome,
+    ...(r.error ? { error: r.error } : {}),
+    deviationCount: (r.deviations ?? []).length,
+    ...(perRun[i].fromCause ? { fromCause: perRun[i].fromCause } : {}),
+    deviations: groupsByRun[i],
+    volatileIgnored: r.volatileIgnored,
+  }));
+  return { causes, inEveryGroup, runs };
+}
+
+/**
+ * Réponse à un rejeu demandé par un agent, de la forme de change_response : fichiers changés depuis la version vue par
+ * la référence (designatedFiles, avec le changement qui les a portés), écarts groupés et désignés.
+ */
+export function replayReply(run: any, files: ChangedFile[], detail = false) {
+  const { causes, inEveryGroup, runs } = shapeRuns([
+    { ...run, volatileIgnored: (run.volatileIgnored ?? []).map((v: any) => ({ step: v.step, measure: v.measure, rules: v.rules, reference: v.reference, observed: v.observed })) },
+  ]);
+  const full = {
+    journey: run.journey,
+    run: run.run,
+    outcome: run.outcome,
+    ...(run.error ? { error: run.error } : {}),
+    designatedFiles: files.map((f) => ({ path: f.path, ...(f.change ? { change: f.change } : {}), ...(f.standing ? { standing: true } : {}), ...(f.toHash ? {} : { deleted: true }) })),
+    ...(causes.length ? { causes } : {}),
+    ...(inEveryGroup.length ? { changedFunctionsInEveryGroup: inEveryGroup } : {}),
+    runs,
+    note:
+      'Rejeu demandé : désignations sur les fichiers changés depuis la version vue par la référence (designatedFiles). Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id.' +
+      (causes.length ? ' causes : fichier supprimé ou script qui ne s\'exécute plus, dit une fois ; fromCause résume les écarts qui en découlent.' : ''),
+  };
+  if (detail) return full;
+  const short = compactResponse(full);
+  return { ...short, note: `${full.note} ${short.note}` };
+}
+
 export async function awaitResponse(b: Bench, after: number | undefined, timeoutMs: number, change?: number, paths?: string[], detail = false) {
   if (paths?.length && change !== undefined) throw new BenchError('change_response : paths et change s\'excluent ; paths choisit le premier changement qui porte un de ces fichiers.');
   const wanted = paths?.map((p) => p.trim()).filter(Boolean) ?? [];
@@ -216,8 +260,7 @@ export async function awaitResponse(b: Bench, after: number | undefined, timeout
     );
     if (row) {
       const body = row.body;
-      const { causes, perRun } = designation.summarizeFromCauses(body.runs.map((r: any) => ({ journey: r.journey, groups: groupDeviations(r.deviations ?? []) })));
-      const { inEveryGroup, groupsByRun } = designation.hoistCommonDesignations(perRun.map((r) => r.groups));
+      const { causes, inEveryGroup, runs } = shapeRuns(body.runs);
       const full = {
         changeId: row.change_id,
         readyAt: row.ready_at,
@@ -225,17 +268,7 @@ export async function awaitResponse(b: Bench, after: number | undefined, timeout
         ...body,
         ...(causes.length ? { causes } : {}),
         ...(inEveryGroup.length ? { changedFunctionsInEveryGroup: inEveryGroup } : {}),
-        runs: body.runs.map((r: any, i: number) => ({
-          journey: r.journey,
-          run: r.run,
-          ...(r.why ? { why: r.why } : {}),
-          outcome: r.outcome,
-          ...(r.error ? { error: r.error } : {}),
-          deviationCount: (r.deviations ?? []).length,
-          ...(perRun[i].fromCause ? { fromCause: perRun[i].fromCause } : {}),
-          deviations: groupsByRun[i],
-          volatileIgnored: r.volatileIgnored,
-        })),
+        runs,
         note:
           (body.interrupted && body.note ? `${body.note} ` : '') +
           'Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id. why : raison du rejeu de chaque parcours.' +

@@ -85,3 +85,23 @@ test('les listes de nombres tiennent sur une ligne', () => {
   assert.equal(replyText({ ids: [1, 2, 3] }), '{\n "ids": [1,2,3]\n}');
   assert.equal(replyText({ ids: [1, 2] }, true), '{"ids":[1,2]}');
 });
+
+test('un rejeu demandé rend la forme courte de change_response avec ses désignations', async () => {
+  const { replayReply } = await import('../src/response.ts');
+  const fn = { file: 'sample-app/public/notes/notes.js', function: '(niveau module)', lines: [25, 26, 27], change: 244 };
+  const deviation = (id: number, step: number) => ({ id, step, action: 'cliquer', measure: 'text', class: 'strict', kind: 'changed', reference: 'Notes', observed: 'Notes (essai)', traceId: `t${id}`, changedFunctions: [fn] });
+  const run = {
+    journey: 'pret-livre',
+    run: 505,
+    outcome: 'deviations',
+    deviations: [deviation(1, 4), deviation(2, 5)],
+    volatileIgnored: [{ step: 4, measure: 'text', rules: ['date-heure'], reference: 'a', observed: 'b' }],
+  };
+  const files = [{ path: fn.file, side: 'browser' as const, fromHash: 'a', toHash: 'b', newChanged: [25], functions: [], change: 244 }];
+  const short: any = replayReply(run, files);
+  assert.deepEqual(short.designatedFiles, [{ path: fn.file, change: 244 }]);
+  assert.equal(short.runs[0].deviationCount, 2);
+  assert.deepEqual(short.runs[0].deviations[0].ids, [1, 2]);
+  assert.deepEqual(short.runs[0].volatileIgnored, { 'date-heure': 1 });
+  assert.equal(short.runs[0].deviations[0].traceIds, undefined);
+});

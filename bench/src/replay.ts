@@ -81,8 +81,9 @@ export async function replay(
   b: Bench,
   journeyName: string,
   trigger: 'change' | 'agent',
-  options: { change?: { id: number; files: ChangedFile[] }; by?: string; shouldAbort?: () => string | null } = {},
+  options: { change?: { id: number; files: ChangedFile[] }; files?: ChangedFile[]; by?: string; shouldAbort?: () => string | null } = {},
 ) {
+  const changedFiles = options.change?.files ?? options.files;
   const journey = await journeyByName(b.pool, journeyName);
   if (!journey) throw new BenchError(`Parcours inconnu : ${journeyName}.`);
   const reference = await activeReference(b.pool, journey.id);
@@ -185,7 +186,7 @@ export async function replay(
       const breaches = checkInvariants(step.measures, b.invariants);
       await saveStep(b.pool, capture!.id, ref.ordinal, step, breaches);
       executed.push(step.coverage);
-      const inStep = options.change ? designation.changedFunctionsIn(b, step.coverage, options.change.files, step.measures.network, step.measures.console) : [];
+      const inStep = changedFiles ? designation.changedFunctionsIn(b, step.coverage, changedFiles, step.measures.network, step.measures.console) : [];
       for (const f of inStep) if (f.function === designation.notExecutedLabel && !notExecuted.includes(f.file)) notExecuted.push(f.file);
       const earlier = earlierChanged.filter((e) => !inStep.some((f) => f.file === e.file && f.function === e.function));
       const changedFunctions = [...inStep, ...earlier.map((e) => ({ ...e, inEarlierStep: e.step }))];

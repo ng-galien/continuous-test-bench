@@ -108,7 +108,7 @@ export class Bench {
   replay(
     journeyName: string,
     trigger: 'change' | 'agent',
-    options: { change?: { id: number; files: ChangedFile[] }; by?: string; shouldAbort?: () => string | null } = {},
+    options: { change?: { id: number; files: ChangedFile[] }; files?: ChangedFile[]; by?: string; shouldAbort?: () => string | null } = {},
   ) {
     return replays.replay(this, journeyName, trigger, options);
   }

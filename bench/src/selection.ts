@@ -335,7 +335,7 @@ export function pageWideReach(
  * Fichiers servis hors du changement courant qui diffèrent encore de la version vue par une référence active :
  * supprimés, ou scripts du navigateur changés. Une cause établie sur l'un d'eux reste dite tant qu'il n'est pas réparé.
  */
-async function standingFiles(b: Bench, files: ChangedFile[]): Promise<ChangedFile[]> {
+export async function standingFiles(b: Bench, files: ChangedFile[]): Promise<ChangedFile[]> {
   const inChange = new Set(files.map((f) => f.path));
   const rows = await all<{ path: string; seen: string; head: string | null }>(
     b.pool,
@@ -350,6 +350,19 @@ async function standingFiles(b: Bench, files: ChangedFile[]): Promise<ChangedFil
     out.push({ path: r.path, side: dir.side, fromHash: r.seen, toHash: r.head, newChanged: [], functions: [], standing: true });
   }
   return out;
+}
+
+/**
+ * Rejeu demandé par un agent : mêmes fichiers désignés qu'un rejeu après changement (fichiers changés depuis la version
+ * vue par la référence, fichiers servis supprimés ou scripts changés encore en vigueur), mêmes désignations achevées.
+ */
+export async function agentReplay(b: Bench, journey: string, by?: string) {
+  const since = await designation.sinceReference(b, journey, []);
+  const standing = await standingFiles(b, since);
+  const files = [...since, ...standing];
+  const run = await b.replay(journey, 'agent', { files, by });
+  await designation.settleRunDesignations(b, [{ deviations: run.deviations, files }]);
+  return { run, files };
 }
 
 /** Remplace le contrat en place, pour chaque module qui le tient ; faux quand il n'a pas changé. */
