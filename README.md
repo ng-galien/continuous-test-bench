@@ -19,7 +19,7 @@ Gagner du temps et étendre la couverture en continu, sur une instance vivante c
 
 Chaque pas mesure la structure du DOM visible (arbre d'accessibilité), les textes, les requêtes réseau, les erreurs
 console et la hauteur de page. Il conserve aussi la trace de bout en bout et les fonctions exécutées dans le navigateur
-et sur le serveur. Aucune capture d'écran n'est prise.
+et sur le serveur. Aucune capture d'écran n'est prise ni conservée : l'image de la rubrique Direct n'est pas une mesure.
 
 | Classe | Mesures | Traitement d'un écart |
 | --- | --- | --- |
@@ -70,6 +70,13 @@ Il lit la base du banc et se met à jour en direct : état du banc et de l'insta
 ouvertes, fil des changements de code avec leurs rejeux, écarts, propositions et décisions, parcours et historique de
 leurs références, couverture par fichier et par fonction, activité des agents, retours d'expérience et délais de
 réponse. Il porte les gestes de l'humain : la validation et les retours d'expérience.
+
+La rubrique Direct montre les exécutions en cours et récentes : rejeu après un changement, rejeu demandé, enregistrement
+d'une session, rejeu d'essai, avec le parcours, le demandeur, le pas en cours et son action, l'image de la page pilotée
+et les traces de l'application rattachées à chaque pas, avec leur durée. Le banc tient ce fil en mémoire (les six
+dernières exécutions closes sont relues de la base à son démarrage, sans image) et le sert en SSE sur son serveur HTTP,
+`http://127.0.0.1:4470/live` ; l'écran le relaie par `/api/live`. L'image vient de Chromium (`Page.startScreencast`, JPEG)
+et n'est émise que tant qu'un client écoute le fil ; elle n'est jamais écrite en base.
 
 Pour les contrôles visuels, l'adresse de l'écran suivie de `?panne=banc`, `?panne=base`, `?panne=instance`,
 `?panne=liaison` ou `?panne=perimee` montre l'état banc arrêté, base injoignable, instance qui ne répond pas, liaison

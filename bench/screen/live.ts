@@ -226,7 +226,7 @@ export function createLive(h: LiveHelpers) {
     const nowLine = cur
       ? `<span class="lv-now-step">Pas ${cur.step}${total}</span><span class="lv-now-action">${esc(cur.action)}</span>`
       : `<span class="faint">${e.finishedAt ? 'aucun pas' : 'ouverture du navigateur'}</span>`;
-    const steps = e.steps.map((s) => stepRow(e, s, traced === s, !e.finishedAt && s === cur)).join('');
+    const steps = e.steps.map((s) => stepRow(e, s, traced === s, s.state === 'en cours')).join('');
     const place = esc([...e.steps].reverse().find((s) => s.place)?.place ?? '');
     return `<article class="lv-card ${e.finishedAt ? '' : 'running'}">
       <header class="lv-head">
