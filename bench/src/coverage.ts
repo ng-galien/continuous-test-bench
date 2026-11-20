@@ -7,6 +7,8 @@ export type FileCoverage = {
   side: 'server' | 'browser';
   lines: number[];
   functions: { name: string; start: number; end: number }[];
+  /** Plages de caractères [début, fin) non exécutées dans le pas : une ligne exécutée peut porter une branche qui ne l'est pas. */
+  unexecuted?: [number, number][];
 };
 
 export type StepCoverage = Record<string, FileCoverage>;
@@ -32,7 +34,10 @@ function isModuleFunction(fn: V8Function): boolean {
   return fn.functionName === '' && fn.ranges[0]?.startOffset === 0;
 }
 
-export function executedLines(source: string, functions: V8Function[]): { lines: number[]; functions: { name: string; start: number; end: number }[] } {
+export function executedLines(
+  source: string,
+  functions: V8Function[],
+): { lines: number[]; functions: { name: string; start: number; end: number }[]; unexecuted: [number, number][] } {
   const starts = lineStarts(source);
   const state = new Int8Array(source.length).fill(-1);
   const ranges: V8Range[] = [];
@@ -53,10 +58,16 @@ export function executedLines(source: string, functions: V8Function[]): { lines:
   ranges.sort((a, b) => a.startOffset - b.startOffset || b.endOffset - a.endOffset);
   for (const r of ranges) state.fill(r.count > 0 ? 1 : 0, r.startOffset, Math.min(r.endOffset, source.length));
   const lines = new Set<number>();
+  const unexecuted: [number, number][] = [];
   for (let i = 0; i < source.length; i++) {
     if (state[i] === 1 && source.charCodeAt(i) > 32) lines.add(lineOf(starts, i));
+    if (state[i] === 0) {
+      const last = unexecuted.at(-1);
+      if (last && last[1] === i) last[1] = i + 1;
+      else unexecuted.push([i, i + 1]);
+    }
   }
-  return { lines: [...lines].sort((a, b) => a - b), functions: dedupe(executed) };
+  return { lines: [...lines].sort((a, b) => a - b), functions: dedupe(executed), unexecuted };
 }
 
 function dedupe(fns: { name: string; start: number; end: number }[]) {

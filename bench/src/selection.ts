@@ -234,7 +234,7 @@ export function chooseJourneys(
     const url = servedPath(contract, f.path);
     const before = f.fromHash ? contentOf(f.fromHash) : '';
     const local = moduleLocalChange(f, before, current);
-    const readersOf = new Map<string, Map<number, string>>();
+    const readersOf = new Map<string, ReturnType<typeof bindingReaders>>();
     const reach = local ? null : pageWideReach(f, url, current, refs, before);
     if (reach) {
       const reason = pageWideReason(f);
@@ -259,11 +259,12 @@ export function chooseJourneys(
       }
       if (local) {
         if (!readersOf.has(c.hash)) readersOf.set(c.hash, bindingReaders(contentOf(c.hash), local));
-        const readers = readersOf.get(c.hash)!;
-        const line = c.lines.find((l) => readers.has(l));
-        if (line !== undefined) {
+        const lines = new Set(c.lines);
+        const read = readersOf.get(c.hash)!.find((r) => lines.has(r.line) && !(c.unexecuted ?? []).some(([from, to]) => from <= r.offset && r.offset < to));
+        if (read) {
+          const line = read.line;
           const fn = designation.functionName(functionIndex(contentOf(c.hash)), line);
-          pick(s.name, `${readers.get(line)}, de niveau module dans ${f.path}, changé ; lu ligne ${line}${c.hash === f.toHash ? '' : ' (version vue par la référence)'}, ${fn}, exécutée par la référence${s.ordinal ? ` au pas ${s.ordinal}` : ''}`);
+          pick(s.name, `${read.name}, de niveau module dans ${f.path}, changé ; lu ligne ${line}${c.hash === f.toHash ? '' : ' (version vue par la référence)'}, ${fn}, exécutée par la référence${s.ordinal ? ` au pas ${s.ordinal}` : ''}`);
           continue;
         }
       }

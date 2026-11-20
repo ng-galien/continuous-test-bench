@@ -229,3 +229,16 @@ test('une constante de niveau module lue par des fonctions ne fait rejouer que l
   assert.match(local.selected[0].why, /^notFound, de niveau module dans .*routes\.js, changé ; lu ligne 4 \(version vue par la référence\), show, exécutée par la référence au pas 2$/);
   for (const to of ['route', 'link', 'script', 'require']) assert.deepEqual(choose(to).selected.map((s) => s.journey), ['autre', 'liste', 'lit-notfound'], to);
 });
+
+test('une lecture de constante sur une ligne exécutée mais dans une branche non exécutée ne fait rejouer aucun parcours', () => {
+  const v1 = "const notFound = { error: 'absent' };\nfunction get(res, ok) {\n  if (!ok) return send(res, notFound);\n  return send(res, 1);\n}\nmodule.exports = { routes: { 'GET /a': ({ res }) => get(res, true) } };\n";
+  const v2 = v1.replace("'absent'", "'absent !'");
+  const at = v1.indexOf('return send(res, notFound)');
+  const path = 'sample-app/features/tags/routes.js';
+  const steps = [{ name: 'page', ordinal: 1, coverage: { [path]: { hash: 'v1', side: 'server' as const, lines: [2, 3, 4, 6], functions: [], unexecuted: [[at, at + 'return send(res, notFound);'.length]] as [number, number][] } }, network: [] }];
+  const file = { path, side: 'server' as const, fromHash: 'v1', toHash: 'v2', newChanged: [1], functions: [] };
+  const blobs: Record<string, string> = { v1, v2 };
+  assert.deepEqual(chooseJourneys(contract, [file], steps, (h) => blobs[h]).selected, []);
+  const executed = [{ ...steps[0], coverage: { [path]: { ...steps[0].coverage[path], unexecuted: [] as [number, number][] } } }];
+  assert.deepEqual(chooseJourneys(contract, [file], executed, (h) => blobs[h]).selected.map((s) => s.journey), ['page']);
+});

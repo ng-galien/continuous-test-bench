@@ -256,17 +256,17 @@ export function moduleLocalBindings(source: string, lines: number[]): string[] |
   return outside ? null : [...names];
 }
 
-/** Lignes qui lisent une de ces liaisons, dans les corps de fonction. */
-export function bindingReaders(source: string, names: string[]): Map<number, string> {
-  const out = new Map<number, string>();
+/** Lectures d'une de ces liaisons dans les corps de fonction : nom, ligne, position du caractère. */
+export function bindingReaders(source: string, names: string[]): { name: string; line: number; offset: number }[] {
+  const out: { name: string; line: number; offset: number }[] = [];
   const ast = names.length ? parseLocated(source) : null;
   if (!ast) return out;
   walk.ancestor(ast, {
     Identifier(node: any, _state: unknown, ancestors: any[]) {
-      if (names.includes(node.name) && ancestors.some((a) => functionTypes.has(a.type))) out.set(node.loc.start.line, node.name);
+      if (names.includes(node.name) && ancestors.some((a) => functionTypes.has(a.type))) out.push({ name: node.name, line: node.loc.start.line, offset: node.start });
     },
   });
-  return out;
+  return out.sort((a, b) => a.offset - b.offset);
 }
 
 /** Lignes inchangées d'une version à l'autre : numéro dans l'ancienne version → numéro dans la nouvelle. */
