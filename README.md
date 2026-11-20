@@ -63,6 +63,9 @@ ouvertes, fil des changements de code avec leurs rejeux, écarts, propositions e
 leurs références, couverture par fichier et par fonction, activité des agents, retours d'expérience et délais de
 réponse. Il porte le geste de validation de l'humain.
 
+L'écran ne fait aucune requête vers l'extérieur : Monaco et les polices IBM Plex sont des dépendances du projet, servies
+par lui. Une page ouverte se recharge seule quand ses fichiers changent.
+
 Dans la rubrique Couverture, le code source s'ouvre dans Monaco, servi par le projet (dépendance `monaco-editor`) :
 lignes exécutées, non exécutées, exécutées au démarrage et modifiées sans parcours qui les exerce, en marge, en fond, dans
 la règle et la mini-carte ; au survol d'une ligne, les parcours et les pas qui l'exécutent ; la version vue par la

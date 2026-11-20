@@ -33,7 +33,10 @@ function analyse(content: string, side: string, steps: StepRow[]) {
     const journeys = [...new Set(own.flatMap((l) => (hits[l] || []).map((h) => h.journey)))].sort();
     return { name: fn.name, start: fn.start, end: fn.end, lines: own.length, exercised: own.filter((l) => hits[l]).length, journeys };
   });
-  return { hits, startup, missed, functions, significant: significant.length };
+  const counted = significant.filter((l) => hits[l]).length;
+  // Même règle que la part exercée de la table des fichiers : lignes significatives, niveau module du serveur compté exercé.
+  const counts = { lines: significant.length, exercised: counted + startup.length, startup: startup.length, missed: missed.length };
+  return { hits, startup, missed, functions, counts };
 }
 
 /** Couverture d'un fichier portée sur ses lignes, version courante et version vue par les références actives. */

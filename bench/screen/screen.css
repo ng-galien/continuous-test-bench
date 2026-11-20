@@ -1,3 +1,10 @@
+@font-face { font-family: 'IBM Plex Sans'; font-style: normal; font-weight: 400; font-display: swap; src: url('/fonts/sans/ibm-plex-sans-latin-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'IBM Plex Sans'; font-style: normal; font-weight: 500; font-display: swap; src: url('/fonts/sans/ibm-plex-sans-latin-500-normal.woff2') format('woff2'); }
+@font-face { font-family: 'IBM Plex Sans'; font-style: normal; font-weight: 600; font-display: swap; src: url('/fonts/sans/ibm-plex-sans-latin-600-normal.woff2') format('woff2'); }
+@font-face { font-family: 'IBM Plex Mono'; font-style: normal; font-weight: 400; font-display: swap; src: url('/fonts/mono/ibm-plex-mono-latin-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'IBM Plex Mono'; font-style: normal; font-weight: 500; font-display: swap; src: url('/fonts/mono/ibm-plex-mono-latin-500-normal.woff2') format('woff2'); }
+@font-face { font-family: 'IBM Plex Mono'; font-style: italic; font-weight: 400; font-display: swap; src: url('/fonts/mono/ibm-plex-mono-latin-400-italic.woff2') format('woff2'); }
+
 :root {
   --bg: #eef1f4;
   --surface: #ffffff;
@@ -564,3 +571,7 @@ tr.click[data-source] td:first-child { color: var(--blue); }
 .diff-sides { gap: 8px !important; padding-right: 8px; border-right: 1px solid var(--line); }
 .diff-sides b { font-weight: 500; color: var(--ink); }
 .source { scroll-margin-top: 96px; }
+.diff-nav { display: inline-flex; align-items: center; gap: 8px !important; }
+.btn.sm { padding: 2px 9px; font-size: 12px; }
+#diff-pos { color: var(--ink); min-width: 120px; }
+.src-legend .diff-nav { flex-basis: 100%; }

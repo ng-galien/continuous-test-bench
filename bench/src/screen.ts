@@ -10,7 +10,39 @@ import { fileCoverage } from './source-coverage.ts';
 import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
 
 const monacoDir = path.join(root, 'node_modules', 'monaco-editor', 'min');
-const assetTypes: Record<string, string> = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.ttf': 'font/ttf', '.json': 'application/json' };
+const fontDirs: Record<string, string> = {
+  sans: path.join(root, 'node_modules', '@fontsource', 'ibm-plex-sans', 'files'),
+  mono: path.join(root, 'node_modules', '@fontsource', 'ibm-plex-mono', 'files'),
+};
+const assetTypes: Record<string, string> = {
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.ttf': 'font/ttf',
+  '.woff2': 'font/woff2',
+  '.json': 'application/json',
+};
+
+/** Version de la page servie : change dès qu'un de ses fichiers change ; une page ouverte se recharge alors seule. */
+function pageVersion(): string {
+  return Object.values(staticFiles)
+    .map((f) => {
+      try {
+        const st = fs.statSync(path.join(staticDir, f));
+        return `${st.size}-${st.mtimeMs}`;
+      } catch {
+        return '0';
+      }
+    })
+    .join('.');
+}
+
+function serveFile(res: http.ServerResponse, dir: string, rel: string): boolean {
+  const file = path.resolve(dir, '.' + rel);
+  if (!file.startsWith(dir + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return false;
+  res.writeHead(200, { 'content-type': assetTypes[path.extname(file)] || 'application/octet-stream', 'cache-control': 'max-age=86400' });
+  res.end(fs.readFileSync(file));
+  return true;
+}
 
 const staticDir = path.join(root, 'bench', 'screen');
 const staticFiles: Record<string, string> = {
@@ -149,6 +181,7 @@ export class Screen {
   pulse() {
     const data = `event: pulse\ndata: ${JSON.stringify({
       now: new Date(),
+      page: pageVersion(),
       dataAt: this.verifiedAt,
       snapshotAt: (this.last as any)?.now ?? null,
       probes: this.allProbes(),
@@ -331,10 +364,11 @@ export class Screen {
     for (const a of agents.values()) a.open = openSessions.filter((s) => s.agent === a.agent);
 
     const responded = changeItems.filter((c) => c.responded);
-    const delays = responded.map((c) => ({ change: c.id, at: c.at, delayMs: c.delayMs, interrupted: Boolean(c.interrupted), replayed: c.replayed.length, deviations: c.runs.some((r: any) => r.outcome !== 'clean') })).reverse();
+    const delays = responded.map((c) => ({ change: c.id, at: c.at, delayMs: c.delayMs, interrupted: Boolean(c.interrupted), replayed: c.replayed.length, deviations: c.runs.some((r: any) => r.outcome !== 'clean'), appDown: Boolean(c.appDown) })).reverse();
 
     return {
       now: new Date(),
+      page: pageVersion(),
       dataAt: this.verifiedAt,
       probes: this.allProbes(),
       refresh: this.loop,
@@ -472,10 +506,13 @@ export class Screen {
       }
       if (req.method === 'GET' && url.pathname === '/api/snapshot') return json(res, 200, await this.snapshot());
       if (req.method === 'GET' && url.pathname.startsWith('/monaco/')) {
-        const file = path.resolve(monacoDir, '.' + decodeURIComponent(url.pathname.slice('/monaco'.length)));
-        if (!file.startsWith(monacoDir + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return json(res, 404, { error: 'Fichier inconnu.' });
-        res.writeHead(200, { 'content-type': assetTypes[path.extname(file)] || 'application/octet-stream', 'cache-control': 'max-age=86400' });
-        return res.end(fs.readFileSync(file));
+        if (!serveFile(res, monacoDir, decodeURIComponent(url.pathname.slice('/monaco'.length)))) json(res, 404, { error: 'Fichier inconnu.' });
+        return;
+      }
+      const font = url.pathname.match(/^\/fonts\/(sans|mono)(\/[a-z0-9-]+\.woff2)$/);
+      if (req.method === 'GET' && font) {
+        if (!serveFile(res, fontDirs[font[1]], font[2])) json(res, 404, { error: 'Fichier inconnu.' });
+        return;
       }
       if (req.method === 'GET' && url.pathname === '/api/sources') return json(res, 200, await this.sources.list());
       if (req.method === 'GET' && url.pathname === '/api/source') {

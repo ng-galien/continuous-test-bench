@@ -678,7 +678,7 @@ function viewCouverture(s) {
   return `<div class="view-head"><h1>Couverture</h1><span class="faint">références ${esc(c.journeys.join(', ') || 'aucune')}</span></div>${figures}
     ${sourcePanel(c)}
     <h2>Code modifié non exercé</h2>${unc}
-    <h2>Fichiers</h2><div class="table-wrap"><table><thead><tr><th class="sticky">Fichier</th><th class="tight">Côté</th><th class="n tight">Fonctions</th><th class="n tight">Lignes</th><th class="n" style="width:30%">Part exercée</th></tr></thead><tbody>${files}</tbody></table></div>
+    <h2>Fichiers</h2><div class="table-wrap"><table><thead><tr><th class="sticky">Fichier</th><th class="tight">Côté</th><th class="n tight">Fonctions</th><th class="n tight">Lignes exécutées ${info('Lignes significatives exécutées par les références actives ; les lignes de niveau module du serveur, exécutées au démarrage, comptent comme exécutées.')}</th><th class="n" style="width:30%">Part exercée</th></tr></thead><tbody>${files}</tbody></table></div>
     ${(c.otherFiles || []).length ? `<h2>Autres fichiers ${info('Fichiers sans code exécutable : ils ne comptent pas dans la part exercée.')}</h2><div class="table-wrap"><table><thead><tr><th>Fichier</th><th>Côté</th><th>Lien aux parcours</th></tr></thead><tbody>${c.otherFiles.map((f) => `<tr><td class="mono">${esc(short(f.file))}</td><td>${f.side === 'server' ? 'serveur' : 'navigateur'}</td><td>${esc(f.kind)}${f.journeys.length ? ` <span class="faint">${esc(f.journeys.join(', '))}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
 }
 
@@ -728,10 +728,10 @@ function sourcePanel(c) {
   else if (cur) {
     const shown = src.mode === 'référence' ? d.previous : cur;
     legend = `<div class="src-legend">
-        ${src.mode === 'différence' ? '<span class="diff-sides"><b>référence</b><span class="faint">|</span><b>courante</b></span>' : ''}
-        <span><i class="lg hit"></i>exécutées <b class="num">${Object.keys(shown.hits).length}</b></span>
-        ${shown.startup.length ? `<span><i class="lg boot"></i>au démarrage <b class="num">${shown.startup.length}</b></span>` : ''}
-        <span><i class="lg miss"></i>non exécutées <b class="num">${shown.missed.length}</b></span>
+        ${src.mode === 'différence' ? `<span class="diff-nav"><span class="diff-sides"><b>référence</b><span class="faint">|</span><b>courante</b></span><button type="button" class="btn sm" data-diff-nav="-1">précédente</button><span id="diff-pos" class="num">${esc(diffPosText())}</span><button type="button" class="btn sm" data-diff-nav="1">suivante</button></span>` : ''}
+        <span><i class="lg hit"></i>lignes exécutées <b class="num">${shown.counts.exercised} / ${shown.counts.lines}</b></span>
+        ${shown.counts.startup ? `<span><i class="lg boot"></i>dont au démarrage <b class="num">${shown.counts.startup}</b></span>` : ''}
+        <span><i class="lg miss"></i>non exécutées <b class="num">${shown.counts.missed}</b></span>
         ${src.mode === 'référence' ? '' : `<span><i class="lg changed"></i>modifiées non exercées <b class="num">${changed.reduce((n, u) => n + u.lines.length, 0)}</b></span>`}
         <span class="src-journeys">${esc((src.mode === 'référence' ? d.seen.journeys : d.journeys).join(', ') || 'aucun parcours')}</span>
       </div>`;
@@ -775,42 +775,137 @@ function loadMonaco() {
   return monacoReady;
 }
 
-const ed = { host: null, single: null, diff: null, models: new Map(), decos: new Map(), lens: null, theme: '' };
+const ed = { host: null, single: null, diff: null, models: new Map(), decos: new Map(), lens: null, theme: '', changes: [], diffIdx: -1, jump: false, fonts: false };
+
+function diffPosText() {
+  if (!ed.changes.length) return ed.diff ? 'aucune différence' : '';
+  return `différence ${ed.diffIdx + 1} sur ${ed.changes.length}`;
+}
+
+function showDiff(i) {
+  if (!ed.diff || !ed.changes.length) return;
+  ed.diffIdx = (i + ed.changes.length) % ed.changes.length;
+  const c = ed.changes[ed.diffIdx];
+  const target = c.modifiedEndLineNumber ? ed.diff.getModifiedEditor() : ed.diff.getOriginalEditor();
+  const line = c.modifiedEndLineNumber ? c.modifiedStartLineNumber : c.originalStartLineNumber;
+  target.revealLineInCenter(line);
+  target.setPosition({ lineNumber: line, column: 1 });
+  const pos = document.getElementById('diff-pos');
+  if (pos) pos.textContent = diffPosText();
+}
 const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+/* Coloration du code : ardoise et bleu seulement ; le vert et le rouge restent à la couverture. */
+const SYNTAX = {
+  light: { text: '17212c', keyword: '2560c4', type: '1d3f78', string: '4f6687', number: '1b4fa3', regexp: '3a68b0', comment: '8794a3', punct: '6b7888', attr: '2f4a74', tag: '2560c4' },
+  dark: { text: 'e3e9ef', keyword: '6699ee', type: 'b9cbe6', string: '9db2cf', number: '8fb4f5', regexp: '7fa6ea', comment: '6f7d8c', punct: '8a97a6', attr: 'c4d3e8', tag: '6699ee' },
+};
+
+function syntaxRules(c) {
+  return [
+    { token: '', foreground: c.text },
+    { token: 'identifier', foreground: c.text },
+    { token: 'variable', foreground: c.text },
+    { token: 'variable.predefined', foreground: c.type },
+    { token: 'keyword', foreground: c.keyword },
+    { token: 'keyword.flow', foreground: c.keyword },
+    { token: 'storage', foreground: c.keyword },
+    { token: 'predefined', foreground: c.type },
+    { token: 'type', foreground: c.type },
+    { token: 'type.identifier', foreground: c.type },
+    { token: 'string', foreground: c.string },
+    { token: 'string.escape', foreground: c.regexp },
+    { token: 'string.invalid', foreground: c.string, fontStyle: 'underline' },
+    { token: 'string.sql', foreground: c.string },
+    { token: 'regexp', foreground: c.regexp },
+    { token: 'number', foreground: c.number },
+    { token: 'number.hex', foreground: c.number },
+    { token: 'number.float', foreground: c.number },
+    { token: 'comment', foreground: c.comment, fontStyle: 'italic' },
+    { token: 'comment.doc', foreground: c.comment, fontStyle: 'italic' },
+    { token: 'delimiter', foreground: c.punct },
+    { token: 'delimiter.bracket', foreground: c.punct },
+    { token: 'delimiter.parenthesis', foreground: c.punct },
+    { token: 'delimiter.square', foreground: c.punct },
+    { token: 'delimiter.angle', foreground: c.punct },
+    { token: 'delimiter.curly', foreground: c.punct },
+    { token: 'operator', foreground: c.punct },
+    { token: 'operator.sql', foreground: c.keyword },
+    { token: 'tag', foreground: c.tag },
+    { token: 'metatag', foreground: c.tag },
+    { token: 'attribute.name', foreground: c.attr },
+    { token: 'attribute.value', foreground: c.string },
+    { token: 'attribute.value.number', foreground: c.number },
+    { token: 'attribute.value.unit', foreground: c.number },
+    { token: 'attribute.value.hex', foreground: c.number },
+    { token: 'invalid', foreground: c.text },
+  ];
+}
 
 function applyTheme(monaco) {
   const dark = matchMedia('(prefers-color-scheme: dark)').matches && document.documentElement.dataset.theme !== 'light';
   const name = dark ? 'ctb-dark' : 'ctb-light';
   if (ed.theme === name) return;
+  const c = SYNTAX[dark ? 'dark' : 'light'];
+  const bracket = `#${c.punct}`;
   monaco.editor.defineTheme(name, {
     base: dark ? 'vs-dark' : 'vs',
-    inherit: true,
-    rules: [{ token: 'comment', foreground: cssVar('--ink-3').replace('#', ''), fontStyle: 'italic' }],
+    inherit: false,
+    rules: syntaxRules(c),
     colors: {
+      'editor.foreground': `#${c.text}`,
       'editor.background': cssVar('--surface'),
       'editorGutter.background': cssVar('--surface'),
       'editorLineNumber.foreground': cssVar('--ink-3'),
       'editorLineNumber.activeForeground': cssVar('--ink'),
       'editor.lineHighlightBackground': dark ? '#ffffff08' : '#0f172a07',
       'editor.lineHighlightBorder': '#00000000',
+      'editor.selectionBackground': dark ? '#6699ee40' : '#2560c430',
+      'editor.inactiveSelectionBackground': dark ? '#6699ee26' : '#2560c41c',
+      'editorCursor.foreground': cssVar('--blue'),
+      'editorIndentGuide.background1': cssVar('--line'),
+      'editorIndentGuide.activeBackground1': cssVar('--line-strong'),
+      'editorWhitespace.foreground': cssVar('--line'),
       'editorCodeLens.foreground': cssVar('--ink-3'),
+      'editorBracketMatch.background': dark ? '#6699ee26' : '#2560c41a',
+      'editorBracketMatch.border': '#00000000',
+      'editorBracketHighlight.foreground1': bracket,
+      'editorBracketHighlight.foreground2': bracket,
+      'editorBracketHighlight.foreground3': bracket,
+      'editorBracketHighlight.foreground4': bracket,
+      'editorBracketHighlight.foreground5': bracket,
+      'editorBracketHighlight.foreground6': bracket,
+      'editorBracketHighlight.unexpectedBracket.foreground': bracket,
       'minimap.background': cssVar('--surface-2'),
+      'minimapSlider.background': dark ? '#ffffff14' : '#0f172a12',
       'editorOverviewRuler.border': '#00000000',
-      'diffEditor.insertedTextBackground': dark ? '#6699ee33' : '#2560c422',
-      'diffEditor.removedTextBackground': dark ? '#ec6a6e2e' : '#bd32371c',
-      'diffEditor.insertedLineBackground': dark ? '#6699ee16' : '#2560c40e',
-      'diffEditor.removedLineBackground': dark ? '#ec6a6e14' : '#bd32370c',
+      'diffEditor.insertedTextBackground': dark ? '#6699ee38' : '#2560c426',
+      'diffEditor.removedTextBackground': dark ? '#8a97a640' : '#6b788830',
+      'diffEditor.insertedLineBackground': dark ? '#6699ee18' : '#2560c410',
+      'diffEditor.removedLineBackground': dark ? '#8a97a61c' : '#6b788814',
+      'diffEditorGutter.insertedLineBackground': dark ? '#6699ee30' : '#2560c420',
+      'diffEditorGutter.removedLineBackground': dark ? '#8a97a630' : '#6b788826',
+      'diffEditorOverview.insertedForeground': cssVar('--blue'),
+      'diffEditorOverview.removedForeground': cssVar('--slate-mark'),
+      'diffEditor.diagonalFill': cssVar('--line'),
       'editorHoverWidget.background': cssVar('--surface'),
       'editorHoverWidget.border': cssVar('--line-strong'),
+      'editorHoverWidget.foreground': cssVar('--ink'),
       'editorStickyScroll.background': cssVar('--surface-2'),
+      'editorStickyScrollHover.background': cssVar('--surface-2'),
+      'editorWidget.background': cssVar('--surface'),
       'scrollbarSlider.background': dark ? '#ffffff1f' : '#0f172a1c',
+      'scrollbarSlider.hoverBackground': dark ? '#ffffff2e' : '#0f172a2a',
+      'textLink.foreground': cssVar('--blue'),
+      'textCodeBlock.background': cssVar('--surface-2'),
     },
   });
   monaco.editor.setTheme(name);
   ed.theme = name;
 }
 
-const narrowEditor = () => (document.getElementById('editor-slot')?.clientWidth || 800) < 620;
+const slotWidth = () => document.getElementById('editor-slot')?.clientWidth || 800;
+const narrowEditor = () => slotWidth() < 620;
 
 function editorOptions() {
   const n = narrowEditor();
@@ -825,7 +920,13 @@ function editorOptions() {
     folding: !n,
     lineNumbersMinChars: 3,
     lineDecorationsWidth: 8,
-    minimap: { enabled: !n, renderCharacters: false, showSlider: 'mouseover', scale: 2, maxColumn: 60 },
+    minimap: { enabled: slotWidth() >= 820, renderCharacters: false, showSlider: 'mouseover', scale: 1, maxColumn: 48 },
+    bracketPairColorization: { enabled: false },
+    guides: { bracketPairs: false, indentation: true },
+    matchBrackets: 'near',
+    'semanticHighlighting.enabled': false,
+    occurrencesHighlight: 'off',
+    selectionHighlight: false,
     scrollBeyondLastLine: false,
     renderLineHighlight: 'line',
     codeLens: !n,
@@ -941,6 +1042,11 @@ async function mountEditor() {
     render();
     return;
   }
+  if (!ed.fonts) {
+    ed.fonts = true;
+    await Promise.all(["12.5px 'IBM Plex Mono'", "500 12.5px 'IBM Plex Mono'"].map((f) => document.fonts?.load(f).catch(() => {})));
+    monaco.editor.remeasureFonts();
+  }
   if (!ed.host.isConnected) return;
   applyTheme(monaco);
   if (!ed.lens) {
@@ -974,10 +1080,31 @@ async function mountEditor() {
   diffEl.style.display = diffMode ? 'block' : 'none';
   ed.single.updateOptions(editorOptions());
   if (diffMode) {
-    if (!ed.diff) ed.diff = monaco.editor.createDiffEditor(diffEl, { ...editorOptions(), renderSideBySide: !narrowEditor(), originalEditable: false, ignoreTrimWhitespace: false, renderIndicators: true });
+    if (!ed.diff) {
+      ed.diff = monaco.editor.createDiffEditor(diffEl, { ...editorOptions(), renderSideBySide: !narrowEditor(), originalEditable: false, ignoreTrimWhitespace: false, renderIndicators: true });
+      ed.diff.onDidUpdateDiff(() => {
+        ed.changes = ed.diff.getLineChanges() || [];
+        if (ed.jump && ed.changes.length) {
+          ed.jump = false;
+          showDiff(0);
+        } else {
+          if (ed.diffIdx >= ed.changes.length) ed.diffIdx = ed.changes.length - 1;
+          const pos = document.getElementById('diff-pos');
+          if (pos) pos.textContent = diffPosText();
+        }
+      });
+    }
     ed.diff.updateOptions({ ...editorOptions(), renderSideBySide: !narrowEditor() });
     const cur = ed.diff.getModel();
-    if (!cur || cur.original !== seen || cur.modified !== head) ed.diff.setModel({ original: seen, modified: head });
+    if (!cur || cur.original !== seen || cur.modified !== head) {
+      ed.changes = [];
+      ed.diffIdx = -1;
+      ed.jump = true;
+      ed.diff.setModel({ original: seen, modified: head });
+    } else if (ed.jump && ed.changes.length) {
+      ed.jump = false;
+      showDiff(0);
+    }
     setDecorations(ed.diff.getOriginalEditor(), decorationsFor(monaco, d.previous, []));
     setDecorations(ed.diff.getModifiedEditor(), decorationsFor(monaco, d.current, d.unexercisedChanges));
     ed.diff.layout();
@@ -1052,7 +1179,8 @@ function viewAgents(s) {
   const events = (s.timeline || []).filter((e) => new Date(e.at).getTime() >= from);
   const lanes = [...new Set(agents.map((a) => a.agent))].filter((a) => events.some((e) => e.agent === a));
   const width = Math.max(320, (document.getElementById('main').clientWidth || 900) - 26);
-  const labelW = width < 560 ? 0 : 230;
+  const longest = Math.max(0, ...agents.map((a) => a.agent.length));
+  const labelW = width < 560 ? 0 : Math.min(Math.round(width * 0.42), Math.max(140, Math.ceil(longest * 6.4) + 16));
   const laneH = width < 560 ? 38 : 26;
   const top = 8;
   const plotW = width - labelW - 8;
@@ -1069,7 +1197,7 @@ function viewAgents(s) {
     const y = top + i * laneH;
     const mid = width < 560 ? y + 26 : y + laneH / 2;
     svg += `<line class="axis" x1="${labelW}" x2="${width - 8}" y1="${mid}" y2="${mid}"/>`;
-    svg += width < 560 ? `<text class="lane-name" x="0" y="${y + 11}">${esc(a)}</text>` : `<text class="lane-name" x="0" y="${mid + 4}">${esc(a.length > 32 ? a.slice(0, 31) + '…' : a)}</text>`;
+    svg += width < 560 ? `<text class="lane-name" x="0" y="${y + 11}">${esc(a)}</text>` : `<text class="lane-name" x="0" y="${mid + 4}">${esc(a)}</text>`;
     for (const e of events.filter((e) => e.agent === a)) {
       const [label, color] = EVENT[e.kind] || [e.kind, 'var(--ink-3)'];
       const xx = x(e.at).toFixed(1);
@@ -1170,13 +1298,19 @@ function viewDelais(s) {
       svg += `<path d="M${(xx - 5).toFixed(1)} ${y(niceMax) + 7} L${xx.toFixed(1)} ${y(niceMax) - 1} L${(xx + 5).toFixed(1)} ${y(niceMax) + 7} Z" fill="var(--red)"><title>changement ${d.change}, ${time(d.at)}, ${dur(d.delayMs)}, hors échelle</title></path><text x="${(xx + 8).toFixed(1)}" y="${y(niceMax) + 7}" style="fill:var(--red)">${dur(d.delayMs)}</text>`;
       continue;
     }
+    if (d.appDown) {
+      const xx = x(d.at);
+      const yy = y(d.delayMs);
+      svg += `<rect x="${(xx - 4.5).toFixed(1)}" y="${(yy - 4.5).toFixed(1)}" width="9" height="9" fill="var(--surface)" stroke="var(--red)" stroke-width="1.8"><title>changement ${d.change}, ${time(d.at)}, ${dur(d.delayMs)}, application en panne</title></rect>`;
+      continue;
+    }
     const color = d.interrupted ? 'var(--slate-mark)' : d.deviations ? 'var(--red)' : 'var(--green)';
     svg += `<circle cx="${x(d.at).toFixed(1)}" cy="${y(d.delayMs).toFixed(1)}" r="${d.interrupted ? 3 : 4}" fill="${d.interrupted ? 'var(--surface)' : color}" stroke="${color}" stroke-width="1.5"><title>changement ${d.change}, ${time(d.at)}, ${dur(d.delayMs)}, ${plural(d.replayed, 'parcours rejoué', 'parcours rejoués')}${d.interrupted ? ', interrompu' : ''}</title></circle>`;
   }
-  const legend = `<div class="legend"><span><i style="background:var(--green)"></i>rejeux propres ou aucun rejeu</span><span><i style="background:var(--red)"></i>au moins un rejeu en écart</span><span><i style="border:1.5px solid var(--slate-mark);background:var(--surface)"></i>interrompu</span>${all.some((d) => d.delayMs > niceMax) ? '<span><i style="background:var(--red);clip-path:polygon(50% 0,100% 100%,0 100%)"></i>hors échelle</span>' : ''}</div>`;
+  const legend = `<div class="legend"><span><i style="background:var(--green)"></i>rejeux propres ou aucun rejeu</span><span><i style="background:var(--red)"></i>au moins un rejeu en écart</span><span><i style="border:1.5px solid var(--slate-mark);background:var(--surface)"></i>interrompu</span>${all.some((d) => d.appDown) ? '<span><i style="border:1.8px solid var(--red);background:var(--surface);border-radius:0"></i>application en panne</span>' : ''}${all.some((d) => d.delayMs > niceMax) ? '<span><i style="background:var(--red);clip-path:polygon(50% 0,100% 100%,0 100%)"></i>hors échelle</span>' : ''}</div>`;
   const recent = all.slice(-30).reverse();
   const table = `<div class="table-wrap"><table class="stack narrow"><thead><tr><th class="tight">Changement</th><th class="tight">Détecté</th><th class="n" style="width:40%">Délai</th><th class="n tight">Parcours rejoués</th><th>Issue</th></tr></thead><tbody>
-    ${recent.map((d) => `<tr><td class="num tight lead"><b>Changement ${d.change}</b></td><td class="time lead">${time(d.at)}</td><td class="full"><div class="share"><div class="bar delay ${d.deviations && !d.interrupted ? 'low' : ''}"><i style="width:${Math.min(100, Math.round((d.delayMs / Math.max(...recent.map((x) => x.delayMs), 1)) * 100))}%"></i></div><span>${dur(d.delayMs)}</span></div></td><td class="n" data-label="parcours rejoués">${d.replayed}</td><td>${d.interrupted ? tag('interrompu') : d.deviations ? tag('écarts', 'red') : tag('propre', 'green')}</td></tr>`).join('')}
+    ${recent.map((d) => `<tr><td class="num tight lead"><b>Changement ${d.change}</b></td><td class="time lead">${time(d.at)}</td><td class="full"><div class="share"><div class="bar delay ${(d.deviations || d.appDown) && !d.interrupted ? 'low' : ''}"><i style="width:${Math.min(100, Math.round((d.delayMs / Math.max(...recent.map((x) => x.delayMs), 1)) * 100))}%"></i></div><span>${dur(d.delayMs)}</span></div></td><td class="n" data-label="parcours rejoués">${d.replayed}</td><td>${d.appDown ? tag('application en panne', 'red') : d.interrupted ? tag('interrompu') : d.deviations ? tag('écarts', 'red') : tag('propre', 'green')}</td></tr>`).join('')}
     </tbody></table></div>`;
   return `<div class="view-head"><h1>Délais</h1><span class="faint">${plural(all.length, 'réponse', 'réponses')} ${info('Délai : temps entre la détection du changement de code et la réponse du banc, rejeux compris.')}</span></div>${figures}
     <div class="chart"><svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Délai de réponse par changement de code">${svg}</svg>${legend}</div>
@@ -1226,6 +1360,17 @@ function render() {
   window.scrollTo(0, scroll);
 }
 
+let pageSeen = null;
+let reloadPending = false;
+function checkPageVersion(version) {
+  if (!version) return;
+  if (!pageSeen) pageSeen = version;
+  if (version === pageSeen) return;
+  reloadPending = true;
+  const typing = [...state.drafts.values()].some((d) => d.reason?.trim()) || document.activeElement?.matches?.('input, textarea');
+  if (!typing) location.reload();
+}
+
 let source = null;
 function connect() {
   if (source) source.close();
@@ -1233,12 +1378,14 @@ function connect() {
   source = es;
   es.addEventListener('pulse', (ev) => {
     state.pulse = JSON.parse(ev.data);
+    checkPageVersion(state.pulse.page);
     state.pulseAt = Date.now();
     state.connected = true;
     renderBand();
   });
   es.addEventListener('snapshot', (ev) => {
     const snap = JSON.parse(ev.data);
+    checkPageVersion(snap.page);
     state.connected = true;
     state.receivedAt = Date.now();
     if (snap.error && state.snap) {
@@ -1280,8 +1427,14 @@ document.addEventListener('click', (ev) => {
     openSource(path, line);
     return;
   }
+  const diffNav = ev.target.closest('[data-diff-nav]');
+  if (diffNav) {
+    showDiff(ed.diffIdx + Number(diffNav.dataset.diffNav));
+    return;
+  }
   const modeBtn = ev.target.closest('[data-source-mode]');
   if (modeBtn) {
+    if (modeBtn.dataset.sourceMode === 'différence' && src.mode !== 'différence') ed.jump = true;
     src.mode = modeBtn.dataset.sourceMode;
     state.rendered = '';
     render();
@@ -1356,6 +1509,7 @@ window.addEventListener('resize', () => {
   }, 150);
 });
 setInterval(() => {
+  if (reloadPending) checkPageVersion(state.pulse?.page);
   renderBand();
   const heard = Math.max(state.pulseAt, state.receivedAt);
   if (source && (source.readyState === 2 || (heard && Date.now() - heard > 10000 && Date.now() - state.connectAt > 10000))) {

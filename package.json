@@ -16,6 +16,8 @@
     "test": "node --test bench/test/compare.test.ts && node --test bench/test/sources.test.ts && node --test bench/test/selection.test.ts && node --test bench/test/failures.test.ts"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-mono": "5.1.0",
+    "@fontsource/ibm-plex-sans": "5.1.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@opentelemetry/api": "1.10.0",
     "@opentelemetry/exporter-trace-otlp-http": "0.301.2",
