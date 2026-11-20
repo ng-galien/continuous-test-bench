@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Banc de test continu</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="/screen.css">
+</head>
+<body>
+<div class="shell">
+  <header class="top">
+    <div class="brand">
+      <span class="brand-name">Banc de test continu</span>
+      <span class="brand-app" id="brand-app"></span>
+    </div>
+    <div class="live" id="live"></div>
+  </header>
+  <section class="band" id="band" aria-label="État du banc et de l'instance"></section>
+  <div class="error-banner" id="error-banner" hidden></div>
+  <div class="body">
+    <nav class="nav" id="nav" aria-label="Rubriques"></nav>
+    <main class="main" id="main" tabindex="-1"></main>
+  </div>
+</div>
+<script src="/screen.js"></script>
+</body>
+</html>

@@ -42,7 +42,7 @@ le `PATH`, indiquez son répertoire par `CTB_PG_BIN`.
 
 ```sh
 npm install
-node bench/bin/ctb.ts up        # base jetable, banc et application de test en marche
+node bench/bin/ctb.ts up        # base jetable, banc, application de test et écran de suivi en marche
 node bench/bin/ctb.ts status
 node bench/bin/ctb.ts down
 ```
@@ -52,7 +52,16 @@ Dans la suite, `ctb` désigne `node bench/bin/ctb.ts`.
 `ctb status` vérifie que le banc et l'application répondent, et pas seulement que leurs processus existent. Il donne la
 phase du banc et les rejeux en cours. Son code de sortie vaut 2 quand un processus est présent sans répondre. L'outil MCP
 `journeys` et la table `bench_state` portent le même état (phase, rejeux en cours, application joignable ou non) ; la
-table `loop_event` consigne les passages de l'application à injoignable et retour.
+table `loop_event` consigne les passages de l'application à injoignable et retour. `bench_state` porte aussi le pas courant
+de chaque rejeu, les sessions ouvertes et l'heure de démarrage du banc.
+
+### Écran de suivi
+
+`ctb up` sert l'écran de suivi sur `http://127.0.0.1:4472/` (`CTB_SCREEN_PORT`) ; `ctb screen` le sert au premier plan.
+Il lit la base du banc et se met à jour en direct : état du banc et de l'instance, rejeu en cours avec son pas, sessions
+ouvertes, fil des changements de code avec leurs rejeux, écarts, propositions et décisions, parcours et historique de
+leurs références, couverture par fichier et par fonction, activité des agents, retours d'expérience et délais de
+réponse. Il porte le geste de validation de l'humain.
 
 Vérifications du banc, sans navigateur :
 
@@ -98,7 +107,8 @@ L'attente de fin d'activité réseau après chaque action s'arrête après 60 ms
 
 ### Validation
 
-La validation est un geste à part, absent des outils MCP :
+La validation est un geste à part, absent des outils MCP. Elle se fait dans l'écran de suivi (rubrique Validations), ou
+en ligne de commande :
 
 ```sh
 ctb proposals                       # propositions en attente (--json pour la forme JSON)
@@ -109,8 +119,9 @@ ctb reject <id> --by "<nom>" --reason "<raison>"
 ```
 
 La base enregistre l'identité de celui qui valide, la raison et la date. Une validation sous le nom du proposant est
-refusée, tout comme un remplacement comparé à une référence qui n'est plus active. C'est une règle consignée, pas un verrou : le nom est déclaré, pas authentifié, et la commande reste accessible
-à quiconque dispose d'un terminal sur la machine.
+refusée, tout comme un remplacement comparé à une référence qui n'est plus active. C'est une règle consignée, pas un verrou : le nom est déclaré, pas authentifié, et la commande comme l'écran restent
+accessibles à quiconque dispose d'un terminal ou d'un navigateur sur la machine. L'écran n'écoute que sur 127.0.0.1 et
+n'accepte une décision que d'une page servie par lui-même.
 
 ### Test classique de comparaison
 

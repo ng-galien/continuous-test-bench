@@ -192,6 +192,9 @@ create table if not exists bench_state (
   updated_at timestamptz not null default now()
 );
 
+alter table bench_state add column if not exists sessions jsonb not null default '[]';
+alter table bench_state add column if not exists bench_since timestamptz;
+
 do $$
 begin
   if not exists (select 1 from pg_roles where rolname = 'bench_reader') then

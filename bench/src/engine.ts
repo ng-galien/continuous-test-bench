@@ -92,6 +92,8 @@ type Session = {
   tab: Tab;
   browser: Browser;
   steps: StepResult[];
+  startedAt: Date;
+  lastActionAt: Date | null;
 };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -177,7 +179,8 @@ export class Bench {
   private responseWaiters: (() => void)[] = [];
   status: { phase: string; since: Date } = { phase: 'au repos', since: new Date() };
   app: { reachable: boolean; since: Date } = { reachable: false, since: new Date() };
-  active = new Map<number, { journey: string; trigger: string; startedAt: Date; step: number }>();
+  active = new Map<number, { journey: string; trigger: string; startedAt: Date; step: number; steps: number; by: string | null }>();
+  startedAt = new Date();
   private activitySeq = 0;
   private queuedPaths: string[] = [];
   private queuedAt: Date | undefined;
@@ -304,8 +307,9 @@ export class Bench {
       [existing?.id ?? null, input.journey, input.agent, values, this.rulesHash],
     );
     const id = crypto.randomBytes(6).toString('hex');
-    this.sessions.set(id, { id, agent: input.agent, journey: input.journey, title, variables, values, captureId: capture!.id, tab, browser, steps: [] });
+    this.sessions.set(id, { id, agent: input.agent, journey: input.journey, title, variables, values, captureId: capture!.id, tab, browser, steps: [], startedAt: new Date(), lastActionAt: null });
     await this.event('session-opened', { journey: input.journey, actor: input.agent, detail: { session: id, capture: capture!.id } });
+    await this.publishState();
     return {
       session: id,
       journey: input.journey,
@@ -338,6 +342,8 @@ export class Bench {
       s.steps.push(step);
       await this.saveStep(s.captureId, ordinal, step, breaches);
     }
+    s.lastActionAt = new Date();
+    await this.publishState();
     return {
       step: step.outcome === 'done' ? ordinal : null,
       recorded: step.outcome === 'done',
@@ -357,6 +363,7 @@ export class Bench {
     this.sessions.delete(sessionId);
     await s.tab.close();
     await this.pool.query('update capture set finished_at = now() where id = $1', [s.captureId]);
+    await this.publishState();
     return { closed: sessionId };
   }
 
@@ -416,7 +423,7 @@ export class Bench {
       [journey.id, reference.id, capture!.id, options.change?.id ?? null, trigger, options.by ?? null],
     );
     await this.event('replay-started', { run: run!.id, change: options.change?.id, journey: journeyName, actor: options.by });
-    this.active.set(run!.id, { journey: journeyName, trigger, startedAt: new Date(), step: 0 });
+    this.active.set(run!.id, { journey: journeyName, trigger, startedAt: new Date(), step: 0, steps: refSteps.length, by: options.by ?? null });
     await this.publishState();
     const browser = await this.headlessBrowser();
     const tab = await Tab.open(browser);
@@ -446,6 +453,7 @@ export class Bench {
           break;
         }
         this.active.get(run!.id)!.step = ref.ordinal;
+        void this.publishState();
         const step = await withTimeout(
           tab.step({ action: substitute(ref.action, values), contract: this.contract, pool: this.pool, server: this.server, lock: this.lock }),
           Math.min(remaining, stepTimeoutMs),
@@ -739,6 +747,17 @@ export class Bench {
   }
 
   async coverage() {
+    const map = await this.coverageMap();
+    return {
+      exercisedShare: map.exercisedShare,
+      files: map.files.map(({ file, lines, exercised }) => ({ file, lines, exercised })),
+      journeys: map.journeys,
+      lastUncovered: map.lastUncovered,
+      note: 'Part exercée : lignes significatives exécutées par les dernières exécutions propres des références actives, rapportées à la version courante des fichiers ; les lignes de niveau module du serveur, exécutées au démarrage de l\'application, comptent comme exercées.',
+    };
+  }
+
+  async coverageMap() {
     const refs = await all<{ name: string; coverage: StepCoverage }>(
       this.pool,
       `select j.name, s.coverage from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
@@ -766,18 +785,29 @@ export class Bench {
       const significant = significantLines(content, content.split('\n').map((_, i) => i + 1));
       const index = functionIndex(content);
       const server = sourceDirOf(this.contract, rel)?.side === 'server';
-      const hit = significant.filter((l) => linesByFile.get(rel)?.has(l) || (server && !innermostFunction(index, l)));
+      const hitSet = new Set(significant.filter((l) => linesByFile.get(rel)?.has(l) || (server && !innermostFunction(index, l))));
       total += significant.length;
-      covered += hit.length;
-      files.push({ file: rel, lines: significant.length, exercised: hit.length });
+      covered += hitSet.size;
+      const owner = new Map(significant.map((l) => [l, innermostFunction(index, l)]));
+      const functions = index.map((fn) => {
+        const own = significant.filter((l) => owner.get(l) === fn);
+        return {
+          name: fn.name,
+          start: fn.start,
+          end: fn.end,
+          lines: own.length,
+          exercised: own.filter((l) => hitSet.has(l)).length,
+          journeys: Object.keys(perJourney).filter((j) => perJourney[j][rel]?.includes(fn.name)),
+        };
+      });
+      files.push({ file: rel, side: server ? 'server' : 'browser', lines: significant.length, exercised: hitSet.size, functions });
     }
     const last = await one<{ body: any }>(this.pool, 'select body from response order by id desc limit 1');
     return {
       exercisedShare: total ? Math.round((covered / total) * 1000) / 10 : 0,
       files,
       journeys: perJourney,
-      lastUncovered: last?.body?.uncovered || [],
-      note: 'Part exercée : lignes significatives exécutées par les dernières exécutions propres des références actives, rapportées à la version courante des fichiers ; les lignes de niveau module du serveur, exécutées au démarrage de l\'application, comptent comme exercées.',
+      lastUncovered: (last?.body?.uncovered || []) as { file: string; function: string; lines: number[] }[],
     };
   }
 
@@ -886,11 +916,12 @@ export class Bench {
     const state = this.state();
     await this.pool
       .query(
-        `insert into bench_state (id, phase, phase_since, active_runs, app_reachable, app_since, app_pid, updated_at)
-         values (1, $1, $2, $3, $4, $5, $6, now())
+        `insert into bench_state (id, phase, phase_since, active_runs, app_reachable, app_since, app_pid, sessions, bench_since, updated_at)
+         values (1, $1, $2, $3, $4, $5, $6, $7, $8, now())
          on conflict (id) do update set phase = excluded.phase, phase_since = excluded.phase_since, active_runs = excluded.active_runs,
-           app_reachable = excluded.app_reachable, app_since = excluded.app_since, app_pid = excluded.app_pid, updated_at = now()`,
-        [state.phase, state.since, JSON.stringify(state.activeRuns), state.app.reachable, state.app.since, state.app.pid ?? null],
+           app_reachable = excluded.app_reachable, app_since = excluded.app_since, app_pid = excluded.app_pid,
+           sessions = excluded.sessions, bench_since = excluded.bench_since, updated_at = now()`,
+        [state.phase, state.since, JSON.stringify(state.activeRuns), state.app.reachable, state.app.since, state.app.pid ?? null, JSON.stringify(state.sessions), this.startedAt],
       )
       .catch(() => {});
   }
@@ -900,6 +931,7 @@ export class Bench {
       phase: this.status.phase,
       since: this.status.since,
       activeRuns: [...this.active].map(([run, a]) => ({ run, ...a, runningMs: Date.now() - a.startedAt.getTime() })),
+      sessions: [...this.sessions.values()].map((s) => ({ session: s.id, agent: s.agent, journey: s.journey, steps: s.steps.length, startedAt: s.startedAt, lastActionAt: s.lastActionAt })),
       app: { ...this.app, pid: this.server.pid },
     };
   }

@@ -11,6 +11,7 @@ export const ports = {
   pg: Number(process.env.CTB_PG_PORT || 5470),
   mcp: Number(process.env.CTB_MCP_PORT || 4470),
   otlp: Number(process.env.CTB_OTLP_PORT || 4471),
+  screen: Number(process.env.CTB_SCREEN_PORT || 4472),
 };
 
 export type SourceDir = {

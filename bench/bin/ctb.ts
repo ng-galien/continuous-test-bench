@@ -65,14 +65,17 @@ async function up() {
     launch('app', cmd === 'node' ? process.execPath : cmd, args, path.join(root, contract.start.cwd), appEnv);
   }
   if (!(await waitFor(contract.baseUrl + contract.health, undefined, 20000))) throw new Error("l'application ne répond pas : voir .run/app.log");
-  console.log(`base, banc et application en marche (${Date.now() - t0} ms)`);
-  console.log(`  application   ${contract.baseUrl}`);
-  console.log(`  serveur MCP   http://127.0.0.1:${ports.mcp}/mcp`);
-  console.log(`  journaux      .run/bench.log, .run/app.log`);
+  if (!alive('screen')) launch('screen', process.execPath, [path.join(root, 'bench/bin/ctb.ts'), 'screen'], root, env);
+  if (!(await waitFor(`http://127.0.0.1:${ports.screen}/`, undefined, 10000))) throw new Error("l'écran de suivi ne répond pas : voir .run/screen.log");
+  console.log(`base, banc, application et écran de suivi en marche (${Date.now() - t0} ms)`);
+  console.log(`  application      ${contract.baseUrl}`);
+  console.log(`  serveur MCP      http://127.0.0.1:${ports.mcp}/mcp`);
+  console.log(`  écran de suivi   http://127.0.0.1:${ports.screen}/`);
+  console.log(`  journaux         .run/bench.log, .run/app.log, .run/screen.log`);
 }
 
 async function down() {
-  for (const name of ['app', 'bench']) {
+  for (const name of ['screen', 'app', 'bench']) {
     const pid = alive(name);
     if (pid) {
       try {
@@ -85,7 +88,7 @@ async function down() {
     fs.rmSync(pidFile(name), { force: true });
   }
   stopCluster();
-  console.log('application, banc et base arrêtés');
+  console.log('écran de suivi, application, banc et base arrêtés');
 }
 
 async function responds(url: string, init?: RequestInit): Promise<boolean> {
@@ -108,6 +111,9 @@ async function status() {
   console.log(`base         ${db ? 'en marche' : 'arrêtée'}`);
   console.log(`banc         ${say(benchUp, benchResponds, 'serveur MCP')}`);
   console.log(`application  ${say(appUp, appResponds, contract.health)}`);
+  const screenUp = Boolean(alive('screen'));
+  const screenResponds = screenUp && (await responds(`http://127.0.0.1:${ports.screen}/`));
+  console.log(`écran        ${say(screenUp, screenResponds, 'la page')}${screenResponds ? `, http://127.0.0.1:${ports.screen}/` : ''}`);
   if (db) {
     const pool = connect('bench_reader', 1);
     try {
@@ -250,6 +256,12 @@ async function mcpCall() {
   }
 }
 
+async function screen() {
+  const { startScreen } = await import('../src/screen.ts');
+  const { url } = await startScreen();
+  console.log(`écran de suivi : ${url}`);
+}
+
 async function sql() {
   const pool = connect('bench_reader', 1);
   try {
@@ -261,6 +273,7 @@ async function sql() {
 }
 
 const usage = `ctb up | down | status
+ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
 ctb proposals [--json] | proposal <id> [--json]
 ctb validate <id> --by "<nom>" --reason "<raison>"
 ctb reject <id> --by "<nom>" --reason "<raison>"
@@ -279,6 +292,7 @@ try {
   else if (command === 'mcp') await mcpCall();
   else if (command === 'sql') await sql();
   else if (command === 'query') await query();
+  else if (command === 'screen') await screen();
   else console.log(usage);
 } catch (error) {
   console.error((error as Error).message);

@@ -1,0 +1,495 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import type pg from 'pg';
+import { describeAction } from './browser.ts';
+import { loadContract, ports, root, runDir } from './config.ts';
+import { all, connect, one } from './db.ts';
+import { Bench, BenchError, groupDeviations } from './engine.ts';
+
+const staticDir = path.join(root, 'bench', 'screen');
+const staticFiles: Record<string, string> = {
+  '/': 'index.html',
+  '/screen.css': 'screen.css',
+  '/screen.js': 'screen.js',
+};
+const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+
+type Probe = { process: 'en marche' | 'ne répond pas' | 'arrêté'; checkedAt: string };
+
+function pidAlive(name: string): boolean {
+  try {
+    const pid = Number(fs.readFileSync(path.join(runDir, `${name}.pid`), 'utf8'));
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function probe(url: string, init: RequestInit | undefined, pidName: string): Promise<Probe> {
+  const checkedAt = new Date().toISOString();
+  try {
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(1500) });
+    return { process: res.status < 500 ? 'en marche' : 'ne répond pas', checkedAt };
+  } catch {
+    return { process: pidAlive(pidName) ? 'ne répond pas' : 'arrêté', checkedAt };
+  }
+}
+
+const outcomeOrder = ['clean', 'deviations', 'failed', 'interrupted', 'error'];
+
+export class Screen {
+  pool: pg.Pool;
+  reader: pg.Pool;
+  bench: Bench;
+  contract = loadContract();
+  probes: { bench: Probe; app: Probe } = {
+    bench: { process: 'arrêté', checkedAt: new Date().toISOString() },
+    app: { process: 'arrêté', checkedAt: new Date().toISOString() },
+  };
+  private clients = new Set<http.ServerResponse>();
+  private signature = '';
+  private last: unknown = null;
+  private coverageCache: { key: string; value: unknown } | null = null;
+  private pendingCache = new Map<number, any>();
+
+  constructor() {
+    this.pool = connect('bench', 2);
+    this.reader = connect('bench_reader', 4);
+    for (const p of [this.pool, this.reader]) p.on('error', () => {});
+    this.bench = new Bench(this.pool, this.reader, this.contract);
+  }
+
+  async refreshProbes() {
+    const [bench, app] = await Promise.all([
+      probe(`http://127.0.0.1:${ports.mcp}/mcp`, { method: 'GET' }, 'bench'),
+      probe(this.contract.baseUrl + this.contract.health, undefined, 'app'),
+    ]);
+    this.probes = { bench, app };
+  }
+
+  private async currentSignature(): Promise<string> {
+    const probes = `${this.probes.bench.process}|${this.probes.app.process}`;
+    try {
+      const row = await one<any>(
+        this.reader,
+        `select (select coalesce(max(id), 0) from loop_event) as e, (select updated_at from bench_state where id = 1) as s,
+                (select coalesce(max(id), 0) from feedback) as f, (select count(*) from capture_step) as c`,
+      );
+      return `${probes}|${row.e}|${row.s?.toISOString?.() ?? ''}|${row.f}|${row.c}`;
+    } catch (error) {
+      return `${probes}|base:${(error as Error).message}`;
+    }
+  }
+
+  async tick() {
+    const sig = await this.currentSignature();
+    if (sig === this.signature) return;
+    this.signature = sig;
+    this.last = await this.snapshot().catch((error: Error) => ({ error: 'base injoignable', detail: error.message, now: new Date(), probes: this.probes }));
+    const data = `event: snapshot\ndata: ${JSON.stringify(this.last)}\n\n`;
+    for (const c of this.clients) c.write(data);
+  }
+
+  async snapshot() {
+    const [state, changes, proposals, journeys, references, runs, feedback, events, decisions] = await Promise.all([
+      one<any>(this.reader, 'select to_jsonb(b) as s from bench_state b where id = 1'),
+      all<any>(
+        this.reader,
+        `select c.id, c.detected_at, c.ready_at, c.origin, c.includes, c.files, r.delay_ms, r.ready_at as response_at, r.body
+           from code_change c left join response r on r.change_id = c.id order by c.id desc limit 120`,
+      ),
+      all<any>(
+        this.reader,
+        `select p.id, p.journey_name, p.kind, p.run_id, p.proposed_by, p.reason, p.status, p.created_at,
+                v.decision, v.validated_by, v.reason as decision_reason, v.at as decided_at
+           from proposal p left join validation v on v.proposal_id = p.id order by p.id`,
+      ),
+      all<any>(this.reader, `select id, name, title, jsonb_array_length(definition->'actions') as steps, created_at from journey order by name`),
+      all<any>(
+        this.reader,
+        `select r.id, r.journey_id, r.created_at, r.replaced_at, r.replaced_by, r.proposal_id, p.kind, p.proposed_by, v.validated_by, v.reason
+           from reference r join proposal p on p.id = r.proposal_id join validation v on v.id = r.validation_id order by r.id`,
+      ),
+      all<any>(
+        this.reader,
+        `select r.id, r.journey_id, j.name as journey, r.reference_id, r.change_id, r.trigger, r.requested_by, r.outcome, r.error, r.started_at, r.finished_at,
+                (select count(*) from deviation d where d.run_id = r.id)::int as deviations,
+                (select count(*) from capture_step s where s.capture_id = r.capture_id)::int as done_steps
+           from run r join journey j on j.id = r.journey_id order by r.id desc limit 600`,
+      ),
+      all<any>(this.reader, 'select id, at, agent, nature, text, about, delay_ms from feedback order by id desc'),
+      all<any>(
+        this.reader,
+        `select at, actor as agent, kind, journey_name as journey from loop_event
+           where actor is not null and kind in ('session-opened', 'proposal', 'validation', 'rejection', 'feedback', 'replay-started')
+         union all
+         select s.started_at, c.agent, 'action', c.journey_name from capture_step s join capture c on c.id = s.capture_id
+           where c.origin = 'session' and c.agent is not null
+         order by 1`,
+      ),
+      all<any>(
+        this.reader,
+        `select v.id, v.proposal_id, v.decision, v.validated_by, v.reason, v.at, p.journey_name, p.kind, p.proposed_by, p.run_id
+           from validation v join proposal p on p.id = v.proposal_id order by v.id desc limit 40`,
+      ),
+    ]);
+
+    const bench = state?.s ?? null;
+    const byRun = new Map<number, any[]>();
+    for (const p of proposals) if (p.run_id) byRun.set(p.run_id, [...(byRun.get(p.run_id) || []), p]);
+    const runById = new Map(runs.map((r) => [r.id, r]));
+
+    const changeItems = changes.map((c) => {
+      const body = c.body;
+      const respRuns = (body?.runs || []).map((r: any) => {
+        const groups = groupDeviations(r.deviations || []);
+        return {
+          run: r.run,
+          journey: r.journey,
+          outcome: r.outcome,
+          error: r.error ?? null,
+          deviations: (r.deviations || []).length,
+          groups: groups.length,
+          functions: [...new Set(groups.flatMap((g: any) => g.changedFunctions.map((f: any) => `${f.file}|${f.function}`)))].map((k) => {
+            const [file, fn] = (k as string).split('|');
+            return { file, function: fn };
+          }),
+          proposals: (byRun.get(r.run) || []).map(slimProposal),
+        };
+      });
+      const liveRuns = body ? [] : runs.filter((r) => r.change_id === c.id).map((r) => ({ run: r.id, journey: r.journey, outcome: r.outcome, error: r.error, deviations: r.deviations, groups: 0, functions: [], proposals: [] }));
+      return {
+        type: 'change',
+        id: c.id,
+        at: c.detected_at,
+        origin: c.origin,
+        includes: c.includes,
+        files: (c.files || []).map((f: any) => ({ path: f.path, side: f.side, functions: f.functions, lines: f.newChanged })),
+        responded: Boolean(body),
+        delayMs: c.delay_ms,
+        responseAt: c.response_at,
+        interrupted: body?.interrupted ?? null,
+        replayed: body?.replayed ?? [],
+        notReplayed: body?.notReplayed ?? [],
+        runs: body ? respRuns : liveRuns,
+        uncovered: body?.uncovered ?? [],
+        unlinked: body?.unlinked ?? [],
+      };
+    });
+
+    const agentRuns = runs
+      .filter((r) => r.trigger === 'agent')
+      .slice(0, 80)
+      .map((r) => ({
+        type: 'replay',
+        id: r.id,
+        at: r.started_at,
+        journey: r.journey,
+        by: r.requested_by,
+        outcome: r.outcome,
+        error: r.error,
+        deviations: r.deviations,
+        finishedAt: r.finished_at,
+        proposals: (byRun.get(r.id) || []).map(slimProposal),
+      }));
+    const referenceProposals = proposals.filter((p) => p.kind === 'reference').map((p) => ({ type: 'proposal', id: p.id, at: p.created_at, ...slimProposal(p) }));
+    const loop = [...changeItems, ...agentRuns, ...referenceProposals].sort((a: any, b: any) => new Date(b.at).getTime() - new Date(a.at).getTime());
+
+    const activeRuns = (bench?.active_runs || []) as any[];
+    const journeyItems = journeys.map((j) => {
+      const own = runs.filter((r) => r.journey_id === j.id);
+      const last = own.find((r) => r.finished_at) ?? null;
+      const refs = references.filter((r) => r.journey_id === j.id).reverse();
+      const active = refs.find((r) => !r.replaced_at);
+      return {
+        name: j.name,
+        title: j.title,
+        steps: j.steps,
+        state: active ? 'référence' : 'sans référence',
+        running: activeRuns.find((r) => r.journey === j.name) ?? null,
+        lastRun: last ? { id: last.id, at: last.finished_at, outcome: last.outcome, trigger: last.trigger, by: last.requested_by, deviations: last.deviations, error: last.error } : null,
+        history: own.slice(0, 40).reverse().map((r) => ({ id: r.id, outcome: r.outcome, at: r.started_at, trigger: r.trigger })),
+        counts: Object.fromEntries(outcomeOrder.map((o) => [o, own.filter((r) => r.outcome === o).length])),
+        references: refs.map((r) => ({
+          id: r.id,
+          state: r.replaced_at ? 'remplacé' : 'référence',
+          since: r.created_at,
+          until: r.replaced_at,
+          replacedBy: r.replaced_by,
+          proposal: r.proposal_id,
+          kind: r.kind,
+          proposedBy: r.proposed_by,
+          validatedBy: r.validated_by,
+          reason: r.reason,
+        })),
+        pending: proposals.filter((p) => p.journey_name === j.name && p.status === 'pending').map((p) => p.id),
+      };
+    });
+    const known = new Set(journeys.map((j) => j.name));
+    for (const p of proposals.filter((p) => p.kind === 'reference' && p.status === 'pending' && !known.has(p.journey_name))) {
+      journeyItems.push({
+        name: p.journey_name,
+        title: '',
+        steps: null,
+        state: 'candidat',
+        running: null,
+        lastRun: null,
+        history: [],
+        counts: {},
+        references: [],
+        pending: [p.id],
+      } as any);
+    }
+
+    const pending = [];
+    for (const p of proposals.filter((p) => p.status === 'pending')) pending.push(await this.pendingDetail(p.id));
+    for (const id of [...this.pendingCache.keys()]) if (!proposals.some((p) => p.id === id && p.status === 'pending')) this.pendingCache.delete(id);
+
+    const agents = new Map<string, any>();
+    for (const e of events) {
+      const a = agents.get(e.agent) || { agent: e.agent, sessions: 0, actions: 0, proposals: 0, replays: 0, decisions: 0, feedback: 0, first: e.at, last: e.at };
+      if (e.kind === 'session-opened') a.sessions++;
+      else if (e.kind === 'action') a.actions++;
+      else if (e.kind === 'proposal') a.proposals++;
+      else if (e.kind === 'replay-started') a.replays++;
+      else if (e.kind === 'feedback') a.feedback++;
+      else a.decisions++;
+      if (e.at < a.first) a.first = e.at;
+      if (e.at > a.last) a.last = e.at;
+      agents.set(e.agent, a);
+    }
+    const openSessions = (bench?.sessions || []) as any[];
+    for (const a of agents.values()) a.open = openSessions.filter((s) => s.agent === a.agent);
+
+    const responded = changeItems.filter((c) => c.responded);
+    const delays = responded.map((c) => ({ change: c.id, at: c.at, delayMs: c.delayMs, interrupted: Boolean(c.interrupted), replayed: c.replayed.length, deviations: c.runs.some((r: any) => r.outcome !== 'clean') })).reverse();
+
+    return {
+      now: new Date(),
+      probes: this.probes,
+      app: { name: this.contract.name, url: this.contract.baseUrl },
+      bench,
+      activeRuns: activeRuns.map((r) => ({ ...r, runningMs: Date.now() - new Date(r.startedAt).getTime() })),
+      lastChange: changeItems[0] ? { id: changeItems[0].id, at: changeItems[0].at, files: changeItems[0].files.map((f: any) => f.path), responded: changeItems[0].responded } : null,
+      loop: loop.slice(0, 150),
+      journeys: journeyItems,
+      pending,
+      decisions,
+      agents: [...agents.values()].sort((a, b) => (a.last < b.last ? 1 : -1)),
+      timeline: events.filter((e) => Date.now() - new Date(e.at).getTime() < 7 * 24 * 3600 * 1000).map((e) => ({ at: e.at, agent: e.agent, kind: e.kind })),
+      feedback,
+      delays,
+      coverage: await this.coverage(changeItems),
+    };
+  }
+
+  private async coverage(changeItems: any[]) {
+    const key = await one<any>(
+      this.reader,
+      `select (select coalesce(max(id), 0) from response) || ':' || (select coalesce(max(id), 0) from reference) || ':' ||
+              (select coalesce(string_agg(selection_capture_id::text, ',' order by id), '') from reference where replaced_at is null) ||
+              ':' || (select coalesce(max(observed_at)::text, '') from source_head) as k`,
+    );
+    if (this.coverageCache && this.coverageCache.key === key?.k) return this.coverageCache.value;
+    const map = await this.bench.coverageMap();
+    const seen = new Set<string>();
+    const uncovered: any[] = [];
+    for (const c of changeItems) {
+      if (!c.responded || c.interrupted) continue;
+      for (const u of c.uncovered as { file: string; function: string; lines: number[] }[]) {
+        const k = `${u.file}|${u.function}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        const file = map.files.find((f) => f.file === u.file);
+        if (!file) continue;
+        const fn = file.functions.find((f) => f.name === u.function);
+        if (fn ? fn.exercised > 0 : u.function !== '(niveau module)' || file.side === 'server' || file.exercised > 0) continue;
+        uncovered.push({ ...u, change: c.id, at: c.at });
+      }
+    }
+    const value = { exercisedShare: map.exercisedShare, files: map.files, journeys: Object.keys(map.journeys), uncovered };
+    this.coverageCache = { key: key?.k, value };
+    return value;
+  }
+
+  async pendingDetail(id: number) {
+    const cached: any = this.pendingCache.get(id) ?? (await this.proposalView(id));
+    this.pendingCache.set(id, cached);
+    let base = null;
+    if (cached.run) {
+      base = await one<any>(
+        this.reader,
+        `select r.reference_id, (select id from reference a where a.journey_id = r.journey_id and a.replaced_at is null) as active from run r where r.id = $1`,
+        [cached.run],
+      );
+    }
+    return { ...cached, comparedTo: base ? { reference: base.reference_id, active: base.active } : null };
+  }
+
+  private async proposalView(id: number) {
+    const d: any = await this.bench.proposalDetail(id);
+    const groups: any[] = [];
+    for (const x of d.deviations) {
+      const key = JSON.stringify([x.measure, x.class, x.kind, x.before, x.after, x.explanation]);
+      const g = groups.find((y) => y.key === key);
+      if (g) {
+        g.ids.push(x.id);
+        if (!g.steps.includes(x.step)) g.steps.push(x.step);
+        for (const f of x.changed_functions || []) if (!g.functions.some((y: any) => y.file === f.file && y.function === f.function)) g.functions.push(f);
+      } else groups.push({ key, ids: [x.id], steps: [x.step], measure: x.measure, class: x.class, kind: x.kind, before: x.before, after: x.after, explanation: x.explanation, functions: [...(x.changed_functions || [])] });
+    }
+    return { ...d.proposal, variables: d.variables, groups: groups.map(({ key, ...g }) => g), steps: d.steps };
+  }
+
+  async runDetail(id: number) {
+    const run = await one<any>(
+      this.reader,
+      `select r.*, j.name as journey from run r join journey j on j.id = r.journey_id where r.id = $1`,
+      [id],
+    );
+    if (!run) throw new BenchError(`Exécution inconnue : ${id}.`);
+    const rows = await all<any>(
+      this.reader,
+      `select d.id, d.ordinal as step, d.measure, d.class, d.kind, d.reference, d.observed, d.trace_id, d.changed_functions, s.action
+         from deviation d left join capture_step s on s.capture_id = $2 and s.ordinal = d.ordinal where d.run_id = $1 order by d.id`,
+      [id, run.capture_id],
+    );
+    const deviations = rows.map((r) => ({
+      id: r.id,
+      step: r.step,
+      action: r.action ? describeAction(r.action) : '',
+      measure: r.measure,
+      class: r.class,
+      kind: r.kind,
+      reference: r.reference,
+      observed: r.observed,
+      traceId: r.trace_id,
+      changedFunctions: r.changed_functions,
+    }));
+    const volatile = await all<any>(this.reader, 'select ordinal, volatile_ignored from run_step where run_id = $1 order by ordinal', [id]);
+    const proposals = await all<any>(
+      this.reader,
+      `select p.id, p.kind, p.proposed_by, p.reason, p.status, p.created_at, p.explanations, v.decision, v.validated_by, v.reason as decision_reason, v.at as decided_at
+         from proposal p left join validation v on v.proposal_id = p.id where p.run_id = $1 order by p.id`,
+      [id],
+    );
+    const steps = await one<any>(this.reader, 'select count(*)::int as n from capture_step where capture_id = $1', [run.capture_id]);
+    return {
+      run: { id: run.id, journey: run.journey, outcome: run.outcome, error: run.error, trigger: run.trigger, by: run.requested_by, change: run.change_id, reference: run.reference_id, startedAt: run.started_at, finishedAt: run.finished_at, steps: steps?.n ?? 0 },
+      groups: groupDeviations(deviations as any),
+      volatileIgnored: volatile.flatMap((v) => (v.volatile_ignored || []).map((x: any) => ({ step: v.ordinal, ...x }))),
+      proposals: proposals.map((p) => ({ ...slimProposal({ ...p, journey_name: run.journey, run_id: id }), explanations: p.explanations })),
+    };
+  }
+
+  handle = async (req: http.IncomingMessage, res: http.ServerResponse) => {
+    const url = new URL(req.url || '/', 'http://localhost');
+    try {
+      if (req.method === 'GET' && staticFiles[url.pathname]) {
+        const file = path.join(staticDir, staticFiles[url.pathname]);
+        res.writeHead(200, { 'content-type': mime[path.extname(file)], 'cache-control': 'no-store' });
+        return res.end(fs.readFileSync(file));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/events') {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+        res.write('retry: 2000\n\n');
+        if (!this.last) await this.tick();
+        res.write(`event: snapshot\ndata: ${JSON.stringify(this.last)}\n\n`);
+        this.clients.add(res);
+        req.on('close', () => this.clients.delete(res));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/snapshot') return json(res, 200, await this.snapshot());
+      let m = url.pathname.match(/^\/api\/run\/(\d+)$/);
+      if (req.method === 'GET' && m) return json(res, 200, await this.runDetail(Number(m[1])));
+      m = url.pathname.match(/^\/api\/proposal\/(\d+)\/decision$/);
+      if (req.method === 'POST' && m) {
+        const host = req.headers.host || '';
+        if (!/^(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(host) || req.headers.origin !== `http://${host}`) {
+          return json(res, 403, { error: 'Geste accepté depuis l\'écran de suivi seulement.' });
+        }
+        if (!String(req.headers['content-type'] || '').startsWith('application/json')) return json(res, 415, { error: 'Corps JSON attendu.' });
+        const body = JSON.parse(await readBody(req));
+        if (!['validated', 'rejected'].includes(body.decision)) return json(res, 400, { error: 'Décision attendue : validated ou rejected.' });
+        if (!String(body.by || '').trim()) return json(res, 400, { error: 'Le nom de celui qui décide est obligatoire.' });
+        if (!String(body.reason || '').trim()) return json(res, 400, { error: 'Une raison est obligatoire.' });
+        const result = await this.bench.decide(Number(m[1]), body.decision, String(body.by).trim(), String(body.reason).trim());
+        void this.tick();
+        return json(res, 200, result);
+      }
+      json(res, 404, { error: 'Adresse inconnue.' });
+    } catch (error) {
+      json(res, error instanceof BenchError ? 400 : 500, { error: (error as Error).message });
+    }
+  };
+}
+
+function slimProposal(p: any) {
+  return {
+    proposal: p.id,
+    journey: p.journey_name,
+    kind: p.kind,
+    run: p.run_id ?? null,
+    proposedBy: p.proposed_by,
+    reason: p.reason,
+    status: p.status,
+    createdAt: p.created_at,
+    decision: p.decision ? { decision: p.decision, by: p.validated_by, reason: p.decision_reason, at: p.decided_at } : null,
+  };
+}
+
+function json(res: http.ServerResponse, status: number, value: unknown) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(value));
+}
+
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (c) => {
+      data += c;
+      if (data.length > 100000) req.destroy();
+    });
+    req.on('end', () => resolve(data));
+    req.on('error', reject);
+  });
+}
+
+export async function startScreen(port = ports.screen) {
+  const screen = new Screen();
+  await screen.refreshProbes();
+  const server = http.createServer((req, res) => void screen.handle(req, res));
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
+  let busy = false;
+  const loop = setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      await screen.tick();
+    } catch {
+    } finally {
+      busy = false;
+    }
+  }, 400);
+  const probes = setInterval(() => void screen.refreshProbes().catch(() => {}), 2000);
+  const heartbeat = setInterval(() => {
+    for (const c of (screen as any).clients as Set<http.ServerResponse>) c.write(': \n\n');
+  }, 15000);
+  const stop = async () => {
+    clearInterval(loop);
+    clearInterval(probes);
+    clearInterval(heartbeat);
+    server.close();
+    await screen.pool.end().catch(() => {});
+    await screen.reader.end().catch(() => {});
+    process.exit(0);
+  };
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+  return { url: `http://127.0.0.1:${port}/`, server };
+}
