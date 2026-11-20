@@ -333,6 +333,11 @@ function printProposalView(v: any) {
   const p = v.proposal;
   console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}, état ${p.status}`);
   console.log(`Proposée par ${p.proposedBy} : ${p.reason}`);
+  if (v.checks) {
+    const c = v.checks;
+    console.log(`Invariants sur les ${c.steps} pas : ${typeof c.invariants === 'string' ? c.invariants : c.invariants.map((x: any) => `pas ${x.step} ${x.measure} ${x.kind}`).join(' ; ')}`);
+    console.log(`Console sur les ${c.steps} pas : ${typeof c.console === 'string' ? c.console : c.console.map((x: any) => `pas ${x.step} : ${x.messages.join(' | ')}`).join(' ; ')}`);
+  }
   if (v.deviationCount !== undefined) console.log(`Écarts : ${v.deviationCount}, ${v.allExplained ? 'tous expliqués' : 'pas tous expliqués'}`);
   if (v.siblings?.length) {
     console.log(`Remplacements mesurés sur la même version du code (${v.siblings[0].codeVersion === null ? 'initiale' : `changement ${v.siblings[0].codeVersion}`}) :`);

@@ -205,7 +205,7 @@ les arguments admis.
 
 Un agent dit par l'outil `feedback` ce qui a été lent, pénible, ambigu, manquant ou utile dans son usage du banc. Un
 retour autre qu'utile naît ouvert et attend sa suite : corrigé avec le commit qui le corrige, non retenu avec sa raison,
-ou ouvert de nouveau. L'outil `feedback_follow_up` et la commande `ctb follow-up` la consignent :
+ou ouvert de nouveau. Un retour utile qui portait une suggestion reçoit la suite corrigé. L'outil `feedback_follow_up` et la commande `ctb follow-up` la consignent :
 
 ```sh
 ctb feedbacks                                   # retours ouverts (--all : tous avec leur suite, --json)
@@ -243,7 +243,7 @@ en ligne de commande :
 ```sh
 ctb proposals                       # propositions en attente (--json pour la forme JSON)
 ctb proposals --wait 60000 --after <id>   # attend la prochaine proposition en attente
-ctb proposal <id>                   # vue courte : référence comparée et son remplacement éventuel, sources
+ctb proposal <id>                   # vue courte : invariants et console sur tous les pas, référence comparée et son remplacement éventuel, sources
                                     # (déplacements au contenu identique), écarts par explication et origine,
                                     # comparaison avec la référence pour un réenregistrement, versions du code,
                                     # valeurs ignorées par règle, chaque pas par ce qui change (--json)

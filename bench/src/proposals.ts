@@ -591,10 +591,18 @@ export async function proposalView(b: Bench, id: number) {
   const validation = await one(b.pool, 'select decision, validated_by, reason, at from validation where proposal_id = $1', [id]);
   const versions = await recordingVersions(b.pool, proposal.capture_id);
   const deviationIds = deviations.flatMap((e) => e.ids);
+  const breaches = rows.flatMap((r) => (r.breaches || []).map((x: any) => ({ step: r.ordinal, measure: x.measure, kind: x.kind, observed: x.observed })));
+  const consoleSteps = rows.filter((r) => (r.measures as Measures).console.length).map((r) => ({ step: r.ordinal, messages: (r.measures as Measures).console }));
+  const checks = {
+    steps: rows.length,
+    invariants: breaches.length ? breaches : 'respectés à chaque pas',
+    console: consoleSteps.length ? consoleSteps : 'aucune erreur',
+  };
   const explainedCount = proposal.run_id ? deviations.filter((e) => e.explanation).reduce((n, e) => n + e.ids.length, 0) : 0;
   return {
     proposal: { id: proposal.id, journey: proposal.journey_name, kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at },
     ...(proposal.run_id ? { deviationCount: deviationIds.length, allExplained: explainedCount === deviationIds.length } : {}),
+    checks,
     comparedTo: base,
     ...(versions.mixed ? { codeVersions: versions.groups, codeVersionsNote: versions.note } : { codeVersion: versions.steps[0]?.codeVersion ?? null }),
     ...(proposal.run_id ? await (async () => { const sib = await siblings(b, proposal); return sib.length ? { siblings: sib } : {}; })() : {}),
@@ -609,7 +617,7 @@ export async function proposalView(b: Bench, id: number) {
     note:
       'Vue courte : le pas 1 donne l\'arbre entier, chaque pas suivant ce qui change par rapport au précédent ; valeurs ignorées au rejeu regroupées par règle ; ' +
       'sources : fichiers vus par la référence comparée et par la proposition, movedIdenticalContent pour un déplacement sans changement de contenu, removed pour un fichier qui n\'existe plus, notSeen pour un fichier présent que cette exécution n\'a pas exécuté. ' +
-      'deviationCount et allExplained en tête ; siblings : remplacements mesurés sur la même version du code (codeVersion), avec sameExplanations. ' +
+      'checks en tête : invariants globaux et erreurs console sur tous les pas ; deviationCount et allExplained ; siblings : remplacements mesurés sur la même version du code (codeVersion), avec sameExplanations. ' +
       (proposal.run_id ? '' : baseRef ? 'againstReference : comparaison pas à pas avec la référence comparée, comme au rejeu. ' : '') +
       'detail: true (ctb proposal <id> --full) rend chaque pas en entier.',
   };

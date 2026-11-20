@@ -33,7 +33,8 @@ export async function settleFeedback(b: Bench, input: { feedback: number; status
   if (!input.by?.trim()) throw new BenchError('Le nom de qui consigne la suite est obligatoire (by).');
   const current = await one<{ nature: string }>(b.pool, 'select nature from feedback where id = $1', [input.feedback]);
   if (!current) throw new BenchError(`Aucun retour ${input.feedback}.`);
-  if (current.nature === 'utile') throw new BenchError(`Le retour ${input.feedback} est un retour utile : il n'attend pas de suite.`);
+  if (current.nature === 'utile' && input.status !== 'corrigé')
+    throw new BenchError(`Le retour ${input.feedback} est un retour utile : il n'attend pas de suite ; seule la suite corrigé, avec son commit, consigne une suggestion qu'il portait.`);
   let commit: string | null = null;
   if (input.status === 'corrigé') {
     if (!input.commit?.trim()) throw new BenchError('Un retour corrigé porte le commit qui le corrige (commit).');
