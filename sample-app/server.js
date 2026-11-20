@@ -102,7 +102,7 @@ function detailPage(id) {
 
 async function listBooks(shelf, q) {
   if (q) {
-    const pattern = `%${q}%`;
+    const pattern = `%${q.trim()}%`;
     const result = await pool.query(
       'select id, title, author from book where shelf = $1 and title ilike $2 order by title',
       [shelf, pattern],
