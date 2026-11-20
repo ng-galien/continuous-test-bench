@@ -371,7 +371,7 @@ function groupHtml(g: any, explanation: any) {
       ${g.firstAction ? `<span class="muted">${esc(g.firstAction)}</span>` : ''}</div>
     <div class="diff"><div><div class="diff-name">Avant</div>${value(g.reference ?? g.before)}</div><div><div class="diff-name">Après</div>${value(g.observed ?? g.after)}</div></div>
     <div class="group-foot"><div><span class="explain-name">Fonction désignée</span><br>${blame(g.changedFunctions || g.functions)}</div>
-    ${explanation !== undefined ? `<div><span class="explain-name">Explication de l'agent</span><br><span class="explain">${explanation ? esc(explanation) : '<span class="warn">aucune</span>'}</span>${g.partlyExplainedBy ? `<br><span class="faint">explication du fichier ${esc(short(g.partlyExplainedBy.file))}, autres origines non expliquées : ${esc(g.partlyExplainedBy.otherOrigins.map(short).join(', '))}</span>` : ''}</div>` : ''}</div>
+    ${explanation !== undefined ? `<div><span class="explain-name">Explication de l'agent</span><br><span class="explain">${explanation ? esc(explanation) : '<span class="warn">aucune</span>'}</span></div>` : ''}</div>
   </div>`;
 }
 
@@ -392,19 +392,13 @@ function runDetailHtml(runId: any) {
   }
   if (d.error) return `<div class="warn">${esc(d.error)}</div>`;
   const explain = new Map();
-  const partly = new Map();
-  for (const p of d.proposals) {
-    for (const e of p.explanations || []) {
-      explain.set(Number(e.deviation), e.otherOrigins?.length ? null : e.explanation);
-      if (e.otherOrigins?.length) partly.set(Number(e.deviation), { file: e.file, otherOrigins: e.otherOrigins });
-    }
-  }
+  for (const p of d.proposals) for (const e of p.explanations || []) explain.set(Number(e.deviation), e.explanation);
   const hasExplain = explain.size > 0;
   let html = '';
   if (d.run.error) html += `<div class="block-title">Erreur</div><div class="warn">${esc(clean(d.run.error))}</div>`;
   if (d.groups.length) {
     html += `<div class="block-title">${plural(d.groups.length, "groupe d'écarts", "groupes d'écarts")}<span>${plural(d.groups.reduce((n: any, g: any) => n + g.ids.length, 0), 'écart', 'écarts')}</span></div>`;
-    html += d.groups.map((g: any) => groupHtml({ ...g, partlyExplainedBy: partly.get(g.ids[0]) }, hasExplain ? explain.get(g.ids[0]) ?? null : undefined)).join('');
+    html += d.groups.map((g: any) => groupHtml(g, hasExplain ? explain.get(g.ids[0]) ?? null : undefined)).join('');
   } else if (d.run.outcome === 'clean') html += `<div class="block-title">Aucun écart, ${plural(d.run.steps, 'pas rejoué', 'pas rejoués')}</div>`;
   if (d.volatileIgnored.length) {
     html += `<div class="block-title">Valeurs ignorées au rejeu ${info('Valeurs désignées par les règles volatiles : remplacées avant la comparaison, présence de l\'élément vérifiée.')}</div>

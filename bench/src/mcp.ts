@@ -167,7 +167,7 @@ export function buildServer(bench: Bench): McpServer {
       description:
         'Propose une exécution comme nouvelle référence. Chaque écart de l\'exécution doit recevoir une explication ; sinon la proposition est refusée, avec les écarts manquants groupés par fichier d\'origine et changement. ' +
         'Avec files (vos fichiers ou dossiers), les écarts dont l\'origine désignée ne tient qu\'aux fichiers des autres sont montrés comme tels au validateur, sans votre explication ; un écart sans origine désignée reste à expliquer. ' +
-        'Une explication de fichier ne couvre pas un écart qui a aussi une autre origine : il est montré non expliqué au validateur (partlyExplained). ' +
+        'Une explication de fichier ne couvre pas un écart qui a aussi une autre origine : le dépôt est alors refusé avec cet écart et ses autres origines. ' +
         'Prévient quand une autre proposition attend sur le parcours. Arguments : run, agent, reason, explanations [{deviation, deviations ou file, explanation}], files (facultatif).',
       inputSchema: {
         run: z.number().int(),

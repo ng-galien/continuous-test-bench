@@ -105,24 +105,21 @@ test('une attente plafonnée le dit, une attente sous le plafond ne dit rien', a
 });
 
 test('une explication de fichier ne couvre pas un écart qui a une autre origine', async () => {
-  const { assignExplanations, explanationOf, partlyExplained } = await import('../src/proposals.ts');
+  const { assignExplanations } = await import('../src/proposals.ts');
   const origins = new Map([
     [1, ['sample-app/features/shelf/routes.js']],
     [2, ['sample-app/features/shelf/routes.js', 'sample-app/features/tags/tags.js']],
     [3, ['sample-app/features/tags/tags.js']],
   ]);
-  const explained = assignExplanations(origins, [{ file: 'features/shelf/routes.js', explanation: 'Lien Étiquettes ajouté.' }]);
-  assert.equal(explanationOf(explained.get(1)!), 'Lien Étiquettes ajouté.');
-  assert.equal(explanationOf(explained.get(2)!), null);
-  assert.deepEqual(explained.get(2)!.otherOrigins, ['sample-app/features/tags/tags.js']);
-  assert.equal(explained.has(3), false);
-  const entries = [...explained].map(([deviation, e]) => ({ deviation, ...e }));
-  assert.deepEqual(partlyExplained(entries), [
-    { file: 'features/shelf/routes.js', explanation: 'Lien Étiquettes ajouté.', otherOrigins: ['sample-app/features/tags/tags.js'], deviations: [2] },
-  ]);
+  const { explained, partial } = assignExplanations(origins, [{ file: 'features/shelf/routes.js', explanation: 'Lien Étiquettes ajouté.' }]);
+  assert.equal(explained.get(1)?.explanation, 'Lien Étiquettes ajouté.');
+  assert.equal(explained.has(2), false);
+  assert.deepEqual(partial.get(2), { file: 'features/shelf/routes.js', otherOrigins: ['sample-app/features/tags/tags.js'] });
+  assert.equal(explained.has(3) || partial.has(3), false);
   const both = assignExplanations(origins, [
     { file: 'features/shelf/routes.js', explanation: 'Lien.' },
     { file: 'features/tags', explanation: 'Section.' },
   ]);
-  assert.equal(explanationOf(both.get(2)!), 'Lien. ; Section.');
+  assert.equal(both.explained.get(2)?.explanation, 'Lien. ; Section.');
+  assert.equal(both.partial.size, 0);
 });

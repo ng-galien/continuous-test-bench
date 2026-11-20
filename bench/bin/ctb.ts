@@ -272,7 +272,7 @@ async function proposal() {
     console.log(`\nÉcarts de l'exécution ${p.run} par rapport à la référence active, avec l'explication du proposant :`);
     const groups: any[] = [];
     for (const d of detail.deviations) {
-      const key = JSON.stringify([d.measure, d.class, d.kind, d.before, d.after, d.explanation, d.partlyExplainedBy]);
+      const key = JSON.stringify([d.measure, d.class, d.kind, d.before, d.after, d.explanation]);
       const g = groups.find((x) => x.key === key);
       if (g) {
         g.ids.push(d.id);
@@ -285,7 +285,6 @@ async function proposal() {
       console.log(`     après : ${show(d.after) ?? '(absent)'}`);
       if (d.changed_functions?.length) console.log(`     fonctions modifiées exécutées : ${d.changed_functions.map((f: any) => `${f.file} ${f.function}`).join(', ')}`);
       console.log(`     explication : ${d.explanation ?? '(aucune)'}`);
-      if (d.partlyExplainedBy) console.log(`     explication du fichier ${d.partlyExplainedBy.file}, autres origines non expliquées : ${d.partlyExplainedBy.otherOrigins.join(', ')}`);
     }
   }
   console.log(`\nPas ${p.kind === 'reference' ? 'enregistrés' : 'observés, futurs pas de référence'} :`);
@@ -351,9 +350,6 @@ function printProposalView(v: any) {
   if (v.byOrigin?.length) {
     console.log('Origine des écarts (fichiers désignés ou servis, changements depuis la version vue par la référence) :');
     for (const o of v.byOrigin) console.log(`  ${o.origin} : écarts ${o.deviations.join(', ')}`);
-  }
-  for (const x of v.partlyExplained ?? []) {
-    console.log(`NON EXPLIQUÉS : écarts ${x.deviations.join(', ')}, explication du fichier ${x.file} « ${x.explanation} », autres origines non expliquées : ${x.otherOrigins.join(', ')}`);
   }
   for (const e of v.deviations ?? []) {
     console.log(`\n${e.foreign ? 'Montré comme venant d\'autres changements' : 'Explication'} « ${e.explanation ?? '(aucune)'} » (écarts ${e.ids.join(', ')}) :`);

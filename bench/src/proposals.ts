@@ -105,34 +105,19 @@ export async function originsOf(b: Bench, runId: number) {
   return { origins, changes, byOrigin };
 }
 
-/** Explication enregistrée d'un écart, sauf celle d'un fichier qui ne couvre pas toutes ses origines (otherOrigins) : l'écart est non expliqué. */
-export const explanationOf = (e: { explanation: string; otherOrigins?: string[] }) => (e.otherOrigins?.length ? null : e.explanation);
-
-/** Explications de fichier posées sur des écarts qui ont aussi d'autres origines, groupées par explication. */
-export function partlyExplained(entries: { deviation: number; explanation: string; file?: string; otherOrigins?: string[] }[]) {
-  const out: { file: string; explanation: string; otherOrigins: string[]; deviations: number[] }[] = [];
-  for (const e of entries || []) {
-    if (!e.otherOrigins?.length) continue;
-    let g = out.find((x) => x.file === e.file && x.explanation === e.explanation);
-    if (!g) out.push((g = { file: e.file ?? '', explanation: e.explanation, otherOrigins: [], deviations: [] }));
-    g.deviations.push(Number(e.deviation));
-    for (const o of e.otherOrigins) if (!g.otherOrigins.includes(o)) g.otherOrigins.push(o);
-  }
-  return out;
-}
-
 const originText = (files: string[], changes: Map<string, number[]>) =>
   files.length ? files.map((f) => `${f}${changes.get(f)?.length ? ` (changement ${changes.get(f)!.join(', ')})` : ''}`).join(', ') : 'origine non désignée';
 
 /**
- * Explication de chaque écart : par son numéro, ou par les fichiers de ses origines. Une explication de fichier posée sur
- * un écart qui a aussi d'autres origines est gardée avec ces origines (otherOrigins) : l'écart reste non expliqué.
+ * Explication de chaque écart : par son numéro, ou par les fichiers de ses origines. Un écart dont une origine n'est
+ * couverte par aucune explication de fichier n'est pas expliqué : il est rendu dans partial, avec ses autres origines.
  */
 export function assignExplanations(
   origins: Map<number, string[]>,
   explanations: { deviation?: number; deviations?: number[]; file?: string; explanation: string }[],
 ) {
-  const explained = new Map<number, { explanation: string; foreign?: true; origin?: string[]; file?: string; otherOrigins?: string[] }>();
+  const explained = new Map<number, { explanation: string; foreign?: true; origin?: string[] }>();
+  const partial = new Map<number, { file: string; otherOrigins: string[] }>();
   const byFile = explanations.filter((e) => e.file?.trim() && e.explanation?.trim());
   for (const e of explanations) {
     if (!e.explanation?.trim()) continue;
@@ -143,13 +128,10 @@ export function assignExplanations(
     const hits = byFile.filter((e) => files.some((f) => matchesPath(f, e.file!)));
     if (!hits.length) continue;
     const otherOrigins = files.filter((f) => !hits.some((e) => matchesPath(f, e.file!)));
-    explained.set(id, {
-      explanation: [...new Set(hits.map((e) => e.explanation))].join(' ; '),
-      file: [...new Set(hits.map((e) => e.file!))].join(', '),
-      ...(otherOrigins.length ? { otherOrigins } : {}),
-    });
+    if (otherOrigins.length) partial.set(id, { file: [...new Set(hits.map((e) => e.file!))].join(', '), otherOrigins });
+    else explained.set(id, { explanation: [...new Set(hits.map((e) => e.explanation))].join(' ; ') });
   }
-  return explained;
+  return { explained, partial };
 }
 
 export async function proposeReplacement(
@@ -172,11 +154,11 @@ export async function proposeReplacement(
   }
   const { origins, changes, byOrigin } = await originsOf(b, run.id);
   const own = (input.files ?? []).map((p) => p.trim()).filter(Boolean);
-  const explained = assignExplanations(origins, input.explanations || []);
+  const { explained, partial } = assignExplanations(origins, input.explanations || []);
   const foreign: number[] = [];
   if (own.length) {
     for (const [id, files] of origins) {
-      if (explained.has(id) || !files.length || files.some((f) => own.some((p) => matchesPath(f, p)))) continue;
+      if (explained.has(id) || partial.has(id) || !files.length || files.some((f) => own.some((p) => matchesPath(f, p)))) continue;
       explained.set(id, { explanation: `Hors des fichiers du proposant : écart venant de ${originText(files, changes)}.`, foreign: true, origin: files });
       foreign.push(id);
     }
@@ -187,8 +169,12 @@ export async function proposeReplacement(
       .map((g) => ({ ...g, deviations: g.deviations.filter((id) => missing.includes(id)) }))
       .filter((g) => g.deviations.length)
       .map((g) => `${g.deviations.join(', ')} (${originText(g.files, changes)})`);
+    const partly = missing.filter((id) => partial.has(id));
+    const partText = partly.length
+      ? ` Expliqués par un fichier, avec une autre origine sans explication : ${partly.map((id) => `${id} (fichier expliqué ${partial.get(id)!.file} ; autres origines ${partial.get(id)!.otherOrigins.join(', ')})`).join(' ; ')}.`
+      : '';
     throw new BenchError(
-      `Écarts sans explication : ${parts.join(' ; ')}. Une référence ne change jamais sur un écart inexpliqué. ` +
+      `Écarts sans explication : ${parts.join(' ; ')}.${partText} Une référence ne change jamais sur un écart inexpliqué. ` +
         'Une explication peut couvrir tous les écarts venant d\'un fichier ({"file": "…", "explanation": "…"}) ; avec files (vos fichiers), les écarts venant seulement des fichiers des autres sont montrés comme tels sans votre explication.',
     );
   }
@@ -205,12 +191,6 @@ export async function proposeReplacement(
     status: 'pending',
     comparedTo: active?.id ?? null,
     ...(foreign.length ? { foreign: { deviations: foreign, note: 'Écarts venant seulement des fichiers d\'autres changements, montrés comme tels au validateur.' } } : {}),
-    ...(() => {
-      const partly = [...explained].filter(([, e]) => e.otherOrigins).map(([id]) => id);
-      return partly.length
-        ? { partlyExplained: { deviations: partly, note: 'Écarts expliqués par un fichier qui ont aussi d\'autres origines : montrés non expliqués au validateur ; expliquez-les par leur numéro ou par chacun de leurs fichiers.' } }
-        : {};
-    })(),
     byOrigin: byOrigin.map((g) => ({ origin: originText(g.files, changes), deviations: g.deviations })),
     ...pendingWarning(journey!.name, await pendingOn(b, journey!.name, proposal!.id)),
     validation: `En attente de l'autorité : ctb validate ${proposal!.id} --by "<nom>" --reason "<raison>" (geste hors des outils des agents).`,
@@ -315,14 +295,13 @@ export async function proposalDetail(b: Bench, id: number) {
       ignoredAtReplay: ignored,
     };
   });
-  const explanations = new Map((proposal.explanations || []).map((e: any) => [Number(e.deviation), explanationOf(e)]));
-  const partial = new Map((proposal.explanations || []).filter((e: any) => e.otherOrigins?.length).map((e: any) => [Number(e.deviation), { file: e.file, explanation: e.explanation, otherOrigins: e.otherOrigins }]));
+  const explanations = new Map((proposal.explanations || []).map((e: any) => [Number(e.deviation), e.explanation]));
   const deviations = proposal.run_id
     ? (
         await all<any>(b.pool, 'select id, ordinal as step, measure, class, kind, reference, observed, changed_functions from deviation where run_id = $1 order by id', [
           proposal.run_id,
         ])
-      ).map((d) => ({ ...d, before: d.reference, after: d.observed, explanation: explanations.get(d.id) ?? null, ...(partial.has(d.id) ? { partlyExplainedBy: partial.get(d.id) } : {}) }))
+      ).map((d) => ({ ...d, before: d.reference, after: d.observed, explanation: explanations.get(d.id) ?? null }))
     : [];
   const validation = await one(b.pool, 'select decision, validated_by, reason, at from validation where proposal_id = $1', [id]);
   return {
@@ -578,7 +557,7 @@ export async function proposalView(b: Bench, id: number) {
   let origins: { origin: string; deviations: number[] }[] | undefined;
   let foreignIds = new Set<number>();
   if (proposal.run_id) {
-    const explanations = new Map<number, string | null>((proposal.explanations || []).map((e: any) => [Number(e.deviation), explanationOf(e)]));
+    const explanations = new Map<number, string>((proposal.explanations || []).map((e: any) => [Number(e.deviation), e.explanation]));
     const { changes, byOrigin } = await originsOf(b, proposal.run_id);
     origins = byOrigin.map((g) => ({ origin: originText(g.files, changes), deviations: g.deviations }));
     foreignIds = new Set((proposal.explanations || []).filter((e: any) => e.foreign).map((e: any) => Number(e.deviation)));
@@ -623,10 +602,6 @@ export async function proposalView(b: Bench, id: number) {
     variables,
     ...(sources ? { sources } : {}),
     ...(origins ? { byOrigin: origins } : {}),
-    ...(() => {
-      const partly = partlyExplained(proposal.explanations || []);
-      return partly.length ? { partlyExplained: partly } : {};
-    })(),
     ...(proposal.run_id ? { deviations: deviations.map((e) => (e.ids.length && e.ids.every((x: number) => foreignIds.has(x)) ? { foreign: true, ...e } : e)) } : baseRef ? { againstReference: { reference: base.reference, deviationCount: computedCount, deviations } } : {}),
     ignoredAtReplay: [...ignored.values()].map((e) => ({ rule: e.rule, count: e.count, steps: [...e.steps], example: e.example })),
     steps,
@@ -634,7 +609,7 @@ export async function proposalView(b: Bench, id: number) {
     note:
       'Vue courte : le pas 1 donne l\'arbre entier, chaque pas suivant ce qui change par rapport au précédent ; valeurs ignorées au rejeu regroupées par règle ; ' +
       'sources : fichiers vus par la référence comparée et par la proposition, movedIdenticalContent pour un déplacement sans changement de contenu, removed pour un fichier qui n\'existe plus, notSeen pour un fichier présent que cette exécution n\'a pas exécuté. ' +
-      'deviationCount et allExplained en tête ; partlyExplained : explication de fichier posée sur des écarts qui ont aussi d\'autres origines (otherOrigins), écarts comptés non expliqués ; siblings : remplacements mesurés sur la même version du code (codeVersion), avec sameExplanations. ' +
+      'deviationCount et allExplained en tête ; siblings : remplacements mesurés sur la même version du code (codeVersion), avec sameExplanations. ' +
       (proposal.run_id ? '' : baseRef ? 'againstReference : comparaison pas à pas avec la référence comparée, comme au rejeu. ' : '') +
       'detail: true (ctb proposal <id> --full) rend chaque pas en entier.',
   };
