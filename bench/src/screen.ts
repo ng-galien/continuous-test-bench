@@ -162,7 +162,7 @@ export class Screen {
       const row = await one<any>(
         this.reader,
         `select (select coalesce(max(id), 0) from loop_event) as e, (select updated_at from bench_state where id = 1) as s,
-                (select coalesce(max(id), 0) from feedback) as f, (select count(*) from capture_step) as c`,
+                (select coalesce(max(id), 0) || '/' || coalesce(max(settled_at)::text, '') || '/' || count(*) filter (where status = 'ouvert') from feedback) as f, (select count(*) from capture_step) as c`,
       );
       this.verifiedAt = new Date();
       this.readingSince = null;
@@ -233,7 +233,10 @@ export class Screen {
                 (select count(*) from capture_step s where s.capture_id = r.capture_id)::int as done_steps
            from run r join journey j on j.id = r.journey_id order by r.id desc limit 600`,
       ),
-      all<any>(this.reader, 'select id, at, agent, nature, text, about, delay_ms from feedback order by id desc'),
+      all<any>(
+        this.reader,
+        'select id, at, agent, source, nature, text, about, delay_ms, status, fix_commit, reason, settled_by, settled_at from feedback order by id desc',
+      ),
       all<any>(
         this.reader,
         `select at, actor as agent, kind, journey_name as journey from loop_event
@@ -584,13 +587,32 @@ export class Screen {
       }
       let m = url.pathname.match(/^\/api\/run\/(\d+)$/);
       if (req.method === 'GET' && m) return json(res, 200, await this.runDetail(Number(m[1])));
-      m = url.pathname.match(/^\/api\/proposal\/(\d+)\/decision$/);
-      if (req.method === 'POST' && m) {
+      if (req.method === 'POST' && url.pathname.startsWith('/api/')) {
         const host = req.headers.host || '';
         if (!/^(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(host) || req.headers.origin !== `http://${host}`) {
           return json(res, 403, { error: 'Geste accepté depuis l\'écran de suivi seulement.' });
         }
         if (!String(req.headers['content-type'] || '').startsWith('application/json')) return json(res, 415, { error: 'Corps JSON attendu.' });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/feedback') {
+        const body = JSON.parse(await readBody(req));
+        if (!String(body.by || '').trim()) return json(res, 400, { error: 'Le nom de celui qui dépose le retour est obligatoire.' });
+        const result = await this.bench.feedback({ agent: String(body.by), nature: String(body.nature || ''), text: String(body.text || ''), source: 'humain' });
+        void this.tick();
+        return json(res, 200, result);
+      }
+      m = url.pathname.match(/^\/api\/feedback\/(\d+)\/follow-up$/);
+      if (req.method === 'POST' && m) {
+        const body = JSON.parse(await readBody(req));
+        if (!['non retenu', 'ouvert'].includes(body.status)) return json(res, 400, { error: 'Suite attendue depuis l\'écran : non retenu ou ouvert.' });
+        if (!String(body.by || '').trim()) return json(res, 400, { error: 'Le nom de celui qui consigne la suite est obligatoire.' });
+        if (body.status === 'non retenu' && !String(body.reason || '').trim()) return json(res, 400, { error: 'Une raison est obligatoire.' });
+        const result = await this.bench.settleFeedback({ feedback: Number(m[1]), status: body.status, reason: body.status === 'non retenu' ? String(body.reason).trim() : undefined, by: String(body.by).trim() });
+        void this.tick();
+        return json(res, 200, result);
+      }
+      m = url.pathname.match(/^\/api\/proposal\/(\d+)\/decision$/);
+      if (req.method === 'POST' && m) {
         const body = JSON.parse(await readBody(req));
         if (!['validated', 'rejected'].includes(body.decision)) return json(res, 400, { error: 'Décision attendue : validated ou rejected.' });
         if (!String(body.by || '').trim()) return json(res, 400, { error: 'Le nom de celui qui décide est obligatoire.' });

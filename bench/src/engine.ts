@@ -1021,15 +1021,15 @@ export class Bench {
     return readOnlyQuery(this.reader, sql);
   }
 
-  async feedback(input: { agent: string; nature: string; text: string; about?: string; delayMs?: number }) {
+  async feedback(input: { agent: string; nature: string; text: string; about?: string; delayMs?: number; source?: 'agent' | 'humain' }) {
     const natures = ['lent', 'pénible', 'ambigu', 'manquant', 'utile'];
     if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
     if (!natures.includes(input.nature)) throw new BenchError(`Nature attendue : ${natures.join(', ')}.`);
     if (!input.text?.trim()) throw new BenchError('Le texte du retour est obligatoire.');
     const row = await one<{ id: number; at: Date }>(
       this.pool,
-      'insert into feedback (agent, nature, text, about, delay_ms, status) values ($1, $2, $3, $4, $5, $6) returning id, at',
-      [input.agent, input.nature, input.text, input.about ?? null, input.delayMs ?? null, input.nature === 'utile' ? null : 'ouvert'],
+      'insert into feedback (agent, nature, text, about, delay_ms, status, source) values ($1, $2, $3, $4, $5, $6, $7) returning id, at',
+      [input.agent.trim(), input.nature, input.text.trim(), input.about ?? null, input.delayMs ?? null, input.nature === 'utile' ? null : 'ouvert', input.source ?? 'agent'],
     );
     await this.event('feedback', { actor: input.agent, detail: { feedback: row!.id, nature: input.nature } });
     return { feedback: row!.id, at: row!.at };
@@ -1061,7 +1061,7 @@ export class Bench {
   async listFeedback(filter: { status?: string } = {}) {
     return all(
       this.reader,
-      `select id, at, agent, nature, text, about, delay_ms, status, fix_commit as commit, reason, settled_by, settled_at from feedback
+      `select id, at, agent, source, nature, text, about, delay_ms, status, fix_commit as commit, reason, settled_by, settled_at from feedback
         where $1::text is null or status = $1 order by id`,
       [filter.status ?? null],
     );

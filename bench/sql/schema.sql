@@ -187,6 +187,7 @@ alter table feedback add column if not exists reason text;
 alter table feedback add column if not exists settled_by text;
 alter table feedback add column if not exists settled_at timestamptz;
 update feedback set status = 'ouvert' where status is null and nature <> 'utile';
+alter table feedback add column if not exists source text not null default 'agent' check (source in ('agent', 'humain'));
 alter table feedback drop constraint if exists feedback_status_check;
 alter table feedback add constraint feedback_status_check check (
   case

@@ -379,6 +379,16 @@ tr.click:hover td { background: var(--surface-2); }
 .nature-lent { background: var(--blue-soft); color: var(--blue); border-color: transparent; }
 .nature-pénible, .nature-manquant { background: var(--red-soft); color: var(--red); border-color: transparent; }
 .nature-utile { background: var(--green-soft); color: var(--green); border-color: transparent; }
+.feedback .fb-act { margin-left: auto; }
+.fb-reason { margin-top: 4px; color: var(--ink-2); font-size: 13px; }
+.fb-form-wrap { grid-column: 1 / -1; }
+.fb-form { border: 1px solid var(--line); border-radius: var(--radius); }
+.fb-new .fb-form { border: 0; }
+.fb-new { margin-bottom: 18px; }
+.field select.select { border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); padding: 6px 8px; width: 100%; }
+.field select.select + label { margin-top: 6px; }
+.field select.select:focus { border-color: var(--blue); outline: none; box-shadow: 0 0 0 2px var(--blue-soft); }
+td.red-text { color: var(--red); font-weight: 500; }
 
 /* Vides */
 .empty {
