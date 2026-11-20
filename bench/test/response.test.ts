@@ -116,3 +116,15 @@ test('la réponse dit quand un changement plus récent porte les mêmes fichiers
   assert.deepEqual(r.supersededBy, { change: 162, files: ['sample-app/lib/page.js'] });
   assert.match(r.note, /changement 162, plus récent/);
 });
+
+test('les écarts dont seule une valeur volatile diffère forment un groupe par règle', async () => {
+  const { groupDeviations } = await import('../src/response.ts');
+  const rules = { version: 1, volatile: [{ name: 'date-heure', pattern: '\\d{2}/\\d{2}/\\d{4} \\d{2}:\\d{2}:\\d{2}', measures: ['aria', 'text'] }], budgets: {} } as any;
+  const d = (id: number, step: number, at: string) => ({ id, step, action: 'a', measure: 'text', class: 'strict', kind: 'added', reference: null, observed: `Note du ${at}`, traceId: 't', changedFunctions: [] });
+  const deviations = [d(1, 2, '20/11/2026 10:00:01'), d(2, 3, '20/11/2026 10:00:07'), d(3, 4, '19/11/2026 08:12:00')];
+  assert.equal(groupDeviations(deviations).length, 3);
+  const grouped = groupDeviations(deviations, rules);
+  assert.equal(grouped.length, 1);
+  assert.deepEqual(grouped[0].ids, [1, 2, 3]);
+  assert.deepEqual(grouped[0].volatile, ['date-heure']);
+});

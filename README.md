@@ -134,6 +134,10 @@ un exemple de chacune. Une action refusée ou impossible n'est pas enregistrée 
 alors retenue une fois (`held`), pour qu'aucun pas ne s'enregistre sur une page restée en l'état. `session_undo` retire
 le dernier pas enregistré ; la page et les données restent dans leur état.
 
+`{"reload": true}` recharge la page ; `{"revisit": 3}` revient à l'adresse du pas 3 de l'exécution, celle d'une page créée
+pendant le parcours comprise (la fiche d'un livre dont l'identifiant vient de la base) : au rejeu, c'est l'adresse du pas 3
+du rejeu.
+
 Plusieurs pas en un appel : `actions` (une liste) à la place de `action`. L'enregistrement s'arrête au premier pas
 refusé, impossible ou retenu ; `stoppedAt` donne son rang dans la liste, l'action et la raison, `recorded` résume chaque
 pas enregistré et `last` donne le détail du dernier. Pour des libellés avec apostrophe, `ctb mcp <outil> -` lit les
@@ -147,7 +151,8 @@ JSON
 
 Après un changement de code, `change_response` donne la réponse du banc au dernier changement, l'attend
 (`{"after": <dernier changement lu>}`) ou lit celle d'un changement donné (`{"change": <numéro>}`) ; un numéro inconnu est
-refusé avec le numéro du dernier changement. Les écarts identiques sur plusieurs pas y sont regroupés. Avec
+refusé avec le numéro du dernier changement. Les écarts identiques sur plusieurs pas y sont regroupés, valeurs volatiles masquées par leur règle : des écarts qui ne
+diffèrent que par une date-heure forment un groupe (`volatile` : la règle). Avec
 `{"paths": ["features/shelf"]}`, seuls comptent les changements qui portent un de ces fichiers ou dossiers : un agent lit
 son changement même quand d'autres changent le code en même temps. Quand un changement plus récent porte aussi
 des fichiers de la réponse lue, `supersededBy` donne son numéro et ces fichiers : plusieurs écritures espacées se lisent

@@ -31,7 +31,8 @@ export type Session = {
 export const actionVocabulary =
   'goto {"goto": "/shelves/${shelf}"} ; click {"click": {"role": "button", "name": "Enregistrer"}} ; ' +
   'fill {"fill": {"label": "Titre", "value": "Dune"}} (champ désigné par son étiquette) ; select {"select": {"label": "Étagère", "option": "Romans"}} ; ' +
-  'press {"press": {"key": "Enter", "label": "Recherche"}} (label facultatif : touche sur la page sans champ)';
+  'press {"press": {"key": "Enter", "label": "Recherche"}} (label facultatif : touche sur la page sans champ) ; reload {"reload": true} (recharge la page) ; ' +
+  'revisit {"revisit": 3} (revient à l\'adresse du pas 3 de l\'exécution, page créée pendant le parcours comprise)';
 
 const actionKind = (action: unknown) => (action && typeof action === 'object' ? Object.keys(action as object)[0] ?? '' : '');
 
@@ -189,7 +190,7 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
     throw new BenchError(`Application injoignable (${b.contract.baseUrl}${b.contract.health}) depuis ${restartWaitMs / 1000} s : action non exécutée ; réessayez quand elle répond.`);
   }
   const stepStart = Date.now();
-  const step = await s.tab.step({ action: substitute(recorded, s.values), contract: b.contract, pool: b.pool, server: b.server, lock: b.lock });
+  const step = await s.tab.step({ action: substitute(recorded, s.values), contract: b.contract, pool: b.pool, server: b.server, lock: b.lock, visited: s.steps.map((st) => st.measures.url) });
   step.action = recorded;
   const unreachable = unreachableIn(step.measures, step.error) || (b.lastDownAt >= stepStart ? 'application signalée injoignable pendant le pas' : null);
   if (unreachable) return refuseDuringRestart(b, s, step, unreachable);

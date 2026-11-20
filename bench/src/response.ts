@@ -1,3 +1,5 @@
+import { deviationKey } from './compare.ts';
+import type { Rules } from './config.ts';
 import { one } from './db.ts';
 import { BenchError, type ChangedFile } from './common.ts';
 import * as designation from './designation.ts';
@@ -24,15 +26,17 @@ export type ChangeOutcome = {
 
 type RunDeviation = { id?: number; step: number; action: string; measure: string; class: string; kind: string; reference: unknown; observed: unknown; traceId: string; changedFunctions: unknown[] };
 
-export function groupDeviations(deviations: RunDeviation[]) {
+/** Écarts identiques regroupés ; avec les règles, une valeur volatile qui diffère d'un écart à l'autre ne sépare pas le groupe (volatile : règles appliquées). */
+export function groupDeviations(deviations: RunDeviation[], rules?: Rules) {
   const groups: any[] = [];
   for (const d of deviations) {
-    const key = JSON.stringify([d.measure, d.class, d.kind, d.reference, d.observed]);
+    const { key, rules: applied } = deviationKey(d, rules);
     const g = groups.find((x) => x.key === key);
     if (g) {
       g.ids.push(d.id);
       g.steps.push(d.step);
       g.traceIds.push(d.traceId);
+      if (applied.length && (g.reference !== d.reference || g.observed !== d.observed)) g.volatile = applied;
       for (const f of d.changedFunctions as any[]) if (!g.changedFunctions.some((x: any) => x.file === f.file && x.function === f.function)) g.changedFunctions.push(f);
     } else {
       groups.push({ key, ids: [d.id], steps: [d.step], firstAction: d.action, measure: d.measure, class: d.class, kind: d.kind, reference: d.reference, observed: d.observed, traceIds: [d.traceId], changedFunctions: [...(d.changedFunctions as any[])] });
@@ -195,8 +199,8 @@ export const touchesPaths = (n: number) =>
             where starts_with(f->>'path', p) or position('/' || ltrim(p, '/') in f->>'path') > 0)`;
 
 /** Exécutions d'une réponse : écarts groupés, causes dites une fois, désignations communes à tous les groupes retirées de chacun. */
-export function shapeRuns(bodyRuns: any[]) {
-  const { causes, perRun } = designation.summarizeFromCauses(bodyRuns.map((r: any) => ({ journey: r.journey, groups: groupDeviations(r.deviations ?? []) })));
+export function shapeRuns(bodyRuns: any[], rules?: Rules) {
+  const { causes, perRun } = designation.summarizeFromCauses(bodyRuns.map((r: any) => ({ journey: r.journey, groups: groupDeviations(r.deviations ?? [], rules) })));
   const { inEveryGroup, groupsByRun } = designation.hoistCommonDesignations(perRun.map((r) => r.groups));
   const runs = bodyRuns.map((r: any, i: number) => ({
     journey: r.journey,
@@ -216,10 +220,10 @@ export function shapeRuns(bodyRuns: any[]) {
  * Réponse à un rejeu demandé par un agent, de la forme de change_response : fichiers changés depuis la version vue par
  * la référence (designatedFiles, avec le changement qui les a portés), écarts groupés et désignés.
  */
-export function replayReply(run: any, files: ChangedFile[], detail = false) {
+export function replayReply(run: any, files: ChangedFile[], detail = false, rules?: Rules) {
   const { causes, inEveryGroup, runs } = shapeRuns([
     { ...run, volatileIgnored: (run.volatileIgnored ?? []).map((v: any) => ({ step: v.step, measure: v.measure, rules: v.rules, reference: v.reference, observed: v.observed })) },
-  ]);
+  ], rules);
   const full = {
     journey: run.journey,
     run: run.run,
@@ -260,7 +264,7 @@ export async function awaitResponse(b: Bench, after: number | undefined, timeout
     );
     if (row) {
       const body = row.body;
-      const { causes, inEveryGroup, runs } = shapeRuns(body.runs);
+      const { causes, inEveryGroup, runs } = shapeRuns(body.runs, b.rules);
       const later = await one<{ id: number; files: string[] }>(
         b.pool,
         `select c.id, array(select f->>'path' from jsonb_array_elements(c.files) f where f->>'path' = any($2)) as files from code_change c

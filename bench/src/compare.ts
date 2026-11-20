@@ -42,6 +42,22 @@ export function mask(value: string, measure: string, rules: Rules, variables: Va
   return { masked, rules: applied };
 }
 
+/**
+ * Clé de regroupement d'un écart : ses valeurs masquées par les règles volatiles, pour qu'un même écart dont seule une
+ * valeur volatile diffère (une date-heure) tombe dans un seul groupe ; rend aussi les règles appliquées.
+ */
+export function deviationKey(d: { measure: string; class: string; kind: string; reference: unknown; observed: unknown }, rules?: Rules) {
+  const applied = new Set<string>();
+  const masked = (v: unknown) => {
+    if (!rules || typeof v !== 'string') return v;
+    const m = mask(v, d.measure, rules, {});
+    m.rules.forEach((r) => applied.add(r));
+    return m.masked;
+  };
+  const key = JSON.stringify([d.measure, d.class, d.kind, masked(d.reference), masked(d.observed)]);
+  return { key, rules: [...applied] };
+}
+
 function compareLines(
   measure: string,
   ref: string[],

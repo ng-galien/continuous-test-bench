@@ -13,7 +13,7 @@ const action = z
   .record(z.string(), z.any())
   .describe(
     'Une action sémantique, une seule clé : {"goto": "/chemin"}, {"click": {"role": "button", "name": "Enregistrer"}}, ' +
-      '{"fill": {"label": "Titre", "value": "Dune"}}, {"select": {"label": "…", "option": "…"}}, {"press": {"key": "Enter", "label": "…"}}. Aucune coordonnée.',
+      '{"fill": {"label": "Titre", "value": "Dune"}}, {"select": {"label": "…", "option": "…"}}, {"press": {"key": "Enter", "label": "…"}}, {"reload": true}, {"revisit": 3}. Aucune coordonnée.',
   );
 
 /** JSON indenté, les listes de nombres sur une ligne ; `dense` : sans indentation. */
@@ -156,7 +156,7 @@ export function buildServer(bench: Bench): McpServer {
     },
     guarded(async (a: any) => {
       const { run, files } = await agentReplay(bench, a.journey, a.agent);
-      return Object.assign(replayReply(run, files, a.detail === true), { [denseReply]: a.detail !== true });
+      return Object.assign(replayReply(run, files, a.detail === true, bench.rules), { [denseReply]: a.detail !== true });
     }),
   );
 

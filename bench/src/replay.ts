@@ -119,6 +119,7 @@ export async function replay(
   let outcome: 'clean' | 'deviations' | 'failed' | 'interrupted' | 'error' = 'clean';
   const earlierChanged: { file: string; function: string; lines: number[]; step: number }[] = [];
   const notExecuted: string[] = [];
+  const visited: string[] = [];
   try {
     if (!b.app.reachable) {
       outcome = 'error';
@@ -153,6 +154,7 @@ export async function replay(
             pool: b.pool,
             server: b.server,
             lock: b.lock,
+            visited,
             ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
           }),
           Math.min(remaining, stepTimeoutMs),
@@ -185,6 +187,7 @@ export async function replay(
       step.action = ref.action;
       const breaches = checkInvariants(step.measures, b.invariants);
       await saveStep(b.pool, capture!.id, ref.ordinal, step, breaches);
+      visited.push(step.measures.url);
       executed.push(step.coverage);
       const inStep = changedFiles ? designation.changedFunctionsIn(b, step.coverage, changedFiles, step.measures.network, step.measures.console) : [];
       for (const f of inStep) if (f.function === designation.notExecutedLabel && !notExecuted.includes(f.file)) notExecuted.push(f.file);

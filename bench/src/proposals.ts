@@ -1,5 +1,6 @@
 import { diffArrays } from 'diff';
-import { compareStep, mask, type Measures, type Variables } from './compare.ts';
+import { compareStep, deviationKey, mask, type Measures, type Variables } from './compare.ts';
+import type { Rules } from './config.ts';
 import { zoneGroups } from './response.ts';
 import { all, one } from './db.ts';
 import { describeAction } from './browser.ts';
@@ -587,7 +588,7 @@ export async function proposalView(b: Bench, id: number) {
          from deviation d left join capture_step s on s.capture_id = $2 and s.ordinal = d.ordinal where d.run_id = $1 order by d.id`,
       [proposal.run_id, proposal.capture_id],
     );
-    deviations = byExplanation(raw.map((d) => ({ ...d, changedFunctions: markMoved(d.changed_functions || []), explanation: explanations.get(d.id) ?? null })));
+    deviations = byExplanation(raw.map((d) => ({ ...d, changedFunctions: markMoved(d.changed_functions || []), explanation: explanations.get(d.id) ?? null })), b.rules);
   } else if (baseRef) {
     const refRows = await all<any>(b.pool, 'select ordinal, action, measures from capture_step where capture_id = $1 and ordinal > 0 order by ordinal', [baseRef.capture_id]);
     const refVars = (await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [baseRef.capture_id]))?.variables || {};
@@ -605,7 +606,7 @@ export async function proposalView(b: Bench, id: number) {
       for (const d of compareStep(ref.measures, obs.measures, b.rules, refVars, variables).deviations) found.push({ step, action, ...d, changedFunctions: [] });
     }
     computedCount = found.length;
-    deviations = byExplanation(found.map((d) => ({ ...d, explanation: undefined })));
+    deviations = byExplanation(found.map((d) => ({ ...d, explanation: undefined })), b.rules);
   }
 
   const validation = await one(b.pool, 'select decision, validated_by, reason, at from validation where proposal_id = $1', [id]);
@@ -662,14 +663,15 @@ async function siblings(b: Bench, proposal: { id: number; run_id: number; explan
 }
 
 /** Écarts groupés par explication, puis par zone de la page. */
-function byExplanation(deviations: any[]) {
+function byExplanation(deviations: any[], rules?: Rules) {
   const out: { explanation: string | null | undefined; groups: any[] }[] = [];
   for (const d of deviations) {
     let e = out.find((x) => x.explanation === d.explanation);
     if (!e) out.push((e = { explanation: d.explanation, groups: [] }));
-    const key = JSON.stringify([d.measure, d.class, d.kind, d.reference, d.observed]);
+    const { key, rules: applied } = deviationKey(d, rules);
     const g = e.groups.find((x) => x.key === key);
     if (g) {
+      if (applied.length && (g.reference !== d.reference || g.observed !== d.observed)) g.volatile = applied;
       g.ids.push(d.id);
       if (!g.steps.includes(d.step)) g.steps.push(d.step);
       for (const f of d.changedFunctions) if (!g.changedFunctions.some((x: any) => x.file === f.file && x.function === f.function)) g.changedFunctions.push(f);

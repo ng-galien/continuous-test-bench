@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
 import type pg from 'pg';
 import { describeAction } from './browser.ts';
+import { deviationKey } from './compare.ts';
 import { loadContract, ports, root, runDir } from './config.ts';
 import { all, connect, one } from './db.ts';
 import { BenchError } from './common.ts';
@@ -268,7 +269,7 @@ export class Screen {
     const changeItems = changes.map((c) => {
       const body = c.body;
       const respRuns = (body?.runs || []).map((r: any) => {
-        const groups = groupDeviations(r.deviations || []);
+        const groups = groupDeviations(r.deviations || [], this.bench.rules);
         return {
           run: r.run,
           journey: r.journey,
@@ -497,7 +498,7 @@ export class Screen {
     const d: any = await this.bench.proposalDetail(id);
     const groups: any[] = [];
     for (const x of d.deviations) {
-      const key = JSON.stringify([x.measure, x.class, x.kind, x.before, x.after, x.explanation, x.partlyExplainedBy]);
+      const key = JSON.stringify([deviationKey({ ...x, reference: x.before, observed: x.after }, this.bench.rules).key, x.explanation, x.partlyExplainedBy]);
       const g = groups.find((y) => y.key === key);
       if (g) {
         g.ids.push(x.id);
@@ -543,7 +544,7 @@ export class Screen {
     const steps = await one<any>(this.reader, 'select count(*)::int as n from capture_step where capture_id = $1', [run.capture_id]);
     return {
       run: { id: run.id, journey: run.journey, outcome: run.outcome, error: run.error, trigger: run.trigger, by: run.requested_by, change: run.change_id, reference: run.reference_id, startedAt: run.started_at, finishedAt: run.finished_at, steps: steps?.n ?? 0 },
-      groups: groupDeviations(deviations as any),
+      groups: groupDeviations(deviations as any, this.bench.rules),
       volatileIgnored: volatile.flatMap((v) => (v.volatile_ignored || []).map((x: any) => ({ step: v.ordinal, ...x }))),
       proposals: proposals.map((p) => ({ ...slimProposal({ ...p, journey_name: run.journey, run_id: id }), explanations: p.explanations })),
     };

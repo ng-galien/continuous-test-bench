@@ -15,7 +15,9 @@ export type Action =
   | { click: { role: string; name: string } }
   | { fill: { label: string; value: string } }
   | { select: { label: string; option: string } }
-  | { press: { key: string; label?: string } };
+  | { press: { key: string; label?: string } }
+  | { reload: true }
+  | { revisit: number };
 
 export const actionSchema = {
   type: 'object',
@@ -69,6 +71,8 @@ export const actionSchema = {
       },
       additionalProperties: false,
     },
+    { required: ['reload'], properties: { reload: { const: true } }, additionalProperties: false },
+    { required: ['revisit'], properties: { revisit: { type: 'integer', minimum: 1 } }, additionalProperties: false },
   ],
 } as const;
 
@@ -77,6 +81,8 @@ export function describeAction(action: Action): string {
   if ('click' in action) return `cliquer sur ${action.click.role} « ${action.click.name} »`;
   if ('fill' in action) return `remplir « ${action.fill.label} » avec « ${action.fill.value} »`;
   if ('select' in action) return `choisir « ${action.select.option} » dans « ${action.select.label} »`;
+  if ('reload' in action) return 'recharger la page';
+  if ('revisit' in action) return `revenir à l'adresse du pas ${action.revisit}`;
   return `appuyer sur ${action.press.key}${action.press.label ? ` dans « ${action.press.label} »` : ''}`;
 }
 
@@ -184,9 +190,15 @@ export class Tab {
     return scripts;
   }
 
-  private async perform(action: Action, baseUrl: string, timeout: number): Promise<void> {
+  private async perform(action: Action, baseUrl: string, timeout: number, visited: string[]): Promise<void> {
     const page = this.page;
     if ('goto' in action) await page.goto(baseUrl + action.goto, { timeout });
+    else if ('reload' in action) await page.reload({ timeout });
+    else if ('revisit' in action) {
+      const url = visited[action.revisit - 1];
+      if (!url) throw new Error(`aucun pas ${action.revisit} avant ce pas : revisit nomme un pas précédent de l'exécution (1 à ${visited.length})`);
+      await page.goto(url, { timeout });
+    }
     else if ('click' in action) await page.getByRole(action.click.role as any, { name: action.click.name, exact: true }).click({ timeout });
     else if ('fill' in action) await page.getByLabel(action.fill.label, { exact: true }).fill(action.fill.value, { timeout });
     else if ('select' in action) await page.getByLabel(action.select.label, { exact: true }).selectOption({ label: action.select.option }, { timeout });
@@ -212,8 +224,10 @@ export class Tab {
     server: ServerCoverage;
     lock: <T>(fn: () => Promise<T>) => Promise<T>;
     actionTimeoutMs?: number;
+    /** Adresse de chaque pas précédent de l'exécution, pour revisit. */
+    visited?: string[];
   }): Promise<StepResult> {
-    const { action, contract, pool, server, lock, actionTimeoutMs = actionTimeoutDefaultMs } = options;
+    const { action, contract, pool, server, lock, actionTimeoutMs = actionTimeoutDefaultMs, visited = [] } = options;
     return lock(async () => {
       const traceId = hex(16);
       const actionSpanId = hex(8);
@@ -228,7 +242,7 @@ export class Tab {
       const startNs = BigInt(startedAt.getTime()) * 1000000n;
       let error: string | null = null;
       try {
-        await this.perform(action, contract.baseUrl, actionTimeoutMs);
+        await this.perform(action, contract.baseUrl, actionTimeoutMs, visited);
       } catch (e) {
         error = String((e as Error).message || e).split('\n')[0];
       }
