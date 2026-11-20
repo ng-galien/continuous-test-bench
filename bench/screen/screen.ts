@@ -1722,19 +1722,24 @@ const simulated = (() => {
   return SIMULATED[v] ? v : '';
 })();
 
+/* Pour la base injoignable et la donnée périmée, la donnée affichée reste celle du premier état reçu, et c'est son heure qui est annoncée. */
+let simFrozenAt: string | null = null;
+
 function simulate(kind: 'pulse' | 'snapshot', data: any) {
   if (!simulated || !data) return data;
   const probes = { ...(data.probes || {}) };
-  const old = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   if (simulated === 'banc') probes.bench = { process: 'arrêté', state: 'arrêté', checkedAt: data.now };
   if (simulated === 'instance') probes.app = { process: 'ne répond pas', state: 'ne répond pas', checkedAt: data.now };
-  if (simulated === 'base') {
-    probes.base = { state: 'injoignable', since: old, checkedAt: data.now };
-    const out = { ...data, probes, dataAt: old };
-    return kind === 'snapshot' && state.snap ? { ...out, error: 'base injoignable' } : out;
+  if (simulated !== 'base' && simulated !== 'perimee') return { ...data, probes };
+  if (kind === 'snapshot' && !simFrozenAt) {
+    simFrozenAt = data.dataAt || data.now;
+    return data;
   }
-  if (simulated === 'perimee') return { ...data, probes, dataAt: old };
-  return { ...data, probes };
+  if (!simFrozenAt) return { ...data, probes };
+  if (simulated === 'base') probes.base = { state: 'injoignable', since: simFrozenAt, checkedAt: data.now };
+  const frozen = { ...data, probes, dataAt: simFrozenAt };
+  if (kind === 'pulse') return frozen;
+  return { error: simulated === 'base' ? 'base injoignable' : 'base du banc non relue', now: data.now, dataAt: simFrozenAt, probes };
 }
 
 let source: any = null;
