@@ -260,10 +260,19 @@ export class Tab implements Runner {
     return {
       viewport: () => page.viewportSize() ?? { width: 1100, height: 800 },
       resize: (width, height) => page.setViewportSize({ width, height }),
-      /** Le résultat revient en JSON : le relevé d'une page porte des centaines de champs, que Playwright sérialise lentement. */
+      /**
+       * Chaque fonction du moteur est posée une fois par document (window.__ctbDisplay) puis appelée par son nom : une
+       * fonction renvoyée à chaque appel serait un script de plus pour la couverture du pas suivant. Le résultat revient
+       * en JSON, que Playwright transmet plus vite qu'un objet de centaines de champs.
+       */
       evaluate: async (fn, arg) => {
-        const text = await page.evaluate(`(async () => JSON.stringify(await (${fn.toString()})(${JSON.stringify(arg ?? null)})))()`);
-        return text === undefined ? (undefined as any) : JSON.parse(text as string);
+        const call = `(async () => { const f = window.__ctbDisplay?.[${JSON.stringify(fn.name)}]; if (!f) return '\u0000'; return JSON.stringify(await f(${JSON.stringify(arg ?? null)})); })()`;
+        let text = (await page.evaluate(call)) as string | undefined;
+        if (text === '\u0000') {
+          await page.evaluate(`window.__ctbDisplay = Object.assign(window.__ctbDisplay || {}, { ${JSON.stringify(fn.name)}: (${fn.toString()}) })`);
+          text = (await page.evaluate(call)) as string | undefined;
+        }
+        return text === undefined ? (undefined as any) : JSON.parse(text);
       },
       screenshot: async (maxHeight) => {
         const size = await page.evaluate(() => ({ width: document.documentElement.clientWidth, height: document.documentElement.scrollHeight }));
