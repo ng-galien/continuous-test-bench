@@ -304,10 +304,15 @@ cd sample-app && npx playwright test e2e/creation-livre.spec.js
 
 ## Affichage
 
-À chaque rejeu d'un parcours de navigateur, après les mesures du pas, le banc relève la page aux largeurs de la
-configuration d'affichage du projet (`display` du contrat, ici `sample-app/bench/display.json`, relue à chaque rejeu),
-puis la rend à sa largeur. Avec `thresholds`, il ajoute les deux largeurs qui encadrent chaque seuil `@media` des
-feuilles chargées. Une largeur sous `touchBelow` se mesure au doigt.
+À chaque rejeu d'un parcours de navigateur, après les mesures du pas, le banc relève la page selon la configuration
+d'affichage du projet (`display` du contrat, ici `sample-app/bench/display.json`, relue à chaque rejeu), puis la rend à
+sa largeur. Avec `thresholds`, il ajoute les deux largeurs qui encadrent chaque seuil `@media` des feuilles chargées. Une
+largeur sous `touchBelow` se mesure en écran tactile émulé (`pointer: coarse`, `hover: none`).
+
+Après un changement, chaque pas est relevé à la largeur du parcours ; les autres largeurs le sont à partir du premier pas
+qui exécute ou charge un fichier changé. Une page dont le DOM a déjà été relevé dans l'exécution ne l'est pas de nouveau.
+Un parcours dont la dernière exécution portait un défaut d'affichage est relevé à toutes les largeurs. `rehearse` relève
+toutes les largeurs, sans image.
 
 Un défaut d'affichage se signale par règle, sans référence à valider : règle, largeur, élément, valeur mesurée, valeur
 attendue. Une exécution avec un défaut n'est pas propre. `change_response` et `replay` les portent dans `display` ;
@@ -316,10 +321,12 @@ l'écran les montre sur le pas (rubriques Parcours et Direct) avec l'image de la
 
 ```sh
 ctb display-rules          # règles en vigueur, paramètres, valeurs de référence, exceptions (--json ; outil MCP display_rules)
+ctb display-check [parcours…]   # passage complet : toutes les largeurs à chaque pas (outil replay, display: "full")
 ```
 
 Le moteur (`bench/src/display/`) n'importe que ses propres modules ; le pilote de navigateur lui fournit la page.
-Coût mesuré sur l'application de test : environ 85 ms par pas et par largeur ajoutée.
+Coût mesuré sur l'application de test, changement de `style.css` qui rejoue dix parcours : réponse en 21 s avec le
+contrôle, 16 s sans.
 
 ## Contrat d'une application observée
 
