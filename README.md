@@ -29,7 +29,8 @@ conservée.
 | Volatile | valeurs désignées par les règles (dates, identifiants) | valeur ignorée, présence de l'élément vérifiée |
 
 Un pas HTTP mesure le statut, les en-têtes retenus (`content-type`, `location`, ceux d'une capture), le corps et la
-durée. Le corps se compare valeur par valeur ; une règle volatile s'y applique par la mesure `body`.
+durée. Un pas écrit en texte Hurl se compare par son statut et ses assertions ; un pas enregistré avant, par son corps
+valeur par valeur, une règle volatile s'y appliquant par la mesure `body`.
 
 Les invariants globaux s'appliquent à chaque pas de chaque parcours, enregistrement compris : aucune erreur console ni
 erreur de page, aucune requête en échec (erreur réseau ou statut 500 et plus), budgets de requêtes et de latence par
@@ -101,7 +102,9 @@ parcours, une exécution, un carré de bande, un changement, une fonction désig
 d'affichage ou un point du graphique des délais (`bench/screen/ui.ts`).
 
 Dans les rubriques Parcours et Direct, un parcours HTTP se lit en fil nommé : alias, méthode et chemin, statut, durée ;
-le détail d'un pas donne requête, réponse et ce que le serveur a exécuté (route, fonctions, SQL). La rubrique Parcours
+le détail d'un pas donne requête, réponse et ce que le serveur a exécuté (route, fonctions, SQL). Une valeur liée porte
+le nom de sa variable là où elle naît et là où elle sert ; une valeur de forme porte son prédicat, une valeur ignorée
+la mention « ignorée » et sa raison au survol. La rubrique Parcours
 montre la dernière exécution close du parcours, sinon sa référence ou sa proposition.
 
 La rubrique Direct montre les exécutions en cours et récentes : rejeu après un changement, rejeu demandé, enregistrement
@@ -180,23 +183,59 @@ le dernier pas enregistré ; la page et les données restent dans leur état.
 pendant le parcours comprise (la fiche d'un livre dont l'identifiant vient de la base) : au rejeu, c'est l'adresse du pas 3
 du rejeu.
 
-Un parcours HTTP s'enregistre par les mêmes outils, sans navigateur : le banc ouvre un client HTTP au premier pas
-qui est une requête. Un parcours ne mêle pas pas de navigateur et pas HTTP.
+Un parcours HTTP s'écrit en texte, dans la syntaxe de [Hurl](https://hurl.dev), et s'envoie par `session_act`
+(`hurl` à la place de `action`), sans navigateur. Un parcours ne mêle pas pas de navigateur et pas HTTP.
 
-```sh
-ctb mcp session_act - <<'JSON'
-{"session":"<id>","actions":[
- {"alias":"Créer un livre","request":{"method":"POST","path":"/api/shelves/${shelf}/books","json":{"title":"Dune","author":"Frank Herbert"}},"capture":{"book":{"json":"$.id"}}},
- {"alias":"Lire le livre","request":{"method":"GET","path":"/api/books/${book}"}}
-]}
-JSON
+```hurl
+# Ouvrir une session
+POST http://127.0.0.1:4460/api/reading/session
+{"password": "{{reading_password}}"}
+HTTP 201
+[Captures]
+token: jsonpath "$.token"
+
+# Ajouter Dune
+POST http://127.0.0.1:4460/api/reading/lists/{{list}}/items
+Authorization: Bearer {{token}}
+{"title": "Dune"}
 ```
 
-- `alias` : deux à quatre mots, 40 caractères au plus ; le banc refuse un pas sans alias ou à l'alias trop long.
-- `request` : `method`, `path` (variables `${nom}`), `headers`, corps `json` ou `form`.
-- `capture` : variable lue dans le corps (`{"json": "$.chemin"}`) ou dans un en-tête (`{"header": "Location"}`) ;
-  les pas suivants l'emploient par `${nom}`. Au rejeu, sa valeur se masque dans le corps quand elle est la valeur
-  entière.
+- Alias : la ligne de commentaire au-dessus de la requête, 40 caractères au plus ; obligatoire.
+- Adresse absolue sur l'origine du projet ; variables `{{nom}}` : celles de la session, les captures, les secrets.
+- Pris en charge : en-têtes, `[Query]`, `[Form]`, `[Cookies]`, corps JSON ou ` ``` `, `[Options]` `retry` (60 au plus)
+  et `retry-interval` ; `HTTP <statut>`, en-têtes attendus, `[Captures]`, `[Asserts]`. Requêtes `status`, `header`,
+  `cookie`, `body`, `jsonpath` (RFC 9535 : filtre `[?@.id=='{{id}}']`, `&&`, `||`), `regex` ; filtres `count`, `nth`,
+  `first`, `last` ; prédicats de Hurl, `not` compris. Le reste est refusé avec la ligne et la raison.
+- Les entrées partagent leurs cookies, comme les entrées d'un fichier Hurl.
+
+Le banc joue les requêtes, les ajoute à la session, puis rejoue toute la session avec des variables neuves. Il rend
+`text`, le parcours complété des assertions déduites des deux passages :
+
+| Sorte | Valeur | Assertion |
+| --- | --- | --- |
+| exacte | stable | `jsonpath "$.title" == "Dune"` |
+| liée | égale à une variable dans les deux passages | `jsonpath "$.id" == "{{id}}"` |
+| de forme | change d'un passage à l'autre | `isInteger`, `isIsoDate`, `isUuid`, `matches /\S/` |
+| ignorée | écrite par l'agent | `# jsonpath "$.addedAt" ignorée : heure du serveur` |
+
+Une liste d'objets se vérifie sans ordre, par une clé liée ou stable (`jsonpath "$.items[?@.id=='{{id}}'].title"`), et
+par son nombre (`count`) ; une liste de valeurs par `includes`. « Contient un élément qui a ces champs » s'écrit
+`jsonpath "$.items[?@.title=='Dune' && @.rank==1]" exists`.
+
+Liaison automatique : une valeur écrite dans une requête (segment de chemin, paramètre, en-tête, champ d'identifiant
+du corps) égale à un identifiant ou un jeton rendu par un pas précédent de la session devient une capture de ce pas et
+`{{nom}}` ; `bound` la nomme.
+
+L'agent corrige `text` s'il le faut et le passe à `session_propose` (`hurl`) : mêmes requêtes, captures et options ;
+ses assertions remplacent celles des pas, après un passage neuf qui les vérifie. Le texte rendu se rejoue avec l'outil
+`hurl` : `hurl --test --variable list=liste-1 --secret reading_password=… parcours.hurl`.
+
+Au rejeu, une assertion qui ne tient pas est un écart : pas, alias, assertion attendue, valeur observée, fonctions
+désignées. `proposal_read` (`text`) et `ctb proposal` rendent toute référence HTTP en texte Hurl ; un pas enregistré
+avant le texte Hurl s'y écrit avec les assertions tirées de son enregistrement, et garde sa comparaison du corps entier.
+
+Secrets : `secrets` dans le contrat nomme un fichier JSON du projet, hors dépôt (`sample-app/bench/secrets.json`,
+`{"reading_password": "…"}`). Leur valeur ne s'écrit ni dans les pas, ni dans les mesures, ni dans les vues.
 
 `recorded` rend chaque pas HTTP : statut, en-têtes retenus, corps, `captured`, durée, trace, fonctions exécutées.
 
@@ -390,7 +429,8 @@ Le banc ne connaît de l'application que ce que déclare son contrat (`sample-ap
   navigateur ;
 - ses répertoires de sources et la correspondance entre adresses de scripts et fichiers ;
 - ses règles de classement et ses invariants ;
-- sa configuration d'affichage.
+- sa configuration d'affichage ;
+- le fichier de ses secrets, hors dépôt.
 
 L'application n'importe rien du banc.
 
