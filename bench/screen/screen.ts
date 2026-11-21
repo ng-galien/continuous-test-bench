@@ -589,7 +589,11 @@ function causeHtml(cause: any) {
 
 /** Fonction désignée : lien vers sa source dans Couverture, fiche au survol. */
 const fnLink = (f: any) =>
-  `<a href="${esc(covHref(f.file))}" class="src-link fn-link" data-source="${esc(f.file)}|${f.lines?.[0] || 1}" data-card="fn|${esc(f.file)}|${esc(f.function)}|${f.lines?.[0] || ''}"><span class="fn-path">&lrm;${esc(short(f.file))}&lrm;</span> ${fnLabel(f.function)}</a>`;
+  `<a href="${esc(covHref(f.file))}" class="src-link fn-link" data-source="${esc(f.file)}|${f.lines?.[0] || 1}" data-card="fn|${esc(f.file)}|${esc(f.function)}|${f.lines?.[0] || ''}">${(() => {
+    const path = short(f.file);
+    const cut = path.lastIndexOf('/') + 1;
+    return `${cut ? `<span class="fn-dir">&lrm;${esc(path.slice(0, cut))}&lrm;</span>` : ''}<span class="fn-file">${esc(path.slice(cut))}</span>`;
+  })()}<span class="fn-name">${fnLabel(f.function)}</span></a>`;
 
 function blame(fns: any) {
   if (!fns?.length) return '<span class="faint">aucune fonction modifiée exécutée dans ce pas</span>';

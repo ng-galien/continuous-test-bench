@@ -27,7 +27,7 @@ function mark(title: string, q: string) {
 type Row = { kind: 'item'; item: SearchItem } | { kind: 'more'; group: string; count: number };
 
 export function createSearch(src: SearchSource) {
-  const st = { open: false, all: false, query: '', active: 0, expanded: new Set<string>(), rows: [] as Row[], back: null as HTMLElement | null };
+  const st = { ready: null as Promise<void> | null, open: false, all: false, query: '', active: 0, expanded: new Set<string>(), rows: [] as Row[], back: null as HTMLElement | null };
   let root: HTMLElement | null = null;
 
   function rowsFor(): { group: string; rows: Row[] }[] {
@@ -38,10 +38,15 @@ export function createSearch(src: SearchSource) {
     }
     const items = src.items(st.all || !src.project());
     const out: { group: string; rows: Row[] }[] = [];
-    for (const group of GROUPS) {
+    /* Un groupe dont un nom ou un chemin correspond en entier passe en tête ; « / » ou « . » met Fichiers en premier. */
+    const whole = (x: SearchItem) => fold(x.title) === q || (x.group === 'Fichiers' && (fold(x.text) === q || fold(x.text).endsWith('/' + q)));
+    const pathLike = /[/.]/.test(q);
+    const rank = (g: string) => (items.some((x) => x.group === g && whole(x)) ? 0 : pathLike && g === 'Fichiers' ? 1 : 2);
+    const order = [...GROUPS].sort((a, b) => rank(a) - rank(b) || GROUPS.indexOf(a) - GROUPS.indexOf(b));
+    for (const group of order) {
       const found = items
         .filter((x) => x.group === group && fold(x.text).includes(q))
-        .sort((a, b) => Number(!fold(a.title).startsWith(q)) - Number(!fold(b.title).startsWith(q)));
+        .sort((a, b) => Number(!whole(a)) - Number(!whole(b)) || Number(!fold(a.title).startsWith(q)) - Number(!fold(b.title).startsWith(q)));
       if (!found.length) continue;
       const shown = st.expanded.has(group) ? found : found.slice(0, PER_GROUP);
       const rows: Row[] = shown.map((item) => ({ kind: 'item', item }));
@@ -84,9 +89,11 @@ export function createSearch(src: SearchSource) {
     scope.innerHTML = p ? `<button type="button" data-sr-scope="0" aria-pressed="${!st.all}">Ce projet</button><button type="button" data-sr-scope="1" aria-pressed="${st.all}">Tous les projets</button>` : '';
   }
 
-  function open() {
+  /** Ouvre la recherche ; `from` reçoit le focus à la fermeture (la loupe, ou l'élément actif avant le raccourci). */
+  function open(from?: HTMLElement | null) {
     if (st.open) return;
-    st.back = document.activeElement as HTMLElement | null;
+    const active = document.activeElement as HTMLElement | null;
+    st.back = from || (active && active !== document.body ? active : null);
     st.open = true;
     st.query = '';
     st.active = 0;
@@ -132,7 +139,9 @@ export function createSearch(src: SearchSource) {
     });
     paint();
     input.focus();
-    src.prepare?.().then(() => st.open && paint());
+    st.ready = (src.prepare?.() ?? Promise.resolve()).then(() => {
+      if (st.open) paint();
+    });
   }
 
   function close() {
@@ -140,7 +149,9 @@ export function createSearch(src: SearchSource) {
     st.open = false;
     root?.remove();
     root = null;
-    if (st.back && st.back.isConnected) st.back.focus();
+    const back = st.back;
+    if (back && back.isConnected) back.focus({ preventScroll: true });
+    else if (back?.id) document.getElementById(back.id)?.focus({ preventScroll: true });
   }
 
   function choose(i: number) {
@@ -195,15 +206,19 @@ export function createSearch(src: SearchSource) {
         jumpGroup(ev.shiftKey ? -1 : 1);
       } else if (ev.key === 'Enter') {
         ev.preventDefault();
-        choose(st.active);
+        /* Les fichiers arrivent après l'ouverture : Entrée attend qu'ils soient classés, pour ouvrir la ligne qui sera en tête. */
+        const ready = st.ready;
+        if (ready) ready.then(() => st.open && choose(st.active));
+        else choose(st.active);
       }
     },
     true,
   );
   document.addEventListener('click', (ev) => {
-    if ((ev.target as HTMLElement).closest?.('[data-search-open]')) {
+    const btn = (ev.target as HTMLElement).closest?.<HTMLElement>('[data-search-open]');
+    if (btn) {
       ev.preventDefault();
-      open();
+      open(btn);
     }
   });
 
