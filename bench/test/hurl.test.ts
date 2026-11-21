@@ -181,3 +181,32 @@ test('le banc relit et vérifie tout texte qu\'il écrit : clés entière, texte
   const [again] = parseHurl(text, base);
   assert.deepEqual(again.asserts, entry.asserts);
 });
+
+test('accolades doubles d\'une réponse écrites \\u{7b}, relues comme du texte ; liste de valeurs par contains', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { rereadText } = await import('../src/hurl.ts');
+  const app = 'http://127.0.0.1:4460';
+  const [login, add] = parseHurl(
+    `# Ouvrir une session\nPOST ${app}/api/reading/session\n{"password": "{{reading_password}}"}\nHTTP 201\n[Captures]\ntoken: jsonpath "$.token"\n\n` +
+      `# Ajouter avec étiquettes\nPOST ${app}/api/reading/lists/{{list}}/items\nAuthorization: Bearer {{token}}\n{"title": "a\\u007b{b}}c", "labels": {"\\u007b{y}}": "x\\u007b{z}}", "tags": ["\\u007b{t}}", "u"]}}\n`,
+    app,
+  );
+  const pass = (id: string, at: string) => ({
+    body: { id, title: 'a{{b}}c', addedAt: at, labels: { '{{y}}': 'x{{z}}', tags: ['{{t}}', 'u'] } },
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+    vars: { token: 'jeton', list: 'liste' },
+  });
+  const first = pass('0d9ad2e6-3c58-4a0b-9e0b-0c9b1c8a4f10', '2026-11-21T10:00:00.000Z');
+  const second = pass('5f7c1b2a-8e1d-4c3b-a6f4-2b9e7d1c0a33', '2026-11-21T11:00:00.000Z');
+  const { asserts } = inferAsserts(first, second, { generated: ['list'] });
+  assert.ok(asserts.includes('jsonpath "$.title" == "a\\u{7b}{b}}c"'), asserts.join('\n'));
+  assert.ok(asserts.includes('jsonpath "$.labels[\'\\u{7b}{y}}\']" == "x\\u{7b}{z}}"'), asserts.join('\n'));
+  assert.ok(asserts.includes('jsonpath "$.labels.tags" contains "\\u{7b}{t}}"'), asserts.join('\n'));
+  const text = renderHurl([{ ...login, status: 201 }, { ...add, status: 201, asserts }], app);
+  const response = (b: ReturnType<typeof pass>) => ({ status: 201, headers: Object.entries(b.headers) as [string, string][], setCookies: [], text: JSON.stringify(b.body), json: b.body });
+  const login1 = { status: 201, headers: [] as [string, string][], setCookies: [], text: '{"token":"jeton"}', json: { token: 'jeton' } };
+  assert.deepEqual(rereadText(text, app, [{ response: login1, vars: {} }, { response: response(second), vars: { ...second.vars, y: 'piège', b: 'piège', z: 'piège', t: 'piège' } }]), []);
+  fs.writeFileSync(path.join(os.tmpdir(), 'ctb-accolades.hurl'), text);
+});

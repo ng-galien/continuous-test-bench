@@ -280,7 +280,8 @@ export function parseQuoted(s: string, at: number, line: number): { value: strin
       const x = s[++i];
       if (x === 'u' && s[i + 1] === '{') {
         const close = s.indexOf('}', i);
-        out += String.fromCodePoint(parseInt(s.slice(i + 2, close), 16));
+        const code = parseInt(s.slice(i + 2, close), 16);
+        out += code === 0x7b ? BRACE : String.fromCodePoint(code);
         i = close;
       } else out += x === 'n' ? '\n' : x === 't' ? '\t' : x === 'r' ? '\r' : x === 'b' ? '\b' : x === 'f' ? '\f' : x;
     } else out += c;
@@ -297,7 +298,8 @@ export const quote = (s: string) =>
     .replace(/\n/g, '\\n')
     .replace(/\t/g, '\\t')
     .replace(/\r/g, '\\r')
-    .replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u{${c.charCodeAt(0).toString(16)}}`) +
+    .replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u{${c.charCodeAt(0).toString(16)}}`)
+    .replace(/\uE000/g, '\\u{7b}') +
   '"';
 
 export type Query =
@@ -393,7 +395,7 @@ export function parseAssert(text: string, line: number): Assert {
   let end: number;
   if (s.startsWith('"')) {
     const q = parseQuoted(s, 0, line);
-    value = /\{\{/.test(q.value) ? { type: 'template', text: q.value } : { type: 'literal', value: q.value };
+    value = /\{\{/.test(q.value) ? { type: 'template', text: q.value } : { type: 'literal', value: unmark(q.value) };
     end = q.end;
   } else if (s.startsWith('/')) {
     const r = regexLiteral(s, 0, line);
@@ -728,8 +730,14 @@ export function typed(v: string): unknown {
   return v;
 }
 
-/** Remplace {{nom}} par les valeurs ; une variable inconnue reste écrite. */
-export const fill = (text: string, vars: Record<string, string>) => text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (m, n) => (n in vars ? vars[n] : m));
+/** Accolade écrite \\u{7b} dans une chaîne : lue comme du texte, jamais comme le début d'une variable. */
+export const BRACE = '\uE000';
+/** Texte d'une valeur, accolades doubles marquées pour s'écrire \\u{7b}. */
+export const lit = (s: string) => s.replace(/\{(?=\{)/g, BRACE);
+const unmark = (s: string) => s.replace(/\uE000/g, '{');
+
+/** Remplace {{nom}} par les valeurs ; une variable inconnue reste écrite ; une accolade écrite \\u{7b} reste du texte. */
+export const fill = (text: string, vars: Record<string, string>) => unmark(text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (m, n) => (n in vars ? vars[n] : m)));
 
 const isoDate = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -817,7 +825,7 @@ export function assertKind(text: string): 'liée' | 'exacte' | 'forme' {
   try {
     const a = parseAssert(text, 0);
     const v = a.predicate.value;
-    if ((a.predicate.func === '==' || a.predicate.func === 'includes') && !a.predicate.not) {
+    if ((a.predicate.func === '==' || a.predicate.func === 'includes' || a.predicate.func === 'contains') && !a.predicate.not) {
       if (v?.type === 'placeholder' || (v?.type === 'template' && /^\{\{\s*[A-Za-z0-9_]+\s*\}\}$/.test(v.text))) return 'liée';
       return 'exacte';
     }
@@ -859,12 +867,12 @@ export function sameShape(query: string, body1: unknown, vars1: Record<string, s
 
 /** Chemin JSONPath d'un nœud : $.items[0].id. */
 export function jsonPathOf(path: (string | number)[]): string {
-  return '$' + path.map((p) => (typeof p === 'number' ? `[${p}]` : /^[A-Za-z_][A-Za-z0-9_]*$/.test(p) ? `.${p}` : `['${p.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}']`)).join('');
+  return '$' + path.map((p) => (typeof p === 'number' ? `[${p}]` : /^[A-Za-z_][A-Za-z0-9_]*$/.test(p) ? `.${p}` : `['${lit(p).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}']`)).join('');
 }
 
 /** Littéral de prédicat. */
 function literal(v: unknown): string {
-  return typeof v === 'string' ? quote(v) : JSON.stringify(v);
+  return typeof v === 'string' ? quote(lit(v)) : JSON.stringify(v);
 }
 
 type Vars = Record<string, string>;
@@ -898,13 +906,13 @@ export function inferAsserts(first: Pass, second: Pass | null, options: { skip?:
 
   const template = (v1: unknown, v2: unknown): string | null => {
     if (typeof v1 !== 'string') return null;
-    let t = v1;
+    let t = lit(v1);
     for (const [name, value] of Object.entries(first.vars)) {
       if (!value || own.has(name) || (generated.has(name) ? value.length < 4 : value.length < 2)) continue;
       const esc = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       t = t.replace(new RegExp(`(?<![0-9A-Za-z])${esc}(?![0-9A-Za-z])`, 'g'), `{{${name}}}`);
     }
-    if (t === v1) return null;
+    if (t === lit(v1)) return null;
     if (second && typeof v2 === 'string' && fill(t, second.vars) !== v2) return null;
     if (!second && !Object.keys(first.vars).some((n) => generated.has(n) && t.includes(`{{${n}}}`)) && v1.length < 3) return null;
     return t;
@@ -969,7 +977,7 @@ export function inferAsserts(first: Pass, second: Pass | null, options: { skip?:
         if (stable) {
           for (const x of new Set(v1)) {
             const bound = boundTo(x, undefined, false);
-            out.push(`jsonpath ${quote(path)} includes ${bound ? (typeof x === 'number' ? `{{${bound}}}` : `"{{${bound}}}"`) : literal(x)}`);
+            out.push(`jsonpath ${quote(path)} contains ${bound ? (typeof x === 'number' ? `{{${bound}}}` : `"{{${bound}}}"`) : literal(x)}`);
           }
           return;
         }
@@ -982,7 +990,7 @@ export function inferAsserts(first: Pass, second: Pass | null, options: { skip?:
           const peer = a2 ? (key.peer(kv, a2) ?? null) : null;
           for (const [k, x1] of Object.entries(x as object)) {
             if (k === key.key) continue;
-            walk(`${base}${/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ? `.${k}` : `['${k.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}']`}`, x1, (peer as any)?.[k], hasSecond && peer !== null);
+            walk(`${base}${/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ? `.${k}` : `['${lit(k).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}']`}`, x1, (peer as any)?.[k], hasSecond && peer !== null);
           }
         });
         return;
@@ -1007,12 +1015,12 @@ export function inferAsserts(first: Pass, second: Pass | null, options: { skip?:
     const t = template(value, other);
     if (t) out.push(`${q} == ${quote(t)}`);
     else if (second && other !== value) out.push(`${q} exists`);
-    else out.push(`${q} == ${quote(value)}`);
+    else out.push(`${q} == ${quote(lit(value))}`);
   }
   if (typeof first.body === 'string') {
     if (first.body && !skip.includes('body')) {
       if (second && second.body !== first.body) out.push('body matches /\\S/');
-      else if (first.body.length <= 200) out.push(`body == ${quote(first.body)}`);
+      else if (first.body.length <= 200) out.push(`body == ${quote(lit(first.body))}`);
       else out.push('body isString');
     }
   } else if (first.body !== undefined && first.body !== null) walk('$', first.body, second?.body, Boolean(second));
@@ -1033,7 +1041,7 @@ function renderJson(text: string): string {
   try {
     const value = JSON.parse(text.replace(/\$\{([A-Za-z0-9_]+)\}/g, '"\u0000$1"'));
     const one = JSON.stringify(value);
-    const out = one.length <= 72 ? one.replace(/,"/g, ', "').replace(/":/g, '": ') : JSON.stringify(value, null, 2);
+    const out = (one.length <= 72 ? one.replace(/,"/g, ', "').replace(/":/g, '": ') : JSON.stringify(value, null, 2)).replace(/\{(?=\{)/g, '\\u007b');
     return out.replace(/"\\u0000([A-Za-z0-9_]+)"/g, '{{$1}}');
   } catch {
     return toHurl(text);
