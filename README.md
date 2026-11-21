@@ -222,6 +222,10 @@ Une liste d'objets se vérifie sans ordre, par une clé liée ou stable (`jsonpa
 par son nombre (`count`) ; une liste de valeurs par `includes`. « Contient un élément qui a ces champs » s'écrit
 `jsonpath "$.items[?@.title=='Dune' && @.rank==1]" exists`.
 
+Le banc relit chaque texte qu'il rend et en vérifie les assertions sur les réponses enregistrées : un défaut sort
+dans `notes` (`session_act`) ou `textCheck` (`proposal_read`), avec sa ligne. Une variable dans un filtre
+(`[?@.id=={{id}}]`, `[?@.id=='{{id}}']`) se remplace par sa valeur avant le JSONPath, comme dans Hurl.
+
 Liaison automatique : une valeur écrite dans une requête (segment de chemin, paramètre, en-tête, champ d'identifiant
 du corps) égale à un identifiant ou un jeton rendu par un pas précédent de la session devient une capture de ce pas et
 `{{nom}}` ; `bound` la nomme.
