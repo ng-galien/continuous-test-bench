@@ -191,7 +191,6 @@ export function uncovered(
  * désignation qui en vient nomme le changement qui a porté le fichier à sa version courante.
  */
 export async function sinceReference(b: Project, journey: string, current: ChangedFile[]): Promise<ChangedFile[]> {
-  const inChange = new Set(current.map((f) => f.path));
   const rows = await all<{ id: number; files: ChangedFile[] }>(
     b.pool,
     `select c.id, c.files from code_change c
@@ -201,6 +200,23 @@ export async function sinceReference(b: Project, journey: string, current: Chang
       order by c.id`,
     [journey, b.id],
   );
+  return changedFilesOf(b, rows, current);
+}
+
+/** Fichiers changés depuis un enregistrement (début de la capture), hors ceux du changement courant ; pour un rejeu d'essai. */
+export async function sinceCapture(b: Project, captureId: number, current: ChangedFile[] = []): Promise<ChangedFile[]> {
+  const rows = await all<{ id: number; files: ChangedFile[] }>(
+    b.pool,
+    `select c.id, c.files from code_change c
+      where c.project_id = $2 and c.detected_at >= (select started_at from capture where id = $1)
+      order by c.id`,
+    [captureId, b.id],
+  );
+  return changedFilesOf(b, rows, current);
+}
+
+async function changedFilesOf(b: Project, rows: { id: number; files: ChangedFile[] }[], current: ChangedFile[]): Promise<ChangedFile[]> {
+  const inChange = new Set(current.map((f) => f.path));
   const seen = new Map<string, { from: string | null; change: number }>();
   for (const row of rows) {
     for (const f of row.files) {

@@ -490,6 +490,8 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   const displayed: RunDefect[] = [];
   const deviations: any[] = [];
   const volatile: Record<string, number> = {};
+  const changedFiles = await designation.sinceCapture(b, captureId);
+  const earlierChanged: { file: string; function: string; lines: number[]; step: number }[] = [];
   const visited: string[] = [];
   let outcome: 'clean' | 'deviations' | 'failed' | 'error' = 'clean';
   let error: string | null = null;
@@ -520,7 +522,11 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
       }
       visited.push(step.measures.url);
       const stepFacts = { durationMs: step.durationMs, place: placeOf(step.measures.url) };
-      const base = { step: ref.ordinal, action: describeAction(ref.action), traceId: step.traceId, changedFunctions: [] };
+      const inStep = changedFiles.length ? designation.changedFunctionsIn(b, step.coverage, changedFiles, step.measures.network, step.measures.console) : [];
+      const earlier = earlierChanged.filter((e) => !inStep.some((f) => f.file === e.file && f.function === e.function));
+      const changedFunctions = [...inStep, ...earlier.map((e) => ({ ...e, inEarlierStep: e.step }))];
+      for (const f of inStep) if (!earlierChanged.some((e) => e.file === f.file && e.function === f.function)) earlierChanged.push({ ...f, step: ref.ordinal });
+      const base = { step: ref.ordinal, action: describeAction(ref.action), traceId: step.traceId, changedFunctions };
       if (step.outcome === 'failed') {
         deviations.push({ ...base, measure: 'action', class: 'strict', kind: 'impossible', reference: describeAction(ref.action), observed: step.error });
         outcome = 'failed';
@@ -535,14 +541,14 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
       for (const v of comparison.volatileIgnored) for (const rule of v.rules) volatile[rule] = (volatile[rule] || 0) + 1;
       const measured = display && tab.display ? await tab.display(display) : undefined;
       const defects = (measured?.findings ?? []).map(({ touch, ...f }) => ({ ...f, input: touch ? ('doigt' as const) : ('souris' as const) }));
-      for (const d of defects) displayed.push({ step: ref.ordinal, action: base.action, ...d, changedFunctions: [] });
+      for (const d of defects) displayed.push({ step: ref.ordinal, action: base.action, ...d, changedFunctions: base.changedFunctions });
       b.live.stepEnd(live, ref.ordinal, {
         ...stepFacts,
         state: found.length || defects.length ? 'écarts' : 'fait',
         deviations: found.length,
         display: defects,
         ...(httpAction
-          ? { http: hideIn(httpStepView(httpAction, step.measures, { diffs: found, ignored: comparison.volatileIgnored, functions: serverFunctions(step.coverage, common, [], null), variables: values }), hidden) }
+          ? { http: hideIn(httpStepView(httpAction, step.measures, { diffs: found, ignored: comparison.volatileIgnored, functions: serverFunctions(step.coverage, common, found.length ? base.changedFunctions : [], null), variables: values }), hidden) }
           : {}),
       });
     }
@@ -555,6 +561,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
     await withTimeout(tab.close(), 3000).catch(() => {});
   }
   if (outcome === 'clean' && (deviations.length || displayed.length)) outcome = 'deviations';
+  designation.settleDesignations(b.contract, deviations, changedFiles);
   const groups = zoneGroups(groupDeviations(deviations, b.rules)).map(({ ids, traceIds, ...g }: any) => g);
   return {
     rehearsal: input.session !== undefined ? { session: input.session } : { proposal: input.proposal },
@@ -567,6 +574,6 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
     deviations: groups,
     ...(displayed.length ? { displayCount: displayed.length, display: groupDefects(displayed) } : {}),
     ...(Object.keys(volatile).length ? { volatileIgnored: volatile } : {}),
-    note: 'Rejeu d\'essai comparé aux pas enregistrés : aucune exécution, référence ni écart écrits en base. display : défauts d\'affichage à toutes les largeurs, sans image.',
+    note: 'Rejeu d\'essai comparé aux pas enregistrés : aucune exécution, référence ni écart écrits en base ; fonctions désignées sur les fichiers changés depuis l\'enregistrement. display : défauts d\'affichage à toutes les largeurs, sans image.',
   };
 }
