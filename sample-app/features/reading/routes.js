@@ -39,7 +39,7 @@ module.exports = {
       if (!authorized(req)) return sendJson(res, 401, { error: 'Jeton absent ou inconnu.' });
       const body = await readJson(req);
       if (!String(body.title ?? '').trim()) return sendJson(res, 422, { error: 'Le titre est obligatoire.' });
-      const item = { id: crypto.randomUUID(), title: body.title.trim(), addedAt: new Date().toISOString() };
+      const item = { id: crypto.randomUUID(), title: body.title.trim(), addedAt: new Date().toISOString(), ...(body.labels && typeof body.labels === 'object' ? { labels: body.labels } : {}) };
       itemsOf(params.list).set(item.id, item);
       sendJson(res, 201, item);
     },
