@@ -56,6 +56,20 @@ const responseSections = ['Captures', 'Asserts'];
 const refusedSections = ['BasicAuth', 'Multipart', 'MultipartFormData'];
 const variableName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const ignoredLine = /^#\s*(.+?)\s+ignorée\s*:\s*(.+)$/;
+/** Compte d'un parcours : `# compte : lecteur`, en tête du texte. */
+export const accountLine = /^#\s*compte\s*:\s*(\S+)\s*$/;
+
+/** Compte que nomme la ligne `# compte : nom` d'un texte, avant sa première requête ; null sans elle. */
+export function accountOfText(text: string): string | null {
+  for (const raw of text.replace(/\r\n/g, '\n').split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (!line.startsWith('#')) return null;
+    const m = accountLine.exec(line);
+    if (m) return m[1];
+  }
+  return null;
+}
 
 /** {{nom}} → ${nom}, forme des variables dans un pas enregistré. */
 export const toInternal = (s: string) => s.replace(/\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g, (_m, n) => '${' + n + '}');
@@ -82,8 +96,11 @@ export function stripComment(line: string): string {
 /** Variables {{nom}} d'un texte. */
 export const placeholdersIn = (s: string) => [...s.matchAll(/\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g)].map((m) => m[1]);
 
-/** Lit un texte Hurl ; rend les entrées ou lève HurlError avec la ligne et la raison. */
-export function parseHurl(text: string, baseUrl: string): HurlEntry[] {
+/**
+ * Lit un texte Hurl ; rend les entrées ou lève HurlError avec la ligne et la raison. Avec `anyOrigin`, une adresse
+ * absolue sur une autre origine est admise et gardée entière dans `path` (suite de connexion d'un compte).
+ */
+export function parseHurl(text: string, baseUrl: string, anyOrigin = false): HurlEntry[] {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const origin = baseUrl.replace(/\/+$/, '');
   const entries: HurlEntry[] = [];
@@ -104,6 +121,7 @@ export function parseHurl(text: string, baseUrl: string): HurlEntry[] {
       continue;
     }
     if (line.startsWith('#')) {
+      if (!entry && !entries.length && accountLine.test(line)) continue;
       if (entry && section === 'Asserts') {
         const m = ignoredLine.exec(line);
         if (m) {
@@ -124,8 +142,9 @@ export function parseHurl(text: string, baseUrl: string): HurlEntry[] {
       const length = [...alias.text].length;
       if (length > aliasMax) throw new HurlError(alias.line, `alias trop long (${length} caractères, ${aliasMax} au plus) : « ${alias.text} ».`);
       const url = stripComment(method[2]).trim();
-      if (!url.startsWith(origin + '/') && url !== origin) throw new HurlError(n, `adresse sur ${origin} attendue : ${url}`);
-      const path = url.slice(origin.length) || '/';
+      const own = url.startsWith(origin + '/') || url === origin;
+      if (!own && !(anyOrigin && /^https?:\/\/[^/\s]+/.test(url))) throw new HurlError(n, `adresse sur ${origin} attendue : ${url}`);
+      const path = own ? url.slice(origin.length) || '/' : url;
       entry = { alias: alias.text, request: { method: method[1], path: toInternal(path) }, line: n };
       checkVariables(path, n);
       part = 'request';
@@ -1049,7 +1068,7 @@ function renderJson(text: string): string {
 }
 
 /** Texte Hurl d'un parcours enregistré ; adresse absolue sur l'origine du projet. */
-export function renderHurl(entries: HurlEntry[], baseUrl: string): string {
+export function renderHurl(entries: HurlEntry[], baseUrl: string, account?: string | null): string {
   const origin = baseUrl.replace(/\/+$/, '');
   const blocks = entries.map((e) => {
     const r = e.request;
@@ -1071,7 +1090,7 @@ export function renderHurl(entries: HurlEntry[], baseUrl: string): string {
     }
     return lines.join('\n');
   });
-  return blocks.join('\n\n') + '\n';
+  return (account ? `# compte : ${account}\n\n` : '') + blocks.join('\n\n') + '\n';
 }
 
 /** Bloc de la requête d'une entrée, pour comparer un texte corrigé aux pas enregistrés. */
