@@ -5,13 +5,13 @@
       "name": "date-heure",
       "description": "Date et heure affichées à la seconde, calculées à chaque requête.",
       "pattern": "\\d{2}/\\d{2}/\\d{4} \\d{2}:\\d{2}:\\d{2}",
-      "measures": ["aria", "text"]
+      "measures": ["aria", "text", "body"]
     },
     {
       "name": "identifiant-livre",
       "description": "Identifiant de livre attribué par la base.",
       "pattern": "(?<=/books/)\\d+",
-      "measures": ["aria", "text", "network", "url"]
+      "measures": ["aria", "text", "network", "url", "body"]
     }
   ],
   "budgets": {
