@@ -56,15 +56,24 @@ export async function plumbing(pool: pg.Pool): Promise<Set<string>> {
   return plumbingCache.set;
 }
 
-/** Fonctions du serveur exécutées par le pas, sans la plomberie : la route, celles de son dossier, les autres ; une fonction désignée porte son changement. */
+/**
+ * Fonctions de l'application qui servent le pas : la route, celles de son dossier, les autres. Un fichier qui porte une
+ * fonction de plomberie (exécutée dans au moins 60 % des pas) est du socle : aucune de ses fonctions n'est montrée.
+ * Un rappel anonyme porte le nom de la fonction nommée qui l'englobe ; une fonction désignée porte son changement.
+ */
 export function serverFunctions(coverage: StepCoverage | null, common: Set<string>, designated: Designated[], change: number | null): ThreadFunction[] {
+  const socle = new Set([...common].map((key) => key.slice(0, key.lastIndexOf('#'))));
   const out: ThreadFunction[] = [];
   for (const [file, c] of Object.entries(coverage ?? {})) {
-    if (c.side !== 'server') continue;
+    if (c.side !== 'server' || socle.has(file)) continue;
     for (const f of c.functions) {
-      if (common.has(`${file}#${f.name}`) || out.some((x) => x.file === file && x.name === f.name)) continue;
-      const d = designated.find((x) => x.file === file && x.function === f.name);
-      out.push({ file, name: f.name, line: f.start, change: d ? d.change ?? change : null, designated: Boolean(d) });
+      const outer = f.name.startsWith('(anonyme')
+        ? c.functions.filter((g) => !g.name.startsWith('(anonyme') && g.start <= f.start && f.end <= g.end).sort((a, b) => a.end - a.start - (b.end - b.start))[0]
+        : undefined;
+      const name = outer ? `${outer.name} › ${f.name}` : f.name;
+      if (out.some((x) => x.file === file && x.name === name)) continue;
+      const d = designated.find((x) => x.file === file && x.function.split(' › ').pop() === f.name);
+      out.push({ file, name, line: f.start, change: d ? d.change ?? change : null, designated: Boolean(d) });
     }
   }
   const route = out.find((f) => f.name.includes(' /'));
