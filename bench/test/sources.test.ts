@@ -37,10 +37,6 @@ test('les lignes exécutées excluent un bloc non exécuté et une fonction non 
   const result = executedLines(before, functions);
   assert.deepEqual(result.lines, [5, 6, 9, 10]);
   assert.deepEqual(result.functions.map((f) => f.name), ['b']);
-  assert.deepEqual(result.unexecuted, [
-    [0, offset('\n\nfunction b')],
-    [offset('{\n    return q'), offset('\n  return 0')],
-  ]);
 });
 
 test('un dossier signalé par la surveillance donne ses fichiers sources, un dossier disparu ses fichiers connus', () => {

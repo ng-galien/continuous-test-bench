@@ -355,16 +355,15 @@ async function mapCoverage(pool: pg.Pool, contract: Contract, scripts: (V8Script
     const file = path.join(root, source.path);
     if (script.source === undefined && !fs.existsSync(file)) continue;
     const content = script.source ?? fs.readFileSync(file, 'utf8');
-    const { lines, functions, unexecuted } = executedLines(content, script.functions);
+    const { lines, functions } = executedLines(content, script.functions);
     if (!lines.length && !functions.length) continue;
     const hash = await storeBlob(pool, source.path, content);
     const previous = coverage[source.path];
     if (previous && previous.hash === hash) {
       previous.lines = [...new Set([...previous.lines, ...lines])].sort((a, b) => a - b);
       previous.functions = [...previous.functions, ...functions.filter((f) => !previous.functions.some((p) => p.name === f.name && p.start === f.start))];
-      delete previous.unexecuted;
     } else {
-      coverage[source.path] = { hash, side: source.side, lines, functions, unexecuted };
+      coverage[source.path] = { hash, side: source.side, lines, functions };
     }
   }
   return coverage;
