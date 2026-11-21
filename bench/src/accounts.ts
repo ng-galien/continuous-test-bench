@@ -299,8 +299,8 @@ async function obtain(b: Project, name: string, spec: Account): Promise<AccountS
     const actions = JSON.parse(fillSecrets(JSON.stringify(spec.browser), Object.fromEntries(Object.entries(secrets).map(([k, v]) => [k, JSON.stringify(v).slice(1, -1)])))) as BrowserAction[];
     await b.server.hold(owner);
     try {
-      const { cookies, path: page } = await browserLogin(await b.browsers.get(false), b.contract.baseUrl, actions, shown);
-      if (!cookies.length) throw new Error(`aucun cookie après la connexion de navigateur, page ${page}`);
+      const { cookies, path: page, alerts } = await browserLogin(await b.browsers.get(false), b.contract.baseUrl, actions, shown);
+      if (!cookies.length) throw new Error(`${alerts.length ? `${alerts.join(' ; ')} ` : ''}(connexion de navigateur sans cookie, page ${page})`);
       return { ...base, method: 'browser', cookies, expiresAt: cookieExpiry(cookies), pid: b.server.pid ?? null };
     } finally {
       await b.server.release(owner);
@@ -387,4 +387,43 @@ export function describeAccount(spec: Account): string {
   if (spec.hurl) return `suite Hurl ${spec.hurl}`;
   if (spec.browser) return `connexion de navigateur, ${spec.browser.length} actions`;
   return 'anonyme';
+}
+
+/**
+ * Texte d'un parcours HTTP rejouable seul par l'outil hurl : la connexion du compte écrite en tête (jeton OAuth 2 ou
+ * suite Hurl du projet, capture account_token), secrets en {{nom}}. Rend aussi les secrets que le texte nomme.
+ */
+export function operatorHurl(b: Pick<Project, 'contract'>, account: string | null, text: string): { text: string; secrets: string[] } {
+  let login = '';
+  let body = text.replace(/^#\s*compte\s*:.*\n+/, '');
+  if (account) {
+    const spec = accountOf(b, account);
+    if (spec.browser) throw new BenchError(`compte ${account} : connexion de navigateur, sans équivalent Hurl.`);
+    if (spec.oauth) {
+      const o = spec.oauth;
+      const lines: string[] = [];
+      let endpoint = o.token;
+      if (!endpoint) {
+        lines.push('# Découvrir le fournisseur', `GET ${o.issuer!.replace(/\/+$/, '')}/.well-known/openid-configuration`, 'HTTP 200', '[Captures]', 'token_endpoint: jsonpath "$.token_endpoint"', '');
+        endpoint = '{{token_endpoint}}';
+      }
+      lines.push('# Demander un jeton', `POST ${endpoint}`);
+      if (o.secret !== undefined) lines.push('[BasicAuth]', `${o.client}: ${o.secret}`);
+      lines.push('[Form]', `grant_type: ${o.grant}`);
+      if (o.secret === undefined) lines.push(`client_id: ${o.client}`);
+      if (o.grant === 'password') lines.push(`username: ${o.user}`, `password: ${o.password}`);
+      if (o.scope) lines.push(`scope: ${o.scope}`);
+      lines.push('HTTP 200', '[Captures]', 'account_token: jsonpath "$.access_token"');
+      login = lines.join('\n');
+    } else if (spec.hurl) {
+      login = fs.readFileSync(path.join(b.contract.dir, spec.hurl), 'utf8').trim();
+    } else if (spec.token !== undefined) {
+      const named = /^\{\{\s*([A-Za-z0-9_]+)\s*\}\}$/.exec(spec.token);
+      if (!named) throw new BenchError(`compte ${account} : jeton écrit en clair dans les comptes ; écrivez-le {{secret}}.`);
+      body = body.split('{{account_token}}').join(`{{${named[1]}}}`);
+    }
+  }
+  const out = [account ? `# compte : ${account}` : '', login, body.trim()].filter(Boolean).join('\n\n') + '\n';
+  const secrets = Object.keys(loadSecrets(b.contract)).filter((n) => out.includes(`{{${n}}}`));
+  return { text: out, secrets };
 }

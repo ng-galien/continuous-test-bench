@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import os from 'node:os';
 import { parseArgs } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -628,6 +630,55 @@ async function displayCheck() {
   }
 }
 
+/**
+ * Parcours HTTP pour l'outil hurl : le texte de sa référence (ou d'une proposition), connexion du compte en tête, secrets
+ * en {{nom}}. --run le rejoue par hurl --test, variables neuves et secrets du projet passés en --secret, sans les écrire.
+ */
+async function hurlText() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' }, run: { type: 'boolean' } } });
+  const target = positionals[0];
+  if (!target) throw new UsageError('Usage : ctb hurl <parcours@compte | proposition> [--project <nom>] [--run]');
+  let proposalId = /^\d+$/.test(target) ? Number(target) : null;
+  let p: Registered & { contract: Contract };
+  if (proposalId === null) {
+    p = await pickProject(values.project);
+    const pool = connect('bench_reader', 1);
+    try {
+      const row = await one<{ proposal_id: number }>(pool, 'select r.proposal_id from reference r join journey j on j.id = r.journey_id where j.name = $1 and j.project_id = $2 and r.replaced_at is null', [target, p.id]);
+      if (!row) throw new UsageError(`Parcours sans référence dans ${p.name} : ${target}.`);
+      proposalId = row.proposal_id;
+    } finally {
+      await pool.end();
+    }
+  }
+  const view = await callTool('proposal_read', { proposal: proposalId, ...(values.project ? { project: values.project } : {}) });
+  if (!view.text) throw new UsageError(`Proposition ${proposalId} : parcours de navigateur, sans texte Hurl.`);
+  if (view.operator?.refused) throw new UsageError(view.operator.refused);
+  const { text, secrets = [], variables = {} } = view.operator ?? { text: view.text };
+  if (!values.run) {
+    process.stdout.write(text);
+    const vars = Object.keys(variables).map((v) => ` --variable ${v}=…`).join('');
+    const sec = (secrets as string[]).map((n) => ` --secret ${n}=…`).join('');
+    console.error(`# rejouer : ctb hurl ${target} --run, ou hurl --test${vars}${sec} <fichier>`);
+    return;
+  }
+  p = (await registered()).find((r) => r.name === view.proposal.project && r.contract) as Registered & { contract: Contract };
+  if (!p) throw new UsageError(`Projet non inscrit : ${view.proposal.project}.`);
+  const values_ = p.contract.secrets && fs.existsSync(p.contract.secrets) ? JSON.parse(fs.readFileSync(p.contract.secrets, 'utf8')) : {};
+  const missing = (secrets as string[]).filter((n) => !(n in values_));
+  if (missing.length) throw new UsageError(`Secrets absents du fichier du projet : ${missing.join(', ')}.`);
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-hurl-')), 'parcours.hurl');
+  fs.writeFileSync(file, text);
+  const args = ['--test', ...Object.entries(variables as Record<string, { prefix: string }>).flatMap(([v, spec]) => ['--variable', `${v}=${spec.prefix}-${crypto.randomBytes(4).toString('hex')}`]), ...(secrets as string[]).flatMap((n) => ['--secret', `${n}=${values_[n]}`]), file];
+  try {
+    const run = spawnSync('hurl', args, { stdio: 'inherit' });
+    if (run.error) throw new UsageError(`hurl introuvable : ${run.error.message}`);
+    process.exitCode = run.status ?? 1;
+  } finally {
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  }
+}
+
 async function displayRules() {
   const { values } = parseArgs({ args: rest, options: { project: { type: 'string' }, json: { type: 'boolean' } } });
   const config = loadDisplay((await pickProject(values.project)).contract);
@@ -660,6 +711,7 @@ ctb feedback-withdraw <retour> --by "<nom de son auteur>"   retire un retour d'e
 ctb mcp [--list | <outil> '<arguments JSON>' [--time]]   sortie : le JSON seul ; durée sur la sortie d'erreur au terminal ou avec --time
 ctb mcp <outil> - <<'JSON' … JSON   arguments lus sur l'entrée standard (libellés avec apostrophe)
 ctb display-check [--project <nom>] [parcours…]   rejoue les parcours de navigateur nommés, ou tous, et résume leurs défauts d'affichage
+ctb hurl <parcours@compte | proposition> [--project <nom>] [--run]   texte Hurl rejouable seul, connexion du compte en tête ; --run le rejoue par hurl --test
 ctb display-rules [--project <nom>] [--json]  règles d'affichage en vigueur pour le projet, avec leurs valeurs et exceptions
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
 ctb sql "<requête en lecture seule>"`;
@@ -684,6 +736,7 @@ try {
   else if (command === 'display-rules') await displayRules();
   else if (command === 'project') await project();
   else if (command === 'display-check') await displayCheck();
+  else if (command === 'hurl') await hurlText();
   else console.log(usage);
 } catch (error) {
   console.error((error as Error).message);

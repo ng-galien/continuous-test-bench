@@ -10,7 +10,7 @@ import type { Project } from './project.ts';
 import { event } from './state.ts';
 import { closeSession, secondPass, session } from './sessions.ts';
 import { accountOfText, HurlError, parseHurl, requestBlock, stripComment } from './hurl.ts';
-import { accountSession, withAccount } from './accounts.ts';
+import { accountSession, operatorHurl, withAccount } from './accounts.ts';
 import { journeyText, textCheck } from './thread.ts';
 import { noRules, writtenIn } from './review.ts';
 import { hiddenValues, hideIn, loadSecrets, sensitiveNames } from './http.ts';
@@ -467,7 +467,15 @@ export async function proposalView(b: Project, id: number) {
       ? (() => {
           const text = journeyText(rows.map((r) => ({ action: r.action, measures: r.measures })), b.contract.baseUrl, variables, Object.keys(proposal.definition?.variables ?? {}), b.rules, proposal.definition?.account);
           const flaws = textCheck(text, b.contract.baseUrl, rows, variables);
-          return { text, ...(flaws.length ? { textCheck: flaws } : {}) };
+          const account = proposal.definition?.account ?? null;
+          const operator = (() => {
+            try {
+              return { ...operatorHurl(b, account, text), variables: proposal.definition?.variables ?? {} };
+            } catch (e) {
+              return { refused: (e as Error).message };
+            }
+          })();
+          return { text, ...(flaws.length ? { textCheck: flaws } : {}), operator };
         })()
       : {}),
     steps,
