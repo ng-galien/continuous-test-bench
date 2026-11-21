@@ -34,6 +34,8 @@ export type StepOptions = {
   actionTimeoutMs?: number;
   /** Adresse de chaque pas précédent de l'exécution, pour revisit. */
   visited?: string[];
+  /** Valeurs des variables sensibles, masquées dans ce que le pilote écrit (traces). */
+  hidden?: Record<string, string>;
   /** Valeurs des variables, pour les {{nom}} des captures et des assertions d'un pas HTTP. */
   variables?: Record<string, string>;
   /** Reçoit l'identifiant de trace du pas avant l'action. */

@@ -821,6 +821,33 @@ export function assertKind(text: string): 'liée' | 'exacte' | 'forme' {
 
 /* Écriture d'un parcours. */
 
+/** Assertion de forme d'une valeur : isInteger, isIsoDate, isUuid, matches /\\S/ … */
+export function shapeOf(v: unknown): string {
+  if (typeof v === 'number') return Number.isInteger(v) ? 'isInteger' : 'isNumber';
+  if (typeof v === 'boolean') return 'isBoolean';
+  if (typeof v === 'string') return uuid.test(v) ? 'isUuid' : isoDate.test(v) ? 'isIsoDate' : /^\d{4}-\d{2}-\d{2}$/.test(v) ? 'matches /^\\d{4}-\\d{2}-\\d{2}$/' : 'matches /\\S/';
+  if (Array.isArray(v)) return 'isList';
+  if (v && typeof v === 'object') return 'isObject';
+  return 'exists';
+}
+
+/**
+ * Forme commune d'une valeur ignorée aux deux passages ; null quand elle manque, change de forme ou n'est pas une valeur simple.
+ */
+export function sameShape(query: string, body1: unknown, vars1: Record<string, string>, body2: unknown, vars2: Record<string, string>): string | null {
+  try {
+    const { query: q } = parseQuery(query, 0);
+    if (q.kind !== 'jsonpath') return null;
+    const a = jsonPathNodes(body1, fill(q.arg, vars1));
+    const b = jsonPathNodes(body2, fill(q.arg, vars2));
+    if (a.length !== 1 || b.length !== 1 || a[0].value === null || typeof a[0].value === 'object') return null;
+    const s1 = shapeOf(a[0].value);
+    return s1 === shapeOf(b[0].value) && s1 !== 'exists' ? s1 : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Chemin JSONPath d'un nœud : $.items[0].id. */
 export function jsonPathOf(path: (string | number)[]): string {
   return '$' + path.map((p) => (typeof p === 'number' ? `[${p}]` : /^[A-Za-z_][A-Za-z0-9_]*$/.test(p) ? `.${p}` : `['${p.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}']`)).join('');
@@ -874,14 +901,6 @@ export function inferAsserts(first: Pass, second: Pass | null, options: { skip?:
     return t;
   };
 
-  const shape = (v: unknown): string => {
-    if (typeof v === 'number') return Number.isInteger(v) ? 'isInteger' : 'isNumber';
-    if (typeof v === 'boolean') return 'isBoolean';
-    if (typeof v === 'string') return uuid.test(v) ? 'isUuid' : isoDate.test(v) ? 'isIsoDate' : /^\d{4}-\d{2}-\d{2}$/.test(v) ? 'matches /^\\d{4}-\\d{2}-\\d{2}$/' : 'matches /\\S/';
-    if (Array.isArray(v)) return 'isList';
-    if (v && typeof v === 'object') return 'isObject';
-    return 'exists';
-  };
 
   const leaf = (query: string, v1: unknown, v2: unknown, hasSecond: boolean) => {
     if (skipped(query)) return;
@@ -896,7 +915,7 @@ export function inferAsserts(first: Pass, second: Pass | null, options: { skip?:
     if (bound) return void out.push(`${q} == ${typeof v1 === 'number' ? `{{${bound}}}` : `"{{${bound}}}"`}`);
     const t = template(v1, v2);
     if (t) return void out.push(`${q} == ${quote(t)}`);
-    if (hasSecond && !deepEqual(v1, v2)) return void out.push(`${q} ${v1 === null || v2 === null ? 'exists' : shape(v1)}`);
+    if (hasSecond && !deepEqual(v1, v2)) return void out.push(`${q} ${v1 === null || v2 === null ? 'exists' : shapeOf(v1)}`);
     if (v1 && typeof v1 === 'object') return void out.push(`${q} isEmpty`);
     out.push(`${q} == ${literal(v1)}`);
   };

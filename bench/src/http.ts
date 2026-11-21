@@ -212,7 +212,8 @@ export class HttpClient implements Runner {
       await sleep(action.retry!.intervalMs);
     }
     const durationMs = Math.round(performance.now() - t0);
-    const shownPath = hideSecrets(path, secrets);
+    const hidden = options.hidden ?? {};
+    const shownPath = hideSecrets(hideSecrets(path, secrets), hidden);
     const exchange: HttpExchange = {
       method: r.method,
       path: shownPath,
@@ -244,7 +245,7 @@ export class HttpClient implements Runner {
         start_ns: String(startNs),
         end_ns: String(endNs),
         status_code: error ? 2 : 1,
-        attributes: { action, error },
+        attributes: hideIn({ action, error }, hidden),
       },
       {
         trace_id: traceId,
@@ -264,4 +265,31 @@ export class HttpClient implements Runner {
     const measures: Measures = { url: contract.baseUrl + shownPath, aria: [], text: [], network, console: [], pageHeight: 0, durationMs, http: exchange };
     return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
   }
+}
+
+/**
+ * Variables sensibles d'un parcours HTTP : captures d'un pas dont la requête porte un secret, variables employées dans
+ * un en-tête d'autorisation. Leur valeur se masque comme celle d'un secret dans ce que le banc écrit et montre.
+ */
+export function sensitiveNames(actions: unknown[], secrets: Record<string, string>): string[] {
+  const names = new Set<string>();
+  const uses = (text: string) => [...text.matchAll(/\$\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]);
+  for (const a of actions as HttpAction[]) {
+    if (!a || typeof a !== 'object' || !('request' in a)) continue;
+    const r = a.request;
+    const sent = JSON.stringify([r.path, r.headers ?? {}, r.body ?? '', r.json ?? null, r.form ?? {}, r.cookies ?? {}]);
+    if (uses(sent).some((n) => n in secrets)) for (const name of Object.keys(a.capture ?? {})) names.add(name);
+    for (const [k, v] of Object.entries(r.headers ?? {})) if (/^(proxy-)?authorization$/i.test(k)) for (const n of uses(v)) if (!(n in secrets)) names.add(n);
+  }
+  return [...names];
+}
+
+/** Valeurs à masquer : celles des variables sensibles connues. */
+export const hiddenValues = (names: string[], values: Record<string, string>) =>
+  Object.fromEntries(names.filter((n) => values[n]).map((n) => [n, values[n]]));
+
+/** Valeur JSON dont chaque valeur masquée est remplacée par {{nom}}. */
+export function hideIn<T>(value: T, hidden: Record<string, string>): T {
+  if (value === undefined || !Object.values(hidden).some((v) => v && v.length >= 4)) return value;
+  return JSON.parse(hideSecrets(JSON.stringify(value), Object.fromEntries(Object.entries(hidden).map(([k, v]) => [k, JSON.stringify(v).slice(1, -1)]))));
 }

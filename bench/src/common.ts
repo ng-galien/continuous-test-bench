@@ -5,6 +5,7 @@ import type { Contract } from './config.ts';
 import type { Deviation, Variables } from './compare.ts';
 import { one } from './db.ts';
 import { actionSchema, browserInputSchema, type Action, type StepResult } from './driver.ts';
+import { hideIn } from './http.ts';
 import type { DisplayFinding, DisplayResult } from './display/sweep.ts';
 
 export type JourneyDefinition = {
@@ -135,7 +136,9 @@ export async function activeReference(pool: pg.Pool, journeyId: number) {
   );
 }
 
-export async function saveStep(pool: pg.Pool, captureId: number, ordinal: number, step: StepResult, breaches: Deviation[]) {
+export async function saveStep(pool: pg.Pool, captureId: number, ordinal: number, step: StepResult, breaches: Deviation[], hidden: Record<string, string> = {}) {
+  step = hideIn(step, hidden);
+  breaches = hideIn(breaches, hidden);
   await pool.query(
     `insert into capture_step (capture_id, ordinal, action, outcome, error, measures, breaches, coverage, trace_id, started_at, duration_ms, warnings)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,

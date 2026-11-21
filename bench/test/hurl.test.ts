@@ -147,3 +147,18 @@ test('attente bornée : la requête se rejoue jusqu\'à ce que ses assertions ti
     server.close();
   }
 });
+
+test('capture sensible : née d\'une requête qui porte un secret ou employée dans Authorization, masquée comme un secret', async () => {
+  const { sensitiveNames, hideIn, hiddenValues } = await import('../src/http.ts');
+  const entries = parseHurl(text, base);
+  const names = sensitiveNames(entries, { reading_password: 'mot-de-passe' });
+  assert.deepEqual(names, ['token']);
+  const hidden = hiddenValues(names, { token: 'abcd1234', list: 'liste-1' });
+  assert.deepEqual(hideIn({ body: { token: 'abcd1234' }, headers: 'Bearer abcd1234', list: 'liste-1' }, hidden), { body: { token: '{{token}}' }, headers: 'Bearer {{token}}', list: 'liste-1' });
+});
+
+test('une valeur ignorée de même forme aux deux passages se signale avec sa forme', async () => {
+  const { sameShape } = await import('../src/hurl.ts');
+  assert.equal(sameShape('jsonpath "$.addedAt"', { addedAt: '2026-11-21T10:00:00.000Z' }, {}, { addedAt: '2026-11-21T11:00:00.000Z' }, {}), 'isIsoDate');
+  assert.equal(sameShape('jsonpath "$.addedAt"', { addedAt: '2026-11-21T10:00:00.000Z' }, {}, { addedAt: 1795258102882 }, {}), null);
+});

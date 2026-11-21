@@ -6,7 +6,7 @@ import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { actionTimeoutAfterCauseMs } from './browser.ts';
 import { describeAction, kindOf, openRunner, type Action } from './driver.ts';
-import type { HttpAction } from './http.ts';
+import { hiddenValues, hideIn, loadSecrets, sensitiveNames, type HttpAction } from './http.ts';
 export { withTimeout } from './common.ts';
 import { activeReference, BenchError, withTimeout, capturedNames, generateValues, journeyByName, saveDisplay, saveStep, sleep, substitute, type ChangedFile, type RunDefect } from './common.ts';
 import type { DisplayConfig } from './display/config.ts';
@@ -109,6 +109,8 @@ export async function replay(
   let startError: string | null = null;
   const kind = kindOf(refSteps[0]?.action);
   const captured = capturedNames(refSteps.map((r) => r.action));
+  const sensitive = sensitiveNames(refSteps.map((r) => r.action), loadSecrets(b.contract));
+  const hiddenNow = (extra: Variables = {}) => hiddenValues(sensitive, { ...values, ...extra });
   const common = kind === 'http' ? await plumbing(b.pool, b.id) : new Set<string>();
   const opened = await openRunner(kind, b.browsers, false).catch((e: Error) => {
     startError = `navigateur impossible à démarrer : ${String(e.message || e).split('\n')[0]}`;
@@ -173,6 +175,7 @@ export async function replay(
             server: b.server,
             visited,
             variables: { ...values },
+            hidden: hiddenNow(),
             onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
             ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
           }),
@@ -209,7 +212,8 @@ export async function replay(
       const stepFacts = { durationMs: step.durationMs, place: placeOf(step.measures.url) };
       step.action = ref.action;
       const breaches = checkInvariants(step.measures, b.invariants);
-      await saveStep(b.pool, capture!.id, ref.ordinal, step, breaches);
+      const hidden = hiddenNow(step.measures.http?.captured);
+      await saveStep(b.pool, capture!.id, ref.ordinal, step, breaches, hidden);
       visited.push(step.measures.url);
       executed.push(step.coverage);
       const inStep = changedFiles ? designation.changedFunctionsIn(b, step.coverage, changedFiles, step.measures.network, step.measures.console) : [];
@@ -228,7 +232,7 @@ export async function replay(
       const measured = display && tab.display ? await tab.display(display) : undefined;
       const defects = await saveDisplay(b.pool, capture!.id, ref.ordinal, measured);
       const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured, ref.action as HttpAction);
-      for (const d of [...comparison.deviations, ...breaches]) deviations.push({ ...base, ...d });
+      for (const d of hideIn([...comparison.deviations, ...breaches], hidden)) deviations.push({ ...base, ...d });
       const stepDeviations = comparison.deviations.length + breaches.length;
       for (const d of defects) displayed.push({ step: ref.ordinal, action: base.action, ...d, changedFunctions });
       b.live.stepEnd(live, ref.ordinal, {
@@ -238,20 +242,23 @@ export async function replay(
         display: defects,
         ...(httpAction
           ? {
-              http: httpStepView(httpAction, step.measures, {
-                diffs: [...comparison.deviations, ...breaches],
-                ignored: comparison.volatileIgnored,
-                functions: serverFunctions(step.coverage, common, stepDeviations ? changedFunctions : [], options.change?.id ?? null),
-                variables: values,
-              }),
+              http: hideIn(
+                httpStepView(httpAction, step.measures, {
+                  diffs: [...comparison.deviations, ...breaches],
+                  ignored: comparison.volatileIgnored,
+                  functions: serverFunctions(step.coverage, common, stepDeviations ? changedFunctions : [], options.change?.id ?? null),
+                  variables: values,
+                }),
+                hidden,
+              ),
             }
           : {}),
       });
-      for (const v of comparison.volatileIgnored) volatile.push({ step: ref.ordinal, ...v });
+      for (const v of hideIn(comparison.volatileIgnored, hidden)) volatile.push({ step: ref.ordinal, ...v });
       await b.pool.query('insert into run_step (run_id, ordinal, volatile_ignored) values ($1, $2, $3)', [
         run!.id,
         ref.ordinal,
-        JSON.stringify(comparison.volatileIgnored),
+        JSON.stringify(hideIn(comparison.volatileIgnored, hidden)),
       ]);
     }
   } catch (e) {
@@ -281,7 +288,7 @@ export async function replay(
     d.id = row!.id;
   }
   await b.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1', [run!.id, outcome, error]);
-  await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, values]);
+  await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, hideIn(values, hiddenNow())]);
   if (outcome === 'clean') await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
   await event(b, 'replay-finished', { run: run!.id, change: options.change?.id, journey: journeyName, detail: { outcome, deviations: deviations.length, error } });
   return {
@@ -471,6 +478,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   const t0 = Date.now();
   const live = b.live.begin({ project: b.name, kind: 'rehearsal', journey, by, total: recorded.length });
   const captured = capturedNames(recorded.map((r) => r.action));
+  const sensitive = sensitiveNames(recorded.map((r) => r.action), loadSecrets(b.contract));
   const common = kindOf(recorded[0].action) === 'http' ? await plumbing(b.pool, b.id) : new Set<string>();
   const tab = await openRunner(kindOf(recorded[0].action), b.browsers, false).catch((e: Error) => {
     b.live.end(live, { outcome: 'error', error: e.message });
@@ -497,6 +505,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
           server: b.server,
           visited,
           variables: { ...values },
+          hidden: hiddenValues(sensitive, values),
           onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
         }),
         stepTimeoutMs,
@@ -521,7 +530,8 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
       if (step.measures.http) Object.assign(values, step.measures.http.captured);
       const comparison = compareStep(ref.measures, step.measures, b.rules, recordedVars, values, captured, ref.action as HttpAction);
       const found = [...comparison.deviations, ...checkInvariants(step.measures, b.invariants)];
-      for (const d of found) deviations.push({ ...base, ...d });
+      const hidden = hiddenValues(sensitive, { ...values });
+      for (const d of hideIn(found, hidden)) deviations.push({ ...base, ...d });
       for (const v of comparison.volatileIgnored) for (const rule of v.rules) volatile[rule] = (volatile[rule] || 0) + 1;
       const measured = display && tab.display ? await tab.display(display) : undefined;
       const defects = (measured?.findings ?? []).map(({ touch, ...f }) => ({ ...f, input: touch ? ('doigt' as const) : ('souris' as const) }));
@@ -532,7 +542,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
         deviations: found.length,
         display: defects,
         ...(httpAction
-          ? { http: httpStepView(httpAction, step.measures, { diffs: found, ignored: comparison.volatileIgnored, functions: serverFunctions(step.coverage, common, [], null), variables: values }) }
+          ? { http: hideIn(httpStepView(httpAction, step.measures, { diffs: found, ignored: comparison.volatileIgnored, functions: serverFunctions(step.coverage, common, [], null), variables: values }), hidden) }
           : {}),
       });
     }

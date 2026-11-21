@@ -3,8 +3,8 @@ import { checkInvariants, lineChanges, type Deviation, type Variables } from './
 import type pg from 'pg';
 import { all, one } from './db.ts';
 import { describeAction, kindOf, openRunner, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
-import { HttpClient, hurlVocabulary, loadSecrets, type HttpAction } from './http.ts';
-import { checkedPath, HurlError, inferAsserts, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, type HurlEntry } from './hurl.ts';
+import { hiddenValues, hideIn, HttpClient, hurlVocabulary, loadSecrets, sensitiveNames, type HttpAction } from './http.ts';
+import { checkedPath, HurlError, inferAsserts, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, sameShape, type HurlEntry } from './hurl.ts';
 import { BenchError, generateValues, journeyByName, placeholders, saveStep, substitute, validateAction, type JourneyDefinition } from './common.ts';
 import type { HttpExchange } from './compare.ts';
 import { unreachableIn, waitReachable } from './replay.ts';
@@ -214,6 +214,7 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
   const stepStart = Date.now();
   const ordinal = s.steps.length + 1;
   const httpAction = kind === 'http' ? (recorded as HttpAction) : null;
+  const sensitive = httpAction ? sensitiveNames([...s.steps.map((st) => st.action), recorded], loadSecrets(b.contract)) : [];
   b.live.stepStart(s.live, ordinal, describeAction(recorded), httpAction ? httpStepView(httpAction, null) : undefined);
   const step = await s.tab!.step({
     action: substitute(recorded, s.values),
@@ -222,9 +223,11 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     server: b.server,
     visited: s.steps.map((st) => st.measures.url),
     variables: { ...s.values },
+    hidden: hiddenValues(sensitive, s.values),
     onTrace: (traceId) => b.live.trace(s.live, ordinal, traceId),
   });
   step.action = recorded;
+  const hidden = hiddenValues(sensitive, { ...s.values, ...(step.measures.http?.captured ?? {}) });
   const unmet = step.measures.http?.failed;
   if (step.outcome === 'done' && unmet?.length) {
     step.outcome = 'failed';
@@ -243,17 +246,17 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     place: placeOf(step.measures.url),
     deviations: breaches.length,
     ...(httpAction
-      ? { http: httpStepView(httpAction, step.measures, { diffs: breaches, functions: serverFunctions(step.coverage, await plumbing(b.pool, b.id), [], null), variables: s.values }) }
+      ? { http: hideIn(httpStepView(httpAction, step.measures, { diffs: breaches, functions: serverFunctions(step.coverage, await plumbing(b.pool, b.id), [], null), variables: s.values }), hidden) }
       : {}),
   });
   const previous = s.steps.at(-1);
   if (step.outcome === 'done') {
     s.steps.push(step);
     s.refused = null;
-    await saveStep(b.pool, s.captureId, ordinal, step, breaches);
+    await saveStep(b.pool, s.captureId, ordinal, step, breaches, hidden);
     if (step.measures.http && Object.keys(step.measures.http.captured).length) {
       Object.assign(s.values, step.measures.http.captured);
-      await b.pool.query('update capture set variables = $2 where id = $1', [s.captureId, s.values]);
+      await b.pool.query('update capture set variables = $2 where id = $1', [s.captureId, hideIn(s.values, hidden)]);
     }
   } else {
     s.refused = { action: describeAction(recorded), kind: actionKind(recorded) };
@@ -261,14 +264,14 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
   const versions = await recordingVersions(b.pool, s.captureId);
   s.lastActionAt = new Date();
   await publishState(b);
-  return {
+  return hideIn({
     step: step.outcome === 'done' ? ordinal : null,
     recorded: step.outcome === 'done',
     ...(step.outcome === 'done' ? { codeVersion: versions.steps.at(-1)?.codeVersion ?? null } : {}),
     ...(versions.mixed ? { codeVersions: versions.groups, codeVersionsNote: versions.note } : {}),
     ...summarizeStep(step, breaches, previous, await plumbing(b.pool, b.id)),
     ...(step.outcome === 'failed' ? { note: "Action impossible : le pas n'est pas enregistré ; la page est dans l'état observé." } : {}),
-  };
+  }, hidden);
 }
 
 /**
@@ -395,7 +398,8 @@ export async function observe(b: Project, sessionId: string) {
   const s = session(b, sessionId);
   if (!s.tab) return { steps: 0, note: 'aucun pas : le pilote naît au premier pas' };
   const m = (await s.tab.observe()) as Record<string, unknown>;
-  return s.kind === 'http' ? { ...m, steps: s.steps.length } : { url: m.url, aria: m.aria, pageHeight: m.pageHeight, steps: s.steps.length };
+  const hidden = hiddenValues(sensitiveNames(s.steps.map((st) => st.action), loadSecrets(b.contract)), s.values);
+  return s.kind === 'http' ? hideIn({ ...m, steps: s.steps.length }, hidden) : { url: m.url, aria: m.aria, pageHeight: m.pageHeight, steps: s.steps.length };
 }
 
 export async function closeSession(b: Project, sessionId: string, reason: 'fermée' | 'proposée' | 'arrêt du banc' = 'fermée') {
@@ -451,7 +455,8 @@ async function autoBind(b: Project, s: Session, entry: HurlEntry) {
     action.capture = { ...(action.capture ?? {}), [name]: { query: c.query } };
     s.values[name] = c.value;
     await b.pool.query('update capture_step set action = $3 where capture_id = $1 and ordinal = $2', [s.captureId, c.step + 1, action]);
-    await b.pool.query('update capture set variables = $2 where id = $1', [s.captureId, s.values]);
+    const hidden = hiddenValues(sensitiveNames(s.steps.map((st) => st.action), loadSecrets(b.contract)), s.values);
+    await b.pool.query('update capture set variables = $2 where id = $1', [s.captureId, hideIn(s.values, hidden)]);
     return name;
   };
   const r = entry.request;
@@ -490,11 +495,12 @@ async function autoBind(b: Project, s: Session, entry: HurlEntry) {
  */
 export async function secondPass(b: Project, s: Pick<Session, 'variables'>, actions: HttpAction[]) {
   const vars = generateValues(s.variables);
+  const sensitive = sensitiveNames(actions, loadSecrets(b.contract));
   const client = new HttpClient();
   const exchanges: HttpExchange[] = [];
   let stopped: string | null = null;
   for (const [i, a] of actions.entries()) {
-    const step = await client.step({ action: substitute(a, vars), contract: b.contract, pool: b.pool, server: b.server, variables: { ...vars } }).catch((e: Error) => {
+    const step = await client.step({ action: substitute(a, vars), contract: b.contract, pool: b.pool, server: b.server, variables: { ...vars }, hidden: hiddenValues(sensitive, vars) }).catch((e: Error) => {
       stopped = `pas ${i + 1} : ${e.message}`;
       return null;
     });
@@ -540,6 +546,10 @@ async function inferSession(b: Project, s: Session) {
       second ? { body: second.body, headers: second.headers, vars: { ...gen2, ...secondVars[i] } } : null,
       { skip, generated: generatedNames, ownCaptures: Object.keys(a.capture ?? {}) },
     );
+    for (const x of a.ignored ?? []) {
+      const kept = second ? sameShape(x.query, http.body, firstVars[i], second.body, { ...gen2, ...secondVars[i] }) : null;
+      if (kept) notes.push(`pas ${i + 1} (${a.alias}) : ${x.query} ignorée a la même forme aux deux passages ; à la place : ${x.query} ${kept}`);
+    }
     if (second && second.status !== http.status) notes.push(`pas ${i + 1} (${a.alias}) : statut ${http.status}, puis ${second.status} au second passage`);
     const next: HttpAction = { ...a, status: http.status, asserts: [...stated, ...asserts] };
     st.action = next;
@@ -592,7 +602,7 @@ export async function actHurl(b: Project, sessionId: string, text: string) {
     if (!result.recorded) {
       const reason = result.held ?? result.refused ?? result.error ?? result.note ?? 'pas non enregistré';
       const notes = s.steps.length ? await inferSession(b, s) : [];
-      return {
+      return hideIn({
         recorded,
         steps: s.steps.length,
         stoppedAt: { line, alias: entry.alias, reason },
@@ -600,18 +610,18 @@ export async function actHurl(b: Project, sessionId: string, text: string) {
         ...(bound.length ? { bound } : {}),
         ...(notes.length ? { notes } : {}),
         ...(s.steps.length ? { text: sessionText(b, s) } : {}),
-      };
+      }, hiddenValues(sensitiveNames([...s.steps.map((st) => st.action), action], loadSecrets(b.contract)), s.values));
     }
     const { recorded: _r, codeVersion: _c, outcome: _o, error: _e, ...detail } = result;
     recorded.push(detail);
   }
   const notes = await inferSession(b, s);
   await publishState(b);
-  return {
+  return hideIn({
     recorded,
     steps: s.steps.length,
     ...(bound.length ? { bound } : {}),
     ...(notes.length ? { notes } : {}),
     text: sessionText(b, s),
-  };
+  }, hiddenValues(sensitiveNames(s.steps.map((st) => st.action), loadSecrets(b.contract)), s.values));
 }

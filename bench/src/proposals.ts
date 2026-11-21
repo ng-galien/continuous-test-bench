@@ -11,7 +11,8 @@ import { event } from './state.ts';
 import { closeSession, secondPass, session } from './sessions.ts';
 import { HurlError, parseHurl, requestBlock, stripComment } from './hurl.ts';
 import { journeyText } from './thread.ts';
-import { httpOfStep, noRules, writtenIn } from './review.ts';
+import { noRules, writtenIn } from './review.ts';
+import { hiddenValues, hideIn, loadSecrets, sensitiveNames } from './http.ts';
 export { awaitDecision, awaitProposal, capNote, decisionOf, maxWaitMs, writtenIn } from './review.ts';
 import { urlToSource } from './sources.ts';
 import { recordingVersions } from './sessions.ts';
@@ -71,7 +72,7 @@ async function applyText(b: Project, s: ReturnType<typeof session>, text: string
   const pass = await secondPass(b, s, actions);
   for (const [i, x] of pass.exchanges.entries()) {
     const unmet = [...(x.failed ?? []), ...(actions[i].status !== undefined && actions[i].status !== x.status ? [{ expected: `HTTP ${actions[i].status}`, actual: String(x.status) }] : [])];
-    if (unmet.length) throw refused(unmet.map((f) => `ligne ${lineOf(i, f.expected)} (pas ${i + 1}) : attendu ${f.expected}, observé ${f.actual}`).join(' ; ') + '.');
+    if (unmet.length) throw refused(hideIn(unmet.map((f) => `ligne ${lineOf(i, f.expected)} (pas ${i + 1}) : attendu ${f.expected}, observé ${f.actual}`).join(' ; ') + '.', hiddenValues(sensitiveNames(actions, loadSecrets(b.contract)), pass.vars)));
   }
   if (pass.stopped) throw refused(`passage de vérification arrêté, ${pass.stopped}.`);
   for (const [i, a] of actions.entries()) {
@@ -377,8 +378,8 @@ export async function proposalView(b: Project, id: number) {
     m.aria.forEach((l) => note('aria', l));
     m.text.forEach((l) => note('text', l));
     m.network.forEach((n) => note('network', n.path));
-    bodyEntries(m.http?.body).forEach((e) => note('body', `${e.path}: ${e.value}`));
-    if (m.http) return { step: r.ordinal, action: describeAction(r.action), ...httpOfStep(m, r.action), ...(r.breaches.length ? { invariants: r.breaches } : {}), durationMs: r.duration_ms };
+    if (!(r.action as HttpAction).asserts) bodyEntries(m.http?.body).forEach((e) => note('body', `${e.path}: ${e.value}`));
+    if (m.http) return { step: r.ordinal, action: describeAction(r.action), ...(r.breaches.length ? { invariants: r.breaches } : {}), durationMs: r.duration_ms };
     return {
       step: r.ordinal,
       action: describeAction(r.action),
