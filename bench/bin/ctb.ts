@@ -506,9 +506,11 @@ function printProposalView(v: any) {
     console.log('\nIgnoré au rejeu (valeur remplacée avant comparaison, présence vérifiée) :');
     for (const i of v.ignoredAtReplay) console.log(`  ${i.rule} : ${i.count} fois, pas ${i.steps.join(', ')} ; par exemple ${i.example.measure} « ${i.example.value} » comparé comme « ${i.example.asCompared} »`);
   }
-  if (v.text) console.log(`\nParcours en texte Hurl :\n\n${v.text}`);
-  console.log(`\nPas ${p.kind === 'reference' ? 'enregistrés' : 'observés, futurs pas de référence'}, chacun par ce qui change depuis le précédent :`);
-  for (const s of v.steps) {
+  if (v.text) {
+    console.log(`\nParcours en texte Hurl, tel qu'il se rejoue :\n\n${v.text}`);
+    for (const s of v.steps) if (s.invariants) console.log(`pas ${s.step} ${s.action} : invariants globaux ${JSON.stringify(s.invariants)}`);
+  } else console.log(`\nPas ${p.kind === 'reference' ? 'enregistrés' : 'observés, futurs pas de référence'}, chacun par ce qui change depuis le précédent :`);
+  for (const s of v.text ? [] : v.steps) {
     console.log(`\n  ${s.step}. ${s.action}  (${s.durationMs} ms)${s.url ? `  ${s.url}` : ''}`);
     if (s.status !== undefined) {
       printExchange(s);
