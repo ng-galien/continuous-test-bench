@@ -8,6 +8,7 @@ import type { Defect } from './display.ts';
 type Step = { step: number; action: string; startedAt: string; durationMs: number | null; state: string; error: string | null; place: string | null; deviations: number; spans: Span[]; http?: HttpView; display?: Defect[] };
 type Execution = {
   id: string;
+  project: string | null;
   kind: 'change' | 'agent' | 'session' | 'rehearsal';
   journey: string;
   by: string | null;
@@ -157,14 +158,18 @@ export function createLive(h: LiveHelpers) {
     state.linked = false;
   }
 
-  const running = () => [...state.executions.values()].filter((e) => !e.finishedAt);
+  /** Projet montré : null pour tous ; `named` : chaque exécution nomme son projet. */
+  const scope = { project: null as string | null, named: false };
+  const visible = () => [...state.executions.values()].filter((e) => !scope.project || e.project === scope.project);
+  const running = () => visible().filter((e) => !e.finishedAt);
   const activity = (e: Execution) =>
     Math.max(new Date(e.startedAt).getTime(), e.finishedAt ? new Date(e.finishedAt).getTime() : 0, ...e.steps.map((s) => new Date(s.startedAt).getTime()));
 
   /** Exécution affichée : celle choisie, sinon celle dont le dernier événement (début, pas, fin) est le plus récent. */
   function shown(): Execution | null {
-    if (state.pinned && state.executions.has(state.pinned)) return state.executions.get(state.pinned)!;
-    return [...state.executions.values()].sort((a, b) => activity(b) - activity(a))[0] ?? null;
+    const pinned = state.pinned ? state.executions.get(state.pinned) : undefined;
+    if (pinned && visible().includes(pinned)) return pinned;
+    return visible().sort((a, b) => activity(b) - activity(a))[0] ?? null;
   }
 
   const outcomeTag = (e: Execution) => {
@@ -175,6 +180,7 @@ export function createLive(h: LiveHelpers) {
   const elapsed = (e: Execution) => dur((e.finishedAt ? new Date(e.finishedAt).getTime() : Date.now()) - new Date(e.startedAt).getTime());
   const title = (e: Execution) => `${KIND[e.kind]}${e.kind === 'change' && e.change ? ` ${e.change}` : ''}`;
   const by = (e: Execution) => (e.by ? `<span class="muted">par ${esc(e.by)}</span>` : '');
+  const proj = (e: Execution) => (scope.named && e.project ? `<span class="proj">${esc(e.project)}</span>` : '');
   const current = (e: Execution) => e.steps.at(-1) ?? null;
 
   function progress(e: Execution) {
@@ -233,7 +239,7 @@ export function createLive(h: LiveHelpers) {
     const place = esc([...e.steps].reverse().find((s) => s.place)?.place ?? '');
     return `<article class="lv-card ${e.finishedAt ? '' : 'running'}">
       <header class="lv-head">
-        <div class="lv-title"><strong>${esc(title(e))}</strong><span class="mono">${esc(e.journey)}</span>${by(e)}</div>
+        <div class="lv-title">${proj(e)}<strong>${esc(title(e))}</strong><span class="mono">${esc(e.journey)}</span>${by(e)}</div>
         <div class="lv-side">${outcomeTag(e)}<span class="num faint">${elapsed(e)}</span></div>
         <div class="lv-now">${nowLine}</div>
         ${e.error ? `<div class="lv-error warn">${esc(e.error)}</div>` : ''}
@@ -263,7 +269,7 @@ export function createLive(h: LiveHelpers) {
     return `<div class="row lv-row ${isShown ? 'open' : ''}">
       <div class="row-head" role="button" tabindex="0" data-live-pick="${esc(e.id)}" ${isShown ? 'aria-current="true"' : ''}>
         <span class="row-time">${time(e.startedAt)}</span>
-        <span class="row-title"><strong>${esc(title(e))}</strong><span class="mono">${esc(e.journey)}</span>${by(e)}</span>
+        <span class="row-title">${proj(e)}<strong>${esc(title(e))}</strong><span class="mono">${esc(e.journey)}</span>${by(e)}</span>
         <span class="row-side">${outcomeTag(e)}<span class="faint">${esc(stepText)}</span><span class="num">${elapsed(e)}</span></span>
       </div>
     </div>`;
@@ -276,15 +282,17 @@ export function createLive(h: LiveHelpers) {
     return `<div class="lv-tile" role="button" tabindex="0" data-live-pick="${esc(e.id)}" ${isShown ? 'aria-current="true"' : ''}>
       <div class="lv-tile-frame">${http ? '<span class="faint">HTTP</span>' : `<img data-live-frame="${esc(e.id)}" alt="" hidden>`}</div>
       <div class="lv-tile-text">
-        <span class="lv-tile-title"><span class="mono">${esc(e.journey)}</span><span class="num faint">${elapsed(e)}</span></span>
+        <span class="lv-tile-title">${proj(e)}<span class="mono">${esc(e.journey)}</span><span class="num faint">${elapsed(e)}</span></span>
         <span class="lv-tile-now">${cur ? `<span class="num">${cur.step}${e.total ? `/${e.total}` : ''}</span> ${esc(cur.action)}` : '<span class="faint">ouverture</span>'}</span>
       </div>
       ${progress(e)}
     </div>`;
   }
 
-  /** Rubrique entière ; benchDown nomme l'état du banc quand il ne répond pas. */
-  function html(benchDown: string | null) {
+  /** Rubrique entière ; benchDown nomme l'état du banc quand il ne répond pas ; project réduit le fil à un projet. */
+  function html(benchDown: string | null, project: string | null = null, named = false) {
+    scope.project = project;
+    scope.named = named;
     const live = running();
     const e = shown();
     const status = benchDown
@@ -300,7 +308,7 @@ export function createLive(h: LiveHelpers) {
     const head = `<div class="view-head"><h1>Direct</h1><div class="lv-head-side">${status}${follow}</div></div>`;
     if (!state.heard) return `${head}<div class="loading">chargement</div>`;
     if (!e) return `${head}<div class="empty"><strong>Aucune exécution</strong></div>`;
-    const recent = [...state.executions.values()].sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
+    const recent = visible().sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
     const together = live.length > 1 ? `<div class="lv-tiles">${[...live].sort((a, b) => a.startedAt.localeCompare(b.startedAt)).map((x) => tile(x, x === e)).join('')}</div>` : '';
     return `${head}${together}${card(e)}<h2>Exécutions récentes</h2><div class="list">${recent.map((x) => recentRow(x, x === e)).join('')}</div>`;
   }
