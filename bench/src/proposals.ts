@@ -291,7 +291,7 @@ export async function proposalDetail(b: Bench, id: number) {
     const m = r.measures as Measures;
     const ignored: { measure: string; value: string; asCompared: string; rules: string[] }[] = [];
     const note = (measure: string, value: string) => {
-      const masked = mask(value, measure, b.rules, variables);
+      const masked = mask(value, measure, writtenIn(value, r.action, variables) ? noRules : b.rules, variables);
       const vars = Object.entries(variables).filter(([, v]) => v && value.includes(v)).map(([k]) => '${' + k + '}');
       if (masked.rules.length || vars.length) ignored.push({ measure, value, asCompared: masked.masked, rules: [...vars, ...masked.rules] });
     };
@@ -506,6 +506,15 @@ export function compareSources(before: Map<string, string>, after: Map<string, s
 
 const networkLine = (n: { method: string; path: string; status: number; failure?: string; type?: string }) => `${n.method} ${n.path} → ${n.failure || n.status}${n.type === 'stylesheet' ? ' (feuille de style)' : ''}`;
 
+const noRules: Rules = { version: 0, volatile: [], budgets: {} as Rules['budgets'] };
+
+/** Valeur écrite telle quelle dans l'action du pas (le 0 de GET /api/books/0) : aucune règle volatile ne s'y applique. */
+export function writtenIn(value: string, action: unknown, variables: Variables): boolean {
+  let v = value.trim().replace(/^https?:\/\/[^/]+/, '');
+  for (const [k, x] of Object.entries(variables)) if (x) v = v.split(x).join('${' + k + '}');
+  return v.length > 1 && JSON.stringify(action).includes(JSON.stringify(v).slice(1, -1));
+}
+
 /** Échange d'un pas HTTP pour le validateur : requête envoyée (en-têtes, corps), statut, en-têtes retenus, corps, valeurs capturées. */
 function httpOfStep(m: Measures, action: HttpAction) {
   const h = m.http!;
@@ -558,7 +567,7 @@ export async function proposalView(b: Bench, id: number) {
   const steps = rows.map((r, i) => {
     const m = r.measures as Measures;
     const note = (measure: string, value: string) => {
-      const masked = mask(value, measure, b.rules, variables);
+      const masked = mask(value, measure, writtenIn(value, r.action, variables) ? noRules : b.rules, variables);
       const vars = Object.entries(variables).filter(([, v]) => v && value.includes(v)).map(([k]) => '${' + k + '}');
       for (const rule of [...vars, ...masked.rules]) {
         const e = ignored.get(rule) ?? { rule, count: 0, steps: new Set<number>(), example: { measure, value: value.trim(), asCompared: masked.masked.trim() } };

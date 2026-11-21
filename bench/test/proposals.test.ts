@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareSources, stepChanges } from '../src/proposals.ts';
+import { compareSources, stepChanges, writtenIn } from '../src/proposals.ts';
 
 test('un fichier déplacé sans changement de contenu est dit comme tel', () => {
   const before = new Map([['public/list.js', 'h1'], ['public/form.js', 'h2'], ['features/shelf/routes.js', 'h3'], ['lib/page.js', 'h4']]);
@@ -122,4 +122,12 @@ test('une explication de fichier ne couvre pas un écart qui a une autre origine
   ]);
   assert.equal(both.explained.get(2)?.explanation, 'Lien. ; Section.');
   assert.equal(both.partial.size, 0);
+});
+
+test('une valeur écrite dans l action du pas n est pas volatile', () => {
+  const fixed = { alias: 'Livre inconnu', request: { method: 'GET', path: '/api/books/0' } };
+  assert.equal(writtenIn('http://127.0.0.1:4460/api/books/0', fixed, {}), true);
+  const read = { alias: 'Lire le livre', request: { method: 'GET', path: '/api/books/${book}' } };
+  assert.equal(writtenIn('/api/books/57', read, { book: '57' }), true);
+  assert.equal(writtenIn('/books/57', { revisit: 3 }, {}), false);
 });
