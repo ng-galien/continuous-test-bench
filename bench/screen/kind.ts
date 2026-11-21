@@ -13,5 +13,5 @@ export const kindName = (kind: string) => KIND_NAME[kind] || kind;
 
 export function kindGlyph(kind: string) {
   const name = kindName(kind);
-  return `<span class="kd" role="img" aria-label="${name}" title="${name}"><svg viewBox="0 0 20 20" aria-hidden="true">${GLYPH[kind] || OTHER}</svg></span>`;
+  return `<span class="kd" role="img" aria-label="${name}"><svg viewBox="0 0 20 20" aria-hidden="true">${GLYPH[kind] || OTHER}</svg></span>`;
 }

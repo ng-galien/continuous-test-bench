@@ -17,12 +17,25 @@ export type Defect = {
   steps?: number[];
 };
 
+/** Règles d'affichage vues dans les défauts montrés, pour leur fiche : largeurs, valeur attendue, éléments et pas. */
+const rulesSeen = new Map<string, { rule: string; title: string; widths: Set<number>; expected: Set<string>; elements: Map<string, number[]> }>();
+export function ruleCard(rule: string) {
+  return rulesSeen.get(rule) ?? null;
+}
+
 type Helpers = { esc: (v: unknown) => string; tag: (text: unknown, color?: string) => string };
 
 const pct = (v: number, of: number) => `${Math.max(0, Math.min(100, (v / of) * 100)).toFixed(2)}%`;
 
 export function defectsHtml(defects: Defect[], h: Helpers): string {
   const { esc, tag } = h;
+  for (const d of defects) {
+    const r = rulesSeen.get(d.rule) ?? { rule: d.rule, title: d.title, widths: new Set<number>(), expected: new Set<string>(), elements: new Map<string, number[]>() };
+    r.widths.add(d.width);
+    r.expected.add(d.expected);
+    r.elements.set(d.element, [...new Set([...(r.elements.get(d.element) || []), ...(d.steps || [])])]);
+    rulesSeen.set(d.rule, r);
+  }
   const shots = [...new Set(defects.map((d) => `${d.width}|${d.image?.id ?? ''}`))];
   return `<div class="dp">${shots
     .map((shotKey) => {
@@ -45,7 +58,7 @@ export function defectsHtml(defects: Defect[], h: Helpers): string {
         .map(
           (d, i) => `<li class="dp-row">
         <span class="dp-n num">${i + 1}</span>
-        <span class="dp-main"><span class="dp-head">${tag(d.title, 'red')}<span class="mono faint">${esc(d.rule)}</span></span>
+        <span class="dp-main"><span class="dp-head" data-card="regle|${esc(d.rule)}" tabindex="0">${tag(d.title, 'red')}<span class="mono faint">${esc(d.rule)}</span></span>
         <span class="dp-el mono">${esc(d.element)}${d.label ? ` <span class="faint">« ${esc(d.label)} »</span>` : ''}</span>
         <span class="dp-val">mesuré <b>${esc(d.value)}</b> · attendu ${esc(d.expected)}${d.detail ? ` <span class="faint">${esc(d.detail)}</span>` : ''}</span>
         ${d.steps ? `<span class="faint">pas ${d.steps.join(', ')}</span>` : ''}</span>

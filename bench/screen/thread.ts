@@ -101,7 +101,7 @@ export function createThread(h: ThreadHelpers) {
     const ignored = new Map(v.ignored.filter((x) => x.measure === 'body').map((x) => [diffPath(x.observed), x.rules]));
     const lines = jsonLines(v.body).map((l) => {
       if (l.path && born.has(l.path)) return lineHtml(l, 'th-capt', '');
-      if (l.path && ignored.has(l.path)) return `<div class="th-ln" title="${esc(ignored.get(l.path)!.join(', '))}"><span class="th-g"></span><span style="padding-left:${l.depth * 2}ch" class="th-vol">${l.html}</span></div>`;
+      if (l.path && ignored.has(l.path)) return `<div class="th-ln" data-tip="${esc(ignored.get(l.path)!.join(', '))}"><span class="th-g"></span><span style="padding-left:${l.depth * 2}ch" class="th-vol">${l.html}</span></div>`;
       return lineHtml(l);
     });
     const head = Object.entries(v.headers).filter(([k]) => k !== 'content-type');
@@ -150,7 +150,7 @@ export function createThread(h: ThreadHelpers) {
     for (const s of useful.filter((x) => x.name.startsWith('pg.query'))) {
       const db = /^pg\.query:\S+ (\S+)/.exec(s.name)?.[1];
       const sql = (s.detail || s.name).split(/\s+/);
-      rows.push(`<span class="th-en" title="${esc(s.detail)}">${esc(sql.slice(0, 4).join(' '))}${sql.length > 4 ? ' …' : ''}</span><span class="th-el">${db ? `base ${esc(db)}` : 'base'}</span>${bar(s, 'sql')}${ms(s)}`);
+      rows.push(`<span class="th-en" data-tip="${esc(s.detail)}">${esc(sql.slice(0, 4).join(' '))}${sql.length > 4 ? ' …' : ''}</span><span class="th-el">${db ? `base ${esc(db)}` : 'base'}</span>${bar(s, 'sql')}${ms(s)}`);
     }
     if (!rows.length) return '';
     return `<div class="th-sv"><span class="th-svh">Exécuté sur le serveur</span><span class="th-svh">Fichier</span><span class="th-svh">Durée</span><span class="th-svh"></span>${rows.join('')}</div>`;
@@ -172,7 +172,7 @@ export function createThread(h: ThreadHelpers) {
       ? `${s.error ? `<div class="warn">${esc(s.error)}</div>` : ''}${bad && v.diffs.length ? diffPane(v) : `<div class="th-two">${requestPane(v)}${responsePane(v)}</div>`}${serverTable(v, s.spans)}`
       : '';
     return `<div class="th-blk ${bad ? 'bad' : ''}">
-      <div class="th-rail"><span class="dot ${DOT[s.state] || ''}" title="${esc(s.state)}"></span><span class="th-n num">${s.step}</span><span class="th-bar"></span></div>
+      <div class="th-rail"><span class="dot ${DOT[s.state] || ''}" data-tip="${esc(s.state)}"></span><span class="th-n num">${s.step}</span><span class="th-bar"></span></div>
       <div class="th-bd">
         <div class="th-nh"><span class="th-al">${esc(v.alias)}</span>${captured}${bad && measures.length ? tag(`écart sur ${measures.join(', ')}`, 'red') : ''}
           <span class="th-nr"><span class="th-code2 num">${v.status ?? ''}</span><span class="num">${s.durationMs === null ? '' : esc(dur(s.durationMs))}</span>

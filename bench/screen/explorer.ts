@@ -2,6 +2,8 @@
 /* Explorateur de code de la rubrique Couverture : arborescence virtualisée avec la part exercée, recherche par nom,
  filtres, fonctions du fichier ouvert. L'élément est créé une fois et garde sa position d'un rendu à l'autre. */
 
+import { choice } from './ui.ts';
+
 const ROW = 24;
 const STORE = 'ctb.explorer';
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => (({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }) as Record<string, string>)[c]);
@@ -13,6 +15,7 @@ const ICON: Record<string, string> = {
   fn: '<path d="M7.2 16.5c1.8 0 2.3-1.6 2.8-6s1-6.5 2.9-6.5"/><path d="M6.8 9h6.4"/>',
   search: '<circle cx="8.5" cy="8.5" r="5"/><path d="m12.3 12.3 4.2 4.2"/>',
   collapse: '<path d="M2.5 6.5v9h11V8.5H8L6.8 6.5z"/><path d="M6.5 4.5V3.5h4.2l1.2 2h5.6v8h-2.5"/>',
+  clear: '<path d="m6 6 8 8M14 6l-8 8"/>',
   target: '<circle cx="10" cy="10" r="5.5"/><circle cx="10" cy="10" r="1.6"/><path d="M10 2v2.5M10 15.5V18M2 10h2.5M15.5 10H18"/>',
 };
 const svg = (name: string, cls = '') => `<svg class="${cls}" viewBox="0 0 20 20" aria-hidden="true">${ICON[name]}</svg>`;
@@ -69,7 +72,7 @@ function mark(text: string, pos: number[] | undefined, offset = 0) {
 function shareHtml(e: number, l: number | null | undefined) {
   if (l === null || l === undefined) return '<span class="ex-share"></span>';
   const p = pct(e, l);
-  return `<span class="ex-share" title="${e} / ${l} lignes exercées"><i class="ex-bar ${p < 50 ? 'low' : ''}"><b style="width:${p}%"></b></i><span class="num">${p}</span></span>`;
+  return `<span class="ex-share" data-tip="${e} / ${l} lignes exercées"><i class="ex-bar ${p < 50 ? 'low' : ''}"><b style="width:${p}%"></b></i><span class="num">${p}</span></span>`;
 }
 
 /** Fichier de l'arbre servi par /api/coverage/tree (voir TreeFile côté serveur). */
@@ -138,17 +141,17 @@ export function createExplorer(opts: ExplorerOptions) {
   el.className = 'ex';
   el.innerHTML = `
     <div class="ex-head">
-      <label class="ex-search">${svg('search')}<input type="search" id="ex-q" placeholder="Fichier ou fonction" autocomplete="off" spellcheck="false"
-        role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ex-list" aria-label="Fichier ou fonction"><kbd>/</kbd></label>
+      <div class="ex-search">${svg('search')}<input type="text" id="ex-q" class="field-input" placeholder="Fichier ou fonction" autocomplete="off" spellcheck="false"
+        role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ex-list" aria-label="Fichier ou fonction"><kbd>/</kbd><button type="button" class="ex-clear" data-ex-clear aria-label="Effacer" hidden>${svg('clear')}</button></div>
       <div class="ex-filters">
         <span class="seg ex-seg" role="group" aria-label="Filtre">${['tout', 'non exercé', 'modifié'].map((f) => `<button type="button" data-ex-filter="${f}">${f}</button>`).join('')}</span>
-        <select class="ex-journey" aria-label="Parcours"></select>
+        <span class="ex-journey"></span>
       </div>
     </div>
     <div class="ex-tools">
       <span class="ex-count num" id="ex-count"></span>
-      <button type="button" class="icon-btn sm" data-ex-reveal title="Fichier ouvert" aria-label="Fichier ouvert">${svg('target')}</button>
-      <button type="button" class="icon-btn sm" data-ex-collapse title="Replier les dossiers" aria-label="Replier les dossiers">${svg('collapse')}</button>
+      <button type="button" class="icon-btn sm" data-ex-reveal data-tip="Fichier ouvert" aria-label="Fichier ouvert">${svg('target')}</button>
+      <button type="button" class="icon-btn sm" data-ex-collapse data-tip="Replier les dossiers" aria-label="Replier les dossiers">${svg('collapse')}</button>
     </div>
     <div class="ex-tree" id="ex-list" tabindex="0" role="tree" aria-label="Arborescence"><div class="ex-spacer"></div><div class="ex-rows"></div><div class="ex-empty"></div></div>
     <div class="ex-outline">
@@ -162,7 +165,8 @@ export function createExplorer(opts: ExplorerOptions) {
   const rowsEl = q('.ex-rows');
   const emptyEl = q('.ex-empty');
   const countEl = q('#ex-count');
-  const journeySel = q<HTMLSelectElement>('.ex-journey');
+  const journeySlot = q('.ex-journey');
+  const clearBtn = q<HTMLButtonElement>('[data-ex-clear]');
   const outlineEl = q('.ex-outline-list');
   const outlineCount = q('#ex-outline-count');
 
@@ -327,13 +331,25 @@ export function createExplorer(opts: ExplorerOptions) {
 
   function paintControls() {
     for (const b of el.querySelectorAll<HTMLElement>('[data-ex-filter]')) b.setAttribute('aria-pressed', String(b.dataset.exFilter === st.filter));
-    const opts = ['<option value="">tous les parcours</option>', ...(st.tree?.journeys || []).slice().sort().map((j) => `<option value="${esc(j)}" ${j === st.journey ? 'selected' : ''}>${esc(j)}</option>`)].join('');
-    if (journeySel.dataset.opts !== opts) {
-      journeySel.innerHTML = opts;
-      journeySel.dataset.opts = opts;
+    const html = choice({
+      id: 'ex-journey',
+      label: 'Parcours',
+      value: st.journey,
+      options: [{ value: '', label: 'tous les parcours' }, ...(st.tree?.journeys || []).slice().sort().map((j) => ({ value: j, label: j }))],
+      onPick: (v) => {
+        st.journey = v;
+        st.closed.clear();
+        save();
+        list.scrollTop = 0;
+        refresh();
+        opts.onFilter?.();
+      },
+    });
+    if (journeySlot.dataset.html !== html) {
+      journeySlot.innerHTML = html;
+      journeySlot.dataset.html = html;
     }
-    journeySel.value = st.journey;
-    journeySel.classList.toggle('on', Boolean(st.journey));
+    clearBtn.hidden = !st.query;
     let text;
     if (st.results) text = st.resultTotal > st.results.length ? `${nf.format(st.results.length)} sur ${nf.format(st.resultTotal)} résultats` : `${nf.format(st.resultTotal)} résultat${st.resultTotal > 1 ? 's' : ''}`;
     else if (filtering()) text = `${nf.format(st.shown)} sur ${nf.format(st.total)} fichiers`;
@@ -350,14 +366,14 @@ export function createExplorer(opts: ExplorerOptions) {
       const [, name, line, lines, exercised] = x.fn;
       const f = x.file;
       const fileName = f.p.slice(f.p.lastIndexOf('/') + 1);
-      return `<div class="ex-row res${active}" role="option" id="ex-r-${i}" aria-selected="${Boolean(active)}" data-i="${i}" ${top} title="${esc(f.p)}:${line}">
+      return `<div class="ex-row res${active}" role="option" id="ex-r-${i}" aria-selected="${Boolean(active)}" data-i="${i}" ${top} data-tip="${esc(f.p)}:${line}">
         ${svg('fn', 'ex-ico fn')}<span class="ex-name">${mark(name, x.pos)}</span><span class="ex-dir">${esc(fileName)}:${line}</span>${shareHtml(exercised, lines)}</div>`;
     }
     if (x.kind === 'file') {
       const n = x.node;
       const dir = n.path.slice(0, n.path.length - n.name.length - 1);
       const off = n.path.length - n.name.length;
-      return `<div class="ex-row res${active}${n.path === st.openPath ? ' on' : ''}${n.f.l === null ? ' nocode' : ''}" role="option" id="ex-r-${i}" aria-selected="${Boolean(active)}" data-i="${i}" ${top} title="${esc(n.path)}">
+      return `<div class="ex-row res${active}${n.path === st.openPath ? ' on' : ''}${n.f.l === null ? ' nocode' : ''}" role="option" id="ex-r-${i}" aria-selected="${Boolean(active)}" data-i="${i}" ${top} data-tip="${esc(n.path)}">
         ${svg('file', 'ex-ico')}<span class="ex-name">${mark(n.name, x.pos.filter((p) => p >= off).map((p) => p - off))}</span><span class="ex-dir">${mark(dir, x.pos.filter((p) => p < off))}</span>${marks(n.f.m, n.f.u)}${shareHtml(n.f.e, n.f.l)}</div>`;
     }
     const n = x.node;
@@ -369,11 +385,11 @@ export function createExplorer(opts: ExplorerOptions) {
     const title = n.dir ? `${n.path}, ${nf.format(n.files)} fichiers${n.l ? `, ${n.e} / ${n.l} lignes exercées` : ''}` : n.path;
     const count = x.match !== null && filtering() ? `<span class="ex-match num">${nf.format(x.match)}</span>` : '';
     const share = n.dir ? (n.code ? shareHtml(n.e, n.l) : shareHtml(0, null)) : shareHtml(n.f.e, n.f.l);
-    return `<div class="${cls}" ${aria} data-i="${i}" ${top} title="${esc(title)}">${indent}${icon}<span class="ex-name">${esc(n.name)}</span>${count}${n.dir ? marks(n.m ? 1 : 0, n.u) : marks(n.f.m, n.f.u)}${share}</div>`;
+    return `<div class="${cls}" ${aria} data-i="${i}" ${top} data-tip="${esc(title)}">${indent}${icon}<span class="ex-name">${esc(n.name)}</span>${count}${n.dir ? marks(n.m ? 1 : 0, n.u) : marks(n.f.m, n.f.u)}${share}</div>`;
   }
 
   function marks(m: number, u: number) {
-    return `<span class="ex-marks">${m ? '<i class="ex-m" title="version modifiée depuis la référence"></i>' : ''}${u ? '<i class="ex-u" title="lignes modifiées non exercées"></i>' : ''}</span>`;
+    return `<span class="ex-marks">${m ? '<i class="ex-m" data-tip="version modifiée depuis la référence"></i>' : ''}${u ? '<i class="ex-u" data-tip="lignes modifiées non exercées"></i>' : ''}</span>`;
   }
 
   let painted = '';
@@ -604,13 +620,9 @@ export function createExplorer(opts: ExplorerOptions) {
       paintOutline();
     }
   });
-  journeySel.addEventListener('change', () => {
-    st.journey = journeySel.value;
-    st.closed.clear();
-    save();
-    list.scrollTop = 0;
-    refresh();
-    opts.onFilter?.();
+  clearBtn.addEventListener('click', () => {
+    clearQuery();
+    input.focus();
   });
 
   /* Fonctions du fichier ouvert */
@@ -637,9 +649,9 @@ export function createExplorer(opts: ExplorerOptions) {
           ? '<div class="ex-outline-empty">aucune fonction retenue</div>'
           : items
               .map(
-                (f, i) => `<div class="ex-fn${f === cur ? ' cur' : ''}${i === st.outlineActive ? ' active' : ''}" role="option" id="ex-o-${i}" aria-selected="${f === cur}" data-o="${i}" title="lignes ${f.start} à ${f.end}${f.journeys.length ? `, ${f.journeys.join(', ')}` : ''}">
+                (f, i) => `<div class="ex-fn${f === cur ? ' cur' : ''}${i === st.outlineActive ? ' active' : ''}" role="option" id="ex-o-${i}" aria-selected="${f === cur}" data-o="${i}" data-tip="lignes ${f.start} à ${f.end}${f.journeys.length ? `, ${f.journeys.join(', ')}` : ''}">
                 <span class="ex-fn-state ${!f.lines ? '' : f.exercised === 0 ? 'bad' : f.exercised < f.lines ? 'part' : 'ok'}"></span>
-                <span class="ex-fn-name">${esc(f.name)}</span>${changed.has(f.name) ? '<i class="ex-u" title="lignes modifiées non exercées"></i>' : ''}
+                <span class="ex-fn-name">${esc(f.name)}</span>${changed.has(f.name) ? '<i class="ex-u" data-tip="lignes modifiées non exercées"></i>' : ''}
                 <span class="ex-fn-lines num">${f.exercised} / ${f.lines}</span>
                 <span class="ex-fn-j">${esc(f.journeys.join(', '))}</span></div>`,
               )

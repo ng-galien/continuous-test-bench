@@ -190,12 +190,13 @@ export function createLive(h: LiveHelpers) {
 
   const outcomeTag = (e: Execution) => {
     if (!e.finishedAt) return tag('en cours', 'blue');
+    if (e.outcome === 'clean') return `<span class="oc"><span class="dot ok"></span>propre</span>`;
     const [t, c] = OUTCOME[e.outcome || ''] || [e.outcome || 'close', ''];
     return tag(t, c);
   };
   const elapsed = (e: Execution) => dur((e.finishedAt ? new Date(e.finishedAt).getTime() : Date.now()) - new Date(e.startedAt).getTime());
   const trigger = (e: Execution) => `${TRIGGER[e.kind]}${e.kind === 'change' && e.change ? ` ${e.change}` : ''}`;
-  const by = (e: Execution) => (e.by ? `<span class="faint" title="${esc(e.by)}">${esc(h.agent(e.by))}</span>` : '');
+  const by = (e: Execution) => (e.by ? `<span class="faint" data-tip="${esc(e.by)}">${esc(h.agent(e.by))}</span>` : '');
   const key = (e: Execution) => (e.run ? String(e.run) : e.id);
   const named = (e: Execution) => `${kindGlyph(kindOf(e))}<strong class="mono">${esc(e.journey)}</strong>`;
   const proj = (e: Execution) => (scope.named && e.project ? `<span class="proj">${esc(e.project)}</span>` : '');
@@ -225,7 +226,7 @@ export function createLive(h: LiveHelpers) {
       const bad = s.status === 2;
       return `<div class="lv-span ${bad ? 'bad' : ''}" style="--depth:${Math.min(depth, 4)}">
         <span class="lv-span-kind">${esc(spanLabel(s))}</span>
-        <span class="lv-span-text mono" title="${esc(s.detail || s.name)}">${esc(s.detail || s.name)}</span>
+        <span class="lv-span-text mono" data-tip="${esc(s.detail || s.name)}">${esc(s.detail || s.name)}</span>
         <span class="lv-span-bar"><i style="left:${left.toFixed(2)}%;width:${Math.min(100 - left, width).toFixed(2)}%"></i></span>
         <span class="lv-span-ms num">${esc(s.durationMs < 10 ? `${s.durationMs.toFixed(1).replace('.', ',')} ms` : dur(s.durationMs))}</span>
       </div>`;
@@ -240,7 +241,7 @@ export function createLive(h: LiveHelpers) {
     return `<div class="lv-step ${now ? 'now' : ''}" role="button" tabindex="0" data-live-step="${esc(e.id)}|${s.step}" ${selected ? 'aria-current="true"' : ''}>
       <span class="step-n num">${s.step}</span>
       <span class="lv-step-action">${esc(s.action)}</span>
-      <span class="lv-step-side">${s.display?.length ? tag(plural(s.display.length, 'défaut', 'défauts'), 'red') : ''}<span class="faint">${esc(facts)}</span><span class="num faint">${s.durationMs === null ? '' : dur(s.durationMs)}</span><span class="dot ${STEP_DOT[s.state] || ''}" title="${esc(s.state)}"></span></span>
+      <span class="lv-step-side">${s.display?.length ? tag(plural(s.display.length, 'défaut', 'défauts'), 'red') : ''}<span class="faint">${esc(facts)}</span><span class="num faint">${s.durationMs === null ? '' : dur(s.durationMs)}</span><span class="dot ${STEP_DOT[s.state] || ''}" data-tip="${esc(s.state)}"></span></span>
       ${s.place || s.error ? `<span class="lv-step-place">${s.place ? `<span class="mono">${esc(s.place)}</span>` : ''}${s.error ? `<span class="warn">${esc(s.error)}</span>` : ''}</span>` : ''}
     </div>`;
   }
@@ -265,7 +266,7 @@ export function createLive(h: LiveHelpers) {
       </header>
       ${e.steps.some((s) => s.http) ? `<div class="lv-thread">${h.thread.html(`live-${e.id}`, e.steps.filter((s) => s.http) as ThreadStep[])}</div>` : `<div class="lv-body">
         <div class="lv-screen">
-          <div class="lv-place mono" title="${place}">${place || '&nbsp;'}</div>
+          <div class="lv-place mono" data-tip="${place}">${place || '&nbsp;'}</div>
           <div class="lv-frame"><img id="live-frame" alt="Page pilotée par le banc" hidden><span class="lv-frame-empty faint" id="live-frame-empty">${e.finishedAt ? 'image non conservée' : 'aucune image'}</span></div>
         </div>
         <section class="lv-traces" aria-label="Traces du pas">
@@ -287,7 +288,7 @@ export function createLive(h: LiveHelpers) {
     return `<div class="row lv-row ${isShown ? 'open' : ''}">
       <div class="row-head" role="button" tabindex="0" data-live-pick="${esc(e.id)}" ${isShown ? 'aria-current="true"' : ''}>
         <span class="row-time">${time(e.startedAt)}</span>
-        <span class="row-title">${named(e)}${proj(e)}<span class="faint">${esc(trigger(e))}</span>${by(e)}</span>
+        <span class="row-title" data-card="exec|${esc(e.id)}">${named(e)}${proj(e)}<span class="faint">${esc(trigger(e))}</span>${by(e)}</span>
         <span class="row-side">${outcomeTag(e)}<span class="faint lv-steps-n">${esc(stepText)}</span><span class="num lv-dur">${elapsed(e)}</span></span>
       </div>
     </div>`;
@@ -302,9 +303,9 @@ export function createLive(h: LiveHelpers) {
     return `<${tagName} class="lv-tile" ${attrs}>
       <div class="lv-tile-frame">${kind === 'browser' ? `<img data-live-frame="${esc(e.id)}" alt="" hidden>` : ''}<span class="lv-tile-kind">${kindGlyph(kind)}</span></div>
       <div class="lv-tile-text">
-        <span class="lv-tile-title">${kindGlyph(kind)}<span class="mono">${esc(e.journey)}</span><span class="num faint">${elapsed(e)}</span></span>
+        <span class="lv-tile-title" data-card="exec|${esc(e.id)}">${kindGlyph(kind)}<span class="mono">${esc(e.journey)}</span><span class="num faint">${elapsed(e)}</span></span>
         <span class="lv-tile-now">${proj(e)}${cur ? `<span class="num">${cur.step}${e.total ? `/${e.total}` : ''}</span> ${esc(cur.action)}` : '<span class="faint">ouverture</span>'}</span>
-        ${e.by ? `<span class="lv-tile-by faint" title="${esc(e.by)}">${esc(trigger(e))} · ${esc(h.agent(e.by))}</span>` : `<span class="lv-tile-by faint">${esc(trigger(e))}</span>`}
+        ${e.by ? `<span class="lv-tile-by faint" data-tip="${esc(e.by)}">${esc(trigger(e))} · ${esc(h.agent(e.by))}</span>` : `<span class="lv-tile-by faint">${esc(trigger(e))}</span>`}
       </div>
       ${progress(e)}
     </${tagName}>`;
@@ -395,6 +396,7 @@ export function createLive(h: LiveHelpers) {
     const closed = list.filter((e) => e.finishedAt).sort((a, b) => new Date(b.finishedAt!).getTime() - new Date(a.finishedAt!).getTime());
     return {
       heard: state.heard,
+      linked: state.wanted && state.linked && state.heard,
       running: list.filter((e) => !e.finishedAt).sort((a, b) => a.startedAt.localeCompare(b.startedAt)),
       last: closed[0] ?? null,
       kindOf: (e: Execution) => kindOf(e),
@@ -423,5 +425,13 @@ export function createLive(h: LiveHelpers) {
     return false;
   }
 
-  return { connect, disconnect, html, paint, click, pin, pickTarget, summary, setScope, tile, outcomeTag, elapsed, running: () => running().length };
+  /** Exécution du fil par son identifiant, pour sa fiche. */
+  function info(id: string) {
+    const e = state.executions.get(id);
+    if (!e) return null;
+    const cur = current(e);
+    return { e, kind: kindOf(e), trigger: trigger(e), step: cur?.step ?? 0, total: e.total, elapsed: elapsed(e), outcome: outcomeTag(e), key: key(e), action: cur?.action ?? '' };
+  }
+
+  return { connect, disconnect, html, paint, click, pin, pickTarget, summary, setScope, tile, outcomeTag, elapsed, info, running: () => running().length };
 }
