@@ -128,11 +128,11 @@ async function restartBench() {
   }
   const t0 = Date.now();
   const before = alive('bench');
+  const screenBefore = alive('screen');
+  await stopProcess('screen');
   await stopProcess('bench');
   if (alive('bench')) throw new Error(`le processus du banc ${before} ne s'arrête pas`);
   await launchBench(serviceEnv());
-  const screenBefore = alive('screen');
-  await stopProcess('screen');
   launch('screen', process.execPath, [path.join(root, 'bench/bin/ctb.ts'), 'screen'], root, serviceEnv());
   if (!(await waitFor(`http://127.0.0.1:${ports.screen}/`, undefined, 10000))) throw new Error("l'écran de suivi ne répond pas : voir .run/screen.log");
   console.log(
