@@ -81,7 +81,8 @@ montre la dernière exécution close du parcours, sinon sa référence ou sa pro
 
 La rubrique Direct montre les exécutions en cours et récentes : rejeu après un changement, rejeu demandé, enregistrement
 d'une session, rejeu d'essai, avec le parcours, le demandeur, le pas en cours et son action, l'image de la page pilotée
-et les traces de l'application rattachées à chaque pas, avec leur durée. Le banc tient ce fil en mémoire (les six
+et les traces de l'application rattachées à chaque pas, avec leur durée. Les exécutions simultanées s'y suivent en
+vignettes : parcours, pas, action, image, avancement ; une vignette ouvre l'exécution en détail. Le banc tient ce fil en mémoire (les six
 dernières exécutions closes sont relues de la base à son démarrage, sans image) et le sert en SSE sur son serveur HTTP,
 `http://127.0.0.1:4470/live` ; l'écran le relaie par `/api/live`. L'image vient de Chromium (`Page.startScreencast`, JPEG)
 et n'est émise que tant qu'un client écoute le fil ; elle n'est jamais écrite en base.
@@ -322,8 +323,7 @@ ctb display-check [parcours…]   # rejoue les parcours de navigateur et résume
 ```
 
 Le moteur (`bench/src/display/`) n'importe que ses propres modules ; le pilote de navigateur lui fournit la page.
-Coût mesuré sur l'application de test, réponse avec le contrôle et sans lui : `style.css`, dix parcours, 25 s et 15 s ;
-ligne de niveau module d'un fichier serveur, douze parcours, 28 à 32 s et 17 s ; script d'une page, un parcours, 3 s et 2 s.
+Chaque parcours a son propre contexte de navigateur : la mesure d'un parcours ne change pas la largeur d'un autre.
 
 ## Contrat d'une application observée
 
@@ -344,10 +344,34 @@ L'application n'importe rien du banc.
 
 ## Limites connues
 
-- Les rejeux se font un à la fois : la couverture du serveur est relevée pour tout le processus et ne s'attribue pas à
-  un parcours quand deux rejeux tournent ensemble.
 - La couverture navigateur d'un script dont la page est quittée pendant le pas peut manquer ; elle est relevée à la fin
   du pas.
+## Rejeux simultanés
+
+Après un changement, les parcours choisis sont rejoués à plusieurs en même temps : 4 par défaut,
+`CTB_PARALLEL_REPLAYS` pour une autre valeur (1 : un à la fois). La réponse est la même qu'un à la fois : mêmes parcours,
+pas, écarts, défauts d'affichage et fonctions désignées.
+
+La couverture du serveur se relève pour tout le processus. Chaque requête d'une page vers l'application est retenue par
+Chromium jusqu'à ce que la page détienne la fenêtre exclusive du serveur ; un pas HTTP la prend pour sa requête. La
+fenêtre est rendue quand les requêtes sont finies et leurs traces reçues : la couverture relevée alors revient au pas
+seul. Relevé de la page, couverture du navigateur et mesure d'affichage se font hors de la fenêtre, en parallèle.
+
+Mesures sur la machine de développement (10 cœurs), réponse à un changement, avant et après :
+
+| Changement | Parcours | Un à la fois | 4 simultanés |
+| --- | --- | --- | --- |
+| ligne de niveau module de `features/tags/routes.js` | 12 | 24,8 à 27,7 s | 7,9 à 10,6 s |
+| `public/style.css` | 10 | 24,2 à 24,9 s | 7,5 à 7,9 s |
+
+| Rejeux simultanés | 1 | 2 | 3 | 4 | 6 |
+| --- | --- | --- | --- | --- | --- |
+| Réponse, `routes.js` | 25,2 à 25,8 s | 13,3 à 13,9 s | 10,2 à 10,3 s | 8,6 à 8,8 s | 6,8 à 8,0 s |
+| Cœurs occupés par le banc et ses navigateurs, moyenne et pointe | 0,6 et 0,8 | 1,1 et 1,4 | 1,5 et 2,1 | 1,9 et 2,5 | 2,2 et 3,3 |
+| Mémoire du banc et de ses navigateurs, pointe | 0,56 Go | 0,92 Go | 0,90 Go | 1,25 Go | 1,91 Go |
+
+4 divise le délai par trois pour deux cœurs et 1,3 Go ; au-delà, le gain se réduit et la mémoire croît.
+
 ## Changements de code
 
 Tous les fichiers des répertoires de sources du contrat sont suivis, feuilles de style comprises ; les fichiers cachés
