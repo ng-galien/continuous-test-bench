@@ -1259,3 +1259,7 @@ a.bd-inst:hover .bd-inst-name, a.bd-inst:hover .bd-inst-init { color: var(--blue
 .ex-clear svg { position: static; width: 12px; height: 12px; stroke: currentColor; }
 .ex-search input:not(:placeholder-shown) ~ kbd { display: none; }
 .sy-rest { grid-column: 1 / -1; }
+.chart text.halo { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+@container content (max-width: 1040px) {
+  .sy-run .sy-tiles { max-width: 440px; }
+}

@@ -107,10 +107,10 @@ export function createLive(h: LiveHelpers) {
   const changed = () => {
     if (state.pending) return;
     state.pending = true;
-    requestAnimationFrame(() => {
+    setTimeout(() => {
       state.pending = false;
       h.onChange();
-    });
+    }, 40);
   };
 
   function connect() {

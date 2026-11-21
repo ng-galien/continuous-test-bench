@@ -791,7 +791,7 @@ function delaysChart(all: any[], med: number | null) {
     const t = t0 + ((t1 - t0) * i) / 4;
     svg += `<text x="${left + (plotW * i) / 4}" y="${height - 5}" text-anchor="${i === 0 ? 'start' : i === 4 ? 'end' : 'middle'}">${esc(time(t).slice(0, -3) || time(t))}</text>`;
   }
-  if (med !== null) svg += `<line x1="${left}" x2="${width - 6}" y1="${y(med)}" y2="${y(med)}" stroke="var(--blue)" stroke-dasharray="5 4" stroke-width="1"/><text x="${left + 6}" y="${y(med) - 6}" style="fill:var(--blue)">médiane ${dur(med)}</text>`;
+  if (med !== null) svg += `<line x1="${left}" x2="${width - 6}" y1="${y(med)}" y2="${y(med)}" stroke="var(--blue)" stroke-dasharray="5 4" stroke-width="1"/><text class="halo" x="${width - 10}" y="${y(med) - 6}" text-anchor="end" style="fill:var(--blue)">médiane ${dur(med)}</text>`;
   for (const d of all) {
     const link = `data-go="${esc(href('boucle', `changement-${d.change}`))}"`;
     if (d.delayMs > niceMax) {
@@ -846,7 +846,7 @@ function viewBoucle(s: any) {
       ? `<div class="list">${rows}</div>${items.length > state.loopLimit ? `<div class="more-row"><button type="button" class="btn" data-more>${Math.min(40, items.length - state.loopLimit)} plus anciens</button></div>` : ''}`
       : empty(type === 'rejeux' ? 'Aucun rejeu demandé' : 'Aucun changement');
   }
-  return `<div class="view-head"><h1>Boucle</h1></div>${figures}${chart}<div class="filters">${seg}</div>${list}`;
+  return `<div class="view-head"><h1>Boucle</h1></div><div class="filters">${seg}</div>${figures}${chart}${list}`;
 }
 
 /* Validations */
@@ -882,7 +882,7 @@ function proposalCard(p: any) {
   const selfName = name.trim() && name.trim() === p.proposedBy.trim();
   const vars = Object.entries(p.variables || {});
   return `<article class="proposal" id="proposal-${p.id}">
-    <div class="proposal-head">${kindGlyph(journeyKind(p.project, p.journey))}<h3 class="mono">${esc(p.journey)}</h3>${projTag(p.project)}<span class="faint">proposition ${p.id}</span>${tag(KINDP[p.kind] || p.kind, 'blue')}
+    <div class="proposal-head">${kindGlyph(journeyKind(p.project, p.journey))}<h3 class="mono">${esc(p.journey)}</h3>${projTag(p.project)}<span class="faint">proposition ${p.id}</span>${tag(KINDP[p.kind] || p.kind)}
       <span class="muted">${agentHtml(p.proposedBy)} à ${time(p.createdAt)}</span>${p.run ? `<span class="muted">exécution ${p.run}</span>` : ''}</div>
     <div class="proposal-section"><div class="block-title">Raison du proposant</div><div class="reason">${esc(p.reason)}</div>
       ${vars.length ? `<div class="block-title">Variables de l'exécution</div><div class="ignored">${vars.map(([k, v]) => `\${${esc(k)}} = ${esc(v)}`).join(', ')}</div>` : ''}
@@ -1159,7 +1159,7 @@ function viewSynthese(s: any) {
             if (age >= 0 && age < hour) mins[29 - Math.floor(age / 120000)]++;
           }
           const bar = `<span class="sy-act" aria-label="activité de la dernière heure">${mins.map((n) => `<i class="${n ? 'on' : ''}"></i>`).join('')}</span>`;
-          const sess = a.open.map((o: any) => `${tag(o.journey, 'blue')}<span class="faint num">${plural(o.steps, 'pas', 'pas')}</span>`).join('');
+          const sess = a.open.map((o: any) => `${`<span class="mono">${esc(o.journey)}</span>`}<span class="faint num">${plural(o.steps, 'pas', 'pas')}</span>`).join('');
           return `<a class="sy-agent" href="${esc(href('agents'))}">${agentHtml(a.agent)}<span class="sy-sess">${sess}</span>${bar}<span class="num faint">${time(a.last)}</span></a>`;
         })
         .join('')
@@ -1916,7 +1916,7 @@ function viewAgents(s: any) {
     : '';
   const table = agents.length
     ? `<div class="table-wrap"><table class="stack"><thead><tr><th>Agent</th><th>Projet</th><th>Session ouverte</th><th class="n">Sessions</th><th class="n">Actions</th><th class="n">Propositions</th><th class="n">Rejeux demandés</th><th class="n">Décisions</th><th class="n">Retours</th><th>Dernière activité</th></tr></thead><tbody>
-      ${listed.map((a: any) => `<tr class="${activeOf(a) ? '' : 'idle'}"><td class="mono lead title">${agentHtml(a.agent)}</td><td class="lead" data-label="projet">${(a.projects || []).map((p: string) => `<span class="proj">${esc(p)}</span>`).join(' ') || '<span class="faint">aucun</span>'}</td><td class="lead" data-label="session ouverte">${a.open.length ? a.open.map((o: any) => `${tag(o.journey, 'blue')} <span class="faint">${plural(o.steps, 'pas', 'pas')}, depuis ${time(o.startedAt)}</span>`).join('<br>') : '<span class="faint">aucune</span>'}</td><td class="n ${a.sessions ? '' : 'zero'}" data-label="sessions">${a.sessions}</td><td class="n ${a.actions ? '' : 'zero'}" data-label="actions">${a.actions}</td><td class="n ${a.proposals ? '' : 'zero'}" data-label="propositions">${a.proposals}</td><td class="n ${a.replays ? '' : 'zero'}" data-label="rejeux demandés">${a.replays}</td><td class="n ${a.decisions ? '' : 'zero'}" data-label="décisions">${a.decisions}</td><td class="n ${a.feedback ? '' : 'zero'}" data-label="retours">${a.feedback}</td><td class="time" data-label="dernière activité">${time(a.last)}</td></tr>`).join('')}
+      ${listed.map((a: any) => `<tr class="${activeOf(a) ? '' : 'idle'}"><td class="mono lead title">${agentHtml(a.agent)}</td><td class="lead" data-label="projet">${(a.projects || []).map((p: string) => `<span class="proj">${esc(p)}</span>`).join(' ') || '<span class="faint">aucun</span>'}</td><td class="lead" data-label="session ouverte">${a.open.length ? a.open.map((o: any) => `${`<span class="mono">${esc(o.journey)}</span>`} <span class="faint">${plural(o.steps, 'pas', 'pas')}, depuis ${time(o.startedAt)}</span>`).join('<br>') : '<span class="faint">aucune</span>'}</td><td class="n ${a.sessions ? '' : 'zero'}" data-label="sessions">${a.sessions}</td><td class="n ${a.actions ? '' : 'zero'}" data-label="actions">${a.actions}</td><td class="n ${a.proposals ? '' : 'zero'}" data-label="propositions">${a.proposals}</td><td class="n ${a.replays ? '' : 'zero'}" data-label="rejeux demandés">${a.replays}</td><td class="n ${a.decisions ? '' : 'zero'}" data-label="décisions">${a.decisions}</td><td class="n ${a.feedback ? '' : 'zero'}" data-label="retours">${a.feedback}</td><td class="time" data-label="dernière activité">${time(a.last)}</td></tr>`).join('')}
       </tbody></table></div>`
     : empty('Aucune activité d\'agent', '');
   return `<div class="view-head"><h1>Agents</h1></div><div class="filters">${seg}${fold}</div>${chart}<h2>Par agent<span class="faint num">${plural(active.length, 'actif', 'actifs')}</span></h2>${listed.length ? table : '<div class="faint">aucun agent actif</div>'}`;
