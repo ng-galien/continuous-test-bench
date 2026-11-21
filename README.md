@@ -310,8 +310,8 @@ sa largeur. Avec `thresholds`, il ajoute les deux largeurs qui encadrent chaque 
 largeur sous `touchBelow` se mesure en écran tactile émulé (`pointer: coarse`, `hover: none`).
 
 Après un changement, chaque pas est relevé à la largeur du parcours ; les autres largeurs le sont à partir du premier pas
-qui exécute ou charge un fichier changé. Une page dont le DOM a déjà été relevé dans l'exécution ne l'est pas de nouveau.
-Un parcours dont la dernière exécution portait un défaut d'affichage est relevé à toutes les largeurs. `rehearse` relève
+qui exécute ou charge un fichier changé, à chaque pas : la valeur et le focus des champs, le survol, une règle insérée
+par script, une police ou une image chargée tard changent l'affichage sans changer le HTML. Un parcours dont la dernière exécution portait un défaut d'affichage est relevé à toutes les largeurs. `rehearse` relève
 toutes les largeurs, sans image.
 
 Un défaut d'affichage se signale par règle, sans référence à valider : règle, largeur, élément, valeur mesurée, valeur
@@ -325,8 +325,8 @@ ctb display-check [parcours…]   # passage complet : toutes les largeurs à cha
 ```
 
 Le moteur (`bench/src/display/`) n'importe que ses propres modules ; le pilote de navigateur lui fournit la page.
-Coût mesuré sur l'application de test, changement de `style.css` qui rejoue dix parcours : réponse en 21 s avec le
-contrôle, 16 s sans.
+Coût mesuré sur l'application de test, changement de `style.css` qui rejoue dix parcours (chaque page charge la feuille) :
+réponse en 26 à 32 s avec le contrôle, 17 à 20 s sans.
 
 ## Contrat d'une application observée
 
