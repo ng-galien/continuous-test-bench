@@ -322,8 +322,8 @@ ctb display-check [parcours…]   # rejoue les parcours de navigateur et résume
 ```
 
 Le moteur (`bench/src/display/`) n'importe que ses propres modules ; le pilote de navigateur lui fournit la page.
-Coût mesuré sur l'application de test, changement de `style.css` qui rejoue dix parcours (chaque page charge la feuille) :
-réponse en 26 à 32 s avec le contrôle, 17 à 20 s sans.
+Coût mesuré sur l'application de test, réponse avec le contrôle et sans lui : `style.css`, dix parcours, 25 s et 15 s ;
+ligne de niveau module d'un fichier serveur, douze parcours, 28 à 32 s et 17 s ; script d'une page, un parcours, 3 s et 2 s.
 
 ## Contrat d'une application observée
 
