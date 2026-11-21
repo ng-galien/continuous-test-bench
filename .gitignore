@@ -6,3 +6,4 @@ dist/
 .run/
 test-results/
 playwright-report/
+*/bench/secrets.json

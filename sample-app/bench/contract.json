@@ -29,5 +29,6 @@
   ],
   "rules": "bench/rules.json",
   "invariants": "bench/invariants.json",
-  "display": "bench/display.json"
+  "display": "bench/display.json",
+  "secrets": "bench/secrets.json"
 }
