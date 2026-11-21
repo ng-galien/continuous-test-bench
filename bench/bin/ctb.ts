@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import os from 'node:os';
 import { parseArgs } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -632,7 +631,8 @@ async function displayCheck() {
 
 /**
  * Parcours HTTP pour l'outil hurl : le texte de sa référence (ou d'une proposition), connexion du compte en tête, secrets
- * en {{nom}}. --run le rejoue par hurl --test, variables neuves et secrets du projet passés en --secret, sans les écrire.
+ * en {{nom}} ; le projet se lit du nom du parcours. --run le rejoue par hurl --test, variables neuves : le texte passe
+ * par l'entrée standard et les secrets du projet par un tube (--secrets-file /dev/fd/3), ni sur le disque ni dans les arguments.
  */
 async function hurlText() {
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' }, run: { type: 'boolean' } } });
@@ -641,17 +641,21 @@ async function hurlText() {
   let proposalId = /^\d+$/.test(target) ? Number(target) : null;
   let p: Registered & { contract: Contract };
   if (proposalId === null) {
-    p = await pickProject(values.project);
     const pool = connect('bench_reader', 1);
     try {
-      const row = await one<{ proposal_id: number }>(pool, 'select r.proposal_id from reference r join journey j on j.id = r.journey_id where j.name = $1 and j.project_id = $2 and r.replaced_at is null', [target, p.id]);
-      if (!row) throw new UsageError(`Parcours sans référence dans ${p.name} : ${target}.`);
+      const row = await one<{ proposal_id: number }>(
+        pool,
+        `select r.proposal_id from reference r join journey j on j.id = r.journey_id join project x on x.id = j.project_id
+          where j.name = $1 and r.replaced_at is null and x.retired_at is null and ($2::text is null or x.name = $2)`,
+        [target, values.project ?? null],
+      );
+      if (!row) throw new UsageError(`Parcours sans référence${values.project ? ` dans ${values.project}` : ''} : ${target}.`);
       proposalId = row.proposal_id;
     } finally {
       await pool.end();
     }
   }
-  const view = await callTool('proposal_read', { proposal: proposalId, ...(values.project ? { project: values.project } : {}) });
+  const view = await callTool('proposal_read', { proposal: proposalId });
   if (!view.text) throw new UsageError(`Proposition ${proposalId} : parcours de navigateur, sans texte Hurl.`);
   if (view.operator?.refused) throw new UsageError(view.operator.refused);
   const { text, secrets = [], variables = {} } = view.operator ?? { text: view.text };
@@ -667,16 +671,17 @@ async function hurlText() {
   const values_ = p.contract.secrets && fs.existsSync(p.contract.secrets) ? JSON.parse(fs.readFileSync(p.contract.secrets, 'utf8')) : {};
   const missing = (secrets as string[]).filter((n) => !(n in values_));
   if (missing.length) throw new UsageError(`Secrets absents du fichier du projet : ${missing.join(', ')}.`);
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-hurl-')), 'parcours.hurl');
-  fs.writeFileSync(file, text);
-  const args = ['--test', ...Object.entries(variables as Record<string, { prefix: string }>).flatMap(([v, spec]) => ['--variable', `${v}=${spec.prefix}-${crypto.randomBytes(4).toString('hex')}`]), ...(secrets as string[]).flatMap((n) => ['--secret', `${n}=${values_[n]}`]), file];
-  try {
-    const run = spawnSync('hurl', args, { stdio: 'inherit' });
-    if (run.error) throw new UsageError(`hurl introuvable : ${run.error.message}`);
-    process.exitCode = run.status ?? 1;
-  } finally {
-    fs.rmSync(path.dirname(file), { recursive: true, force: true });
-  }
+  const bad = (secrets as string[]).filter((n) => /[\r\n]/.test(String(values_[n])));
+  if (bad.length) throw new UsageError(`Secret sur plusieurs lignes, hors du format de hurl : ${bad.join(', ')}.`);
+  const args = ['--test', ...Object.entries(variables as Record<string, { prefix: string }>).flatMap(([v, spec]) => ['--variable', `${v}=${spec.prefix}-${crypto.randomBytes(4).toString('hex')}`]), ...(secrets.length ? ['--secrets-file', '/dev/fd/3'] : [])];
+  const child = spawn('hurl', args, { stdio: ['pipe', 'inherit', 'inherit', 'pipe'] });
+  const done = new Promise<number>((resolve, reject) => {
+    child.on('error', (e) => reject(new UsageError(`hurl introuvable : ${e.message}`)));
+    child.on('close', (code) => resolve(code ?? 1));
+  });
+  (child.stdio[3] as NodeJS.WritableStream).end((secrets as string[]).map((n) => `${n}=${values_[n]}\n`).join(''));
+  child.stdin!.end(text);
+  process.exitCode = await done;
 }
 
 async function displayRules() {

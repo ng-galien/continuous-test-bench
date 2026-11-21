@@ -288,8 +288,8 @@ HTTP 403
 ```
 
 `ctb hurl notes-suppression@lecteur` rend ce texte avec la connexion du compte en tête (jeton OAuth 2 ou suite Hurl du
-projet), secrets en `{{nom}}` ; `--run` le rejoue par `hurl --test`, variables neuves et secrets du projet passés en
-`--secret`, sans les écrire. Sans compte, la connexion s'écrit à la main dans le parcours.
+projet), secrets en `{{nom}}` ; `--run` le rejoue par `hurl --test`, variables neuves ; texte et secrets du projet passent
+par des tubes (`--secrets-file /dev/fd/3`), ni sur le disque ni dans les arguments. Sans compte, la connexion s'écrit à la main dans le parcours.
 
 Un fournisseur injoignable ou une connexion refusée termine l'exécution en erreur, sans écart ; pour un compte de
 navigateur, la cause reprend le texte des éléments `role="alert"` de la page atteinte :
