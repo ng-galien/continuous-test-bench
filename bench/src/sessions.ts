@@ -569,7 +569,10 @@ export async function actHurl(b: Project, sessionId: string, text: string) {
   const known = new Set([...Object.keys(s.values), ...Object.keys(loadSecrets(b.contract))]);
   const bound: Awaited<ReturnType<typeof autoBind>> = [];
   for (const e of entries) {
-    bound.push(...(await autoBind(b, s, e)));
+    for (const x of await autoBind(b, s, e)) {
+      bound.push(x);
+      known.add(x.variable);
+    }
     for (const name of requestVariables(e.request)) {
       if (!known.has(name)) throw new BenchError(`Texte refusé, aucun pas joué : ligne ${e.line} : variable inconnue {{${name}}} (variables de la session, captures des pas précédents, secrets du projet).`);
     }
