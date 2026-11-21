@@ -260,7 +260,11 @@ export class Tab implements Runner {
     return {
       viewport: () => page.viewportSize() ?? { width: 1100, height: 800 },
       resize: (width, height) => page.setViewportSize({ width, height }),
-      evaluate: (fn, arg) => page.evaluate(fn as any, arg) as any,
+      /** Le résultat revient en JSON : le relevé d'une page porte des centaines de champs, que Playwright sérialise lentement. */
+      evaluate: async (fn, arg) => {
+        const text = await page.evaluate(`(async () => JSON.stringify(await (${fn.toString()})(${JSON.stringify(arg ?? null)})))()`);
+        return text === undefined ? (undefined as any) : JSON.parse(text as string);
+      },
       screenshot: async (maxHeight) => {
         const size = await page.evaluate(() => ({ width: document.documentElement.clientWidth, height: document.documentElement.scrollHeight }));
         const height = Math.min(size.height, maxHeight);

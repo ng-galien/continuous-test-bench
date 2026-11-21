@@ -382,14 +382,14 @@ export function readThresholds(): Threshold[] {
 }
 
 /**
- * Laisse la mise en page se poser après un changement de largeur : deux images ; si des éléments sont apparus ou ont
+ * Laisse la mise en page se poser après un changement de largeur : une image, où passent les gestionnaires de
+ * redimensionnement et de requêtes média ; si des éléments sont apparus ou ont
  * disparu, jusqu'à un nombre stable ; puis les animations finies et les polices. Passée à l'évaluation dans la page.
  */
 export async function settleLayout(): Promise<void> {
   const frame = () => new Promise((done) => requestAnimationFrame(() => done(undefined)));
   const count = () => document.getElementsByTagName('*').length;
   const before = count();
-  await frame();
   await frame();
   let previous = count();
   for (let attempt = 0; previous !== before && attempt < 8; attempt++) {
