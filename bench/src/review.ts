@@ -116,7 +116,7 @@ export async function withdraw(pool: pg.Pool, proposalId: number, by: string) {
 }
 
 export async function proposalDetail(pool: pg.Pool, rules: Rules, id: number) {
-  const proposal = await one<any>(pool, 'select * from proposal where id = $1', [id]);
+  const proposal = await one<any>(pool, 'select p.*, x.name as project from proposal p left join project x on x.id = p.project_id where p.id = $1', [id]);
   if (!proposal) throw new BenchError(`Proposition inconnue : ${id}.`);
   const capture = await one<{ variables: Variables }>(pool, 'select variables from capture where id = $1', [proposal.capture_id]);
   const variables = capture?.variables || {};
@@ -166,6 +166,7 @@ export async function proposalDetail(pool: pg.Pool, rules: Rules, id: number) {
   return {
     proposal: {
       id: proposal.id,
+      project: proposal.project,
       journey: proposal.journey_name,
       kind: proposal.kind,
       status: proposal.status,

@@ -383,7 +383,7 @@ async function proposal() {
   const detail: any = await callTool('proposal_read', { proposal: id, detail: true });
   if (values.json) return print(detail);
   const p = detail.proposal;
-  console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}, état ${p.status}`);
+  console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}${p.project ? ` (${p.project})` : ''}, état ${p.status}`);
   console.log(`Proposée par ${p.proposedBy} : ${p.reason}`);
   console.log(`Variables de cette exécution : ${Object.entries(detail.variables).map(([k, v]) => `\${${k}} = ${v}`).join(', ') || 'aucune'}`);
   if (detail.deviations.length) {
@@ -462,7 +462,7 @@ function printZone(d: any, indent: string) {
 
 function printProposalView(v: any) {
   const p = v.proposal;
-  console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}, état ${p.status}`);
+  console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}${p.project ? ` (${p.project})` : ''}, état ${p.status}`);
   console.log(`Proposée par ${p.proposedBy} : ${p.reason}`);
   if (v.checks) {
     const c = v.checks;

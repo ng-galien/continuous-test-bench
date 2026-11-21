@@ -298,7 +298,7 @@ export function stepChanges(previous: Measures | undefined, current: Measures) {
 
 /** Vue courte d'une proposition pour le validateur ; `detail` rend la vue complète (proposalDetail). */
 export async function proposalView(b: Project, id: number) {
-  const proposal = await one<any>(b.pool, 'select * from proposal where id = $1', [id]);
+  const proposal = await one<any>(b.pool, 'select p.*, x.name as project from proposal p left join project x on x.id = p.project_id where p.id = $1', [id]);
   if (!proposal) throw new BenchError(`Proposition inconnue : ${id}.`);
   const capture = await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [proposal.capture_id]);
   const variables = capture?.variables || {};
@@ -394,7 +394,7 @@ export async function proposalView(b: Project, id: number) {
   };
   const explainedCount = proposal.run_id ? deviations.filter((e) => e.explanation).reduce((n, e) => n + e.ids.length, 0) : 0;
   return {
-    proposal: { id: proposal.id, journey: proposal.journey_name, kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at },
+    proposal: { id: proposal.id, project: proposal.project, journey: proposal.journey_name, kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at },
     ...(proposal.run_id ? { deviationCount: deviationIds.length, allExplained: explainedCount === deviationIds.length } : {}),
     checks,
     comparedTo: base,
