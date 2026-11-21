@@ -4,6 +4,7 @@
 type Span = { id: string; parent: string | null; name: string; detail: string; kind: number | null; status: number | null; startMs: number; durationMs: number };
 import type { HttpView, ThreadStep } from './thread.ts';
 import type { Defect } from './display.ts';
+import { kindGlyph } from './kind.ts';
 
 type Step = { step: number; action: string; startedAt: string; durationMs: number | null; state: string; error: string | null; place: string | null; deviations: number; spans: Span[]; http?: HttpView; display?: Defect[] };
 type Execution = {
@@ -30,10 +31,17 @@ export type LiveHelpers = {
   plural: (n: number, one: string, many: string) => string;
   thread: { html: (scope: string, steps: ThreadStep[]) => string };
   defects: (list: Defect[]) => string;
+  /** Sorte du parcours d'une exécution : celle du parcours inscrit, sinon celle de ses pas. */
+  kindOf: (project: string | null, journey: string, http: boolean) => string;
+  /** Nom d'agent sans le préfixe commun. */
+  agent: (name: string) => string;
   onChange: () => void;
 };
 
-const KIND: Record<Execution['kind'], string> = { change: 'Rejeu après changement', agent: 'Rejeu demandé', session: 'Enregistrement', rehearsal: "Rejeu d'essai" };
+/** Options de la rubrique : état du banc en panne, projet montré, sorte filtrée, filtre affiché en tête, lien d'une exécution. */
+export type LiveView = { benchDown: string | null; project: string | null; named: boolean; kind: string; filter: string; link: (key: string) => string };
+
+const TRIGGER: Record<Execution['kind'], string> = { change: 'changement', agent: 'demandé', session: 'enregistrement', rehearsal: 'essai' };
 const OUTCOME: Record<string, [string, string]> = {
   clean: ['propre', 'green'],
   deviations: ['écarts', 'red'],
@@ -164,9 +172,11 @@ export function createLive(h: LiveHelpers) {
     state.linked = false;
   }
 
-  /** Projet montré : null pour tous ; `named` : chaque exécution nomme son projet. */
-  const scope = { project: null as string | null, named: false };
-  const visible = () => [...state.executions.values()].filter((e) => !scope.project || e.project === scope.project);
+  /** Projet montré : null pour tous ; `named` : chaque exécution nomme son projet ; `kind` : sorte filtrée, '' pour toutes. */
+  const scope = { project: null as string | null, named: false, kind: '' };
+  const kindOf = (e: Execution) => h.kindOf(e.project, e.journey, e.steps.some((s) => s.http));
+  const inProject = () => [...state.executions.values()].filter((e) => !scope.project || e.project === scope.project);
+  const visible = () => inProject().filter((e) => !scope.kind || kindOf(e) === scope.kind);
   const running = () => visible().filter((e) => !e.finishedAt);
   const activity = (e: Execution) =>
     Math.max(new Date(e.startedAt).getTime(), e.finishedAt ? new Date(e.finishedAt).getTime() : 0, ...e.steps.map((s) => new Date(s.startedAt).getTime()));
@@ -184,8 +194,10 @@ export function createLive(h: LiveHelpers) {
     return tag(t, c);
   };
   const elapsed = (e: Execution) => dur((e.finishedAt ? new Date(e.finishedAt).getTime() : Date.now()) - new Date(e.startedAt).getTime());
-  const title = (e: Execution) => `${KIND[e.kind]}${e.kind === 'change' && e.change ? ` ${e.change}` : ''}`;
-  const by = (e: Execution) => (e.by ? `<span class="muted">par ${esc(e.by)}</span>` : '');
+  const trigger = (e: Execution) => `${TRIGGER[e.kind]}${e.kind === 'change' && e.change ? ` ${e.change}` : ''}`;
+  const by = (e: Execution) => (e.by ? `<span class="faint" title="${esc(e.by)}">${esc(h.agent(e.by))}</span>` : '');
+  const key = (e: Execution) => (e.run ? String(e.run) : e.id);
+  const named = (e: Execution) => `${kindGlyph(kindOf(e))}<strong class="mono">${esc(e.journey)}</strong>`;
   const proj = (e: Execution) => (scope.named && e.project ? `<span class="proj">${esc(e.project)}</span>` : '');
   const current = (e: Execution) => e.steps.at(-1) ?? null;
 
@@ -245,7 +257,7 @@ export function createLive(h: LiveHelpers) {
     const place = esc([...e.steps].reverse().find((s) => s.place)?.place ?? '');
     return `<article class="lv-card ${e.finishedAt ? '' : 'running'}">
       <header class="lv-head">
-        <div class="lv-title">${proj(e)}<strong>${esc(title(e))}</strong><span class="mono">${esc(e.journey)}</span>${by(e)}</div>
+        <div class="lv-title">${named(e)}${proj(e)}<span class="faint">${esc(trigger(e))}</span>${by(e)}</div>
         <div class="lv-side">${outcomeTag(e)}<span class="num faint">${elapsed(e)}</span></div>
         <div class="lv-now">${nowLine}</div>
         ${e.error ? `<div class="lv-error warn">${esc(e.error)}</div>` : ''}
@@ -275,30 +287,39 @@ export function createLive(h: LiveHelpers) {
     return `<div class="row lv-row ${isShown ? 'open' : ''}">
       <div class="row-head" role="button" tabindex="0" data-live-pick="${esc(e.id)}" ${isShown ? 'aria-current="true"' : ''}>
         <span class="row-time">${time(e.startedAt)}</span>
-        <span class="row-title">${proj(e)}<strong>${esc(title(e))}</strong><span class="mono">${esc(e.journey)}</span>${by(e)}</span>
-        <span class="row-side">${outcomeTag(e)}<span class="faint">${esc(stepText)}</span><span class="num">${elapsed(e)}</span></span>
+        <span class="row-title">${named(e)}${proj(e)}<span class="faint">${esc(trigger(e))}</span>${by(e)}</span>
+        <span class="row-side">${outcomeTag(e)}<span class="faint lv-steps-n">${esc(stepText)}</span><span class="num lv-dur">${elapsed(e)}</span></span>
       </div>
     </div>`;
   }
 
-  /** Exécution en cours parmi plusieurs : parcours, pas courant, image ; un clic l'affiche en détail. */
-  function tile(e: Execution, isShown: boolean) {
+  /** Exécution en cours : parcours, pas courant, image ; un clic l'affiche en détail, ou suit `href`. */
+  function tile(e: Execution, isShown: boolean, href = '') {
     const cur = current(e);
-    const http = e.steps.some((s) => s.http);
-    return `<div class="lv-tile" role="button" tabindex="0" data-live-pick="${esc(e.id)}" ${isShown ? 'aria-current="true"' : ''}>
-      <div class="lv-tile-frame">${http ? '<span class="faint">HTTP</span>' : `<img data-live-frame="${esc(e.id)}" alt="" hidden>`}</div>
+    const kind = kindOf(e);
+    const attrs = href ? `href="${esc(href)}"` : `role="button" tabindex="0" data-live-pick="${esc(e.id)}" ${isShown ? 'aria-current="true"' : ''}`;
+    const tagName = href ? 'a' : 'div';
+    return `<${tagName} class="lv-tile" ${attrs}>
+      <div class="lv-tile-frame">${kind === 'browser' ? `<img data-live-frame="${esc(e.id)}" alt="" hidden>` : ''}<span class="lv-tile-kind">${kindGlyph(kind)}</span></div>
       <div class="lv-tile-text">
-        <span class="lv-tile-title">${proj(e)}<span class="mono">${esc(e.journey)}</span><span class="num faint">${elapsed(e)}</span></span>
-        <span class="lv-tile-now">${cur ? `<span class="num">${cur.step}${e.total ? `/${e.total}` : ''}</span> ${esc(cur.action)}` : '<span class="faint">ouverture</span>'}</span>
+        <span class="lv-tile-title">${kindGlyph(kind)}<span class="mono">${esc(e.journey)}</span><span class="num faint">${elapsed(e)}</span></span>
+        <span class="lv-tile-now">${proj(e)}${cur ? `<span class="num">${cur.step}${e.total ? `/${e.total}` : ''}</span> ${esc(cur.action)}` : '<span class="faint">ouverture</span>'}</span>
+        ${e.by ? `<span class="lv-tile-by faint" title="${esc(e.by)}">${esc(trigger(e))} · ${esc(h.agent(e.by))}</span>` : `<span class="lv-tile-by faint">${esc(trigger(e))}</span>`}
       </div>
       ${progress(e)}
-    </div>`;
+    </${tagName}>`;
   }
 
-  /** Rubrique entière ; benchDown nomme l'état du banc quand il ne répond pas ; project réduit le fil à un projet. */
-  function html(benchDown: string | null, project: string | null = null, named = false) {
+  function setScope(project: string | null, isNamed: boolean, kind = '') {
     scope.project = project;
-    scope.named = named;
+    scope.named = isNamed;
+    scope.kind = kind;
+  }
+
+  /** Rubrique entière. */
+  function html(v: LiveView) {
+    const benchDown = v.benchDown;
+    setScope(v.project, v.named, v.kind);
     const live = running();
     const e = shown();
     const status = benchDown
@@ -310,8 +331,8 @@ export function createLive(h: LiveHelpers) {
           : live.length
             ? `<span class="lv-state"><span class="dot busy pulse"></span>${plural(live.length, 'exécution en cours', 'exécutions en cours')}</span>`
             : `<span class="lv-state"><span class="dot"></span>au repos</span>`;
-    const follow = state.pinned ? `<button type="button" class="btn" data-live-follow>Suivre le direct</button>` : '';
-    const head = `<div class="view-head"><h1>Direct</h1><div class="lv-head-side">${status}${follow}</div></div>`;
+    const follow = state.pinned ? `<a class="btn sm" href="${esc(v.link(''))}">Suivre le direct</a>` : '';
+    const head = `<div class="view-head"><h1>Direct</h1><div class="lv-head-side">${status}${follow}</div></div>${v.filter}`;
     if (!state.heard) return `${head}<div class="loading">chargement</div>`;
     if (!e) return `${head}<div class="empty"><strong>Aucune exécution</strong></div>`;
     const recent = visible().sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
@@ -349,18 +370,41 @@ export function createLive(h: LiveHelpers) {
     if (empty) empty.hidden = true;
   }
 
+  /** Exécution suivie, désignée par l'adresse : numéro d'exécution ou identifiant du direct ; '' suit le direct. */
+  function pin(obj: string) {
+    const e = obj ? [...state.executions.values()].find((x) => key(x) === obj || x.id === obj) : undefined;
+    const next = e ? e.id : null;
+    if (next === state.pinned) return;
+    state.pinned = next;
+    state.step = null;
+    state.painted = '';
+  }
+
+  /** Objet de l'adresse après un clic sur une exécution : la suivre, ou revenir au direct si elle l'était déjà. */
+  function pickTarget(id: string): string {
+    const e = state.executions.get(id);
+    if (!e) return '';
+    const auto = !state.pinned && shown()?.id === id;
+    if (auto || state.pinned === id) return '';
+    return key(e);
+  }
+
+  /** Exécutions en cours et dernière close, pour la Synthèse. */
+  function summary() {
+    const list = inProject();
+    const closed = list.filter((e) => e.finishedAt).sort((a, b) => new Date(b.finishedAt!).getTime() - new Date(a.finishedAt!).getTime());
+    return {
+      heard: state.heard,
+      running: list.filter((e) => !e.finishedAt).sort((a, b) => a.startedAt.localeCompare(b.startedAt)),
+      last: closed[0] ?? null,
+      kindOf: (e: Execution) => kindOf(e),
+      trigger: (e: Execution) => trigger(e),
+      key,
+    };
+  }
+
   /** Gestes de la rubrique ; rend true quand le clic la concerne. */
   function click(target: HTMLElement): boolean {
-    const pick = target.closest<HTMLElement>('[data-live-pick]');
-    if (pick) {
-      const id = pick.dataset.livePick!;
-      const auto = !state.pinned && shown()?.id === id;
-      state.pinned = auto ? null : state.pinned === id ? null : id;
-      state.step = null;
-      state.painted = '';
-      changed();
-      return true;
-    }
     const step = target.closest<HTMLElement>('[data-live-step]');
     if (step) {
       const [exec, n] = step.dataset.liveStep!.split('|');
@@ -379,5 +423,5 @@ export function createLive(h: LiveHelpers) {
     return false;
   }
 
-  return { connect, disconnect, html, paint, click, running: () => running().length };
+  return { connect, disconnect, html, paint, click, pin, pickTarget, summary, setScope, tile, outcomeTag, elapsed, running: () => running().length };
 }

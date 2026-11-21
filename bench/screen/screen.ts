@@ -2,6 +2,7 @@ import { createExplorer, sharePercent, type Explorer } from './explorer.ts';
 import { createLive } from './live.ts';
 import { createThread, type ThreadStep } from './thread.ts';
 import { defectsHtml, mergeSteps, type Defect } from './display.ts';
+import { kindGlyph, kindName, KINDS } from './kind.ts';
 
 const byId = (id: string) => document.getElementById(id) as HTMLElement;
 declare global {
@@ -14,16 +15,18 @@ declare global {
 }
 
 
+/** Rubriques : le premier groupe suit le projet choisi, le groupe Banc est commun aux projets ; Propositions n'a pas d'entrée de menu. */
 const views = [
-  { id: 'boucle', name: 'Boucle' },
-  { id: 'direct', name: 'Direct' },
-  { id: 'validations', name: 'Validations' },
-  { id: 'parcours', name: 'Parcours' },
-  { id: 'couverture', name: 'Couverture' },
-  { id: 'agents', name: 'Agents' },
-  { id: 'retours', name: 'Retours' },
-  { id: 'delais', name: 'Délais' },
+  { id: 'synthese', name: 'Synthèse', group: 'projet' },
+  { id: 'direct', name: 'Direct', group: 'projet' },
+  { id: 'boucle', name: 'Boucle', group: 'projet' },
+  { id: 'parcours', name: 'Parcours', group: 'projet' },
+  { id: 'couverture', name: 'Couverture', group: 'projet' },
+  { id: 'agents', name: 'Agents', group: 'banc' },
+  { id: 'retours', name: 'Retours', group: 'banc' },
+  { id: 'propositions', name: 'Propositions', group: '' },
 ];
+const LEGACY: Record<string, string> = { validations: 'propositions', delais: 'boucle' };
 
 const state: { [k: string]: any; open: Set<string>; runs: Map<number, any>; runsLoading: Set<number>; drafts: Map<number, { reason: string }>; busy: Set<number>; formErrors: Map<number, string> } = {
   snap: null,
@@ -46,13 +49,7 @@ const state: { [k: string]: any; open: Set<string>; runs: Map<number, any>; runs
   fbNew: { nature: '', text: '' },
   fbReasons: new Map<number, string>(),
   rendered: '',
-  project: (() => {
-    try {
-      return localStorage.getItem('ctb.project') || '';
-    } catch {
-      return '';
-    }
-  })(),
+  agentsAll: false,
 };
 
 const OUTCOME: Record<string, any> = {
@@ -109,20 +106,104 @@ const outcomeTag = (o: any) => {
   return tag(t, c);
 };
 const info = (text: any) => `<span class="info" tabindex="0" role="note" aria-label="${esc(text)}">i<span class="tip">${esc(text)}</span></span>`;
+/* Adresse : #/<projet|tous>/<rubrique>/<objet>?<filtres> */
+
+type Route = { project: string; view: string; obj: string; q: URLSearchParams };
+const savedProject = () => {
+  try {
+    return localStorage.getItem('ctb.project') || '';
+  } catch {
+    return '';
+  }
+};
+const viewIds = new Set(views.map((v) => v.id));
+
+function route(): Route {
+  const raw = location.hash.replace(/^#\/?/, '');
+  const [path, query = ''] = raw.split('?');
+  const parts = path.split('/').filter(Boolean).map((x) => {
+    try {
+      return decodeURIComponent(x);
+    } catch {
+      return x;
+    }
+  });
+  const q = new URLSearchParams(query);
+  const known = (v: string) => (viewIds.has(v) ? v : LEGACY[v] || '');
+  if (parts.length === 1 && known(parts[0])) return { project: savedProject(), view: known(parts[0]), obj: '', q };
+  const [p = '', v = '', ...rest] = parts;
+  return { project: p === 'tous' ? '' : p, view: known(v) || 'synthese', obj: rest.join('/'), q };
+}
+
+/** Adresse d'une rubrique, d'un objet ouvert et de filtres ; le projet est celui choisi sauf mention. */
+function href(view: string, obj = '', project: string | null = null, query = '') {
+  const p = project === null ? route().project : project;
+  return `#/${encodeURIComponent(p || 'tous')}/${view}${obj ? `/${encodeURIComponent(obj)}` : ''}${query ? `?${query}` : ''}`;
+}
+
+/** Adresse canonique à l'arrivée sans adresse, ou depuis une ancienne adresse (#boucle). */
+function canonical() {
+  const r = route();
+  const want = href(r.view, r.obj, r.project, r.q.toString());
+  if (location.hash !== want) history.replaceState(null, '', want);
+}
+
+/** Filtres de la rubrique courante, sans nouvelle entrée d'historique. */
+function setQuery(changes: Record<string, string>) {
+  const r = route();
+  for (const [k, v] of Object.entries(changes)) {
+    if (v) r.q.set(k, v);
+    else r.q.delete(k);
+  }
+  history.replaceState(null, '', href(r.view, r.obj, r.project, r.q.toString()));
+  state.rendered = '';
+  render();
+}
+
 /* Projets */
 
 const projectsOf = (s: any): { name: string; url: string; app: any }[] => s?.projects || [];
 /** Projet choisi, s'il est inscrit ; '' : tous. */
-const chosen = () => (projectsOf(state.snap).some((p) => p.name === state.project) ? state.project : '');
+const chosen = () => {
+  const p = route().project;
+  return projectsOf(state.snap).some((x) => x.name === p) ? p : '';
+};
 /** Projet dont les chemins s'écrivent sans son nom : le projet choisi, ou le seul inscrit. */
 const scopeName = () => chosen() || (projectsOf(state.snap).length === 1 ? projectsOf(state.snap)[0].name : '');
 /** Vue de tous les projets, quand il y en a plusieurs : chaque ligne nomme son projet. */
 const allProjects = () => !chosen() && projectsOf(state.snap).length > 1;
 const projTag = (name: any) => (allProjects() && name ? `<span class="proj">${esc(name)}</span>` : '');
+/** Colonne projet des rubriques communes aux projets. */
+const projCol = (name: any) => (projectsOf(state.snap).length > 1 ? `<span class="proj">${esc(name || 'banc')}</span>` : '');
 const short = (p: any) => {
   const n = scopeName();
   return n && String(p).startsWith(n + '/') ? String(p).slice(n.length + 1) : String(p);
 };
+/** Chemin sans le nom de son projet, quand la ligne nomme déjà le projet. */
+const inProject = (project: any, p: any) => (project && String(p).startsWith(project + '/') ? String(p).slice(project.length + 1) : short(p));
+
+/** Préfixe le plus partagé des noms d'agents (« continuous-test-bench- »), retiré à l'affichage ; le nom entier reste au survol. */
+let agentPrefix = '';
+function computeAgentPrefix(s: any) {
+  const counts = new Map<string, number>();
+  for (const name of new Set<string>((s?.agents || []).map((a: any) => a.agent)))
+    for (let i = name.indexOf('-'); i > 0 && i < name.length - 1; i = name.indexOf('-', i + 1)) counts.set(name.slice(0, i + 1), (counts.get(name.slice(0, i + 1)) || 0) + 1);
+  const top = Math.max(0, ...counts.values());
+  agentPrefix = top >= 2 ? [...counts].filter(([, n]) => n === top).map(([p]) => p).sort((a, b) => b.length - a.length)[0] : '';
+}
+const agentName = (n: any) => {
+  const name = String(n ?? '');
+  return agentPrefix && name.startsWith(agentPrefix) && name.length > agentPrefix.length ? name.slice(agentPrefix.length) : name;
+};
+const agentHtml = (n: any) => `<span class="agent" title="${esc(n)}">${esc(agentName(n))}</span>`;
+
+/** Sorte d'un parcours inscrit ; celle de ses pas pour un parcours inconnu. */
+function journeyKind(project: string | null, name: string, http = false) {
+  const j = (state.snap?.journeys || []).find((x: any) => x.name === name && (!project || !x.project || x.project === project));
+  return j?.kind || (http ? 'http' : 'browser');
+}
+const DEVIANT = new Set(['deviations', 'failed', 'error']);
+const deviant = (o: any) => DEVIANT.has(o);
 
 /** Instantané réduit au projet choisi ; tel quel pour tous. */
 function scoped(s: any) {
@@ -130,7 +211,8 @@ function scoped(s: any) {
   const p = chosen();
   const lastChanges = Object.values(s.lastChanges || {}) as any[];
   const latest = (list: any[]) => list.sort((a, b) => b.id - a.id)[0] ?? null;
-  if (!p) return { ...s, lastChange: latest(lastChanges) };
+  const counts = s.changeCounts || {};
+  if (!p) return { ...s, lastChange: latest(lastChanges), changeCount: Object.values(counts as Record<string, number>).reduce((a, b) => a + b, 0) };
   const own = (x: any) => x.project === p;
   return {
     ...s,
@@ -143,19 +225,15 @@ function scoped(s: any) {
     activeRuns: (s.activeRuns || []).filter(own),
     bench: s.bench ? { ...s.bench, sessions: (s.bench.sessions || []).filter(own) } : s.bench,
     lastChange: latest(lastChanges.filter(own)),
+    changeCount: counts[p] ?? 0,
     coverage: s.coverage?.byProject?.[p] ?? s.coverage,
     projects: projectsOf(s).filter((x) => x.name === p),
   };
 }
 
-function setProject(name: string) {
-  state.project = name;
-  try {
-    localStorage.setItem('ctb.project', name);
-  } catch {}
-  if (src.tree) getExplorer().setTree(scopedTree(src.tree));
-  state.rendered = '';
-  render();
+/** Projet choisi dans le menu : même rubrique, aucun objet ouvert. */
+function projectHref(name: string) {
+  return href(route().view, '', name);
 }
 
 /** Arbre de couverture réduit aux fichiers du projet choisi. */
@@ -164,30 +242,16 @@ function scopedTree(tree: any) {
   return p ? { ...tree, files: tree.files.filter((f: any) => f.p.startsWith(p + '/')) } : tree;
 }
 
-/** Sélecteur de projet : affiché avec plusieurs projets, refait seulement quand la liste change. */
-function renderScope() {
-  const el = byId('scope');
-  const list = projectsOf(state.snap);
-  if (list.length < 2) {
-    el.hidden = true;
-    el.innerHTML = '';
-    delete el.dataset.sig;
-    return;
-  }
-  el.hidden = false;
-  const sig = `${list.map((p) => p.name).join(',')}|${chosen()}`;
-  if (el.dataset.sig === sig) return;
-  el.dataset.sig = sig;
-  el.innerHTML = `<select class="btn" id="project-pick" aria-label="Projet"><option value="">Tous les projets</option>${list.map((p) => `<option value="${esc(p.name)}" ${p.name === chosen() ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`;
-}
 const empty = (title: any, sub = '') => `<div class="empty"><strong>${esc(title)}</strong>${sub ? esc(sub) : ''}</div>`;
 
 /* Icônes */
 
 const ICON: Record<string, any> = {
+  synthese: '<rect x="3" y="3" width="6" height="8" rx="1"/><rect x="11" y="3" width="6" height="5" rx="1"/><rect x="3" y="13" width="6" height="4" rx="1"/><rect x="11" y="10" width="6" height="7" rx="1"/>',
+  tous: '<path d="m10 3 7 3.5-7 3.5-7-3.5z"/><path d="m3 10 7 3.5 7-3.5"/><path d="m3 13.5 7 3.5 7-3.5"/>',
+  propositions: '<rect x="3" y="3" width="14" height="14" rx="2"/><path d="m6.5 10.2 2.4 2.4 4.6-5"/>',
   direct: '<rect x="2.5" y="3.5" width="15" height="10.5" rx="1.5"/><path d="M7 17h6M10 14v3"/><path d="m8.6 6.4 3.6 2.35-3.6 2.35z"/>',
   boucle: '<path d="M4 10a6 6 0 0 1 10.2-4.3L16 7.5"/><path d="M16 3.5v4h-4"/><path d="M16 10a6 6 0 0 1-10.2 4.3L4 12.5"/><path d="M4 16.5v-4h4"/>',
-  validations: '<rect x="3" y="3" width="14" height="14" rx="2"/><path d="m6.5 10.2 2.4 2.4 4.6-5"/>',
   parcours: '<circle cx="5" cy="5" r="1.8"/><circle cx="15" cy="15" r="1.8"/><path d="M6.8 5H13a2.5 2.5 0 0 1 0 5H7a2.5 2.5 0 0 0 0 5h6.2"/>',
   couverture: '<circle cx="10" cy="10" r="7"/><path d="M10 3v7l5 5"/>',
   agents: '<circle cx="7.5" cy="7" r="2.6"/><path d="M2.8 16.5a4.8 4.8 0 0 1 9.4 0"/><circle cx="14" cy="7.8" r="2.1"/><path d="M13.6 12.1a4 4 0 0 1 3.9 4.4"/>',
@@ -330,21 +394,12 @@ function renderLive(ls: any) {
   byId('topbar-live').innerHTML = `${dot}<span>${esc(ok ? 'direct' : ls.reason)}</span>`;
 }
 
-function st(name: any, value: any, detail: any, cls = '', dot = '', title = '') {
-  return `<div class="st ${cls}" title="${esc(title)}"><div class="st-name">${esc(name)}</div><div class="st-value"><span class="dot ${dot}"></span><span>${value}</span></div><div class="st-detail">${detail || '&nbsp;'}</div></div>`;
-}
-
+/** Bandeau d'une ligne : banc, un point par instance, rejeu en cours avec son pas, dernier changement. */
 function renderBand() {
-  renderScope();
   const s = scoped(state.snap);
   const band = byId('band');
   const ls = liveStatus();
   renderLive(ls);
-  const names = projectsOf(state.snap).map((p) => p.name);
-  const brand = byId('brand-app');
-  const brandText = chosen() || (names.length === 1 ? names[0] : names.length ? `${names.length} projets` : '');
-  if (brand.textContent !== brandText) brand.textContent = brandText;
-  brand.title = names.join(', ');
   if (!s) {
     band.innerHTML = '';
     return;
@@ -354,60 +409,42 @@ function renderBand() {
   const benchState = probeState(ls.probes.bench) || 'inconnu';
   const benchOk = benchState === 'en marche';
   const baseOk = ls.base === 'en marche';
-  const agentRun = b.phase === 'au repos' && (s.activeRuns || []).find((r: any) => r.trigger === 'agent');
-  const phase = agentRun ? `rejeu demandé de ${agentRun.journey}` : b.phase || '';
-  const phaseSince = b.phase_since ? `depuis ${time(b.phase_since)}` : '';
-  const sc = (ok: any) => (stale ? 'stale' : ok ? '' : 'bad');
   const dc = (ok: any, extra = 'ok') => (stale ? 'hollow' : ok ? extra : 'bad');
+  const benchValue = !benchOk ? `banc ${benchState}` : !baseOk ? BASE[ls.base] || `base ${ls.base}` : 'Banc';
+  const items = [
+    `<span class="bd-item bd-bench ${benchOk && baseOk ? '' : 'bad'}" title="${esc(['banc', benchState, b.phase, b.phase_since ? `depuis ${time(b.phase_since)}` : ''].filter(Boolean).join(', '))}"><span class="dot ${dc(benchOk && baseOk)}"></span><b>${esc(benchValue)}</b></span>`,
+  ];
 
-  const benchValue = !benchOk ? benchState : !baseOk ? BASE[ls.base] || `base ${ls.base}` : 'en marche';
-  const benchDetail = benchOk && baseOk ? esc(phase) : phase ? `dernier état : ${esc(phase)}` : '';
-  const cells = [st('Banc', esc(benchValue), benchDetail, sc(benchOk && baseOk), dc(benchOk && baseOk), [benchValue, phase, phaseSince].filter(Boolean).join(', '))];
-
-  const apps = projectsOf(s).map((p) => {
-    const probe = ls.probes.apps?.[p.name];
-    const state = probeState(probe) || 'inconnue';
-    const title = [p.app?.since ? `${p.app.reachable ? 'joignable' : 'injoignable'} depuis ${time(p.app.since)}` : '', p.app?.pid ? `processus ${p.app.pid}` : '', p.url].filter(Boolean).join(', ');
-    return { name: p.name, state, ok: state === 'en marche', since: p.app?.since, title };
+  const apps = projectsOf(state.snap).map((p) => {
+    const st = probeState(ls.probes.apps?.[p.name]) || 'inconnue';
+    const title = [`${p.name} ${FEMININE[st] || st}`, p.app?.since ? `${p.app.reachable ? 'joignable' : 'injoignable'} depuis ${time(p.app.since)}` : '', p.url].filter(Boolean).join(', ');
+    return `<span class="bd-inst ${st === 'en marche' ? '' : 'bad'}" title="${esc(title)}"><span class="dot ${dc(st === 'en marche')}"></span><span class="bd-inst-name mono">${esc(p.name)}</span>${st === 'en marche' ? '' : `<span class="bd-inst-state">${esc(FEMININE[st] || st)}</span>`}</span>`;
   });
-  if (apps.length === 1) {
-    const a = apps[0];
-    cells.push(st('Instance vivante', esc(FEMININE[a.state] || a.state), a.since ? `depuis ${time(a.since)}` : '', sc(a.ok), dc(a.ok), `${a.name}, ${a.title}`));
-  } else {
-    const up = apps.filter((a) => a.ok).length;
-    const detail = apps.map((a) => `<span class="inst"><span class="dot ${dc(a.ok)}"></span>${esc(a.name)}</span>`).join(' ');
-    const value = !apps.length ? 'aucune' : up === apps.length ? 'en marche' : `${up} sur ${apps.length} en marche`;
-    cells.push(st('Instances vivantes', esc(value), detail, sc(up === apps.length), dc(up === apps.length), apps.map((a) => `${a.name} ${FEMININE[a.state] || a.state}, ${a.title}`).join(' ; ')));
-  }
+  if (apps.length) items.push(`<span class="bd-item bd-insts">${apps.join('')}</span>`);
 
   const known = benchOk && baseOk && !stale;
   const runs = known ? s.activeRuns || [] : [];
-  if (!known) cells.push(st('Rejeu en cours', 'inconnu', '', 'stale', 'hollow'));
+  if (!known) items.push(`<span class="bd-item bd-run stale"><span class="dot hollow"></span>rejeu inconnu</span>`);
   else if (runs.length) {
     const r = runs[0];
     const total = r.steps || 0;
-    const named = (x: any) => `${allProjects() && x.project ? `${x.project} ` : ''}${x.journey}`;
-    if (runs.length > 1) {
-      const list = runs.map((x: any) => `${named(x)}, pas ${x.step}${x.steps ? ` sur ${x.steps}` : ''}`).join(' ; ');
-      cells.push(st('Rejeux en cours', plural(runs.length, 'rejeu', 'rejeux'), `<span class="mono">${esc(runs.map(named).join(', '))}</span>`, 'run', 'busy pulse', list));
-    } else {
-      const bar = total ? `<div class="stepbar">${Array.from({ length: total }, (_, i) => `<i class="${i + 1 < r.step ? 'done' : i + 1 === r.step ? 'now' : ''}"></i>`).join('')}</div>` : '';
-      const detail = `pas ${r.step}${total ? ` sur ${total}` : ''}, ${dur(Date.now() - new Date(r.startedAt).getTime())}${r.trigger === 'agent' && r.by ? `, ${esc(r.by)}` : ''}`;
-      cells.push(st('Rejeu en cours', `<span class="mono">${esc(named(r))}</span>`, detail, 'run', 'busy pulse', `exécution ${r.run}`).replace('</div></div>', `</div>${bar}</div>`));
-    }
-  } else cells.push(st('Rejeu en cours', 'aucun', '', '', ''));
-
-  const sessions = known ? b.sessions || [] : [];
-  if (!known) cells.push(st('Sessions ouvertes', 'inconnues', '', 'stale', 'hollow'));
-  else {
-    const list = sessions.map((x: any) => `${x.agent} sur ${allProjects() && x.project ? `${x.project} ` : ''}${x.journey}, ${plural(x.steps, 'pas', 'pas')}`).join(' ; ');
-    cells.push(st('Sessions ouvertes', sessions.length ? plural(sessions.length, 'session', 'sessions') : 'aucune', esc(list), sessions.length ? 'run' : '', sessions.length ? 'busy' : '', list));
-  }
+    const list = runs.map((x: any) => `${x.project ? `${x.project} ` : ''}${x.journey}, pas ${x.step}${x.steps ? ` sur ${x.steps}` : ''}`).join(' ; ');
+    const bar = total && runs.length === 1 ? `<span class="stepbar">${Array.from({ length: total }, (_, i) => `<i class="${i + 1 < r.step ? 'done' : i + 1 === r.step ? 'now' : ''}"></i>`).join('')}</span>` : '';
+    const text =
+      runs.length > 1
+        ? `<b>${plural(runs.length, 'rejeu', 'rejeux')}</b><span class="bd-run-names mono">${esc(runs.map((x: any) => x.journey).join(', '))}</span>`
+        : `${kindGlyph(journeyKind(r.project, r.journey))}<b class="mono bd-run-name">${esc(r.journey)}</b><span class="num bd-step">pas ${r.step}${total ? `/${total}` : ''}</span>`;
+    items.push(`<a class="bd-item bd-run run" href="${esc(href('direct'))}" title="${esc(list)}"><span class="dot busy pulse"></span>${text}${bar}</a>`);
+  } else items.push(`<span class="bd-item bd-run faint"><span class="dot"></span>aucun rejeu</span>`);
 
   const lc = s.lastChange;
-  const files = lc ? lc.files.map(short).join(', ') : '';
   const noData = s.error && !Array.isArray(s.loop);
-  cells.push(st('Dernier changement', lc ? `n° ${lc.id} à ${time(lc.at)}${allProjects() && lc.project ? `, ${esc(lc.project)}` : ''}` : noData ? 'inconnu' : 'aucun', `<span class="mono">${esc(files)}</span>`, stale ? 'stale' : '', stale ? 'hollow' : lc && !lc.responded ? 'busy pulse' : '', files));
+  if (lc) {
+    const files = lc.files.map(short).join(', ');
+    items.push(
+      `<a class="bd-item bd-change ${stale ? 'stale' : ''}" href="${esc(href('boucle', `changement-${lc.id}`, lc.project && chosen() ? lc.project : null))}" title="${esc(`changement ${lc.id}, ${files}`)}"><span class="dot ${stale ? 'hollow' : !lc.responded ? 'busy pulse' : ''}"></span><span class="num">n° ${lc.id}</span><span class="num faint">${time(lc.at)}</span><span class="mono bd-file">${esc(files)}</span></a>`,
+    );
+  } else items.push(`<span class="bd-item bd-change faint">${noData ? 'changement inconnu' : 'aucun changement'}</span>`);
 
   const sim = simulated ? `<span class="tag sim-tag" title="?panne=${esc(simulated)}">simulé : ${esc(SIMULATED[simulated])}</span>` : '';
   const staleRow = stale
@@ -415,29 +452,60 @@ function renderBand() {
     : sim
       ? `<div class="stale-row sim">${sim}</div>`
       : '';
-  band.innerHTML = staleRow + `<div class="status-row">${cells.join('')}</div>`;
+  const html = staleRow + `<div class="band-row">${items.join('')}</div>`;
+  if (band.innerHTML !== html) band.innerHTML = html;
 }
 
+/** Nombre de parcours en écart d'un projet, ou de tous. */
+const deviantCount = (project: string) => (state.snap?.journeys || []).filter((j: any) => (!project || j.project === project) && deviant(j.lastRun?.outcome)).length;
+const initials = (name: string) =>
+  name
+    .split(/[-_ ]+/)
+    .filter(Boolean)
+    .map((w) => w[0])
+    .join('')
+    .slice(0, 2);
+
 function renderNav() {
-  const current = currentView();
+  const r = route();
+  const current = r.view;
   const s = scoped(state.snap);
   const pending = s?.pending?.length || 0;
   const uncovered = s?.coverage?.uncovered?.length || 0;
   const runningNow = (s?.activeRuns?.length || 0) + (s?.bench?.sessions?.length || 0);
-  const counts: Record<string, string> = { direct: runningNow ? `<span class="count blue">${runningNow}</span>` : '', validations: pending ? `<span class="count blue">${pending}</span>` : '', couverture: uncovered ? `<span class="count red">${uncovered}</span>` : '' };
+  const devs = (s?.journeys || []).filter((j: any) => deviant(j.lastRun?.outcome)).length;
+  const counts: Record<string, string> = {
+    direct: runningNow ? `<span class="count blue">${runningNow}</span>` : '',
+    boucle: pending ? `<span class="count blue" title="${plural(pending, 'proposition en attente', 'propositions en attente')}">${pending}</span>` : '',
+    parcours: devs ? `<span class="count red" title="${plural(devs, 'parcours en écart', 'parcours en écart')}">${devs}</span>` : '',
+    couverture: uncovered ? `<span class="count red">${uncovered}</span>` : '',
+  };
   const gutter = menu.mode === 'gouttière';
-  const html = views
-    .map((v) => `<a href="#${v.id}" ${v.id === current ? 'aria-current="page"' : ''} ${gutter ? `title="${v.name}"` : ''}>${svg(v.id)}<span>${v.name}</span>${counts[v.id] || ''}</a>`)
-    .join('');
+  const link = (v: any) => `<a href="${esc(href(v.id))}" ${v.id === current ? 'aria-current="page"' : ''} ${gutter ? `title="${v.name}"` : ''}>${svg(v.id)}<span>${v.name}</span>${counts[v.id] || ''}</a>`;
+  const list = projectsOf(state.snap);
+  const pick = chosen();
+  const projects =
+    list.length > 1
+      ? `<div class="nav-projects" aria-label="Projets">${[{ name: '', label: 'Tous les projets' }, ...list.map((p) => ({ name: p.name, label: p.name }))]
+          .map((p) => {
+            const n = deviantCount(p.name);
+            const st = p.name ? probeState(liveStatus().probes.apps?.[p.name]) : null;
+            const dot = p.name ? `<span class="dot ${st === 'en marche' ? 'ok' : st ? 'bad' : 'hollow'}"></span>` : '';
+            const ico = p.name ? `<span class="np-ico"><span class="np-init">${esc(initials(p.name))}</span>${dot}</span>` : `<span class="np-ico">${svg('tous')}</span>`;
+            return `<a class="np" href="${esc(projectHref(p.name))}" ${p.name === pick ? 'aria-current="true"' : ''} title="${esc(p.label)}">${ico}<span class="np-name ${p.name ? 'mono' : ''}">${esc(p.label)}</span>${n ? `<span class="count red" title="${plural(n, 'parcours en écart', 'parcours en écart')}">${n}</span>` : ''}</a>`;
+          })
+          .join('')}</div>`
+      : '';
+  const html = `${projects}<div class="nav-group">${views.filter((v) => v.group === 'projet').map(link).join('')}</div><div class="nav-group banc"><div class="nav-title">Banc</div>${views.filter((v) => v.group === 'banc').map(link).join('')}</div>`;
   const nav = byId('nav');
   if (nav.innerHTML !== html) nav.innerHTML = html;
-  byId('topbar-title').textContent = views.find((v) => v.id === current)!.name;
+  const name = views.find((v) => v.id === current)!.name;
+  const title = byId('topbar-title');
+  const t = `<b>${esc(name)}</b>${list.length > 1 ? `<span class="mono faint">${esc(pick || 'tous')}</span>` : ''}`;
+  if (title.innerHTML !== t) title.innerHTML = t;
 }
 
-function currentView() {
-  const id = location.hash.slice(1);
-  return views.some((v) => v.id === id) ? id : 'boucle';
-}
+const currentView = () => route().view;
 
 /* Écarts regroupés */
 
@@ -460,7 +528,7 @@ function causeHtml(cause: any) {
 function blame(fns: any) {
   if (!fns?.length) return '<span class="faint">aucune fonction modifiée exécutée dans ce pas</span>';
   return fns
-    .map((f: any) => `<span class="blame"><a href="#couverture" class="src-link" data-source="${esc(f.file)}|${f.lines?.[0] || 1}">${esc(short(f.file))} ${fnLabel(f.function)}</a>${f.lines?.length ? ` <span class="faint">lignes ${esc(f.lines.join(', '))}</span>` : ''}${f.inEarlierStep ? ` <span class="faint">exécutée au pas ${f.inEarlierStep}</span>` : ''}</span>`)
+    .map((f: any) => `<span class="blame"><a href="${esc(href('couverture', f.file))}" class="src-link" data-source="${esc(f.file)}|${f.lines?.[0] || 1}">${esc(short(f.file))} ${fnLabel(f.function)}</a>${f.lines?.length ? ` <span class="faint">lignes ${esc(f.lines.join(', '))}</span>` : ''}${f.inEarlierStep ? ` <span class="faint">exécutée au pas ${f.inEarlierStep}</span>` : ''}</span>`)
     .join('<br>');
 }
 
@@ -482,7 +550,7 @@ function decisionHtml(p: any) {
   return `<div class="decision">
     <strong>Proposition ${p.proposal}</strong>${tag(KINDP[p.kind] || p.kind)}${tag(t, c)}
     <span class="muted">par ${esc(p.proposedBy)} à ${time(p.createdAt)}</span>
-    ${p.decision ? `<span class="muted">${p.decision.decision === 'validated' ? 'validée' : 'refusée'} par <b>${esc(p.decision.by)}</b> à ${time(p.decision.at)}</span><span class="why">${esc(p.decision.reason)}</span>` : p.withdrawal ? `<span class="muted">retirée par <b>${esc(p.withdrawal.by)}</b> à ${time(p.withdrawal.at)}</span>` : p.status === 'pending' ? `<a href="#validations">validation</a>` : ''}
+    ${p.decision ? `<span class="muted">${p.decision.decision === 'validated' ? 'validée' : 'refusée'} par <b>${esc(p.decision.by)}</b> à ${time(p.decision.at)}</span><span class="why">${esc(p.decision.reason)}</span>` : p.withdrawal ? `<span class="muted">retirée par <b>${esc(p.withdrawal.by)}</b> à ${time(p.withdrawal.at)}</span>` : p.status === 'pending' ? `<a href="${esc(href('propositions', String(p.proposal)))}">carte de la proposition</a>` : ''}
   </div>`;
 }
 
@@ -527,27 +595,57 @@ async function loadRun(id: any) {
 
 /* Boucle */
 
+/** Ligne ouverte de Boucle : celle de l'adresse. */
+const boucleOpen = (key: string) => route().view === 'boucle' && route().obj === key;
+const goAttr = (view: string, key: string) => `data-go="${esc(href(view, route().view === view && route().obj === key ? '' : key))}"`;
+
+/** Bilan d'un changement : « 13 propres » ou « 3 en écart sur 12 ». */
+function balance(runs: any[]) {
+  const done = runs.filter((r) => r.outcome && r.outcome !== 'interrupted');
+  const bad = done.filter((r) => r.outcome !== 'clean').length;
+  if (!runs.length) return '';
+  if (!done.length) return tag(runs.some((r) => !r.outcome) ? 'rejeu en cours' : 'interrompu', runs.some((r) => !r.outcome) ? 'blue' : '');
+  return bad ? tag(`${bad} en écart sur ${done.length}`, 'red') : tag(`${done.length} ${done.length > 1 ? 'propres' : 'propre'}`, 'green');
+}
+
+/** Parcours propres d'un changement en bande : une cellule par parcours, son nom au survol. */
+function cleanStrip(project: string, runs: any[]) {
+  const clean = runs.filter((r) => r.outcome === 'clean' || r.outcome === null || r.outcome === 'interrupted');
+  if (!clean.length) return '';
+  return `<span class="strip sm" aria-label="parcours propres">${clean.map((r) => `<i class="${r.outcome ?? 'running'}" title="${esc(`${kindName(journeyKind(project, r.journey))}, ${r.journey}, ${OUTCOME[r.outcome ?? 'null'][0]}`)}"></i>`).join('')}</span>`;
+}
+
+const propTags = (props: any[]) => props.map((p: any) => `<a class="tag ${(PROPOSAL_STATUS[p.status] || [])[1] || ''}" href="${esc(href('propositions', String(p.proposal)))}">proposition ${p.proposal} ${(PROPOSAL_STATUS[p.status] || [p.status])[0]}</a>`).join('');
+
+/** Parcours d'un changement en écart, nommés : glyphe, nom, issue, groupes, propositions. */
+function deviantRuns(project: string, runs: any[]) {
+  return runs
+    .filter((r) => r.outcome && r.outcome !== 'clean' && r.outcome !== 'interrupted')
+    .map((r) => `<span class="run-chip">${kindGlyph(journeyKind(project, r.journey))}<span class="mono">${esc(r.journey)}</span>${outcomeTag(r.outcome)}${r.groups ? `<span class="faint">${plural(r.groups, 'groupe', 'groupes')}</span>` : ''}${propTags(r.proposals)}</span>`)
+    .join('');
+}
+
 function changeRow(c: any) {
-  const key = `change-${c.id}`;
-  const open = state.open.has(key);
-  const files = c.files.map((f: any) => `<span class="file">${esc(short(f.path))}${f.functions?.length ? ` <span class="fn">${esc(f.functions.join(', '))}</span>` : ''}</span>`).join('');
+  const key = `changement-${c.id}`;
+  const open = boucleOpen(key) || state.open.has(key);
+  const first = c.files[0] ? inProject(c.project, c.files[0].path) : '';
+  const more = c.files.length > 1 ? ` <span class="faint">+${c.files.length - 1}</span>` : '';
   const side = [];
   if (c.appDown) side.push(tag('application en panne', 'red'));
   if (!c.responded) side.push(tag('rejeu en cours', 'blue'));
-  else if (c.interrupted) side.push(tag('interrompu, repris au suivant'));
-  else side.push(`<span class="num">${dur(c.delayMs)}</span>`);
-  const runs = c.runs.map((r: any) => {
-    const devs = r.outcome === 'deviations' ? ` <span class="faint">${plural(r.groups, 'groupe', 'groupes')}</span>` : '';
-    const props = r.proposals.map((p: any) => tag(`proposition ${p.proposal} ${(PROPOSAL_STATUS[p.status] || [p.status])[0]}`, (PROPOSAL_STATUS[p.status] || [])[1] || '')).join(' ');
-    return `<span class="run-chip"><span class="mono">${esc(r.journey)}</span>${outcomeTag(r.outcome)}${devs}${props}</span>`;
-  });
-  const lines = [`<div class="files">${files}</div>`];
-  if (runs.length) lines.push(`<div class="runs">${runs.join('')}</div>`);
-  else if (c.responded && !c.interrupted) lines.push(`<div class="faint">aucun parcours rejoué</div>`);
+  else if (c.interrupted) side.push(tag('interrompu'));
+  else {
+    side.push(c.runs.length ? balance(c.runs) : `<span class="faint">aucun rejeu</span>`);
+    side.push(`<span class="num faint">${dur(c.delayMs)}</span>`);
+  }
+  const lines = [];
+  const devs = deviantRuns(c.project, c.runs);
+  const strip = cleanStrip(c.project, c.runs);
+  if (devs || strip) lines.push(`<div class="runs">${devs}${strip}</div>`);
   const fnBlamed = c.runs.flatMap((r: any) => r.functions).filter((f: any, i: any, a: any) => a.findIndex((x: any) => x.file === f.file && x.function === f.function) === i);
-  if (fnBlamed.length) lines.push(`<div class="blame"><span class="faint">désignée</span> ${fnBlamed.map((f: any) => `<a href="#couverture" class="src-link" data-source="${esc(f.file)}|${f.lines?.[0] || 1}">${esc(short(f.file))} ${fnLabel(f.function)}</a>`).join(', ')}</div>`);
+  if (fnBlamed.length) lines.push(`<div class="blame"><span class="faint">désignée</span> ${fnBlamed.map((f: any) => `<a href="${esc(href('couverture', f.file))}" class="src-link" data-source="${esc(f.file)}|${f.lines?.[0] || 1}">${esc(short(f.file))} ${fnLabel(f.function)}</a>`).join(', ')}</div>`);
   if (c.appDown?.cause) lines.push(causeHtml(c.appDown.cause));
-  if (c.uncovered.length) lines.push(`<div class="warn">${plural(c.uncovered.length, 'fonction modifiée non exercée', 'fonctions modifiées non exercées')}</div>`);
+  if (c.uncovered.length) lines.push(`<div class="warn">${plural(c.uncovered.length, 'fonction non exercée', 'fonctions non exercées')}</div>`);
   let body = '';
   if (open) {
     body += `<div class="block-title">Fichiers modifiés</div><ul class="plain-list">${c.files.map((f: any) => `<li class="file">${esc(f.path)} ${f.functions?.length ? `<span class="fn">${esc(f.functions.join(', '))}</span>` : ''} <span class="faint">${f.lines?.length ? `lignes ${esc(f.lines.join(', '))}` : 'aucune ligne'}</span></li>`).join('')}</ul>`;
@@ -555,69 +653,119 @@ function changeRow(c: any) {
     if (c.interrupted) body += `<div class="block-title">Interruption</div><div>${esc(c.interrupted)}</div>`;
     if (c.appDown) body += `<div class="block-title">Application en panne</div>${c.appDown.cause ? causeHtml(c.appDown.cause) : '<div class="muted">aucune cause lue</div>'}`;
     if (c.responded) body += `<div class="block-title">Réponse</div><div>${time(c.responseAt)}, ${dur(c.delayMs)} après la détection${c.notReplayed.length ? `<span class="muted">, non rejoués : ${esc(c.notReplayed.join(', '))}</span>` : ''}</div>`;
-    for (const r of c.runs) {
-      body += `<h3 style="margin-top:16px" class="run-chip"><span>Exécution ${r.run}</span><span class="mono">${esc(r.journey)}</span>${outcomeTag(r.outcome)}</h3>`;
+    if (c.runs.length) body += `<div class="block-title">Parcours rejoués</div><div class="runs">${c.runs.map((r: any) => `<span class="run-chip">${kindGlyph(journeyKind(c.project, r.journey))}<a class="mono" href="${esc(href('parcours', r.journey, c.project && chosen() ? c.project : null))}">${esc(r.journey)}</a>${outcomeTag(r.outcome)}</span>`).join('')}</div>`;
+    for (const r of c.runs.filter((r: any) => r.outcome !== 'clean')) {
+      body += `<h3 style="margin-top:16px" class="run-chip">${kindGlyph(journeyKind(c.project, r.journey))}<span class="mono">${esc(r.journey)}</span><span class="faint">exécution ${r.run}</span>${outcomeTag(r.outcome)}</h3>`;
       body += r.outcome === null ? '<div class="loading">rejeu en cours</div>' : runDetailHtml(r.run);
     }
-    if (c.uncovered.length) body += `<div class="block-title">Code modifié non exercé</div><ul class="plain-list">${c.uncovered.map((u: any) => `<li class="blame"><a href="#couverture" class="src-link" data-source="${esc(u.file)}|${u.lines?.[0] || 1}">${esc(short(u.file))} ${fnLabel(u.function)}</a> <span class="faint">lignes ${esc(u.lines.join(', '))}</span></li>`).join('')}</ul>`;
+    if (c.uncovered.length) body += `<div class="block-title">Code modifié non exercé</div><ul class="plain-list">${c.uncovered.map((u: any) => `<li class="blame"><a href="${esc(href('couverture', u.file))}" class="src-link" data-source="${esc(u.file)}|${u.lines?.[0] || 1}">${esc(short(u.file))} ${fnLabel(u.function)}</a> <span class="faint">lignes ${esc(u.lines.join(', '))}</span></li>`).join('')}</ul>`;
     if (c.unlinked.length) body += `<div class="block-title">Fichiers reliés à aucun parcours</div><ul class="plain-list">${c.unlinked.map((u: any) => `<li><span class="file">${esc(short(u.file))}</span> <span class="faint">${esc(u.reason)}</span></li>`).join('')}</ul>`;
   }
-  return `<div class="row ${open ? 'open' : ''}">
-    <div class="row-head" role="button" tabindex="0" aria-expanded="${open}" data-toggle="${key}">
+  return `<div class="row ${open ? 'open' : ''}" id="${key}">
+    <div class="row-head" role="button" tabindex="0" aria-expanded="${open}" ${goAttr('boucle', key)}>
       <span class="row-time">${time(c.at)}</span>
-      <span class="row-title">${projTag(c.project)}<strong>Changement ${c.id}</strong>${c.origin === 'startup' ? tag('au démarrage du banc') : ''}${c.includes?.length ? `<span class="faint">reprend ${esc(c.includes.join(', '))}</span>` : ''}</span>
+      <span class="row-title">${projTag(c.project)}<strong>Changement ${c.id}</strong><span class="file">${esc(first)}${more}</span>${c.origin === 'startup' ? tag('au démarrage') : ''}${c.includes?.length ? `<span class="faint">reprend ${esc(c.includes.join(', '))}</span>` : ''}</span>
       <span class="row-side">${side.join('')}</span>
-      <span class="row-lines">${lines.join('')}</span>
+      ${lines.length ? `<span class="row-lines">${lines.join('')}</span>` : ''}
     </div>
     ${open ? `<div class="row-body">${body}</div>` : ''}
   </div>`;
 }
 
 function replayRow(r: any) {
-  const key = `replay-${r.id}`;
-  const open = state.open.has(key);
-  return `<div class="row ${open ? 'open' : ''}">
-    <div class="row-head" role="button" tabindex="0" aria-expanded="${open}" data-toggle="${key}">
+  const key = `rejeu-${r.id}`;
+  const open = boucleOpen(key) || state.open.has(key);
+  return `<div class="row ${open ? 'open' : ''}" id="${key}">
+    <div class="row-head" role="button" tabindex="0" aria-expanded="${open}" ${goAttr('boucle', key)}>
       <span class="row-time">${time(r.at)}</span>
-      <span class="row-title">${projTag(r.project)}<strong>Rejeu demandé</strong><span class="mono">${esc(r.journey)}</span><span class="muted">par ${esc(r.by || 'inconnu')}</span></span>
-      <span class="row-side">${outcomeTag(r.outcome)}${r.finishedAt ? `<span class="num">${dur(new Date(r.finishedAt).getTime() - new Date(r.at).getTime())}</span>` : ''}</span>
-      <span class="row-lines">${r.outcome === 'deviations' ? `<span class="faint">${plural(r.deviations, 'écart', 'écarts')}</span>` : ''}${r.error ? `<span class="warn">${esc(clean(r.error))}</span>` : ''}${r.proposals.length ? `<span class="runs">${r.proposals.map((p: any) => tag(`proposition ${p.proposal} ${PROPOSAL_STATUS[p.status][0]}`, PROPOSAL_STATUS[p.status][1])).join('')}</span>` : ''}</span>
+      <span class="row-title">${kindGlyph(journeyKind(r.project, r.journey))}<strong class="mono">${esc(r.journey)}</strong>${projTag(r.project)}<span class="faint">demandé</span>${r.by ? `<span class="faint">${agentHtml(r.by)}</span>` : ''}</span>
+      <span class="row-side">${outcomeTag(r.outcome)}${r.finishedAt ? `<span class="num faint">${dur(new Date(r.finishedAt).getTime() - new Date(r.at).getTime())}</span>` : ''}</span>
+      ${r.outcome === 'deviations' || r.error || r.proposals.length ? `<span class="row-lines">${r.outcome === 'deviations' ? `<span class="faint">${plural(r.deviations, 'écart', 'écarts')}</span>` : ''}${r.error ? `<span class="warn">${esc(clean(r.error))}</span>` : ''}${r.proposals.length ? `<span class="runs">${propTags(r.proposals)}</span>` : ''}</span>` : ''}
     </div>
     ${open ? `<div class="row-body"><h3 class="run-chip"><span>Exécution ${r.id}</span></h3>${r.outcome === null ? '<div class="loading">rejeu en cours</div>' : runDetailHtml(r.id)}</div>` : ''}
   </div>`;
 }
 
 function proposalRow(p: any) {
-  const key = `proposal-${p.proposal}`;
-  const open = state.open.has(key);
+  const key = `proposition-${p.proposal}`;
+  const open = boucleOpen(key) || state.open.has(key);
   const [t, c] = PROPOSAL_STATUS[p.status];
-  return `<div class="row ${open ? 'open' : ''}">
-    <div class="row-head" role="button" tabindex="0" aria-expanded="${open}" data-toggle="${key}">
+  return `<div class="row ${open ? 'open' : ''}" id="${key}">
+    <div class="row-head" role="button" tabindex="0" aria-expanded="${open}" ${goAttr('boucle', key)}>
       <span class="row-time">${time(p.at)}</span>
-      <span class="row-title">${projTag(p.project)}<strong>Proposition ${p.proposal}</strong>${tag('référence')}<span class="mono">${esc(p.journey)}</span><span class="muted">par ${esc(p.proposedBy)}</span></span>
-      <span class="row-side">${tag(t, c)}</span>
+      <span class="row-title">${kindGlyph(journeyKind(p.project, p.journey))}<strong class="mono">${esc(p.journey)}</strong>${projTag(p.project)}<span class="faint">proposition ${p.proposal}</span><span class="faint">${agentHtml(p.proposedBy)}</span></span>
+      <span class="row-side">${p.status === 'pending' ? `<a class="tag blue" href="${esc(href('propositions', String(p.proposal)))}">${t}</a>` : tag(t, c)}</span>
     </div>
     ${open ? `<div class="row-body"><div class="block-title">Raison</div><div class="reason">${esc(p.reason)}</div>${decisionHtml(p)}</div>` : ''}
   </div>`;
 }
 
+/** Délais de réponse : nuage des réponses par changement, avec la médiane. */
+function delaysChart(all: any[], med: number | null) {
+  const width = Math.max(320, (byId('main').clientWidth || 900) - 26 - 48);
+  const height = 170;
+  const left = 46;
+  const bottom = 22;
+  const cap = Math.max(quantile(all.map((d: any) => d.delayMs), 0.95) * 1.4, 5000);
+  const maxV = Math.min(Math.max(...all.map((d: any) => d.delayMs), 1000), cap);
+  const niceMax = Math.ceil(maxV / 1000 / 5) * 5 * 1000 || 5000;
+  const plotW = width - left - 6;
+  const plotH = height - bottom - 8;
+  const t0 = new Date(all[0].at).getTime();
+  const t1 = Math.max(new Date(all[all.length - 1].at).getTime(), t0 + 60000);
+  const x = (t: any) => left + ((new Date(t).getTime() - t0) / (t1 - t0)) * plotW;
+  const y = (v: any) => 8 + plotH - (Math.min(v, niceMax) / niceMax) * plotH;
+  let svg = '';
+  for (let i = 0; i <= 5; i++) {
+    const v = (niceMax * i) / 5;
+    svg += `<line class="grid" x1="${left}" x2="${width - 6}" y1="${y(v)}" y2="${y(v)}"/><text x="${left - 6}" y="${y(v) + 4}" text-anchor="end">${nf.format(v / 1000)} s</text>`;
+  }
+  for (let i = 0; i <= 4; i++) {
+    const t = t0 + ((t1 - t0) * i) / 4;
+    svg += `<text x="${left + (plotW * i) / 4}" y="${height - 5}" text-anchor="${i === 0 ? 'start' : i === 4 ? 'end' : 'middle'}">${esc(time(t).slice(0, -3) || time(t))}</text>`;
+  }
+  if (med !== null) svg += `<line x1="${left}" x2="${width - 6}" y1="${y(med)}" y2="${y(med)}" stroke="var(--blue)" stroke-dasharray="5 4" stroke-width="1"/><text x="${left + 6}" y="${y(med) - 6}" style="fill:var(--blue)">médiane ${dur(med)}</text>`;
+  for (const d of all) {
+    const link = `data-go="${esc(href('boucle', `changement-${d.change}`))}"`;
+    if (d.delayMs > niceMax) {
+      const xx = x(d.at);
+      svg += `<path ${link} class="pt" d="M${(xx - 5).toFixed(1)} ${y(niceMax) + 7} L${xx.toFixed(1)} ${y(niceMax) - 1} L${(xx + 5).toFixed(1)} ${y(niceMax) + 7} Z" fill="var(--red)"><title>changement ${d.change}, ${time(d.at)}, ${dur(d.delayMs)}, hors échelle</title></path><text x="${(xx + 8).toFixed(1)}" y="${y(niceMax) + 7}" style="fill:var(--red)">${dur(d.delayMs)}</text>`;
+      continue;
+    }
+    if (d.appDown) {
+      const xx = x(d.at);
+      const yy = y(d.delayMs);
+      svg += `<rect ${link} class="pt" x="${(xx - 4.5).toFixed(1)}" y="${(yy - 4.5).toFixed(1)}" width="9" height="9" fill="var(--surface)" stroke="var(--red)" stroke-width="1.8"><title>changement ${d.change}, ${time(d.at)}, ${dur(d.delayMs)}, application en panne</title></rect>`;
+      continue;
+    }
+    const color = d.interrupted ? 'var(--slate-mark)' : d.deviations ? 'var(--red)' : 'var(--green)';
+    svg += `<circle ${link} class="pt" cx="${x(d.at).toFixed(1)}" cy="${y(d.delayMs).toFixed(1)}" r="${d.interrupted ? 3 : 4}" fill="${d.interrupted ? 'var(--surface)' : color}" stroke="${color}" stroke-width="1.5"><title>changement ${d.change}, ${time(d.at)}, ${dur(d.delayMs)}, ${plural(d.replayed, 'parcours rejoué', 'parcours rejoués')}${d.interrupted ? ', interrompu' : ''}</title></circle>`;
+  }
+  const legend = `<div class="legend"><span><i style="background:var(--green)"></i>propre</span><span><i style="background:var(--red)"></i>écart</span><span><i style="border:1.5px solid var(--slate-mark);background:var(--surface)"></i>interrompu</span>${all.some((d: any) => d.appDown) ? '<span><i style="border:1.8px solid var(--red);background:var(--surface);border-radius:0"></i>application en panne</span>' : ''}${all.some((d: any) => d.delayMs > niceMax) ? '<span><i style="background:var(--red);clip-path:polygon(50% 0,100% 100%,0 100%)"></i>hors échelle</span>' : ''}</div>`;
+  return `<div class="chart delays"><svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Délai de réponse par changement de code">${svg}</svg>${legend}</div>`;
+}
+
 function viewBoucle(s: any) {
   const loop = s.loop || [];
-  const responded = (s.delays || []).filter((d: any) => !d.interrupted);
-  const lastDelay = responded.length ? responded[responded.length - 1].delayMs : null;
-  const med = median(responded.map((d: any) => d.delayMs));
+  const all = s.delays || [];
+  const ok = all.filter((d: any) => !d.interrupted);
+  const vals = ok.map((d: any) => d.delayMs);
+  const med = median(vals);
   const changes = loop.filter((x: any) => x.type === 'change');
   const devs = changes.slice(0, 20).filter((c: any) => c.runs.some((r: any) => r.outcome && r.outcome !== 'clean' && r.outcome !== 'interrupted')).length;
   const figures = `<div class="figures">
-    <div class="figure"><div class="figure-value num">${changes.length}</div><div class="figure-name">changements de code</div></div>
-    <div class="figure"><div class="figure-value num">${lastDelay === null ? '—' : dur(lastDelay)}</div><div class="figure-name">dernière réponse</div></div>
+    <div class="figure"><div class="figure-value num">${s.changeCount ?? changes.length}</div><div class="figure-name">changements</div></div>
+    <div class="figure"><div class="figure-value num">${vals.length ? dur(vals[vals.length - 1]) : '—'}</div><div class="figure-name">dernière réponse</div></div>
     <div class="figure"><div class="figure-value num">${med === null ? '—' : dur(med)}</div><div class="figure-name">réponse médiane</div></div>
-    <div class="figure"><div class="figure-value num ${devs ? 'red' : 'green'}">${devs}</div><div class="figure-name">en écart sur les 20 derniers ${info('Changements dont au moins un rejeu s\'écarte de la référence, échoue ou se termine en erreur.')}</div></div>
-    <div class="figure"><div class="figure-value num ${s.pending.length ? '' : 'green'}">${s.pending.length}</div><div class="figure-name">propositions en attente</div></div>
+    <div class="figure"><div class="figure-value num">${vals.length ? dur(quantile(vals, 0.9)) : '—'}</div><div class="figure-name">9 sur 10 sous</div></div>
+    <div class="figure"><div class="figure-value num">${vals.length ? dur(Math.max(...vals)) : '—'}</div><div class="figure-name">la plus longue</div></div>
+    <div class="figure"><div class="figure-value num ${devs ? 'red' : 'green'}">${devs}</div><div class="figure-name">en écart sur 20 ${info('Changements dont au moins un rejeu s\'écarte de la référence, échoue ou se termine en erreur, parmi les 20 derniers.')}</div></div>
+    <a class="figure" href="${esc(href('propositions'))}"><div class="figure-value num ${s.pending.length ? 'blue' : ''}">${s.pending.length}</div><div class="figure-name">propositions en attente</div></a>
   </div>`;
+  const chart = all.length ? delaysChart(all, med) : '';
   const rows = loop.slice(0, state.loopLimit).map((x: any) => (x.type === 'change' ? changeRow(x) : x.type === 'replay' ? replayRow(x) : proposalRow(x))).join('');
-  return `<div class="view-head"><h1>Boucle</h1><span class="faint">${plural(loop.length, 'événement', 'événements')}</span></div>${figures}
-    ${rows ? `<div class="list">${rows}</div>${loop.length > state.loopLimit ? `<div style="margin-top:10px"><button type="button" class="btn" data-more>${Math.min(40, loop.length - state.loopLimit)} événements plus anciens</button></div>` : ''}` : empty('Aucun changement de code', '')}`;
+  return `<div class="view-head"><h1>Boucle</h1><a class="faint" href="${esc(href('propositions'))}">décisions</a></div>${figures}${chart}
+    ${rows ? `<h2>Fil</h2><div class="list">${rows}</div>${loop.length > state.loopLimit ? `<div style="margin-top:10px"><button type="button" class="btn" data-more>${Math.min(40, loop.length - state.loopLimit)} événements plus anciens</button></div>` : ''}` : empty('Aucun changement de code', '')}`;
 }
 
 /* Validations */
@@ -653,8 +801,8 @@ function proposalCard(p: any) {
   const selfName = name.trim() && name.trim() === p.proposedBy.trim();
   const vars = Object.entries(p.variables || {});
   return `<article class="proposal" id="proposal-${p.id}">
-    <div class="proposal-head">${projTag(p.project)}<h3>Proposition ${p.id}</h3>${tag(KINDP[p.kind] || p.kind, 'blue')}<span class="mono">${esc(p.journey)}</span>
-      <span class="muted">par ${esc(p.proposedBy)} à ${time(p.createdAt)}</span>${p.run ? `<span class="muted">exécution ${p.run}</span>` : ''}</div>
+    <div class="proposal-head">${kindGlyph(journeyKind(p.project, p.journey))}<h3 class="mono">${esc(p.journey)}</h3>${projTag(p.project)}<span class="faint">proposition ${p.id}</span>${tag(KINDP[p.kind] || p.kind, 'blue')}
+      <span class="muted">${agentHtml(p.proposedBy)} à ${time(p.createdAt)}</span>${p.run ? `<span class="muted">exécution ${p.run}</span>` : ''}</div>
     <div class="proposal-section"><div class="block-title">Raison du proposant</div><div class="reason">${esc(p.reason)}</div>
       ${vars.length ? `<div class="block-title">Variables de l'exécution</div><div class="ignored">${vars.map(([k, v]) => `\${${esc(k)}} = ${esc(v)}`).join(', ')}</div>` : ''}
       ${p.comparedTo ? `<div class="block-title">Référence comparée</div><div>${stale ? `<span class="warn">référence ${p.comparedTo.reference}, remplacée depuis par la référence ${p.comparedTo.active}</span>` : `référence ${p.comparedTo.reference}, active`}</div>` : ''}
@@ -675,16 +823,16 @@ function proposalCard(p: any) {
   </article>`;
 }
 
-function viewValidations(s: any) {
+function viewPropositions(s: any) {
   const pending = s.pending || [];
   const decisions = s.decisions || [];
   const list = pending.length ? pending.map(proposalCard).join('') : empty('Aucune proposition en attente', '');
   const table = decisions.length
     ? `<div class="table-wrap"><table class="stack"><thead><tr><th class="tight">Date</th><th class="tight">Proposition</th><th class="tight">Parcours</th><th class="tight">Décision</th><th>Proposant</th><th>Par</th><th>Raison</th></tr></thead><tbody>
-      ${decisions.map((d: any) => `<tr><td class="time lead">${time(d.at)}</td><td class="tight lead"><b class="num">Proposition ${d.proposal_id}</b> <span class="faint">${esc(KINDP[d.kind])}</span></td><td class="mono tight lead">${esc(d.journey_name)}</td><td class="tight lead">${d.decision === 'validated' ? tag('validée', 'green') : tag('refusée')}</td><td class="mono" data-label="Proposant">${esc(d.proposed_by)}</td><td data-label="Par">${esc(d.validated_by)}</td><td class="full"><div class="clamp" title="${esc(d.reason)}">${esc(d.reason)}</div></td></tr>`).join('')}
+      ${decisions.map((d: any) => `<tr><td class="time lead">${time(d.at)}</td><td class="tight lead"><b class="num">Proposition ${d.proposal_id}</b> <span class="faint">${esc(KINDP[d.kind])}</span></td><td class="mono tight lead">${kindGlyph(journeyKind(d.project, d.journey_name))} ${esc(d.journey_name)} ${projTag(d.project)}</td><td class="tight lead">${d.decision === 'validated' ? tag('validée', 'green') : tag('refusée')}</td><td class="mono" data-label="Proposant">${agentHtml(d.proposed_by)}</td><td data-label="Par">${agentHtml(d.validated_by)}</td><td class="full"><div class="clamp" title="${esc(d.reason)}">${esc(d.reason)}</div></td></tr>`).join('')}
       </tbody></table></div>`
     : empty('Aucune décision', '');
-  return `<div class="view-head"><h1>Validations</h1><span class="faint">${plural(pending.length, 'proposition en attente', 'propositions en attente')} ${info('La décision enregistre le nom déclaré, la raison et la date. Une décision sous le nom du proposant est refusée, comme la validation d\'un remplacement comparé à une référence qui n\'est plus active.')}</span></div>
+  return `<div class="view-head"><h1>Propositions</h1><span class="faint">${plural(pending.length, 'proposition en attente', 'propositions en attente')} ${info('La décision enregistre le nom déclaré, la raison et la date. Une décision sous le nom du proposant est refusée, comme la validation d\'un remplacement comparé à une référence qui n\'est plus active.')}</span></div>
     ${list}<h2>Décisions</h2>${table}`;
 }
 
@@ -784,30 +932,184 @@ async function loadThread(name: string, key: string) {
   }
 }
 
+/** Filtre de sorte en tête de Parcours et de Direct : toutes, puis chaque sorte présente, avec son nombre. */
+function kindFilter(counts: Record<string, number>) {
+  const cur = route().q.get('sorte') || '';
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  const kinds = [...KINDS.filter((k) => counts[k] !== undefined), ...Object.keys(counts).filter((k) => !KINDS.includes(k))];
+  const btn = (k: string, label: string, n: number) => `<button type="button" data-sorte="${esc(k)}" aria-pressed="${cur === k}">${k ? kindGlyph(k) : ''}<span>${esc(label)}</span><span class="num faint">${n}</span></button>`;
+  return `<span class="seg kinds" role="group" aria-label="Sorte">${btn('', 'Toutes sortes', total)}${kinds.map((k) => btn(k, kindName(k) === 'navigateur' ? 'Navigateur' : kindName(k), counts[k])).join('')}</span>`;
+}
+
+/** Parcours à surveiller : dernière issue en écart, sans référence, proposition en attente. */
+const watched = (j: any) => deviant(j.lastRun?.outcome) || j.state !== 'référence' || j.pending.length > 0;
+const VOIR: Record<string, [string, (j: any) => boolean]> = {
+  ecart: ['en écart', (j) => deviant(j.lastRun?.outcome)],
+  jamais: ['jamais rejoués', (j) => !j.lastRun],
+};
+
+function journeyRow(j: any, scope: string | null) {
+  const open = route().view === 'parcours' && route().obj === j.name;
+  const hist = j.history.slice(-20);
+  const strip = `${'<i class="none"></i>'.repeat(Math.max(0, 20 - hist.length))}${hist.map((r: any) => `<i class="${r.outcome ?? 'running'} ${r.trigger === 'agent' ? 'agent' : ''}" title="exécution ${r.id}, ${OUTCOME[r.outcome ?? 'null'][0]}, ${time(r.at)}"></i>`).join('')}`;
+  const marks = [];
+  if (j.state !== 'référence') marks.push(tag(j.state, JSTATE[j.state]));
+  if (j.pending.length) marks.push(tag(plural(j.pending.length, 'proposition', 'propositions'), 'blue'));
+  if (j.running) marks.push(tag(`pas ${j.running.step}`, 'blue'));
+  const last = j.lastRun ? `<span class="num faint">${time(j.lastRun.at)}</span>${outcomeTag(j.lastRun.outcome)}` : '<span class="faint">jamais rejoué</span>';
+  let body = '';
+  if (open) {
+    const total = Object.entries(j.counts as Record<string, number>).filter(([, n]) => n);
+    const totals = total.map(([o, n]) => `<span class="${deviant(o) ? 'warn' : ''}"><b class="num">${n}</b> ${esc(o === 'clean' ? (n > 1 ? 'propres' : 'propre') : o === 'deviations' ? 'en écart' : o === 'failed' ? 'pas impossible' : o === 'error' ? 'en erreur' : n > 1 ? 'interrompues' : 'interrompue')}</span>`);
+    body += `<div class="jr-facts">${j.title ? `<span class="muted">${esc(j.title)}</span>` : ''}${j.steps ? `<span><b class="num">${j.steps}</b> pas</span>` : ''}${totals.join('')}${j.lastRun ? `<span class="faint">dernière exécution ${j.lastRun.id}</span>` : ''}</div>`;
+    if (j.pending.length) body += `<div class="block-title">Propositions en attente</div><div class="runs">${j.pending.map((id: number) => `<a class="tag blue" href="${esc(href('propositions', String(id), scope))}">proposition ${id}</a>`).join('')}</div>`;
+    body += j.kind === 'http' ? threadSection(j) : displaySection(j);
+    body += `<div class="block-title">Historique des références</div>${j.references.length ? j.references.map((r: any) => `<div class="ref"><div>${tag(r.state, JSTATE[r.state])}</div><div><b>Référence ${r.id}</b> <span class="muted">du ${time(r.since)}${r.until ? ` au ${time(r.until)}, remplacée par la référence ${r.replacedBy}` : ''}</span><br><span class="muted">proposition ${r.proposal} (${esc(KINDP[r.kind])}) par ${agentHtml(r.proposedBy)}, validée par ${agentHtml(r.validatedBy)}</span></div><div class="why ${state.open.has(`reason-${r.id}`) ? '' : 'one-line'}" role="button" tabindex="0" aria-expanded="${state.open.has(`reason-${r.id}`)}" data-toggle="reason-${r.id}" title="${state.open.has(`reason-${r.id}`) ? '' : esc(r.reason)}">${esc(r.reason)}</div></div>`).join('') : '<div class="faint">aucune référence validée</div>'}`;
+  }
+  return `<div class="jr ${open ? 'open' : ''}" id="parcours-${esc(j.name)}">
+    <a class="jr-head" href="${esc(href('parcours', open ? '' : j.name, scope, route().q.toString()))}" aria-expanded="${open}">
+      <span class="jr-kind">${kindGlyph(j.kind)}</span>
+      <span class="jr-name"><span class="mono">${esc(j.name)}</span>${j.title ? `<span class="jr-title">${esc(j.title)}</span>` : ''}</span>
+      <span class="jr-marks">${marks.join('')}</span>
+      <span class="strip jr-strip" aria-label="20 dernières exécutions">${strip}</span>
+      <span class="jr-last">${last}</span>
+    </a>
+    ${open ? `<div class="jr-body">${body}</div>` : ''}
+  </div>`;
+}
+
 function viewParcours(s: any) {
   const items = s.journeys || [];
   if (!items.length) return `<div class="view-head"><h1>Parcours</h1></div>${empty('Aucun parcours', '')}`;
-  const cards = items.map((j: any) => {
-    const key = `journey-${j.name}`;
-    const open = state.open.has(key);
-    const strip = j.history.map((r: any) => `<i class="${r.outcome ?? 'running'} ${r.trigger === 'agent' ? 'agent' : ''}" title="exécution ${r.id}, ${OUTCOME[r.outcome ?? 'null'][0]}, ${time(r.at)}"></i>`).join('');
-    const facts = [];
-    if (j.steps) facts.push(`<span><b>${j.steps}</b> pas</span>`);
-    if (j.lastRun) facts.push(`<span>dernière exécution <b>${j.lastRun.id}</b> à ${time(j.lastRun.at)} ${outcomeTag(j.lastRun.outcome)}</span>`);
-    const total = Object.values(j.counts as Record<string, number>).reduce((a, b) => a + b, 0);
-    if (total) facts.push(`<span><b>${total}</b> exécutions, ${j.counts.clean || 0} propres, ${(j.counts.deviations || 0) + (j.counts.failed || 0)} en écart, ${j.counts.error || 0} en erreur, ${j.counts.interrupted || 0} interrompues</span>`);
-    if (j.pending.length) facts.push(`<span><a href="#validations">${plural(j.pending.length, 'proposition en attente', 'propositions en attente')}</a></span>`);
-    return `<article class="journey">
-      <div class="journey-head" role="button" tabindex="0" aria-expanded="${open}" data-toggle="${key}">
-        <div class="journey-name">${projTag(j.project)}<span class="mono">${esc(j.name)}</span>${j.kind === 'http' ? tag('HTTP') : ''}${tag(j.state, JSTATE[j.state])}${j.running ? tag(`rejeu en cours, pas ${j.running.step}`, 'blue') : ''}</div>
-        <div class="strip" aria-label="exécutions récentes">${strip}</div>
-        ${j.title ? `<div class="journey-title">${esc(j.title)}</div>` : ''}
-        <div class="journey-facts">${facts.join('')}</div>
-      </div>
-      ${open ? `<div class="journey-body">${j.kind === 'http' ? threadSection(j) : displaySection(j)}<div class="block-title">Historique des références</div>${j.references.length ? j.references.map((r: any) => `<div class="ref"><div>${tag(r.state, JSTATE[r.state])}</div><div><b>Référence ${r.id}</b> <span class="muted">du ${time(r.since)}${r.until ? ` au ${time(r.until)}, remplacée par la référence ${r.replacedBy}` : ''}</span><br><span class="muted">proposition ${r.proposal} (${esc(KINDP[r.kind])}) par ${esc(r.proposedBy)}, validée par ${esc(r.validatedBy)}</span></div><div class="why ${state.open.has(`reason-${r.id}`) ? '' : 'one-line'}" role="button" tabindex="0" aria-expanded="${state.open.has(`reason-${r.id}`)}" data-toggle="reason-${r.id}" title="${state.open.has(`reason-${r.id}`) ? '' : esc(r.reason)}">${esc(r.reason)}</div></div>`).join('') : '<div class="faint">aucune référence validée</div>'}</div>` : ''}
-    </article>`;
+  const q = route().q;
+  const sorte = q.get('sorte') || '';
+  const voir = VOIR[q.get('voir') || ''] ? q.get('voir')! : '';
+  const counts: Record<string, number> = {};
+  for (const j of items) counts[j.kind] = (counts[j.kind] || 0) + 1;
+  const shown = items.filter((j: any) => (!sorte || j.kind === sorte) && (!voir || VOIR[voir][1](j)));
+  const order = (a: any, b: any) => Number(watched(b)) - Number(watched(a)) || a.name.localeCompare(b.name);
+  const groups = allProjects() ? projectsOf(state.snap).map((p) => ({ name: p.name, list: shown.filter((j: any) => j.project === p.name) })) : [{ name: '', list: shown }];
+  const list = groups
+    .filter((g) => g.list.length)
+    .map((g) => `${g.name ? `<div class="jr-group"><a class="mono" href="${esc(href('parcours', '', g.name))}">${esc(g.name)}</a><span class="faint num">${g.list.length}</span></div>` : ''}${[...g.list].sort(order).map((j: any) => journeyRow(j, null)).join('')}`)
+    .join('');
+  const chip = voir ? `<button type="button" class="tag filter-chip" data-voir="">${esc(VOIR[voir][0])}${svg('close')}</button>` : '';
+  const legend = `<span class="legend"><span><i style="background:var(--green)"></i>propre</span><span><i style="background:var(--red)"></i>écart</span><span><i style="background:var(--slate-mark);opacity:.55"></i>interrompu</span><span><i style="background:var(--blue)"></i>en cours</span><span><i style="background:var(--ink-3);height:7px"></i>demandé</span></span>`;
+  return `<div class="view-head"><h1>Parcours</h1>${legend}</div><div class="filters">${kindFilter(counts)}${chip}</div>${list ? `<div class="jr-list">${list}</div>` : empty('Aucun parcours', '')}`;
+}
+
+/* Synthèse */
+
+function viewSynthese(s: any) {
+  const all = state.snap;
+  const journeys = s.journeys || [];
+  const ls = liveStatus();
+  const line = (cls: string, n: any, label: string, link: string, detail = '') =>
+    `<a class="sy-line ${cls}" href="${esc(link)}"><span class="sy-n num">${n}</span><span class="sy-label">${esc(label)}</span>${detail ? `<span class="sy-detail mono">${esc(detail)}</span>` : ''}</a>`;
+
+  /* Points ouverts */
+  const points = [];
+  const devJ = journeys.filter((j: any) => deviant(j.lastRun?.outcome));
+  if (devJ.length) points.push(line('red', devJ.length, 'parcours en écart', href('parcours', '', null, 'voir=ecart'), devJ.map((j: any) => j.name).join(', ')));
+  const down = projectsOf(s).filter((p) => {
+    const st = probeState(ls.probes.apps?.[p.name]);
+    return st && st !== 'en marche';
   });
-  return `<div class="view-head"><h1>Parcours</h1><span class="legend"><span><i style="background:var(--green)"></i>propre</span><span><i style="background:var(--red)"></i>écart ou erreur</span><span><i style="background:var(--slate-mark);opacity:.55"></i>interrompu</span><span><i style="background:var(--blue)"></i>en cours</span><span><i style="background:var(--ink-3);height:7px"></i>rejeu demandé par un agent</span></span></div><div class="journeys">${cards.join('')}</div>`;
+  if (down.length) points.push(line('red', down.length, down.length > 1 ? 'instances arrêtées' : 'instance arrêtée', href('direct'), down.map((p) => p.name).join(', ')));
+  const unc = s.coverage?.uncovered || [];
+  if (unc.length) points.push(line('red', unc.length, unc.length > 1 ? 'fonctions non exercées' : 'fonction non exercée', href('couverture'), [...new Set(unc.map((u: any) => u.function))].join(', ')));
+  const never = journeys.filter((j: any) => !j.lastRun);
+  if (never.length) points.push(line('', never.length, never.length > 1 ? 'parcours jamais rejoués' : 'parcours jamais rejoué', href('parcours', '', null, 'voir=jamais'), never.map((j: any) => j.name).join(', ')));
+  const pending = s.pending || [];
+  if (pending.length) points.push(line('blue', pending.length, pending.length > 1 ? 'propositions en attente' : 'proposition en attente', href('propositions'), pending.map((p: any) => p.journey).join(', ')));
+  const fbOpen = (s.feedback || []).filter((f: any) => fbStatusOf(f) === 'ouvert').length;
+  if (fbOpen) points.push(line('', fbOpen, fbOpen > 1 ? 'retours ouverts' : 'retour ouvert', href('retours')));
+  const pointsHtml = points.length ? points.join('') : `<div class="sy-line green"><span class="dot ok"></span><span class="sy-label">Aucun point ouvert</span></div>`;
+
+  /* Projets */
+  const projects = projectsOf(s).map((p) => {
+    const own = (all?.journeys || []).filter((j: any) => j.project === p.name);
+    const st = probeState(ls.probes.apps?.[p.name]);
+    const byKind = KINDS.filter((k) => own.some((j: any) => j.kind === k)).map((k) => `<span class="sy-kind">${kindGlyph(k)}<span class="num">${own.filter((j: any) => j.kind === k).length}</span></span>`).join('');
+    const squares = [...own]
+      .sort((a: any, b: any) => Number(watched(b)) - Number(watched(a)) || a.name.localeCompare(b.name))
+      .map((j: any) => `<a class="${j.lastRun?.outcome ?? (j.running ? 'running' : 'none')}" href="${esc(href('parcours', j.name, p.name))}" title="${esc(`${j.name}, ${j.lastRun ? OUTCOME[j.lastRun.outcome ?? 'null'][0] : 'jamais rejoué'}`)}"></a>`)
+      .join('');
+    const share = all?.coverage?.byProject?.[p.name]?.exercisedShare;
+    const med = median((all?.delays || []).filter((d: any) => d.project === p.name && !d.interrupted).map((d: any) => d.delayMs));
+    const lc = all?.lastChanges?.[p.name];
+    return `<div class="sy-project">
+      <span class="dot ${st === 'en marche' ? 'ok' : st ? 'bad' : 'hollow'}" title="${esc(`instance ${FEMININE[st] || st || 'inconnue'}`)}"></span>
+      <a class="sy-pname mono" href="${esc(href('synthese', '', p.name))}">${esc(p.name)}</a>
+      <span class="sy-kinds">${byKind}</span>
+      <span class="sy-squares">${squares}</span>
+      <span class="sy-fig" title="part exercée"><span class="num">${share === undefined ? '—' : `${nf.format(share)} %`}</span><span class="faint">exercé</span></span>
+      <span class="sy-fig" title="réponse médiane"><span class="num">${med === null ? '—' : dur(med)}</span><span class="faint">médiane</span></span>
+      ${lc ? `<a class="sy-fig" href="${esc(href('boucle', `changement-${lc.id}`, p.name))}"><span class="num">n° ${lc.id}</span><span class="faint num">${time(lc.at)}</span></a>` : '<span class="sy-fig faint">aucun changement</span>'}
+    </div>`;
+  });
+
+  /* Rejeu en cours */
+  const sum = live.summary();
+  let runHtml = '';
+  if (sum.running.length) runHtml = `<div class="sy-tiles ${sum.running.length > 1 ? 'many' : ''}">${sum.running.slice(0, 4).map((e) => live.tile(e, false, href('direct', sum.key(e)))).join('')}</div>`;
+  else if ((s.activeRuns || []).length) {
+    runHtml = (s.activeRuns || []).map((r: any) => `<a class="sy-line" href="${esc(href('direct'))}"><span class="dot busy pulse"></span>${kindGlyph(journeyKind(r.project, r.journey))}<b class="mono">${esc(r.journey)}</b><span class="num faint">pas ${r.step}${r.steps ? `/${r.steps}` : ''}</span></a>`).join('');
+  } else {
+    const e = sum.last;
+    runHtml = e
+      ? `<a class="sy-line sy-last" href="${esc(href('direct', sum.key(e)))}"><span class="faint">au repos</span><span class="num faint">${time(e.finishedAt)}</span>${kindGlyph(sum.kindOf(e))}<b class="mono">${esc(e.journey)}</b>${live.outcomeTag(e)}<span class="num faint">${live.elapsed(e)}</span></a>`
+      : `<div class="sy-line faint"><span class="dot"></span>au repos</div>`;
+  }
+
+  /* Agents actifs : une action dans l'heure, ou une session ouverte */
+  const now = Date.now();
+  const hour = 3600 * 1000;
+  const timeline = all?.timeline || [];
+  const active = (all?.agents || []).filter((a: any) => a.open.length || now - new Date(a.last).getTime() < hour);
+  const agentsHtml = active.length
+    ? active
+        .slice(0, 6)
+        .map((a: any) => {
+          const mins = new Array(30).fill(0);
+          for (const e of timeline) {
+            if (e.agent !== a.agent) continue;
+            const age = now - new Date(e.at).getTime();
+            if (age >= 0 && age < hour) mins[29 - Math.floor(age / 120000)]++;
+          }
+          const bar = `<span class="sy-act" aria-label="activité de la dernière heure">${mins.map((n) => `<i class="${n ? 'on' : ''}"></i>`).join('')}</span>`;
+          const sess = a.open.map((o: any) => `${tag(o.journey, 'blue')}<span class="faint num">${plural(o.steps, 'pas', 'pas')}</span>`).join('');
+          return `<a class="sy-agent" href="${esc(href('agents'))}">${agentHtml(a.agent)}<span class="sy-sess">${sess}</span>${bar}<span class="num faint">${time(a.last)}</span></a>`;
+        })
+        .join('')
+    : `<div class="sy-line faint"><span class="dot"></span>aucun agent actif</div>`;
+
+  /* Derniers changements */
+  const changes = (s.loop || []).filter((x: any) => x.type === 'change').slice(0, 8);
+  const changesHtml = changes.length
+    ? changes
+        .map((c: any) => {
+          const devs = c.runs.filter((r: any) => r.outcome && r.outcome !== 'clean' && r.outcome !== 'interrupted');
+          const state = !c.responded ? tag('rejeu en cours', 'blue') : c.interrupted ? tag('interrompu') : c.appDown ? tag('application en panne', 'red') : c.runs.length ? balance(c.runs) : '<span class="faint">aucun rejeu</span>';
+          return `<a class="sy-change" href="${esc(href('boucle', `changement-${c.id}`))}">
+            <span class="num faint">${time(c.at)}</span><span class="num">n° ${c.id}</span>
+            <span class="sy-cfile">${projTag(c.project)}<span class="mono">${esc(c.files[0] ? inProject(c.project, c.files[0].path) : '')}</span></span>
+            <span class="sy-cstate">${state}</span>
+            <span class="sy-cdevs">${devs.slice(0, 1).map((r: any) => `<span class="run-chip">${kindGlyph(journeyKind(c.project, r.journey))}<span class="mono">${esc(r.journey)}</span></span>`).join('')}${devs.length > 1 ? `<span class="faint num">+${devs.length - 1}</span>` : ''}</span>
+            <span class="num faint sy-cdelay">${c.responded ? dur(c.delayMs) : ''}</span>
+          </a>`;
+        })
+        .join('')
+    : `<div class="sy-line faint">aucun changement</div>`;
+
+  return `<div class="view-head"><h1>Synthèse</h1></div>
+    <div class="sy">
+      <section class="sy-block sy-points"><h2>Points ouverts</h2><div class="sy-list">${pointsHtml}</div></section>
+      <section class="sy-block sy-run"><h2><a href="${esc(href('direct'))}">Rejeu en cours</a></h2>${runHtml}</section>
+      <section class="sy-block sy-projects"><h2>Projets</h2><div class="sy-list">${projects.join('')}</div></section>
+      <section class="sy-block sy-changes"><h2><a href="${esc(href('boucle'))}">Derniers changements</a></h2><div class="sy-list">${changesHtml}</div></section>
+      <section class="sy-block sy-agents"><h2><a href="${esc(href('agents'))}">Agents actifs</a></h2><div class="sy-list">${agentsHtml}</div></section>
+    </div>`;
 }
 
 /* Couverture */
@@ -841,7 +1143,7 @@ const srcSaved = (() => {
   }
 })();
 const src: { [k: string]: any } = {
-  path: srcSaved.path || null,
+  path: (route().view === 'couverture' && route().obj) || srcSaved.path || null,
   mode: 'courante',
   line: null,
   data: null,
@@ -1456,8 +1758,13 @@ function openSource(path: any, line: any, { scroll = true, fromExplorer = false 
   }
   src.line = line ? Number(line) : null;
   if (explorer) explorer.setOpen(path, !fromExplorer);
-  if (currentView() !== 'couverture') location.hash = '#couverture';
+  const target = href('couverture', path);
+  if (currentView() !== 'couverture') location.hash = target;
   else {
+    if (location.hash !== target) {
+      if (fromExplorer) history.replaceState(null, '', target);
+      else history.pushState(null, '', target);
+    }
     state.rendered = '';
     render();
   }
@@ -1479,9 +1786,9 @@ function viewAgents(s: any) {
   const first = Math.min(...(s.timeline || []).map((e: any) => new Date(e.at).getTime()), now - 3600 * 1000);
   const from = range ? now - range * 3600 * 1000 : first - Math.max(60000, (now - first) * 0.02);
   const events = (s.timeline || []).filter((e: any) => new Date(e.at).getTime() >= from);
-  const lanes = [...new Set(agents.map((a: any) => a.agent))].filter((a) => events.some((e: any) => e.agent === a));
+  const lanes = [...new Set(agents.map((a: any) => a.agent))].filter((a) => events.some((e: any) => e.agent === a)) as string[];
   const width = Math.max(320, (byId('main').clientWidth || 900) - 26);
-  const longest = Math.max(0, ...agents.map((a: any) => a.agent.length));
+  const longest = Math.max(0, ...agents.map((a: any) => agentName(a.agent).length));
   const labelW = width < 560 ? 0 : Math.min(Math.round(width * 0.42), Math.max(140, Math.ceil(longest * 6.4) + 16));
   const laneH = width < 560 ? 38 : 26;
   const top = 8;
@@ -1499,7 +1806,7 @@ function viewAgents(s: any) {
     const y = top + i * laneH;
     const mid = width < 560 ? y + 26 : y + laneH / 2;
     svg += `<line class="axis" x1="${labelW}" x2="${width - 8}" y1="${mid}" y2="${mid}"/>`;
-    svg += width < 560 ? `<text class="lane-name" x="0" y="${y + 11}">${esc(a)}</text>` : `<text class="lane-name" x="0" y="${mid + 4}">${esc(a)}</text>`;
+    svg += width < 560 ? `<text class="lane-name" x="0" y="${y + 11}">${esc(agentName(a))}<title>${esc(a)}</title></text>` : `<text class="lane-name" x="0" y="${mid + 4}">${esc(agentName(a))}<title>${esc(a)}</title></text>`;
     for (const e of events.filter((e: any) => e.agent === a)) {
       const [label, color] = EVENT[e.kind] || [e.kind, 'var(--ink-3)'];
       const xx = x(e.at).toFixed(1);
@@ -1513,12 +1820,19 @@ function viewAgents(s: any) {
   const shape = (k: any, c: any) => (k === 'feedback' ? `border:1.5px solid ${c};background:var(--surface);border-radius:50%` : k === 'proposal' ? `background:${c};transform:rotate(45deg) scale(.8)` : k === 'replay-started' ? `background:${c};width:3px;height:12px` : k === 'action' ? `background:${c};width:2px;height:9px` : `background:${c}`);
   const legend = `<div class="legend">${Object.entries(EVENT).map(([k, [l, c]]) => `<span><i style="${shape(k, c)}"></i>${l}</span>`).join('')}</div>`;
   const chart = lanes.length ? `<div class="chart"><svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Activité des agents dans le temps">${svg}</svg>${legend}</div>` : empty('Aucune activité sur cette période', '');
+  const activeOf = (a: any) => a.open.length || now - new Date(a.last).getTime() < 3600 * 1000;
+  const active = agents.filter(activeOf);
+  const idle = agents.filter((a: any) => !activeOf(a));
+  const listed = state.agentsAll ? [...active, ...idle] : active;
+  const fold = idle.length
+    ? `<button type="button" class="btn sm fold-btn" data-agents-all aria-expanded="${state.agentsAll}"><svg viewBox="0 0 20 20" aria-hidden="true">${ICON[state.agentsAll ? 'foldOpen' : 'fold']}</svg><span>${plural(idle.length, 'agent inactif', 'agents inactifs')}</span></button>`
+    : '';
   const table = agents.length
-    ? `<div class="table-wrap"><table class="stack"><thead><tr><th>Agent</th><th>Session ouverte</th><th class="n">Sessions</th><th class="n">Actions</th><th class="n">Propositions</th><th class="n">Rejeux demandés</th><th class="n">Décisions</th><th class="n">Retours</th><th>Dernière activité</th></tr></thead><tbody>
-      ${agents.map((a: any) => `<tr><td class="mono lead title">${esc(a.agent)}</td><td class="lead" data-label="session ouverte">${a.open.length ? a.open.map((o: any) => `${tag(o.journey, 'blue')} <span class="faint">${plural(o.steps, 'pas', 'pas')}, depuis ${time(o.startedAt)}</span>`).join('<br>') : '<span class="faint">aucune</span>'}</td><td class="n ${a.sessions ? '' : 'zero'}" data-label="sessions">${a.sessions}</td><td class="n ${a.actions ? '' : 'zero'}" data-label="actions">${a.actions}</td><td class="n ${a.proposals ? '' : 'zero'}" data-label="propositions">${a.proposals}</td><td class="n ${a.replays ? '' : 'zero'}" data-label="rejeux demandés">${a.replays}</td><td class="n ${a.decisions ? '' : 'zero'}" data-label="décisions">${a.decisions}</td><td class="n ${a.feedback ? '' : 'zero'}" data-label="retours">${a.feedback}</td><td class="time" data-label="dernière activité">${time(a.last)}</td></tr>`).join('')}
+    ? `<div class="table-wrap"><table class="stack"><thead><tr><th>Agent</th><th>Projet</th><th>Session ouverte</th><th class="n">Sessions</th><th class="n">Actions</th><th class="n">Propositions</th><th class="n">Rejeux demandés</th><th class="n">Décisions</th><th class="n">Retours</th><th>Dernière activité</th></tr></thead><tbody>
+      ${listed.map((a: any) => `<tr class="${activeOf(a) ? '' : 'idle'}"><td class="mono lead title">${agentHtml(a.agent)}</td><td class="lead" data-label="projet">${(a.projects || []).map((p: string) => `<span class="proj">${esc(p)}</span>`).join(' ') || '<span class="faint">aucun</span>'}</td><td class="lead" data-label="session ouverte">${a.open.length ? a.open.map((o: any) => `${tag(o.journey, 'blue')} <span class="faint">${plural(o.steps, 'pas', 'pas')}, depuis ${time(o.startedAt)}</span>`).join('<br>') : '<span class="faint">aucune</span>'}</td><td class="n ${a.sessions ? '' : 'zero'}" data-label="sessions">${a.sessions}</td><td class="n ${a.actions ? '' : 'zero'}" data-label="actions">${a.actions}</td><td class="n ${a.proposals ? '' : 'zero'}" data-label="propositions">${a.proposals}</td><td class="n ${a.replays ? '' : 'zero'}" data-label="rejeux demandés">${a.replays}</td><td class="n ${a.decisions ? '' : 'zero'}" data-label="décisions">${a.decisions}</td><td class="n ${a.feedback ? '' : 'zero'}" data-label="retours">${a.feedback}</td><td class="time" data-label="dernière activité">${time(a.last)}</td></tr>`).join('')}
       </tbody></table></div>`
     : empty('Aucune activité d\'agent', '');
-  return `<div class="view-head"><h1>Agents</h1>${seg}</div>${chart}<h2>Par agent</h2>${table}`;
+  return `<div class="view-head"><h1>Agents</h1>${seg}</div>${chart}<h2>Par agent<span class="faint num">${plural(active.length, 'actif', 'actifs')}</span></h2>${active.length ? table : ''}${active.length || state.agentsAll ? '' : '<div class="faint" style="margin-bottom:8px">aucun agent actif</div>'}${!active.length && state.agentsAll ? table : ''}${fold ? `<div class="fold-row">${fold}</div>` : ''}`;
 }
 
 /* Retours */
@@ -1636,7 +1950,7 @@ function feedbackRow(f: any) {
       </form>`;
   }
   return `<div class="feedback" id="feedback-${f.id}"><div class="row-time"><b class="num">n° ${f.id}</b><br>${time(f.at)}</div>
-    <div class="feedback-meta"><span class="tag nature-${f.nature}">${esc(f.nature)}</span>${status === 'utile' ? '' : tag(label, color)}${settle}<span class="mono">${esc(f.agent)}</span>${f.source === 'humain' ? tag('humain') : ''}${f.about ? `<span class="muted">${esc(f.about)}</span>` : ''}${f.delay_ms ? `<span class="faint num">${dur(f.delay_ms)}</span>` : ''}${action}</div>
+    <div class="feedback-meta"><span class="tag nature-${f.nature}">${esc(f.nature)}</span>${status === 'utile' ? '' : tag(label, color)}${settle}${projCol(f.project)}${agentHtml(f.agent)}${f.source === 'humain' ? tag('humain') : ''}${f.about ? `<span class="muted">${esc(f.about)}</span>` : ''}${f.delay_ms ? `<span class="faint num">${dur(f.delay_ms)}</span>` : ''}${action}</div>
     <div class="feedback-text">${esc(f.text)}${historyHtml}</div>${form ? `<div class="fb-form-wrap">${form}</div>` : ''}</div>`;
 }
 
@@ -1664,7 +1978,7 @@ function viewRetours(s: any) {
     </tbody></table></div>`;
   const matrix = agents.length
     ? `<div class="table-wrap"><table><thead><tr><th class="sticky">Agent</th>${NATURES.map((n) => `<th class="n">${n}</th>`).join('')}<th class="n">ouverts</th><th class="n">total</th></tr></thead><tbody>
-      ${agents.map((a) => `<tr><td class="mono sticky">${esc(a)}</td>${NATURES.map((n) => {
+      ${agents.map((a) => `<tr><td class="mono sticky">${agentHtml(a)}</td>${NATURES.map((n) => {
         const k = all.filter((f: any) => f.agent === a && f.nature === n).length;
         return `<td class="n ${k ? '' : 'zero'}">${k}</td>`;
       }).join('')}<td class="n ${all.some((f: any) => f.agent === a && fbStatusOf(f) === 'ouvert') ? 'red-text' : 'zero'}">${all.filter((f: any) => f.agent === a && fbStatusOf(f) === 'ouvert').length}</td><td class="n"><b>${all.filter((f: any) => f.agent === a).length}</b></td></tr>`).join('')}
@@ -1672,7 +1986,7 @@ function viewRetours(s: any) {
     : '';
   const statusSeg = `<span class="seg" role="group" aria-label="État">${FB_FILTERS.map(([v, l]) => `<button type="button" data-fb-status="${v}" aria-pressed="${state.feedbackStatus === v}">${l} ${counts[v]}</button>`).join('')}</span>`;
   const natureSel = `<select data-nature-filter aria-label="Nature" class="btn"><option value="">toutes les natures</option>${NATURES.map((n) => `<option value="${n}" ${state.feedbackNature === n ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
-  const sel = `<select data-agent-filter aria-label="Agent" class="btn"><option value="">tous les auteurs</option>${agents.map((a) => `<option value="${esc(a)}" ${state.feedbackAgent === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>`;
+  const sel = `<select data-agent-filter aria-label="Agent" class="btn"><option value="">tous les auteurs</option>${agents.map((a) => `<option value="${esc(a)}" ${state.feedbackAgent === a ? 'selected' : ''}>${esc(agentName(a))}</option>`).join('')}</select>`;
   const rows = list.map(feedbackRow).join('');
   const newOpen = state.open.has('fb-new');
   return `<div class="view-head"><h1>Retours d'expérience</h1><button type="button" class="btn sm" data-toggle="fb-new" aria-expanded="${newOpen}">Nouveau retour</button></div>
@@ -1746,83 +2060,45 @@ function quantile(xs: any, q: any) {
   return v[Math.min(v.length - 1, Math.ceil(q * v.length) - 1)];
 }
 
-function viewDelais(s: any) {
-  const all = s.delays || [];
-  const ok = all.filter((d: any) => !d.interrupted);
-  const vals = ok.map((d: any) => d.delayMs);
-  const med = median(vals);
-  const figures = `<div class="figures">
-    <div class="figure"><div class="figure-value num">${vals.length ? dur(vals[vals.length - 1]) : '—'}</div><div class="figure-name">dernière réponse</div></div>
-    <div class="figure"><div class="figure-value num">${med === null ? '—' : dur(med)}</div><div class="figure-name">médiane</div></div>
-    <div class="figure"><div class="figure-value num">${vals.length ? dur(quantile(vals, 0.9)) : '—'}</div><div class="figure-name">9 réponses sur 10 sous</div></div>
-    <div class="figure"><div class="figure-value num">${vals.length ? dur(Math.max(...vals)) : '—'}</div><div class="figure-name">la plus longue</div></div>
-    <div class="figure"><div class="figure-value num">${all.length - ok.length}</div><div class="figure-name">réponses interrompues</div></div>
-  </div>`;
-  if (!all.length) return `<div class="view-head"><h1>Délais</h1></div>${empty('Aucune réponse du banc', '')}`;
-  const width = Math.max(320, (byId('main').clientWidth || 900) - 26);
-  const height = 220;
-  const left = 46;
-  const bottom = 22;
-  const cap = Math.max(quantile(all.map((d: any) => d.delayMs), 0.95) * 1.4, 5000);
-  const maxV = Math.min(Math.max(...all.map((d: any) => d.delayMs), 1000), cap);
-  const niceMax = Math.ceil(maxV / 1000 / 5) * 5 * 1000 || 5000;
-  const plotW = width - left - 6;
-  const plotH = height - bottom - 8;
-  const t0 = new Date(all[0].at).getTime();
-  const t1 = Math.max(new Date(all[all.length - 1].at).getTime(), t0 + 60000);
-  const x = (t: any) => left + ((new Date(t).getTime() - t0) / (t1 - t0)) * plotW;
-  const y = (v: any) => 8 + plotH - (Math.min(v, niceMax) / niceMax) * plotH;
-  let svg = '';
-  for (let i = 0; i <= 5; i++) {
-    const v = (niceMax * i) / 5;
-    svg += `<line class="grid" x1="${left}" x2="${width - 6}" y1="${y(v)}" y2="${y(v)}"/><text x="${left - 6}" y="${y(v) + 4}" text-anchor="end">${nf.format(v / 1000)} s</text>`;
-  }
-  for (let i = 0; i <= 4; i++) {
-    const t = t0 + ((t1 - t0) * i) / 4;
-    svg += `<text x="${left + (plotW * i) / 4}" y="${height - 5}" text-anchor="${i === 0 ? 'start' : i === 4 ? 'end' : 'middle'}">${esc(time(t).slice(0, -3) || time(t))}</text>`;
-  }
-  if (med !== null) svg += `<line x1="${left}" x2="${width - 6}" y1="${y(med)}" y2="${y(med)}" stroke="var(--blue)" stroke-dasharray="5 4" stroke-width="1"/><text x="${left + 6}" y="${y(med) - 6}" style="fill:var(--blue)">médiane ${dur(med)}</text>`;
-  for (const d of all) {
-    if (d.delayMs > niceMax) {
-      const xx = x(d.at);
-      svg += `<path d="M${(xx - 5).toFixed(1)} ${y(niceMax) + 7} L${xx.toFixed(1)} ${y(niceMax) - 1} L${(xx + 5).toFixed(1)} ${y(niceMax) + 7} Z" fill="var(--red)"><title>changement ${d.change}, ${time(d.at)}, ${dur(d.delayMs)}, hors échelle</title></path><text x="${(xx + 8).toFixed(1)}" y="${y(niceMax) + 7}" style="fill:var(--red)">${dur(d.delayMs)}</text>`;
-      continue;
-    }
-    if (d.appDown) {
-      const xx = x(d.at);
-      const yy = y(d.delayMs);
-      svg += `<rect x="${(xx - 4.5).toFixed(1)}" y="${(yy - 4.5).toFixed(1)}" width="9" height="9" fill="var(--surface)" stroke="var(--red)" stroke-width="1.8"><title>changement ${d.change}, ${time(d.at)}, ${dur(d.delayMs)}, application en panne</title></rect>`;
-      continue;
-    }
-    const color = d.interrupted ? 'var(--slate-mark)' : d.deviations ? 'var(--red)' : 'var(--green)';
-    svg += `<circle cx="${x(d.at).toFixed(1)}" cy="${y(d.delayMs).toFixed(1)}" r="${d.interrupted ? 3 : 4}" fill="${d.interrupted ? 'var(--surface)' : color}" stroke="${color}" stroke-width="1.5"><title>changement ${d.change}, ${time(d.at)}, ${dur(d.delayMs)}, ${plural(d.replayed, 'parcours rejoué', 'parcours rejoués')}${d.interrupted ? ', interrompu' : ''}</title></circle>`;
-  }
-  const legend = `<div class="legend"><span><i style="background:var(--green)"></i>rejeux propres ou aucun rejeu</span><span><i style="background:var(--red)"></i>au moins un rejeu en écart</span><span><i style="border:1.5px solid var(--slate-mark);background:var(--surface)"></i>interrompu</span>${all.some((d: any) => d.appDown) ? '<span><i style="border:1.8px solid var(--red);background:var(--surface);border-radius:0"></i>application en panne</span>' : ''}${all.some((d: any) => d.delayMs > niceMax) ? '<span><i style="background:var(--red);clip-path:polygon(50% 0,100% 100%,0 100%)"></i>hors échelle</span>' : ''}</div>`;
-  const recent = all.slice(-30).reverse();
-  const table = `<div class="table-wrap"><table class="stack narrow"><thead><tr><th class="tight">Changement</th><th class="tight">Détecté</th><th class="n" style="width:40%">Délai</th><th class="n tight">Parcours rejoués</th><th>Issue</th></tr></thead><tbody>
-    ${recent.map((d: any) => `<tr><td class="num tight lead"><b>Changement ${d.change}</b></td><td class="time lead">${time(d.at)}</td><td class="full"><div class="share"><div class="bar delay ${(d.deviations || d.appDown) && !d.interrupted ? 'low' : ''}"><i style="width:${Math.min(100, Math.round((d.delayMs / Math.max(...recent.map((x: any) => x.delayMs), 1)) * 100))}%"></i></div><span>${dur(d.delayMs)}</span></div></td><td class="n" data-label="parcours rejoués">${d.replayed}</td><td>${d.appDown ? tag('application en panne', 'red') : d.interrupted ? tag('interrompu') : d.deviations ? tag('écarts', 'red') : tag('propre', 'green')}</td></tr>`).join('')}
-    </tbody></table></div>`;
-  return `<div class="view-head"><h1>Délais</h1><span class="faint">${plural(all.length, 'réponse', 'réponses')} ${info('Délai : temps entre la détection du changement de code et la réponse du banc, rejeux compris.')}</span></div>${figures}
-    <div class="chart"><svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Délai de réponse par changement de code">${svg}</svg>${legend}</div>
-    <h2>Dernières réponses</h2>${table}`;
-}
-
 /* Direct */
 
 const thread = createThread({ esc, dur, tag, short, onChange: () => render() });
-const live = createLive({ esc, time, dur, tag, plural, thread, defects: (list: Defect[]) => defectsHtml(list, { esc, tag }), onChange: () => render() });
+const live = createLive({
+  esc,
+  time,
+  dur,
+  tag,
+  plural,
+  thread,
+  defects: (list: Defect[]) => defectsHtml(list, { esc, tag }),
+  kindOf: (project, journey, http) => journeyKind(project, journey, http),
+  agent: agentName,
+  onChange: () => render(),
+});
 
-function viewDirect() {
+function viewDirect(s: any) {
   const ls = liveStatus();
   const bench = probeState(ls.probes.bench);
-  return live.html(bench && bench !== 'en marche' ? `banc ${bench}` : null, chosen() || null, allProjects());
+  const counts: Record<string, number> = {};
+  for (const j of s.journeys || []) counts[j.kind] = (counts[j.kind] || 0) + 1;
+  live.pin(route().obj);
+  return live.html({
+    benchDown: bench && bench !== 'en marche' ? `banc ${bench}` : null,
+    project: chosen() || null,
+    named: allProjects(),
+    kind: route().q.get('sorte') || '',
+    filter: `<div class="filters">${kindFilter(counts)}</div>`,
+    link: (key) => href('direct', key, null, route().q.toString()),
+  });
 }
 
 /* Cycle de rendu */
 
 function render() {
-  if (currentView() === 'direct') live.connect();
+  computeAgentPrefix(state.snap);
+  if (currentView() === 'direct' || currentView() === 'synthese') live.connect();
   else live.disconnect();
+  live.setScope(chosen() || null, allProjects());
   renderBand();
   renderNav();
   const main = byId('main');
@@ -1835,8 +2111,9 @@ function render() {
   }
   else {
     const v = currentView();
-    html = ({ boucle: viewBoucle, direct: viewDirect, validations: viewValidations, parcours: viewParcours, couverture: viewCouverture, agents: viewAgents, retours: viewRetours, delais: viewDelais } as Record<string, (s: any) => string>)[v](s);
-    if (state.flash && v === 'validations') html = `<div class="decision" style="margin-bottom:12px"><span class="dot ok"></span><strong>${esc(state.flash)}</strong></div>` + html;
+    const common = v === 'agents' || v === 'retours';
+    html = ({ synthese: viewSynthese, boucle: viewBoucle, direct: viewDirect, propositions: viewPropositions, parcours: viewParcours, couverture: viewCouverture, agents: viewAgents, retours: viewRetours } as Record<string, (s: any) => string>)[v](common ? state.snap : s);
+    if (state.flash && v === 'propositions') html = `<div class="decision" style="margin-bottom:12px"><span class="dot ok"></span><strong>${esc(state.flash)}</strong></div>` + html;
   }
   if (html === state.rendered) {
     if (currentView() === 'couverture' && explorer && !explorer.el.isConnected) mountExplorer();
@@ -1961,8 +2238,38 @@ function connect() {
 }
 
 document.addEventListener('click', (ev) => {
-  if (thread.click(ev.target as HTMLElement)) return;
-  if (currentView() === 'direct' && live.click(ev.target as HTMLElement)) return;
+  const target = ev.target as HTMLElement;
+  if (thread.click(target)) return;
+  const pick = target.closest<HTMLElement>('[data-live-pick]');
+  if (pick && currentView() === 'direct') {
+    location.hash = href('direct', live.pickTarget(pick.dataset.livePick || ''), null, route().q.toString());
+    return;
+  }
+  if (currentView() === 'direct' && live.click(target)) return;
+  const go = target.closest<Element>('[data-go]') as HTMLElement | null;
+  if (go && !target.closest('a')) {
+    location.hash = go.dataset.go || '';
+    return;
+  }
+  const sorte = target.closest<HTMLElement>('[data-sorte]');
+  if (sorte) {
+    setQuery({ sorte: sorte.dataset.sorte || '' });
+    return;
+  }
+  const voir = target.closest<HTMLElement>('[data-voir]');
+  if (voir) {
+    setQuery({ voir: voir.dataset.voir || '' });
+    return;
+  }
+  if (target.closest('[data-agents-all]')) {
+    state.agentsAll = !state.agentsAll;
+    render();
+    return;
+  }
+  if (target.closest('#topbar-title')) {
+    setDrawer(true);
+    return;
+  }
   const srcLink = (ev.target as HTMLElement).closest<HTMLElement>('[data-source]');
   if (srcLink) {
     ev.preventDefault();
@@ -2048,7 +2355,7 @@ document.addEventListener('keydown', (ev) => {
       return;
     }
   }
-  if ((ev.key === 'Enter' || ev.key === ' ') && (ev.target as HTMLElement).matches('[data-toggle],[data-live-pick],[data-live-step]')) {
+  if ((ev.key === 'Enter' || ev.key === ' ') && (ev.target as HTMLElement).matches('[data-toggle],[data-live-pick],[data-live-step],[data-go]')) {
     ev.preventDefault();
     (ev.target as HTMLElement).click();
   }
@@ -2076,9 +2383,7 @@ document.addEventListener('input', (ev) => {
   }
 });
 document.addEventListener('change', (ev) => {
-  if ((ev.target as HTMLElement).id === 'project-pick') {
-    setProject((ev.target as HTMLSelectElement).value);
-  } else if ((ev.target as HTMLElement).matches('[data-agent-filter]')) {
+  if ((ev.target as HTMLElement).matches('[data-agent-filter]')) {
     state.feedbackAgent = (ev.target as HTMLInputElement).value;
     render();
   } else if ((ev.target as HTMLElement).matches('[data-nature-filter]')) {
@@ -2095,11 +2400,34 @@ function refreshButtons() {
   render();
 }
 
+let lastRoute = route();
 window.addEventListener('hashchange', () => {
-  state.flash = null;
+  canonical();
+  const r = route();
+  const before = lastRoute;
+  lastRoute = r;
+  if (r.project !== before.project) {
+    try {
+      localStorage.setItem('ctb.project', r.project);
+    } catch {}
+    if (src.tree) getExplorer().setTree(scopedTree(src.tree));
+  }
+  if (r.view !== before.view) state.flash = null;
+  if (r.view === 'couverture' && r.obj && r.obj !== src.path) openSource(r.obj, null, { scroll: false, fromExplorer: true });
+  state.rendered = '';
   render();
-  window.scrollTo(0, 0);
+  if (r.view !== before.view || r.project !== before.project) window.scrollTo(0, 0);
+  else if (r.obj) revealObject(r);
 });
+
+/** Objet ouvert par l'adresse, amené dans la vue : parcours, ligne de Boucle, carte de proposition. */
+function revealObject(r: Route) {
+  const id = r.view === 'parcours' ? `parcours-${r.obj}` : r.view === 'boucle' ? r.obj : r.view === 'propositions' ? `proposal-${r.obj}` : '';
+  const el = id ? document.getElementById(id) : null;
+  if (!el) return;
+  const top = el.getBoundingClientRect().top;
+  if (top < 60 || top > window.innerHeight - 80) el.scrollIntoView({ block: 'start' });
+}
 let resizeTimer: ReturnType<typeof setTimeout> | undefined;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
@@ -2132,6 +2460,10 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && window.monaco) for (const editor of window.monaco.editor.getEditors()) editor.render(true);
 });
 
+canonical();
+try {
+  localStorage.setItem('ctb.project', route().project);
+} catch {}
 initMenu();
 initExplorerSplit();
 render();

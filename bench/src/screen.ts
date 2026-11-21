@@ -267,7 +267,7 @@ export class Screen {
 
   async snapshot() {
     await this.refreshProjects();
-    const [state, changes, proposals, journeys, references, runs, feedback, events, decisions] = await Promise.all([
+    const [state, changes, proposals, journeys, references, runs, feedback, events, decisions, changeCounts] = await Promise.all([
       one<any>(this.reader, 'select to_jsonb(b) as s from bench_state b where id = 1'),
       all<any>(
         this.reader,
@@ -302,10 +302,10 @@ export class Screen {
       ),
       all<any>(
         this.reader,
-        `select at, actor as agent, kind, journey_name as journey from loop_event
-           where actor is not null and kind in ('session-opened', 'proposal', 'proposal-withdrawn', 'validation', 'rejection', 'feedback', 'replay-started')
+        `select e.at, e.actor as agent, e.kind, e.journey_name as journey, x.name as project from loop_event e left join project x on x.id = e.project_id
+           where e.actor is not null and e.kind in ('session-opened', 'proposal', 'proposal-withdrawn', 'validation', 'rejection', 'feedback', 'replay-started')
          union all
-         select s.started_at, c.agent, 'action', c.journey_name from capture_step s join capture c on c.id = s.capture_id
+         select s.started_at, c.agent, 'action', c.journey_name, x.name from capture_step s join capture c on c.id = s.capture_id left join project x on x.id = c.project_id
            where c.origin = 'session' and c.agent is not null
          order by 1`,
       ),
@@ -314,6 +314,7 @@ export class Screen {
         `select v.id, x.name as project, v.proposal_id, v.decision, v.validated_by, v.reason, v.at, p.journey_name, p.kind, p.proposed_by, p.run_id
            from validation v join proposal p on p.id = v.proposal_id left join project x on x.id = p.project_id order by v.id desc limit 40`,
       ),
+      all<any>(this.reader, `select x.name as project, count(*)::int as n from code_change c left join project x on x.id = c.project_id group by x.name`),
     ]);
 
     const bench = state?.s ?? null;
@@ -436,7 +437,8 @@ export class Screen {
 
     const agents = new Map<string, any>();
     for (const e of events) {
-      const a = agents.get(e.agent) || { agent: e.agent, sessions: 0, actions: 0, proposals: 0, replays: 0, decisions: 0, feedback: 0, first: e.at, last: e.at };
+      const a = agents.get(e.agent) || { agent: e.agent, projects: [], sessions: 0, actions: 0, proposals: 0, replays: 0, decisions: 0, feedback: 0, first: e.at, last: e.at };
+      if (e.project && !a.projects.includes(e.project)) a.projects.push(e.project);
       if (e.kind === 'session-opened') a.sessions++;
       else if (e.kind === 'action') a.actions++;
       else if (e.kind === 'proposal') a.proposals++;
@@ -469,11 +471,12 @@ export class Screen {
         }),
       ),
       loop: loop.slice(0, 150),
+      changeCounts: Object.fromEntries(changeCounts.map((c) => [c.project, c.n])),
       journeys: journeyItems,
       pending,
       decisions,
       agents: [...agents.values()].sort((a, b) => (a.last < b.last ? 1 : -1)),
-      timeline: events.filter((e) => Date.now() - new Date(e.at).getTime() < 7 * 24 * 3600 * 1000).map((e) => ({ at: e.at, agent: e.agent, kind: e.kind })),
+      timeline: events.filter((e) => Date.now() - new Date(e.at).getTime() < 7 * 24 * 3600 * 1000).map((e) => ({ at: e.at, agent: e.agent, kind: e.kind, project: e.project })),
       feedback,
       delays,
       coverage: await this.coverage(changeItems),

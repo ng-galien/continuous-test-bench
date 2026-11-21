@@ -20,7 +20,7 @@
   <aside class="side" id="side" aria-label="Menu">
     <div class="side-head">
       <span class="mark" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M3 15.5V4.5h3v11zM8.5 15.5V8h3v7.5zM14 15.5V11h3v4.5z"/></svg></span>
-      <span class="side-name"><span class="brand-name">Banc de test continu</span><span class="brand-app" id="brand-app"></span></span>
+      <span class="side-name"><span class="brand-name">Banc de test continu</span></span>
       <button type="button" class="icon-btn menu-toggle" id="menu-toggle"></button>
     </div>
     <nav class="nav" id="nav" aria-label="Rubriques"></nav>
@@ -31,10 +31,9 @@
   <div class="content">
     <header class="topbar">
       <button type="button" class="icon-btn" id="drawer-toggle"></button>
-      <span class="topbar-title" id="topbar-title"></span>
+      <button type="button" class="topbar-title" id="topbar-title" aria-label="Ouvrir le menu"></button>
       <span class="topbar-live" id="topbar-live"></span>
     </header>
-    <div class="scope" id="scope" hidden></div>
     <section class="status" id="band" aria-label="État du banc et des instances"></section>
     <main class="main" id="main" tabindex="-1"></main>
   </div>
