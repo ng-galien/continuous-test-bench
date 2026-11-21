@@ -16,6 +16,7 @@ import * as review from './review.ts';
 import { agentReplay } from './selection.ts';
 import { actAll, act, actHurl, actionVocabulary, closeSession, observe, openSession, undo } from './sessions.ts';
 import { state } from './state.ts';
+import { coupleName } from './accounts.ts';
 
 const action = z
   .record(z.string(), z.any())
@@ -97,9 +98,12 @@ export function buildServer(bench: Bench): McpServer {
       title: 'Ouvrir une session',
       description:
         "Ouvre une session pour vérifier un parcours, nouveau (title obligatoire) ou existant (réenregistrement). Le pilote naît au premier pas : fenêtre de navigateur visible pour une action de page, client HTTP sans navigateur pour une requête ; un parcours ne mêle pas les deux. " +
-        'Arguments : journey, agent, title (nouveau parcours), variables (facultatif). variables déclare les espaces de données propres à chaque exécution, par exemple {"shelf": {"kind": "unique", "prefix": "etagere"}} ; écrivez ensuite ${shelf} dans les actions.',
+        'Arguments : journey, agent, title (nouveau parcours), variables (facultatif). variables déclare les espaces de données propres à chaque exécution, par exemple {"shelf": {"kind": "unique", "prefix": "etagere"}} ; écrivez ensuite ${shelf} dans les actions. ' +
+        'account : compte du projet sous lequel le parcours tourne ; le banc fait la connexion avant le premier pas : cookies du navigateur, ou en-tête Authorization: Bearer {{account_token}} ajouté aux requêtes HTTP. ' +
+        'Le parcours et son compte forment un couple, nommé parcours@compte, avec sa référence ; sans compte, la connexion s\'écrit à la main.',
       inputSchema: {
-        journey: z.string().describe('Nom du parcours : minuscules, chiffres et tirets'),
+        journey: z.string().describe('Nom du parcours : minuscules, chiffres et tirets ; parcours@compte désigne aussi le compte'),
+        account: z.string().optional().describe('Compte déclaré par le projet'),
         agent: z.string().describe('Votre nom d\'agent'),
         title: z.string().optional(),
         variables: z.record(z.string(), z.object({ kind: z.literal('unique'), prefix: z.string() })).optional(),
@@ -179,12 +183,13 @@ export function buildServer(bench: Bench): McpServer {
         'Rejoue un parcours sur l\'instance vivante et le compare pas à pas à sa référence active. Réponse de la forme de change_response : écarts groupés par zone, ' +
         'fonctions modifiées désignées sur les fichiers changés depuis la version vue par la référence, causes ; detail: true rend tout. ' +
         "Affichage mesuré à chaque pas et à toutes les largeurs du projet. " +
-        'Arguments : journey, agent, detail, facultatifs sauf journey.',
-      inputSchema: { journey: z.string(), agent: z.string().optional(), detail: z.boolean().optional() },
+        'Arguments : journey (parcours ou parcours@compte), account, agent, detail, facultatifs sauf journey.',
+      inputSchema: { journey: z.string(), account: z.string().optional(), agent: z.string().optional(), detail: z.boolean().optional() },
     },
     guarded(async (a: any) => {
       const p = bench.pick(a.project);
-      const { run, files } = await agentReplay(p, a.journey, a.agent);
+      if (a.account && a.journey.includes('@')) throw new BenchError('replay : le compte se donne par account ou par parcours@compte, pas les deux.');
+      const { run, files } = await agentReplay(p, coupleName(a.journey, a.account), a.agent);
       return Object.assign(replayReply(run, files, a.detail === true, p.rules), { [denseReply]: a.detail !== true });
     }),
   );

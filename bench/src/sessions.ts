@@ -12,6 +12,8 @@ import type { Project } from './project.ts';
 import { event, publishState } from './state.ts';
 import { placeOf } from './live.ts';
 import { httpStepView, plumbing, plumbingShare, responseOf, serverFunctions } from './thread.ts';
+import { accountOf, accountSession, accountVariableNames, accountVariables, coupleName, splitCouple, withAccount, type AccountSession } from './accounts.ts';
+import { accountOfText } from './hurl.ts';
 
 export { commonFunctions, plumbingShare } from './thread.ts';
 
@@ -20,7 +22,12 @@ const restartWaitMs = Number(process.env.CTB_SESSION_RESTART_WAIT_MS || 15000);
 export type Session = {
   id: string;
   agent: string;
+  /** Nom du couple parcours et compte (notes-suppression@lecteur), le parcours seul sans compte. */
   journey: string;
+  /** Compte sous lequel le parcours tourne ; null : aucun. */
+  account: string | null;
+  /** Session du compte au dernier pas, pour reposer les cookies d'une session renouvelée. */
+  accountAt?: number;
   title: string;
   variables: Record<string, { kind: 'unique'; prefix: string }>;
   /** Valeurs des variables : générées à l'ouverture, puis capturées par les pas HTTP. */
@@ -131,9 +138,38 @@ export function summarizeStep(step: StepResult, breaches: Deviation[], previous?
   };
 }
 
-export async function openSession(b: Project, input: { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables'] }) {
+/** Valeurs de la session d'un compte, pour un pas HTTP et pour le masquage ; aucune sans compte. */
+async function accountValues(b: Project, account: string | null, kind: DriverKind | null): Promise<{ session: AccountSession | null; vars: Record<string, string> }> {
+  if (!account) return { session: null, vars: {} };
+  const session = await accountSession(b, account, kind);
+  return { session, vars: accountVariables(session, b.contract.baseUrl) };
+}
+
+/** Titre et variables du même parcours sous un autre compte : parcours validé, ou proposition en attente. */
+async function sameJourney(b: Project, journey: string) {
+  return one<{ title: string; definition: JourneyDefinition }>(
+    b.pool,
+    `select title, definition from journey where project_id = $2 and (name = $1 or starts_with(name, $1 || '@'))
+     union all
+     select definition->>'title', definition from proposal where project_id = $2 and status = 'pending' and (journey_name = $1 or starts_with(journey_name, $1 || '@'))
+     limit 1`,
+    [journey, b.id],
+  );
+}
+
+export async function openSession(b: Project, input: { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables']; account?: string }) {
   if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(input.journey)) throw new BenchError('Nom de parcours invalide : minuscules, chiffres et tirets.');
+  const named = splitCouple(input.journey);
+  if (named.account && input.account && named.account !== input.account) throw new BenchError(`Compte en double : ${named.account} dans journey, ${input.account} dans account.`);
+  const account = input.account ?? named.account;
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(named.journey)) throw new BenchError('Nom de parcours invalide : minuscules, chiffres et tirets.');
+  if (account) {
+    accountOf(b, account);
+    await accountSession(b, account, null);
+  }
+  const reserved = Object.keys(input.variables ?? {}).filter((n) => (accountVariableNames as readonly string[]).includes(n));
+  if (reserved.length) throw new BenchError(`Variable réservée au compte : ${reserved.join(', ')}.`);
+  input = { ...input, journey: coupleName(named.journey, account) };
   const taken = await one<{ project: string }>(
     b.pool,
     `select p.name as project from journey j join project p on p.id = j.project_id where j.name = $1 and j.project_id <> $2
@@ -144,9 +180,10 @@ export async function openSession(b: Project, input: { journey: string; agent: s
   );
   if (taken) throw new BenchError(`Le nom de parcours ${input.journey} est pris par le projet ${taken.project}.`);
   const existing = await journeyByName(b.pool, input.journey, b.id);
-  const title = input.title || existing?.title;
+  const base = existing ?? (await sameJourney(b, named.journey));
+  const title = input.title || base?.title;
   if (!title) throw new BenchError('Nouveau parcours : donnez un titre.');
-  const variables = input.variables || existing?.definition.variables || {};
+  const variables = input.variables || base?.definition.variables || {};
   const values = generateValues(variables);
   const capture = await one<{ id: number }>(
     b.pool,
@@ -155,12 +192,13 @@ export async function openSession(b: Project, input: { journey: string; agent: s
   );
   const id = crypto.randomBytes(6).toString('hex');
   const live = b.live.begin({ project: b.name, kind: 'session', journey: input.journey, by: input.agent });
-  b.sessions.set(id, { id, agent: input.agent, journey: input.journey, title, variables, values, generated: { ...values }, captureId: capture!.id, tab: null, kind: null, steps: [], startedAt: new Date(), lastActionAt: null, live });
+  b.sessions.set(id, { id, agent: input.agent, journey: input.journey, account: account ?? null, title, variables, values, generated: { ...values }, captureId: capture!.id, tab: null, kind: null, steps: [], startedAt: new Date(), lastActionAt: null, live });
   await event(b, 'session-opened', { journey: input.journey, actor: input.agent, detail: { session: id, capture: capture!.id } });
   await publishState(b);
   return {
     session: id,
     journey: input.journey,
+    ...(account ? { account } : {}),
     existingReference: Boolean(existing),
     variables: values,
     hint: 'Écrivez ${nom} dans les actions pour une variable du parcours ; le banc la remplace à chaque exécution.',
@@ -202,14 +240,20 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     };
   }
   const recorded = placeholders(rawAction as Action, s.generated);
+  const acc = await accountValues(b, s.account, kind);
   if (!s.tab) {
-    s.tab = await openRunner(kind, b.browsers, true);
+    s.tab = await openRunner(kind, b.browsers, true, acc.session?.cookies);
     s.kind = kind;
+    s.accountAt = acc.session?.obtainedAt;
     const frames = s.tab.frames();
     if (frames) b.live.attach(s.live!, frames);
   }
   if (!(await waitReachable(b, restartWaitMs))) {
     throw new BenchError(`Application injoignable (${b.contract.baseUrl}${b.contract.health}) depuis ${restartWaitMs / 1000} s : action non exécutée ; réessayez quand elle répond.`);
+  }
+  if (acc.session && s.accountAt !== acc.session.obtainedAt) {
+    await s.tab!.setCookies?.(acc.session.cookies);
+    s.accountAt = acc.session.obtainedAt;
   }
   const stepStart = Date.now();
   const ordinal = s.steps.length + 1;
@@ -222,12 +266,12 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     pool: b.pool,
     server: b.server,
     visited: s.steps.map((st) => st.measures.url),
-    variables: { ...s.values },
-    hidden: hiddenValues(sensitive, s.values),
+    variables: { ...s.values, ...acc.vars },
+    hidden: { ...hiddenValues(sensitive, s.values), ...acc.vars },
     onTrace: (traceId) => b.live.trace(s.live, ordinal, traceId),
   });
   step.action = recorded;
-  const hidden = hiddenValues(sensitive, { ...s.values, ...(step.measures.http?.captured ?? {}) });
+  const hidden = { ...hiddenValues(sensitive, { ...s.values, ...(step.measures.http?.captured ?? {}) }), ...acc.vars };
   const unmet = step.measures.http?.failed;
   if (step.outcome === 'done' && unmet?.length) {
     step.outcome = 'failed';
@@ -398,7 +442,7 @@ export async function observe(b: Project, sessionId: string) {
   const s = session(b, sessionId);
   if (!s.tab) return { steps: 0, note: 'aucun pas : le pilote naît au premier pas' };
   const m = (await s.tab.observe()) as Record<string, unknown>;
-  const hidden = hiddenValues(sensitiveNames(s.steps.map((st) => st.action), loadSecrets(b.contract)), s.values);
+  const hidden = { ...hiddenValues(sensitiveNames(s.steps.map((st) => st.action), loadSecrets(b.contract)), s.values), ...(await accountValues(b, s.account, s.kind)).vars };
   return s.kind === 'http' ? hideIn({ ...m, steps: s.steps.length }, hidden) : { url: m.url, aria: m.aria, pageHeight: m.pageHeight, steps: s.steps.length };
 }
 
@@ -493,14 +537,15 @@ async function autoBind(b: Project, s: Session, entry: HurlEntry) {
  * Second passage d'un parcours HTTP : ses pas rejoués avec des variables neuves, sans enregistrement. Rend l'échange de
  * chaque pas joué, ses variables, et la raison d'un arrêt.
  */
-export async function secondPass(b: Project, s: Pick<Session, 'variables'>, actions: HttpAction[]) {
+export async function secondPass(b: Project, s: Pick<Session, 'variables' | 'account'>, actions: HttpAction[]) {
   const vars = generateValues(s.variables);
+  const acc = await accountValues(b, s.account, 'http');
   const sensitive = sensitiveNames(actions, loadSecrets(b.contract));
   const client = new HttpClient();
   const exchanges: HttpExchange[] = [];
   let stopped: string | null = null;
   for (const [i, a] of actions.entries()) {
-    const step = await client.step({ action: substitute(a, vars), contract: b.contract, pool: b.pool, server: b.server, variables: { ...vars }, hidden: hiddenValues(sensitive, vars) }).catch((e: Error) => {
+    const step = await client.step({ action: substitute(a, vars), contract: b.contract, pool: b.pool, server: b.server, variables: { ...vars, ...acc.vars }, hidden: { ...hiddenValues(sensitive, vars), ...acc.vars } }).catch((e: Error) => {
       stopped = `pas ${i + 1} : ${e.message}`;
       return null;
     });
@@ -512,7 +557,7 @@ export async function secondPass(b: Project, s: Pick<Session, 'variables'>, acti
     Object.assign(vars, step.measures.http.captured);
     exchanges.push(step.measures.http);
   }
-  return { exchanges, vars, stopped };
+  return { exchanges, vars, stopped, hidden: acc.vars };
 }
 
 /** Variables connues avant chaque pas, captures du pas comprises (Hurl capture avant de vérifier). */
@@ -563,7 +608,7 @@ async function inferSession(b: Project, s: Session) {
 }
 
 /** Texte Hurl des pas HTTP de la session. */
-export const sessionText = (b: Project, s: Session) => renderHurl(s.steps.map((st) => st.action as HttpAction), b.contract.baseUrl);
+export const sessionText = (b: Project, s: Session) => renderHurl(s.steps.map((st) => st.action as HttpAction), b.contract.baseUrl, s.account);
 
 /**
  * Parcours HTTP en texte Hurl : les entrées sont jouées dans l'ordre et ajoutées à la session, puis toute la session
@@ -572,6 +617,9 @@ export const sessionText = (b: Project, s: Session) => renderHurl(s.steps.map((s
 export async function actHurl(b: Project, sessionId: string, text: string) {
   const s = session(b, sessionId);
   if (s.kind === 'browser') throw new BenchError('Texte refusé : la session enregistre un parcours de navigateur ; un parcours ne mêle pas pas de navigateur et pas HTTP.');
+  const stated = accountOfText(text);
+  if (stated !== s.account && stated !== null) throw new BenchError(`Texte refusé, aucun pas joué : compte du texte ${stated}, compte de la session ${s.account ?? 'aucun'}.`);
+  const acc = await accountValues(b, s.account, 'http');
   let entries: HurlEntry[];
   try {
     entries = parseHurl(text, b.contract.baseUrl);
@@ -579,7 +627,8 @@ export async function actHurl(b: Project, sessionId: string, text: string) {
     if (e instanceof HurlError) throw new BenchError(`Texte refusé, aucun pas joué : ${e.message}`);
     throw e;
   }
-  const known = new Set([...Object.keys(s.values), ...Object.keys(loadSecrets(b.contract))]);
+  entries = entries.map((e) => withAccount(e, acc.session, b.contract.baseUrl));
+  const known = new Set([...Object.keys(s.values), ...Object.keys(loadSecrets(b.contract)), ...Object.keys(acc.vars)]);
   const bound: Awaited<ReturnType<typeof autoBind>> = [];
   for (const e of entries) {
     for (const x of await autoBind(b, s, e)) {
@@ -613,7 +662,7 @@ export async function actHurl(b: Project, sessionId: string, text: string) {
         ...(bound.length ? { bound } : {}),
         ...(notes.length ? { notes } : {}),
         ...(s.steps.length ? { text: sessionText(b, s) } : {}),
-      }, hiddenValues(sensitiveNames([...s.steps.map((st) => st.action), action], loadSecrets(b.contract)), s.values));
+      }, { ...hiddenValues(sensitiveNames([...s.steps.map((st) => st.action), action], loadSecrets(b.contract)), s.values), ...acc.vars });
     }
     const { recorded: _r, codeVersion: _c, outcome: _o, error: _e, ...detail } = result;
     recorded.push(detail);
@@ -626,5 +675,5 @@ export async function actHurl(b: Project, sessionId: string, text: string) {
     ...(bound.length ? { bound } : {}),
     ...(notes.length ? { notes } : {}),
     text: sessionText(b, s),
-  }, hiddenValues(sensitiveNames(s.steps.map((st) => st.action), loadSecrets(b.contract)), s.values));
+  }, { ...hiddenValues(sensitiveNames(s.steps.map((st) => st.action), loadSecrets(b.contract)), s.values), ...acc.vars });
 }

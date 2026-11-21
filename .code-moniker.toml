@@ -39,7 +39,7 @@ playwright_target = "target ~ '**/external_pkg:playwright/**'"
 display_source = "source ~ '**/dir:src/dir:display/**'"
 display_target = "target ~ '**/dir:src/dir:display/**'"
 protocol_sdk_target = "target ~ '**/external_pkg:@modelcontextprotocol/**'"
-engine_target = "(target ~ '**/dir:src/module:replay/**' OR target ~ '**/dir:src/module:selection/**' OR target ~ '**/dir:src/module:response/**' OR target ~ '**/dir:src/module:designation/**' OR target ~ '**/dir:src/module:sessions/**' OR target ~ '**/dir:src/module:proposals/**' OR target ~ '**/dir:src/module:browser/**' OR target ~ '**/dir:src/module:engine/**')"
+engine_target = "(target ~ '**/dir:src/module:accounts/**' OR target ~ '**/dir:src/module:replay/**' OR target ~ '**/dir:src/module:selection/**' OR target ~ '**/dir:src/module:response/**' OR target ~ '**/dir:src/module:designation/**' OR target ~ '**/dir:src/module:sessions/**' OR target ~ '**/dir:src/module:proposals/**' OR target ~ '**/dir:src/module:browser/**' OR target ~ '**/dir:src/module:engine/**')"
 
 [[refs.where]]
 id        = "bench-dependency-avoids-application"

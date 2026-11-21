@@ -11,6 +11,7 @@ import * as replays from './replay.ts';
 import * as response from './response.ts';
 import type { Project } from './project.ts';
 import { event, ofProject, setPhase } from './state.ts';
+import { loadAccounts } from './accounts.ts';
 
 /** Rejeux simultanés après un changement (CTB_PARALLEL_REPLAYS). */
 export const parallelReplays = Math.max(1, Math.floor(Number(process.env.CTB_PARALLEL_REPLAYS || 4)));
@@ -429,6 +430,7 @@ export function startWatching(b: Project, quietMs = 250): { close(): void } {
     if (!filename) return;
     const abs = path.join(b.contract.dir, String(filename));
     if (abs === b.contract.file) void reload();
+    if (abs === b.contract.accounts) void checkAccounts();
     const rel = relOf(b.contract, abs);
     if (!rel || !sourceDirOf(b.contract, rel)) return;
     noteSourceActivity(b);
@@ -452,6 +454,7 @@ export function startWatching(b: Project, quietMs = 250): { close(): void } {
       try {
         next = loadProject(b.contract.dir);
         if (next.name !== b.name) throw new Error(`le nom du projet ${b.name} ne change pas sans le retirer et l'inscrire de nouveau`);
+        loadAccounts({ contract: next });
       } catch (error) {
         await event(b, 'contract-error', { detail: { path: shown(), error: String((error as Error).message || error) } }).catch(() => {});
         return;
@@ -465,6 +468,20 @@ export function startWatching(b: Project, quietMs = 250): { close(): void } {
       const added = listSources(b.contract).filter((p) => !known.has(p));
       if (added.length) onSourcesChanged(b, added, new Date());
     }));
+  let lastAccounts = '';
+  /** Comptes relus quand leur fichier change : une configuration fautive est consignée avec sa raison (accounts-error). */
+  const checkAccounts = async () => {
+    let error = '';
+    try {
+      loadAccounts(b);
+    } catch (e) {
+      error = (e as Error).message;
+    }
+    if (error === lastAccounts) return;
+    lastAccounts = error;
+    await event(b, error ? 'accounts-error' : 'accounts-reloaded', { detail: error ? { error } : { accounts: Object.keys(loadAccounts(b)) } }).catch(() => {});
+    if (error) console.error(`${b.name} : ${error}`);
+  };
   return {
     close() {
       clearTimeout(timer);

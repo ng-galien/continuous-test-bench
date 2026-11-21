@@ -9,7 +9,7 @@ type Reading = Pick<Project, 'id' | 'pool' | 'contract' | 'sources'>;
 export async function listJourneys(b: Reading) {
   return all(
     b.pool,
-    `select j.name, j.title, jsonb_array_length(j.definition->'actions') as steps, r.id as reference, r.created_at as reference_since,
+    `select j.name, j.account, j.title, jsonb_array_length(j.definition->'actions') as steps, r.id as reference, r.created_at as reference_since,
             v.validated_by, (select count(*) from proposal p where p.journey_name = j.name and p.project_id = j.project_id and p.status = 'pending')::int as pending_proposals,
             case when r.id is null then null else jsonb_build_object('capture', c.id, 'run', run.id, 'at', c.finished_at) end as seen_by_reference
        from journey j left join reference r on r.journey_id = j.id and r.replaced_at is null

@@ -12,6 +12,8 @@ export type JourneyDefinition = {
   name: string;
   title: string;
   variables: Record<string, { kind: 'unique'; prefix: string }>;
+  /** Compte sous lequel le parcours tourne ; `name` est alors parcours@compte. */
+  account?: string;
   actions: Action[];
 };
 
@@ -20,8 +22,9 @@ const journeySchema = {
   required: ['name', 'title', 'variables', 'actions'],
   additionalProperties: false,
   properties: {
-    name: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]*$' },
+    name: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]*(@[a-z0-9][a-z0-9-]*)?$' },
     title: { type: 'string', minLength: 1 },
+    account: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]*$' },
     variables: {
       type: 'object',
       additionalProperties: {

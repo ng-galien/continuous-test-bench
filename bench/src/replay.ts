@@ -17,6 +17,7 @@ import type { Project } from './project.ts';
 import { event, publishState, setPhase } from './state.ts';
 import { session } from './sessions.ts';
 import { placeOf } from './live.ts';
+import { accountSession, accountVariables, type AccountSession } from './accounts.ts';
 
 const appLog = (b: Pick<Project, 'name'>) => appLogOf(b.name);
 
@@ -108,14 +109,25 @@ export async function replay(
   const live = b.live.begin({ project: b.name, kind: trigger, journey: journeyName, by: options.by, change: options.change?.id, run: run!.id, total: refSteps.length });
   let startError: string | null = null;
   const kind = kindOf(refSteps[0]?.action);
+  const account = journey.definition.account ?? null;
+  let accountState: AccountSession | null = null;
+  if (account) {
+    accountState = await accountSession(b, account, kind).catch((e: Error) => {
+      startError = e.message;
+      return null;
+    });
+  }
+  const accountVars = accountVariables(accountState, b.contract.baseUrl);
   const captured = capturedNames(refSteps.map((r) => r.action));
   const sensitive = sensitiveNames(refSteps.map((r) => r.action), loadSecrets(b.contract));
-  const hiddenNow = (extra: Variables = {}) => hiddenValues(sensitive, { ...values, ...extra });
+  const hiddenNow = (extra: Variables = {}) => ({ ...hiddenValues(sensitive, { ...values, ...extra }), ...accountVars });
   const common = kind === 'http' ? await plumbing(b.pool, b.id) : new Set<string>();
-  const opened = await openRunner(kind, b.browsers, false).catch((e: Error) => {
-    startError = `navigateur impossible à démarrer : ${String(e.message || e).split('\n')[0]}`;
-    return null;
-  });
+  const opened = startError
+    ? null
+    : await openRunner(kind, b.browsers, false, accountState?.cookies).catch((e: Error) => {
+        startError = `navigateur impossible à démarrer : ${String(e.message || e).split('\n')[0]}`;
+        return null;
+      });
   let display: DisplayConfig | null = null;
   try {
     display = kind === 'browser' ? loadDisplay(b.contract) : null;
@@ -174,7 +186,7 @@ export async function replay(
             pool: b.pool,
             server: b.server,
             visited,
-            variables: { ...values },
+            variables: { ...values, ...accountVars },
             hidden: hiddenNow(),
             onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
             ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
@@ -294,6 +306,7 @@ export async function replay(
   return {
     run: run!.id,
     journey: journeyName,
+    ...(account ? { account } : {}),
     outcome,
     ...(error ? { error } : {}),
     deviations: deviations.map((d) => ({
@@ -448,14 +461,16 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   let captureId: number;
   let spec: Record<string, { kind: 'unique'; prefix: string }>;
   let by: string | null = null;
+  let account: string | null = null;
   if (input.session !== undefined) {
     const s = session(b, input.session);
     by = s.agent;
     journey = s.journey;
     captureId = s.captureId;
     spec = s.variables;
+    account = s.account;
   } else {
-    const p = await one<{ journey_name: string; capture_id: number; status: string; proposed_by: string; definition: { variables: typeof spec } }>(
+    const p = await one<{ journey_name: string; capture_id: number; status: string; proposed_by: string; definition: { variables: typeof spec; account?: string } }>(
       b.pool,
       'select journey_name, capture_id, status, proposed_by, definition from proposal where id = $1',
       [input.proposal],
@@ -466,6 +481,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
     by = p.proposed_by;
     captureId = p.capture_id;
     spec = p.definition?.variables ?? {};
+    account = p.definition?.account ?? null;
   }
   const recorded = await all<{ ordinal: number; action: Action; measures: Measures }>(
     b.pool,
@@ -474,13 +490,15 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   );
   if (!recorded.length) throw new BenchError('Aucun pas enregistré à rejouer.');
   const recordedVars = (await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [captureId]))?.variables ?? {};
+  const accountState = account ? await accountSession(b, account, kindOf(recorded[0].action)) : null;
+  const accountVars = accountVariables(accountState, b.contract.baseUrl);
   const values = generateValues(spec);
   const t0 = Date.now();
   const live = b.live.begin({ project: b.name, kind: 'rehearsal', journey, by, total: recorded.length });
   const captured = capturedNames(recorded.map((r) => r.action));
   const sensitive = sensitiveNames(recorded.map((r) => r.action), loadSecrets(b.contract));
   const common = kindOf(recorded[0].action) === 'http' ? await plumbing(b.pool, b.id) : new Set<string>();
-  const tab = await openRunner(kindOf(recorded[0].action), b.browsers, false).catch((e: Error) => {
+  const tab = await openRunner(kindOf(recorded[0].action), b.browsers, false, accountState?.cookies).catch((e: Error) => {
     b.live.end(live, { outcome: 'error', error: e.message });
     throw e;
   });
@@ -506,8 +524,8 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
           pool: b.pool,
           server: b.server,
           visited,
-          variables: { ...values },
-          hidden: hiddenValues(sensitive, values),
+          variables: { ...values, ...accountVars },
+          hidden: { ...hiddenValues(sensitive, values), ...accountVars },
           onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
         }),
         stepTimeoutMs,
@@ -536,7 +554,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
       if (step.measures.http) Object.assign(values, step.measures.http.captured);
       const comparison = compareStep(ref.measures, step.measures, b.rules, recordedVars, values, captured, ref.action as HttpAction);
       const found = [...comparison.deviations, ...checkInvariants(step.measures, b.invariants)];
-      const hidden = hiddenValues(sensitive, { ...values });
+      const hidden = { ...hiddenValues(sensitive, { ...values }), ...accountVars };
       for (const d of hideIn(found, hidden)) deviations.push({ ...base, ...d });
       for (const v of comparison.volatileIgnored) for (const rule of v.rules) volatile[rule] = (volatile[rule] || 0) + 1;
       const measured = display && tab.display ? await tab.display(display) : undefined;
@@ -566,6 +584,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   return {
     rehearsal: input.session !== undefined ? { session: input.session } : { proposal: input.proposal },
     journey,
+    ...(account ? { account } : {}),
     steps: recorded.length,
     outcome,
     ...(error ? { error } : {}),

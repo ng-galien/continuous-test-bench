@@ -191,6 +191,7 @@ export function journeyText(
   variables: Variables,
   generated: string[],
   rules: { volatile: { name: string; pattern: string; measures: string[] }[] },
+  account?: string | null,
 ): string {
   const entries = steps.map(({ action, measures }) => {
     if (action.asserts || !measures.http) return action;
@@ -208,7 +209,7 @@ export function journeyText(
     });
     return { ...action, status: http.status, asserts, ...(ignored.length ? { ignored } : {}) };
   });
-  return renderHurl(entries, baseUrl);
+  return renderHurl(entries, baseUrl, account);
 }
 
 /** Réponse enregistrée d'un pas, lue comme une réponse reçue : en-têtes retenus seulement. */

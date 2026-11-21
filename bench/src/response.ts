@@ -1,4 +1,5 @@
 import { groupDeviations } from './compare.ts';
+import { splitCouple } from './accounts.ts';
 import type { Rules } from './config.ts';
 import { one } from './db.ts';
 import { BenchError, type ChangedFile } from './common.ts';
@@ -188,6 +189,7 @@ export async function recordResponse(
     ...(c.notClean?.length ? { notCleanNotReplayed: c.notClean } : {}),
     runs: runs.map((r) => ({
       journey: r.journey,
+      ...accountField(r.journey),
       run: r.run,
       ...(c.why?.[r.journey] ? { why: c.why[r.journey] } : {}),
       outcome: r.outcome,
@@ -215,11 +217,18 @@ export const touchesPaths = (n: number) =>
             where starts_with(f->>'path', p) or position('/' || ltrim(p, '/') in f->>'path') > 0)`;
 
 /** Exécutions d'une réponse : écarts groupés, causes dites une fois, désignations communes à tous les groupes retirées de chacun. */
+/** Compte d'un couple parcours@compte, nommé dans la réponse. */
+const accountField = (journey: string) => {
+  const { account } = splitCouple(journey);
+  return account ? { account } : {};
+};
+
 export function shapeRuns(bodyRuns: any[], rules?: Rules) {
   const { causes, perRun } = designation.summarizeFromCauses(bodyRuns.map((r: any) => ({ journey: r.journey, groups: groupDeviations(r.deviations ?? [], rules) })));
   const { inEveryGroup, groupsByRun } = designation.hoistCommonDesignations(perRun.map((r) => r.groups));
   const runs = bodyRuns.map((r: any, i: number) => ({
     journey: r.journey,
+    ...accountField(r.journey),
     run: r.run,
     ...(r.why ? { why: r.why } : {}),
     outcome: r.outcome,
@@ -243,6 +252,7 @@ export function replayReply(run: any, files: ChangedFile[], detail = false, rule
   ], rules);
   const full = {
     journey: run.journey,
+    ...accountField(run.journey),
     run: run.run,
     outcome: run.outcome,
     ...(run.error ? { error: run.error } : {}),

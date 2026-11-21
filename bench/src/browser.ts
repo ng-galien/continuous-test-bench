@@ -208,6 +208,46 @@ class AppRequests {
   }
 }
 
+async function perform(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[]): Promise<void> {
+  if ('goto' in action) await page.goto(baseUrl + action.goto, { timeout });
+  else if ('reload' in action) await page.reload({ timeout });
+  else if ('revisit' in action) {
+    const url = visited[action.revisit - 1];
+    if (!url) throw new Error(`aucun pas ${action.revisit} avant ce pas : revisit nomme un pas précédent de l'exécution (1 à ${visited.length})`);
+    await page.goto(url, { timeout });
+  }
+  else if ('click' in action) await page.getByRole(action.click.role as any, { name: action.click.name, exact: true }).click({ timeout });
+  else if ('fill' in action) await page.getByLabel(action.fill.label, { exact: true }).fill(action.fill.value, { timeout });
+  else if ('select' in action) await page.getByLabel(action.select.label, { exact: true }).selectOption({ label: action.select.option }, { timeout });
+  else if (action.press.label) await page.getByLabel(action.press.label, { exact: true }).press(action.press.key, { timeout });
+  else await page.keyboard.press(action.press.key);
+}
+
+/** Cookie d'une session de compte, sous la forme que Playwright pose dans un contexte. */
+export type SessionCookie = { name: string; value: string; domain: string; path: string; expires: number; httpOnly?: boolean; secure?: boolean; sameSite?: 'Strict' | 'Lax' | 'None' };
+
+/**
+ * Connexion de navigateur d'un compte : les actions jouées une fois dans un contexte neuf, sans mesure ; rend les cookies
+ * du contexte. Une action impossible lève une erreur qui nomme son rang et `shown`, sa description sans valeur secrète.
+ */
+export async function browserLogin(browser: Browser, baseUrl: string, actions: BrowserAction[], shown: string[], timeoutMs = 5000): Promise<SessionCookie[]> {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 800 }, locale: 'fr-FR' });
+  try {
+    const page = await context.newPage();
+    for (const [i, action] of actions.entries()) {
+      try {
+        await perform(page, action, baseUrl, timeoutMs, []);
+        await page.waitForLoadState(i === actions.length - 1 ? 'networkidle' : 'load', { timeout: timeoutMs }).catch(() => {});
+      } catch (e) {
+        throw new Error(`pas ${i + 1} (${shown[i]}) : ${String((e as Error).message || e).split('\n')[0]}`);
+      }
+    }
+    return (await context.cookies()).map((c) => ({ name: c.name, value: c.value, domain: c.domain, path: c.path, expires: c.expires, httpOnly: c.httpOnly, secure: c.secure, sameSite: c.sameSite }));
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
 /** Navigateurs du banc : un sans fenêtre pour les rejeux, un visible pour les sessions ; lancés au premier usage. */
 export class Browsers {
   private headless: Browser | undefined;
@@ -247,8 +287,10 @@ export class Tab implements Runner {
     this.requests = new AppRequests(cdp);
   }
 
-  static async open(browser: Browser): Promise<Tab> {
+  /** Ouvre un onglet dans un contexte neuf ; `cookies` : session d'un compte, posée avant le premier pas. */
+  static async open(browser: Browser, cookies: SessionCookie[] = []): Promise<Tab> {
     const context = await browser.newContext({ viewport: { width: 1100, height: 800 }, locale: 'fr-FR' });
+    if (cookies.length) await context.addCookies(cookies);
     const page = await context.newPage();
     const cdp = await context.newCDPSession(page);
     await cdp.send('Debugger.enable');
@@ -349,20 +391,9 @@ export class Tab implements Runner {
     return scripts;
   }
 
-  private async perform(action: BrowserAction, baseUrl: string, timeout: number, visited: string[]): Promise<void> {
-    const page = this.page;
-    if ('goto' in action) await page.goto(baseUrl + action.goto, { timeout });
-    else if ('reload' in action) await page.reload({ timeout });
-    else if ('revisit' in action) {
-      const url = visited[action.revisit - 1];
-      if (!url) throw new Error(`aucun pas ${action.revisit} avant ce pas : revisit nomme un pas précédent de l'exécution (1 à ${visited.length})`);
-      await page.goto(url, { timeout });
-    }
-    else if ('click' in action) await page.getByRole(action.click.role as any, { name: action.click.name, exact: true }).click({ timeout });
-    else if ('fill' in action) await page.getByLabel(action.fill.label, { exact: true }).fill(action.fill.value, { timeout });
-    else if ('select' in action) await page.getByLabel(action.select.label, { exact: true }).selectOption({ label: action.select.option }, { timeout });
-    else if (action.press.label) await page.getByLabel(action.press.label, { exact: true }).press(action.press.key, { timeout });
-    else await page.keyboard.press(action.press.key);
+  /** Pose les cookies d'une session renouvelée. */
+  async setCookies(cookies: SessionCookie[]): Promise<void> {
+    if (cookies.length) await this.context.addCookies(cookies);
   }
 
   /** Mesure l'affichage de la page dans son état, à toutes les largeurs du projet. */
@@ -444,7 +475,7 @@ export class Tab implements Runner {
     const startNs = BigInt(startedAt.getTime()) * 1000000n;
     let error: string | null = null;
     try {
-      await this.perform(action, contract.baseUrl, actionTimeoutMs, visited);
+      await perform(this.page, action, contract.baseUrl, actionTimeoutMs, visited);
     } catch (e) {
       error = String((e as Error).message || e).split('\n')[0];
     }

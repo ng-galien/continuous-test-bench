@@ -29,7 +29,8 @@ export type ContractFile = {
   baseUrl: string;
   health: string;
   start: { cwd: string; command: string[]; env: Record<string, string> };
-  database: string;
+  /** Base de l'application dans la grappe du banc ; aucune sans elle. */
+  database?: string;
   traces: { protocol: string; propagation: string };
   coverage: { server?: { adapter: string; address: string }; browser?: { adapter: string } };
   sources: SourceDir[];
@@ -39,6 +40,8 @@ export type ContractFile = {
   display?: string;
   /** Fichier JSON des secrets du projet, hors dépôt : {"nom": "valeur"}, employés par {{nom}} dans un parcours HTTP. */
   secrets?: string;
+  /** Fichier JSON des comptes du projet : {"nom": façon d'obtenir la session} ; valeurs secrètes écrites {{nom}}. */
+  accounts?: string;
 };
 
 /**
@@ -90,6 +93,7 @@ export function loadProject(dir: string): Contract {
     invariants: path.join(abs, inside(raw.invariants)),
     ...(raw.display ? { display: path.join(abs, inside(raw.display)) } : {}),
     ...(raw.secrets ? { secrets: path.join(abs, inside(raw.secrets)) } : {}),
+    ...(raw.accounts ? { accounts: path.join(abs, inside(raw.accounts)) } : {}),
   };
 }
 

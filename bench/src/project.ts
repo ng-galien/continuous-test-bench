@@ -6,6 +6,7 @@ import type { Live } from './live.ts';
 import type { SourceProvider } from './source-provider.ts';
 import type { Slots } from './common.ts';
 import type { Session } from './sessions.ts';
+import type { AccountSession } from './accounts.ts';
 
 /** Ressources communes à tous les projets d'un banc. */
 export interface Shared {
@@ -46,6 +47,8 @@ export interface Project {
   active: Map<number, ActiveRun>;
 
   sessions: Map<string, Session>;
+  /** Session de chaque compte, gardée en mémoire du banc ; `key` : empreinte de sa façon et des secrets. */
+  accountSessions: Map<string, { key: string; session: Promise<AccountSession> }>;
 
   changeChain: Promise<unknown>;
   activitySeq: number;

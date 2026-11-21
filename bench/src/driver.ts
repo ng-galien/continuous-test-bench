@@ -6,7 +6,7 @@ import type { ServerCoverage } from './inspector.ts';
 import type { FrameSource } from './live.ts';
 import type { DisplayConfig } from './display/config.ts';
 import type { DisplayResult } from './display/sweep.ts';
-import { browserActionSchema, describeBrowserAction, Tab, type BrowserAction, type Browsers } from './browser.ts';
+import { browserActionSchema, describeBrowserAction, Tab, type BrowserAction, type Browsers, type SessionCookie } from './browser.ts';
 import { describeHttpAction, httpActionSchema, HttpClient, type HttpAction } from './http.ts';
 
 /** Interface d'un pilote : le moteur exécute et mesure un pas sans connaître le navigateur ni le client HTTP. */
@@ -50,6 +50,8 @@ export interface Runner {
   /** Images de la page pilotée ; null pour un pilote sans page. */
   frames(): FrameSource | null;
   observe(): Promise<unknown>;
+  /** Pose les cookies d'une session de compte renouvelée ; absent pour un pilote sans navigateur. */
+  setCookies?(cookies: SessionCookie[]): Promise<void>;
   /** Remet le pilote sur l'adresse d'un pas après un redémarrage de l'application ; rend l'adresse rechargée. */
   restore(url: string | null): Promise<string | null>;
   close(): Promise<void>;
@@ -66,8 +68,11 @@ export function describeAction(action: Action): string {
   return kindOf(action) === 'http' ? describeHttpAction(action as HttpAction) : describeBrowserAction(action as BrowserAction);
 }
 
-/** Ouvre le pilote d'une sorte : un onglet de navigateur (visible pour une session) ou un client HTTP. */
-export async function openRunner(kind: DriverKind, browsers: Browsers, visible: boolean): Promise<Runner> {
+/**
+ * Ouvre le pilote d'une sorte : un onglet de navigateur (visible pour une session) ou un client HTTP. `cookies` : session
+ * d'un compte, posée dans le contexte du navigateur ; un pas HTTP reçoit la sienne par ses variables.
+ */
+export async function openRunner(kind: DriverKind, browsers: Browsers, visible: boolean, cookies: SessionCookie[] = []): Promise<Runner> {
   if (kind === 'http') return new HttpClient();
-  return Tab.open(await browsers.get(visible));
+  return Tab.open(await browsers.get(visible), cookies);
 }

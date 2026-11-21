@@ -312,3 +312,6 @@ select j.name as journey, r.id as reference, c.id as capture, c.origin, run.id a
  group by j.name, r.id, c.id, c.origin, run.id, c.finished_at, f.key, f.value->>'hash', j.project_id;
 
 grant select on all tables in schema public to bench_reader;
+
+alter table journey add column if not exists account text;
+comment on column journey.account is 'Compte sous lequel le parcours tourne (comptes du projet) ; nul sans compte. Le nom du parcours est alors parcours@compte.';

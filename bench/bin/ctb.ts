@@ -100,7 +100,7 @@ async function pickProject(name?: string): Promise<Registered & { contract: Cont
 
 /** Lance l'application d'un projet (sa base créée au besoin) et attend sa route de santé. */
 async function startApp(contract: Contract) {
-  ensureDatabase(contract.database);
+  if (contract.database) ensureDatabase(contract.database);
   const name = appRunName(contract.name);
   if (!alive(name)) {
     const env = serviceEnv() as Record<string, string>;

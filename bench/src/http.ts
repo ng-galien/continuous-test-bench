@@ -85,7 +85,7 @@ const connectionErrors: Record<string, string> = {
   EPIPE: 'net::ERR_CONNECTION_CLOSED',
 };
 
-function requestBody(r: HttpAction['request']): { body?: string; type?: string } {
+export function requestBody(r: HttpAction['request']): { body?: string; type?: string } {
   if (r.json !== undefined) return { body: JSON.stringify(r.json), type: 'application/json' };
   if (r.form) return { body: new URLSearchParams(r.form).toString(), type: 'application/x-www-form-urlencoded' };
   if (r.body !== undefined) return { body: r.body, ...(r.bodyType === 'json' ? { type: 'application/json' } : {}) };
@@ -135,15 +135,17 @@ export class HttpClient implements Runner {
       });
     const r = action.request;
     const path = fillIn(r.path);
-    const { body: rawBody, type } = requestBody(r);
-    const body = rawBody === undefined ? undefined : fillIn(rawBody);
+    const { body: rawBody, type } = requestBody(r.form ? { ...r, form: Object.fromEntries(Object.entries(r.form).map(([k, v]) => [k, fillIn(v)])) } : r);
+    const body = rawBody === undefined ? undefined : r.form ? rawBody : fillIn(rawBody);
     const given = Object.fromEntries(Object.entries(r.headers ?? {}).map(([k, v]) => [k, fillIn(v)]));
     const cookies = new Map([...this.jar, ...Object.entries(r.cookies ?? {}).map(([k, v]) => [k, fillIn(v)] as [string, string])]);
-    const hasCookie = Object.keys(given).some((k) => k.toLowerCase() === 'cookie');
+    const givenCookie = Object.keys(given).find((k) => k.toLowerCase() === 'cookie');
+    const jarText = [...cookies].map(([k, v]) => `${k}=${v}`).join('; ');
     const headers: Record<string, string> = {
       ...(type ? { 'content-type': type } : {}),
-      ...(cookies.size && !hasCookie ? { cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join('; ') } : {}),
+      ...(cookies.size && !givenCookie ? { cookie: jarText } : {}),
       ...given,
+      ...(cookies.size && givenCookie ? { [givenCookie]: `${given[givenCookie]}; ${jarText}` } : {}),
       traceparent: `00-${traceId}-${clientSpanId}-01`,
     };
     const startedAt = new Date();

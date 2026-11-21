@@ -67,9 +67,9 @@ export async function decide(pool: pg.Pool, proposalId: number, decision: 'valid
       const def = proposal.definition as JourneyDefinition;
       const journey = (
         await client.query(
-          `insert into journey (name, title, definition, project_id) values ($1, $2, $3, $4)
-           on conflict (name) do update set title = excluded.title, definition = excluded.definition where journey.project_id = excluded.project_id returning id`,
-          [def.name, def.title, def, proposal.project_id],
+          `insert into journey (name, title, definition, project_id, account) values ($1, $2, $3, $4, $5)
+           on conflict (name) do update set title = excluded.title, definition = excluded.definition, account = excluded.account where journey.project_id = excluded.project_id returning id`,
+          [def.name, def.title, def, proposal.project_id, def.account ?? null],
         )
       ).rows[0];
       if (!journey) throw new BenchError(`Le nom de parcours ${def.name} est pris par un autre projet.`);

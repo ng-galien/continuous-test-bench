@@ -7,6 +7,7 @@ import { BenchError, insertEvent, Slots } from './common.ts';
 import { all, one } from './db.ts';
 import { Live } from './live.ts';
 import type { Project, Shared } from './project.ts';
+import { loadAccounts } from './accounts.ts';
 import { monitorApp } from './replay.ts';
 import { onSourcesChanged, parallelReplays, startWatching } from './selection.ts';
 import { closeSession } from './sessions.ts';
@@ -19,6 +20,7 @@ export type ProjectRow = { id: number; name: string; dir: string };
 export function createProject(shared: Shared, row: ProjectRow): Project {
   const contract = loadProject(row.dir);
   if (contract.name !== row.name) throw new Error(`Le contrat de ${row.dir} nomme le projet ${contract.name}, inscrit sous le nom ${row.name}.`);
+  loadAccounts({ contract });
   return {
     id: row.id,
     name: row.name,
@@ -41,6 +43,7 @@ export function createProject(shared: Shared, row: ProjectRow): Project {
     appFailure: null,
     active: new Map(),
     sessions: new Map(),
+    accountSessions: new Map(),
     changeChain: Promise.resolve(),
     activitySeq: 0,
     queuedPaths: [],

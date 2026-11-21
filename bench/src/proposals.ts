@@ -9,7 +9,8 @@ import { activeReference, ajv, BenchError, validateJourney, type JourneyDefiniti
 import type { Project } from './project.ts';
 import { event } from './state.ts';
 import { closeSession, secondPass, session } from './sessions.ts';
-import { HurlError, parseHurl, requestBlock, stripComment } from './hurl.ts';
+import { accountOfText, HurlError, parseHurl, requestBlock, stripComment } from './hurl.ts';
+import { accountSession, withAccount } from './accounts.ts';
 import { journeyText, textCheck } from './thread.ts';
 import { noRules, writtenIn } from './review.ts';
 import { hiddenValues, hideIn, loadSecrets, sensitiveNames } from './http.ts';
@@ -49,6 +50,12 @@ async function applyText(b: Project, s: ReturnType<typeof session>, text: string
     throw e;
   }
   if (s.kind !== 'http') throw refused('la session n\'enregistre pas un parcours HTTP.');
+  const stated = accountOfText(text);
+  if (stated !== null && stated !== s.account) throw refused(`compte du texte ${stated}, compte de la session ${s.account ?? 'aucun'}.`);
+  if (s.account) {
+    const session = await accountSession(b, s.account, 'http');
+    entries = entries.map((e) => withAccount(e, session, b.contract.baseUrl));
+  }
   if (entries.length !== s.steps.length) throw refused(`${entries.length} requêtes pour ${s.steps.length} pas enregistrés.`);
   const actions = entries.map((e, i) => {
     const recorded = s.steps[i].action as HttpAction;
@@ -72,7 +79,7 @@ async function applyText(b: Project, s: ReturnType<typeof session>, text: string
   const pass = await secondPass(b, s, actions);
   for (const [i, x] of pass.exchanges.entries()) {
     const unmet = [...(x.failed ?? []), ...(actions[i].status !== undefined && actions[i].status !== x.status ? [{ expected: `HTTP ${actions[i].status}`, actual: String(x.status) }] : [])];
-    if (unmet.length) throw refused(hideIn(unmet.map((f) => `ligne ${lineOf(i, f.expected)} (pas ${i + 1}) : attendu ${f.expected}, observé ${f.actual}`).join(' ; ') + '.', hiddenValues(sensitiveNames(actions, loadSecrets(b.contract)), pass.vars)));
+    if (unmet.length) throw refused(hideIn(unmet.map((f) => `ligne ${lineOf(i, f.expected)} (pas ${i + 1}) : attendu ${f.expected}, observé ${f.actual}`).join(' ; ') + '.', { ...hiddenValues(sensitiveNames(actions, loadSecrets(b.contract)), pass.vars), ...pass.hidden }));
   }
   if (pass.stopped) throw refused(`passage de vérification arrêté, ${pass.stopped}.`);
   for (const [i, a] of actions.entries()) {
@@ -86,7 +93,7 @@ export async function proposeReference(b: Project, sessionId: string, agent: str
   if (!reason?.trim()) throw new BenchError('Une raison est obligatoire.');
   if (!s.steps.length) throw new BenchError('La session ne contient aucun pas réussi.');
   if (text !== undefined) await applyText(b, s, text);
-  const definition: JourneyDefinition = { name: s.journey, title: s.title, variables: s.variables, actions: s.steps.map((st) => st.action) };
+  const definition: JourneyDefinition = { name: s.journey, title: s.title, variables: s.variables, ...(s.account ? { account: s.account } : {}), actions: s.steps.map((st) => st.action) };
   if (!validateJourney(definition)) throw new BenchError(`Parcours invalide : ${ajv.errorsText(validateJourney.errors)}`);
   const proposal = await one<{ id: number }>(
     b.pool,
@@ -444,7 +451,7 @@ export async function proposalView(b: Project, id: number) {
   };
   const explainedCount = proposal.run_id ? deviations.filter((e) => e.explanation).reduce((n, e) => n + e.ids.length, 0) : 0;
   return {
-    proposal: { id: proposal.id, project: proposal.project, journey: proposal.journey_name, kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at },
+    proposal: { id: proposal.id, project: proposal.project, journey: proposal.journey_name, ...(proposal.definition?.account ? { account: proposal.definition.account } : {}), kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at },
     ...(proposal.run_id ? { deviationCount: deviationIds.length, allExplained: explainedCount === deviationIds.length } : {}),
     checks,
     comparedTo: base,
@@ -458,7 +465,7 @@ export async function proposalView(b: Project, id: number) {
     ignoredAtReplay: [...ignored.values()].map((e) => ({ rule: e.rule, count: e.count, steps: [...e.steps], example: e.example })),
     ...(rows.some((r) => (r.measures as Measures).http)
       ? (() => {
-          const text = journeyText(rows.map((r) => ({ action: r.action, measures: r.measures })), b.contract.baseUrl, variables, Object.keys(proposal.definition?.variables ?? {}), b.rules);
+          const text = journeyText(rows.map((r) => ({ action: r.action, measures: r.measures })), b.contract.baseUrl, variables, Object.keys(proposal.definition?.variables ?? {}), b.rules, proposal.definition?.account);
           const flaws = textCheck(text, b.contract.baseUrl, rows, variables);
           return { text, ...(flaws.length ? { textCheck: flaws } : {}) };
         })()
