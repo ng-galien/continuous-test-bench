@@ -294,7 +294,8 @@ tr.click:hover td { background: var(--surface-2); }
 .strip { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; }
 .strip i { width: 9px; height: 16px; border-radius: 1px; background: var(--line-strong); display: inline-block; }
 .strip i.clean { background: var(--green); }
-.strip i.deviations, .strip i.failed, .strip i.error { background: var(--red); }
+.strip i.deviations, .strip i.failed { background: var(--red); }
+.strip i.error { background: repeating-linear-gradient(135deg, var(--ink-2) 0 2px, transparent 2px 4px); box-shadow: inset 0 0 0 1px var(--ink-2); }
 .strip i.interrupted { background: var(--slate-mark); opacity: .55; }
 .strip i.running { background: var(--blue); }
 .strip i.agent { height: 11px; }
@@ -943,7 +944,7 @@ html[data-menu='gouttière'] .nav-projects .count { position: absolute; top: 0; 
 .jr.open > .jr-head { background: var(--surface-2); box-shadow: inset 2px 0 0 var(--blue); }
 .jr-name { display: flex; align-items: baseline; gap: 10px; min-width: 0; white-space: nowrap; }
 .jr-name .mono { font-size: 13px; font-weight: 500; }
-.jr-name .tag.acct { align-self: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.jr-name .tag.acct { align-self: center; flex: none; }
 .jr-title { color: var(--ink-3); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .jr-marks { display: flex; gap: 6px; justify-content: flex-end; }
 .jr-strip { flex-wrap: nowrap; justify-content: flex-end; }
@@ -956,6 +957,7 @@ html[data-menu='gouttière'] .nav-projects .count { position: absolute; top: 0; 
 .strip.sm i { width: 7px; height: 12px; }
 @container content (max-width: 900px) {
   .jr-title { display: none; }
+  .jr-name { flex-wrap: wrap; row-gap: 4px; }
 }
 @container content (max-width: 640px) {
   .jr-head { grid-template-columns: 18px minmax(0, 1fr) auto; padding: 8px 12px; row-gap: 6px; }
@@ -965,7 +967,6 @@ html[data-menu='gouttière'] .nav-projects .count { position: absolute; top: 0; 
   .jr-last { grid-column: 3; grid-row: 1; }
   .jr-last .num { display: none; }
   .jr-body { padding: 4px 12px 12px; }
-  .jr-name { flex-wrap: wrap; row-gap: 4px; }
 }
 
 /* Boucle */

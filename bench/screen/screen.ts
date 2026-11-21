@@ -1101,7 +1101,7 @@ function viewParcours(s: any) {
     .map((g) => `${g.name ? `<div class="jr-group"><a class="mono" href="${esc(href('parcours', '', g.name))}">${esc(g.name)}</a><span class="faint num">${g.list.length}</span></div>` : ''}${[...g.list].sort(order).map((j: any) => journeyRow(j, null)).join('')}`)
     .join('');
   const chip = voir ? `<button type="button" class="tag filter-chip" data-voir="">${esc(VOIR[voir][0])}${svg('close')}</button>` : '';
-  const legend = `<span class="legend"><span><i style="background:var(--green)"></i>propre</span><span><i style="background:var(--red)"></i>écart</span><span><i style="background:var(--slate-mark);opacity:.55"></i>interrompu</span><span><i style="background:var(--blue)"></i>en cours</span><span><i style="background:var(--ink-3);height:7px"></i>demandé</span></span>`;
+  const legend = `<span class="legend"><span><i style="background:var(--green)"></i>propre</span><span><i style="background:var(--red)"></i>écart</span><span><i style="background:repeating-linear-gradient(135deg, var(--ink-2) 0 2px, transparent 2px 4px);box-shadow:inset 0 0 0 1px var(--ink-2)"></i>erreur</span><span><i style="background:var(--slate-mark);opacity:.55"></i>interrompu</span><span><i style="background:var(--blue)"></i>en cours</span><span><i style="background:var(--ink-3);height:7px"></i>demandé</span></span>`;
   return `<div class="view-head"><h1>Parcours</h1>${legend}</div><div class="filters">${kindFilter(counts)}${chip}</div>${list ? `<div class="jr-list">${list}</div>` : empty('Aucun parcours', '')}`;
 }
 
