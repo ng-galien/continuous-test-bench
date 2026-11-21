@@ -11,6 +11,9 @@ import * as replays from './replay.ts';
 import * as response from './response.ts';
 import type { Bench } from './engine.ts';
 
+/** Rejeux simultanés après un changement (CTB_PARALLEL_REPLAYS). */
+export const parallelReplays = Math.max(1, Math.floor(Number(process.env.CTB_PARALLEL_REPLAYS || 4)));
+
 export function journeyTouched(
   c: { hash: string; lines: number[]; functions: { start: number; end: number }[] },
   f: { toHash: string | null; newChanged: number[] },
@@ -146,17 +149,28 @@ async function handleChange(
   }
   const standing = await standingFiles(b, files);
   const settled: { deviations: any[]; files: ChangedFile[] }[] = [];
-  for (const { journey: name } of interruption || appDown ? [] : selected) {
-    b.setPhase(`rejeu de ${name}`);
-    const since = await designation.sinceReference(b, name, files);
-    const runFiles = [...files, ...standing.filter((s) => !since.some((f) => f.path === s.path)), ...since];
-    const run = await b.replay(name, 'change', { change: { id: changeId, files: runFiles }, shouldAbort: superseded });
-    runs.push(run);
-    settled.push({ deviations: run.deviations, files: runFiles });
-    if (run.outcome === 'interrupted') {
-      interruption = run.error ?? 'interrompu';
-      break;
+  const queue = interruption || appDown ? [] : selected.map((s) => s.journey);
+  const done = new Map<string, { run: (typeof runs)[number]; files: ChangedFile[] }>();
+  const running = new Set<string>();
+  const worker = async () => {
+    while (queue.length && !interruption) {
+      const name = queue.shift()!;
+      running.add(name);
+      b.setPhase(`rejeu de ${[...running].join(', ')}`);
+      const since = await designation.sinceReference(b, name, files);
+      const runFiles = [...files, ...standing.filter((s) => !since.some((f) => f.path === s.path)), ...since];
+      const run = await b.replay(name, 'change', { change: { id: changeId, files: runFiles }, shouldAbort: () => interruption ?? superseded() }).finally(() => running.delete(name));
+      done.set(name, { run, files: runFiles });
+      if (run.outcome === 'interrupted') interruption ||= run.error ?? 'interrompu';
     }
+  };
+  const failed = (await Promise.allSettled(Array.from({ length: Math.min(parallelReplays, queue.length) }, worker))).find((r) => r.status === 'rejected');
+  if (failed) throw failed.reason;
+  for (const { journey } of selected) {
+    const d = done.get(journey);
+    if (!d) continue;
+    runs.push(d.run);
+    settled.push({ deviations: d.run.deviations, files: d.files });
   }
   interruption ||= superseded();
   if (!interruption && !appDown && runs.some((r) => r.outcome === 'error' && /^application injoignable/.test((r as any).error || ''))) {

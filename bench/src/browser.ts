@@ -1,7 +1,9 @@
+import type pg from 'pg';
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page, type Request } from 'playwright';
 import type { Contract } from './config.ts';
 import type { Measures, NetworkEntry } from './compare.ts';
 import type { V8Script } from './coverage.ts';
+import type { ScriptWithSource, ServerCoverage } from './inspector.ts';
 import type { Runner, StepOptions, StepResult } from './driver.ts';
 import { insertSpans, type SpanRow } from './otlp.ts';
 import { urlToSource } from './sources.ts';
@@ -95,6 +97,117 @@ export const actionTimeoutAfterCauseMs = Number(process.env.CTB_ACTION_TIMEOUT_A
 
 type Tracked = { entry: NetworkEntry; started: number; request: Request };
 
+/** Détenteur de la fenêtre du serveur pour une page : un pas, ou la page hors de ses pas. */
+type Holder = { traceId: string | null; keep: boolean; scripts: ScriptWithSource[] };
+
+/**
+ * Requêtes d'une page vers l'application, retenues par Chromium (CDP Fetch) jusqu'à ce que la page détienne la fenêtre
+ * exclusive du serveur. La fenêtre est rendue quand ses requêtes sont finies et leurs traces reçues : la couverture
+ * relevée alors est celle du serveur pour ces requêtes seules, même quand d'autres pages travaillent en même temps.
+ */
+class AppRequests {
+  private cdp: CDPSession;
+  private server: ServerCoverage | null = null;
+  private pool: pg.Pool | null = null;
+  private keepSource: (url: string) => boolean = () => false;
+  private started = false;
+  /** Requête admise et non finie : trace sous laquelle elle est partie. */
+  private open = new Map<string, string | null>();
+  /** Requêtes finies par trace : le serveur en a envoyé autant de traces. */
+  private finished = new Map<string, number>();
+  private holding: Holder | null = null;
+  private releasing: Promise<void> | null = null;
+  private turn: Promise<void> = Promise.resolve();
+  private closed = false;
+  private current: Holder = { traceId: null, keep: false, scripts: [] };
+
+  constructor(cdp: CDPSession) {
+    this.cdp = cdp;
+  }
+
+  /** Serveur observé, base des traces et origine de l'application : la retenue commence au premier pas. */
+  async use(server: ServerCoverage, pool: pg.Pool, contract: Contract): Promise<void> {
+    this.server = server;
+    this.pool = pool;
+    this.keepSource = (url) => Boolean(urlToSource(contract, url));
+    if (this.started) return;
+    this.started = true;
+    this.cdp.on('Fetch.requestPaused', (e: { requestId: string; networkId?: string }) => {
+      this.turn = this.turn.then(() => this.admit(e.requestId, e.networkId ?? e.requestId));
+    });
+    const done = (ok: boolean) => (e: { requestId: string }) => {
+      if (!this.open.has(e.requestId)) return;
+      const trace = this.open.get(e.requestId)!;
+      this.open.delete(e.requestId);
+      if (ok && trace) this.finished.set(trace, (this.finished.get(trace) ?? 0) + 1);
+      this.settle();
+    };
+    this.cdp.on('Network.loadingFinished', done(true));
+    this.cdp.on('Network.loadingFailed', done(false));
+    await this.cdp.send('Network.enable');
+    await this.cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${new URL(contract.baseUrl).origin}/*`, requestStage: 'Request' }] });
+  }
+
+  private async admit(requestId: string, networkId: string): Promise<void> {
+    const holder = this.current;
+    while (!this.closed && (this.releasing || (this.holding && this.holding !== holder))) await this.drain();
+    if (!this.closed && this.holding !== holder) {
+      if (this.server) await this.server.hold(holder);
+      if (this.closed) await this.server?.release(holder);
+      else this.holding = holder;
+    }
+    if (this.closed) return;
+    this.open.set(networkId, holder.traceId);
+    await this.cdp.send('Fetch.continueRequest', { requestId }).catch(() => {
+      this.open.delete(networkId);
+      this.settle();
+    });
+  }
+
+  private settle(): void {
+    if (!this.holding || this.open.size || this.releasing) return;
+    const holder = this.holding;
+    this.releasing = (async () => {
+      if (holder.traceId && this.pool && !this.closed) await waitForServerSpans(this.pool, holder.traceId, this.finished.get(holder.traceId) ?? 0);
+      if (this.open.size || this.holding !== holder) return;
+      const scripts = this.server ? await this.server.release(holder, this.keepSource) : [];
+      if (holder.keep) holder.scripts.push(...scripts);
+      if (this.holding === holder) this.holding = null;
+    })().finally(() => {
+      this.releasing = null;
+      this.settle();
+    });
+  }
+
+  private async drain(): Promise<void> {
+    this.settle();
+    await (this.releasing ?? sleep(5));
+  }
+
+  /** Ouvre la fenêtre d'un pas : ses requêtes partent sous sa trace et la couverture du serveur pour elles lui revient. */
+  begin(traceId: string): Holder {
+    this.current = { traceId, keep: true, scripts: [] };
+    return this.current;
+  }
+
+  /** Clôt le pas : sa fenêtre est rendue après ses traces ; les requêtes tardives de la page gardent sa trace, hors du pas. */
+  async end(holder: Holder): Promise<ScriptWithSource[]> {
+    this.current = { traceId: holder.traceId, keep: false, scripts: [] };
+    await this.turn;
+    while (this.holding === holder) await this.drain();
+    return holder.scripts;
+  }
+
+  /** Page fermée : une fenêtre détenue est rendue, les requêtes retenues ne partent plus. */
+  async close(): Promise<void> {
+    this.closed = true;
+    this.open.clear();
+    const holder = this.holding;
+    this.holding = null;
+    if (holder && this.server) await this.server.release(holder);
+  }
+}
+
 /** Navigateurs du banc : un sans fenêtre pour les rejeux, un visible pour les sessions ; lancés au premier usage. */
 export class Browsers {
   private headless: Browser | undefined;
@@ -125,10 +238,13 @@ export class Tab implements Runner {
   private lastActivity = Date.now();
   private consoleErrors: string[] = [];
 
+  private requests: AppRequests;
+
   private constructor(context: BrowserContext, page: Page, cdp: CDPSession) {
     this.context = context;
     this.page = page;
     this.cdp = cdp;
+    this.requests = new AppRequests(cdp);
   }
 
   static async open(browser: Browser): Promise<Tab> {
@@ -169,6 +285,7 @@ export class Tab implements Runner {
   }
 
   async close(): Promise<void> {
+    await this.requests.close();
     await this.context.close().catch(() => {});
   }
 
@@ -310,73 +427,72 @@ export class Tab implements Runner {
   }
 
   async step(options: StepOptions): Promise<StepResult> {
-    const { action: anyAction, contract, pool, server, lock, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace } = options;
+    const { action: anyAction, contract, pool, server, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace } = options;
     const action = anyAction as BrowserAction;
-    return lock(async () => {
-      const traceId = hex(16);
-      onTrace?.(traceId);
-      const actionSpanId = hex(8);
-      await this.page.setExtraHTTPHeaders({ traceparent: `00-${traceId}-${actionSpanId}-01` });
-      await this.cdp.send('Profiler.takePreciseCoverage').catch(() => null);
-      await server.take();
-      this.lastActivity = Date.now();
-      this.tracked = [];
-      this.consoleErrors = [];
-      const startedAt = new Date();
-      const t0 = performance.now();
-      const startNs = BigInt(startedAt.getTime()) * 1000000n;
-      let error: string | null = null;
-      try {
-        await this.perform(action, contract.baseUrl, actionTimeoutMs, visited);
-      } catch (e) {
-        error = String((e as Error).message || e).split('\n')[0];
-      }
-      await this.settle();
-      const durationMs = Math.round(performance.now() - t0);
-      const network = this.tracked.map((t) => ({ ...t.entry }));
-      const appOrigin = new URL(contract.baseUrl).origin;
-      const expectedServer = this.tracked.filter((t) => t.request.url().startsWith(appOrigin) && !t.entry.failure).length;
-      const received = await waitForServerSpans(pool, traceId, expectedServer);
-      const warnings = received < expectedServer ? [`traces serveur : ${received} reçue(s) sur ${expectedServer} requête(s) vers l'application après 2 s`] : [];
-      const measures: Measures = { ...(await this.measure()), network, console: [...this.consoleErrors], durationMs };
-      const browserScripts = await this.takeBrowserCoverage(contract);
-      const serverScripts = await server.take((url) => Boolean(urlToSource(contract, url)));
-      const coverage = await mapCoverage(pool, contract, [...browserScripts, ...serverScripts]);
-      const endNs = startNs + BigInt(durationMs) * 1000000n;
-      const spans: SpanRow[] = [
-        {
+    await this.requests.use(server, pool, contract);
+    const traceId = hex(16);
+    onTrace?.(traceId);
+    const actionSpanId = hex(8);
+    await this.page.setExtraHTTPHeaders({ traceparent: `00-${traceId}-${actionSpanId}-01` });
+    await this.cdp.send('Profiler.takePreciseCoverage').catch(() => null);
+    const holder = this.requests.begin(traceId);
+    this.lastActivity = Date.now();
+    this.tracked = [];
+    this.consoleErrors = [];
+    const startedAt = new Date();
+    const t0 = performance.now();
+    const startNs = BigInt(startedAt.getTime()) * 1000000n;
+    let error: string | null = null;
+    try {
+      await this.perform(action, contract.baseUrl, actionTimeoutMs, visited);
+    } catch (e) {
+      error = String((e as Error).message || e).split('\n')[0];
+    }
+    await this.settle();
+    const durationMs = Math.round(performance.now() - t0);
+    const network = this.tracked.map((t) => ({ ...t.entry }));
+    const appOrigin = new URL(contract.baseUrl).origin;
+    const expectedServer = this.tracked.filter((t) => t.request.url().startsWith(appOrigin) && !t.entry.failure).length;
+    const serverScripts = await this.requests.end(holder);
+    const received = await waitForServerSpans(pool, traceId, expectedServer);
+    const warnings = received < expectedServer ? [`traces serveur : ${received} reçue(s) sur ${expectedServer} requête(s) vers l'application après 2 s`] : [];
+    const measures: Measures = { ...(await this.measure()), network, console: [...this.consoleErrors], durationMs };
+    const browserScripts = await this.takeBrowserCoverage(contract);
+    const coverage = await mapCoverage(pool, contract, [...browserScripts, ...serverScripts]);
+    const endNs = startNs + BigInt(durationMs) * 1000000n;
+    const spans: SpanRow[] = [
+      {
+        trace_id: traceId,
+        span_id: actionSpanId,
+        parent_span_id: null,
+        source: 'bench',
+        service: 'continuous-test-bench',
+        name: describeBrowserAction(action),
+        kind: 1,
+        start_ns: String(startNs),
+        end_ns: String(endNs),
+        status_code: error ? 2 : 1,
+        attributes: { action, error },
+      },
+      ...this.tracked.map((t) => {
+        const s = BigInt(Math.round(t.started)) * 1000000n;
+        return {
           trace_id: traceId,
-          span_id: actionSpanId,
-          parent_span_id: null,
-          source: 'bench',
-          service: 'continuous-test-bench',
-          name: describeBrowserAction(action),
-          kind: 1,
-          start_ns: String(startNs),
-          end_ns: String(endNs),
-          status_code: error ? 2 : 1,
-          attributes: { action, error },
-        },
-        ...this.tracked.map((t) => {
-          const s = BigInt(Math.round(t.started)) * 1000000n;
-          return {
-            trace_id: traceId,
-            span_id: hex(8),
-            parent_span_id: actionSpanId,
-            source: 'browser' as const,
-            service: 'chromium',
-            name: `${t.entry.method} ${t.entry.path}`,
-            kind: 3,
-            start_ns: String(s),
-            end_ns: String(s + BigInt(t.entry.durationMs) * 1000000n),
-            status_code: t.entry.failure || t.entry.status >= 500 ? 2 : 1,
-            attributes: { 'http.request.method': t.entry.method, 'url.path': t.entry.path, 'http.response.status_code': t.entry.status, type: t.entry.type },
-          };
-        }),
-      ];
-      await insertSpans(pool, spans);
-      if (!Object.values(coverage).some((c) => c.side === 'server') && expectedServer) warnings.push('couverture serveur absente : inspecteur non joint');
-      return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
-    });
+          span_id: hex(8),
+          parent_span_id: actionSpanId,
+          source: 'browser' as const,
+          service: 'chromium',
+          name: `${t.entry.method} ${t.entry.path}`,
+          kind: 3,
+          start_ns: String(s),
+          end_ns: String(s + BigInt(t.entry.durationMs) * 1000000n),
+          status_code: t.entry.failure || t.entry.status >= 500 ? 2 : 1,
+          attributes: { 'http.request.method': t.entry.method, 'url.path': t.entry.path, 'http.response.status_code': t.entry.status, type: t.entry.type },
+        };
+      }),
+    ];
+    await insertSpans(pool, spans);
+    if (!Object.values(coverage).some((c) => c.side === 'server') && expectedServer) warnings.push('couverture serveur absente : inspecteur non joint');
+    return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
   }
 }

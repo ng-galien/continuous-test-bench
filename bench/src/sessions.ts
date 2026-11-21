@@ -209,7 +209,6 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
     contract: b.contract,
     pool: b.pool,
     server: b.server,
-    lock: b.lock,
     visited: s.steps.map((st) => st.measures.url),
     onTrace: (traceId) => b.live.trace(s.live, ordinal, traceId),
   });
@@ -331,7 +330,7 @@ async function refuseDuringRestart(b: Bench, s: Session, step: StepResult, signa
   let restored: string | null = null;
   if (back) {
     const target = previous && !previous.startsWith('chrome-error://') ? previous : null;
-    restored = await b.lock(() => s.tab!.restore(target));
+    restored = await s.tab!.restore(target);
   }
   s.lastActionAt = new Date();
   await b.event('session-step-refused', { journey: s.journey, actor: s.agent, detail: { session: s.id, action: describeAction(step.action), signal } });

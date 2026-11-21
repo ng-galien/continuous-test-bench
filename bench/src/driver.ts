@@ -31,7 +31,6 @@ export type StepOptions = {
   contract: Contract;
   pool: pg.Pool;
   server: ServerCoverage;
-  lock: <T>(fn: () => Promise<T>) => Promise<T>;
   actionTimeoutMs?: number;
   /** Adresse de chaque pas précédent de l'exécution, pour revisit. */
   visited?: string[];

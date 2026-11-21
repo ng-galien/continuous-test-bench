@@ -123,97 +123,96 @@ export class HttpClient implements Runner {
   async close(): Promise<void> {}
 
   async step(options: StepOptions): Promise<StepResult> {
-    const { contract, pool, server, lock, actionTimeoutMs = 5000, onTrace } = options;
+    const { contract, pool, server, actionTimeoutMs = 5000, onTrace } = options;
     const action = options.action as HttpAction;
-    return lock(async () => {
-      const traceId = hex(16);
-      onTrace?.(traceId);
-      const actionSpanId = hex(8);
-      const clientSpanId = hex(8);
-      await server.take();
-      const { body, type } = requestBody(action);
-      const headers: Record<string, string> = { ...(type ? { 'content-type': type } : {}), ...action.request.headers, traceparent: `00-${traceId}-${clientSpanId}-01` };
-      const startedAt = new Date();
-      const t0 = performance.now();
-      let error: string | null = null;
-      let failure: string | undefined;
-      let status = 0;
-      let kept: Record<string, string> = {};
-      let parsed: unknown = '';
-      const captured: Variables = {};
-      try {
-        const res = await fetch(contract.baseUrl + action.request.path, {
-          method: action.request.method,
-          headers,
-          body,
-          redirect: 'manual',
-          signal: AbortSignal.timeout(Math.max(actionTimeoutMs, 1000)),
-        });
-        status = res.status;
-        const text = await res.text();
-        const wanted = new Set([...keptHeaders, ...Object.values(action.capture ?? {}).flatMap((c) => ('header' in c ? [c.header.toLowerCase()] : []))]);
-        kept = Object.fromEntries([...res.headers].filter(([k]) => wanted.has(k)));
-        parsed = text;
-        if (/json/.test(res.headers.get('content-type') ?? '') && text) {
-          try {
-            parsed = JSON.parse(text);
-          } catch {}
-        }
-        for (const [name, from] of Object.entries(action.capture ?? {})) {
-          const value = 'json' in from ? jsonAt(parsed, from.json) : res.headers.get(from.header) ?? undefined;
-          if (value === undefined || value === null) {
-            error = `capture ${name} : ${'json' in from ? from.json : `en-tête ${from.header}`} absent de la réponse`;
-            break;
-          }
-          captured[name] = typeof value === 'object' ? JSON.stringify(value) : String(value);
-        }
-      } catch (e) {
-        const code = (e as any)?.cause?.code as string | undefined;
-        failure = code && connectionErrors[code] ? connectionErrors[code] : (e as Error).name === 'TimeoutError' ? 'délai dépassé' : String((e as Error).message);
-        error = `${action.request.method} ${action.request.path} : ${failure}`;
+    const traceId = hex(16);
+    onTrace?.(traceId);
+    const actionSpanId = hex(8);
+    const clientSpanId = hex(8);
+    const holder = {};
+    await server.hold(holder);
+    const { body, type } = requestBody(action);
+    const headers: Record<string, string> = { ...(type ? { 'content-type': type } : {}), ...action.request.headers, traceparent: `00-${traceId}-${clientSpanId}-01` };
+    const startedAt = new Date();
+    const t0 = performance.now();
+    let error: string | null = null;
+    let failure: string | undefined;
+    let status = 0;
+    let kept: Record<string, string> = {};
+    let parsed: unknown = '';
+    const captured: Variables = {};
+    try {
+      const res = await fetch(contract.baseUrl + action.request.path, {
+        method: action.request.method,
+        headers,
+        body,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(Math.max(actionTimeoutMs, 1000)),
+      });
+      status = res.status;
+      const text = await res.text();
+      const wanted = new Set([...keptHeaders, ...Object.values(action.capture ?? {}).flatMap((c) => ('header' in c ? [c.header.toLowerCase()] : []))]);
+      kept = Object.fromEntries([...res.headers].filter(([k]) => wanted.has(k)));
+      parsed = text;
+      if (/json/.test(res.headers.get('content-type') ?? '') && text) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {}
       }
-      const durationMs = Math.round(performance.now() - t0);
-      const exchange: HttpExchange = { method: action.request.method, path: action.request.path, status, headers: kept, body: parsed, captured };
-      this.last = exchange;
-      const network: NetworkEntry[] = [{ method: action.request.method, path: action.request.path, status, type: 'fetch', durationMs, ...(failure ? { failure } : {}) }];
-      const expected = failure ? 0 : 1;
-      const received = await waitForServerSpans(pool, traceId, expected);
-      const warnings = received < expected ? [`traces serveur : ${received} reçue(s) sur ${expected} requête(s) vers l'application après 2 s`] : [];
-      const serverScripts = await server.take((url) => Boolean(urlToSource(contract, url)));
-      const coverage = await mapCoverage(pool, contract, serverScripts);
-      const startNs = BigInt(startedAt.getTime()) * 1000000n;
-      const endNs = startNs + BigInt(durationMs) * 1000000n;
-      await insertSpans(pool, [
-        {
-          trace_id: traceId,
-          span_id: actionSpanId,
-          parent_span_id: null,
-          source: 'bench',
-          service: 'continuous-test-bench',
-          name: action.alias,
-          kind: 1,
-          start_ns: String(startNs),
-          end_ns: String(endNs),
-          status_code: error ? 2 : 1,
-          attributes: { action, error },
-        },
-        {
-          trace_id: traceId,
-          span_id: clientSpanId,
-          parent_span_id: actionSpanId,
-          source: 'bench',
-          service: 'continuous-test-bench',
-          name: `${action.request.method} ${action.request.path}`,
-          kind: 3,
-          start_ns: String(startNs),
-          end_ns: String(endNs),
-          status_code: failure || status >= 500 ? 2 : 1,
-          attributes: { 'http.request.method': action.request.method, 'url.path': action.request.path, 'http.response.status_code': status },
-        },
-      ]);
-      if (!failure && !Object.values(coverage).some((c) => c.side === 'server')) warnings.push('couverture serveur absente : inspecteur non joint');
-      const measures: Measures = { url: contract.baseUrl + action.request.path, aria: [], text: [], network, console: [], pageHeight: 0, durationMs, http: exchange };
-      return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
-    });
+      for (const [name, from] of Object.entries(action.capture ?? {})) {
+        const value = 'json' in from ? jsonAt(parsed, from.json) : res.headers.get(from.header) ?? undefined;
+        if (value === undefined || value === null) {
+          error = `capture ${name} : ${'json' in from ? from.json : `en-tête ${from.header}`} absent de la réponse`;
+          break;
+        }
+        captured[name] = typeof value === 'object' ? JSON.stringify(value) : String(value);
+      }
+    } catch (e) {
+      const code = (e as any)?.cause?.code as string | undefined;
+      failure = code && connectionErrors[code] ? connectionErrors[code] : (e as Error).name === 'TimeoutError' ? 'délai dépassé' : String((e as Error).message);
+      error = `${action.request.method} ${action.request.path} : ${failure}`;
+    }
+    const durationMs = Math.round(performance.now() - t0);
+    const exchange: HttpExchange = { method: action.request.method, path: action.request.path, status, headers: kept, body: parsed, captured };
+    this.last = exchange;
+    const network: NetworkEntry[] = [{ method: action.request.method, path: action.request.path, status, type: 'fetch', durationMs, ...(failure ? { failure } : {}) }];
+    const expected = failure ? 0 : 1;
+    const received = await waitForServerSpans(pool, traceId, expected).catch(() => 0);
+    const serverScripts = await server.release(holder, (url) => Boolean(urlToSource(contract, url)));
+    const warnings = received < expected ? [`traces serveur : ${received} reçue(s) sur ${expected} requête(s) vers l'application après 2 s`] : [];
+    const coverage = await mapCoverage(pool, contract, serverScripts);
+    const startNs = BigInt(startedAt.getTime()) * 1000000n;
+    const endNs = startNs + BigInt(durationMs) * 1000000n;
+    await insertSpans(pool, [
+      {
+        trace_id: traceId,
+        span_id: actionSpanId,
+        parent_span_id: null,
+        source: 'bench',
+        service: 'continuous-test-bench',
+        name: action.alias,
+        kind: 1,
+        start_ns: String(startNs),
+        end_ns: String(endNs),
+        status_code: error ? 2 : 1,
+        attributes: { action, error },
+      },
+      {
+        trace_id: traceId,
+        span_id: clientSpanId,
+        parent_span_id: actionSpanId,
+        source: 'bench',
+        service: 'continuous-test-bench',
+        name: `${action.request.method} ${action.request.path}`,
+        kind: 3,
+        start_ns: String(startNs),
+        end_ns: String(endNs),
+        status_code: failure || status >= 500 ? 2 : 1,
+        attributes: { 'http.request.method': action.request.method, 'url.path': action.request.path, 'http.response.status_code': status },
+      },
+    ]);
+    if (!failure && !Object.values(coverage).some((c) => c.side === 'server')) warnings.push('couverture serveur absente : inspecteur non joint');
+    const measures: Measures = { url: contract.baseUrl + action.request.path, aria: [], text: [], network, console: [], pageHeight: 0, durationMs, http: exchange };
+    return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
   }
 }

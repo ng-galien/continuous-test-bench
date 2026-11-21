@@ -1,5 +1,6 @@
 import http from 'node:http';
 import type pg from 'pg';
+import { spansStored } from './step-trace.ts';
 
 type OtlpValue = { stringValue?: string; intValue?: string | number; doubleValue?: number; boolValue?: boolean };
 type OtlpAttribute = { key: string; value: OtlpValue };
@@ -71,6 +72,7 @@ export function startOtlpReceiver(pool: pg.Pool, port: number, onSpans: (rows: S
         }
       }
       await insertSpans(pool, rows);
+      spansStored(rows);
       onSpans(rows);
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{}');

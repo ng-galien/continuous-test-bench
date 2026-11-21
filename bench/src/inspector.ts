@@ -120,6 +120,38 @@ export class ServerCoverage {
     }
   }
 
+  private holder: object | null = null;
+  private queue: { owner: object; resolve: () => void }[] = [];
+
+  /**
+   * Fenêtre exclusive du serveur : un seul détenteur à la fois, les autres attendent leur tour dans l'ordre d'arrivée.
+   * La couverture accumulée hors fenêtre est écartée à l'entrée ; un passage de main direct n'en a pas.
+   */
+  async hold(owner: object): Promise<void> {
+    if (this.holder === owner) return;
+    if (this.holder) {
+      await new Promise<void>((resolve) => this.queue.push({ owner, resolve }));
+      return;
+    }
+    this.holder = owner;
+    await this.take();
+  }
+
+  /** Couverture exécutée pendant la fenêtre du détenteur, puis la fenêtre passe au suivant ; [] pour un autre que le détenteur. */
+  async release(owner: object, withSources: (url: string) => boolean = () => false): Promise<ScriptWithSource[]> {
+    if (this.holder !== owner) return [];
+    const scripts = await this.take(withSources);
+    const next = this.queue.shift();
+    this.holder = next?.owner ?? null;
+    if (next) {
+      const same = this.queue.filter((q) => q.owner === next.owner);
+      this.queue = this.queue.filter((q) => q.owner !== next.owner);
+      next.resolve();
+      for (const q of same) q.resolve();
+    }
+    return scripts;
+  }
+
   close(reason = 'fermeture'): void {
     if (this.socket) {
       this.socket.close();

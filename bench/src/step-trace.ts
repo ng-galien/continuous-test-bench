@@ -11,17 +11,43 @@ import { hashOf, urlToSource } from './sources.ts';
 export const hex = (bytes: number) => crypto.randomBytes(bytes).toString('hex');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+const spanWaiters = new Map<string, Set<() => void>>();
+
+/** Traces du serveur enregistrées : réveille l'attente des pas qui les portent. */
+export function spansStored(rows: { trace_id: string; source: string }[]): void {
+  for (const id of new Set(rows.filter((r) => r.source === 'server').map((r) => r.trace_id))) for (const wake of spanWaiters.get(id) ?? []) wake();
+}
+
+/** Attend les requêtes reçues par le serveur sous cette trace, au plus 2 s ; rend leur nombre. */
 export async function waitForServerSpans(pool: pg.Pool, traceId: string, expected: number): Promise<number> {
   if (!expected) return 0;
   const deadline = Date.now() + 2000;
-  let n = 0;
-  while (Date.now() < deadline) {
-    const { rows } = await pool.query("select count(*)::int as n from span where trace_id = $1 and source = 'server' and kind = 2", [traceId]);
-    n = rows[0].n;
-    if (n >= expected) return n;
-    await sleep(50);
+  let wake = () => {};
+  const forget = () => {
+    const set = spanWaiters.get(traceId);
+    set?.delete(wake);
+    if (set && !set.size) spanWaiters.delete(traceId);
+  };
+  const woken = () =>
+    new Promise<void>((resolve) => {
+      wake = resolve;
+      const set = spanWaiters.get(traceId) ?? new Set();
+      set.add(resolve);
+      spanWaiters.set(traceId, set);
+    });
+  try {
+    while (true) {
+      const arrival = woken();
+      const { rows } = await pool.query("select count(*)::int as n from span where trace_id = $1 and source = 'server' and kind = 2", [traceId]);
+      const n: number = rows[0].n;
+      const left = deadline - Date.now();
+      if (n >= expected || left <= 0) return n;
+      await Promise.race([arrival, sleep(Math.min(left, 250))]);
+      forget();
+    }
+  } finally {
+    forget();
   }
-  return n;
 }
 
 const blobCache = new Set<string>();

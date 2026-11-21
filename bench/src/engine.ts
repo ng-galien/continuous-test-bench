@@ -26,7 +26,6 @@ export class Bench {
   invariantsHash = '';
   server: ServerCoverage;
   sources: SourceProvider;
-  private chain: Promise<unknown> = Promise.resolve();
 
   // state.ts
   status: { phase: string; since: Date } = { phase: 'au repos', since: new Date() };
@@ -71,12 +70,6 @@ export class Bench {
     this.invariants = loadInvariants(contract);
     this.server = new ServerCoverage(contract.coverage.server?.address || '127.0.0.1:9229');
   }
-
-  lock = <T>(fn: () => Promise<T>): Promise<T> => {
-    const next = this.chain.then(fn, fn);
-    this.chain = next.catch(() => {});
-    return next;
-  };
 
   init() {
     return state.init(this);

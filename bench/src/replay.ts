@@ -177,7 +177,6 @@ export async function replay(
             contract: b.contract,
             pool: b.pool,
             server: b.server,
-            lock: b.lock,
             visited,
             onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
             ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
@@ -231,7 +230,7 @@ export async function replay(
         break;
       }
       if (step.measures.http) Object.assign(values, step.measures.http.captured);
-      const measured = display && tab.display ? await b.lock(() => tab.display!(display!)) : undefined;
+      const measured = display && tab.display ? await tab.display(display) : undefined;
       const defects = await saveDisplay(b.pool, capture!.id, ref.ordinal, measured);
       const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured);
       for (const d of [...comparison.deviations, ...breaches]) deviations.push({ ...base, ...d });
@@ -500,7 +499,6 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
           contract: b.contract,
           pool: b.pool,
           server: b.server,
-          lock: b.lock,
           visited,
           onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
         }),
@@ -528,7 +526,7 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
       const found = [...comparison.deviations, ...checkInvariants(step.measures, b.invariants)];
       for (const d of found) deviations.push({ ...base, ...d });
       for (const v of comparison.volatileIgnored) for (const rule of v.rules) volatile[rule] = (volatile[rule] || 0) + 1;
-      const measured = display && tab.display ? await b.lock(() => tab.display!(display!)) : undefined;
+      const measured = display && tab.display ? await tab.display(display) : undefined;
       const defects = (measured?.findings ?? []).map(({ touch, ...f }) => ({ ...f, input: touch ? ('doigt' as const) : ('souris' as const) }));
       for (const d of defects) displayed.push({ step: ref.ordinal, action: base.action, ...d, changedFunctions: [] });
       b.live.stepEnd(live, ref.ordinal, {
