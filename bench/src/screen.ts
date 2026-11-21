@@ -629,6 +629,7 @@ export class Screen {
       ? await all<any>(this.reader, `select * from span where source = 'server' and trace_id = any($1) order by start_ns`, [steps.map((s) => s.trace_id)])
       : [];
     const common = await plumbing(this.reader, (await one<{ project_id: number }>(this.reader, 'select project_id from journey where name = $1', [name]))?.project_id ?? 0);
+    const variables = (await one<{ variables: Record<string, string> }>(this.reader, 'select variables from capture where id = $1', [captureId]))?.variables ?? {};
     const designated = steps.flatMap((s) => s.found.flatMap((d: any) => d.functions ?? []))[0] ?? null;
     return {
       journey: name,
@@ -651,6 +652,7 @@ export class Screen {
             diffs: s.found,
             ignored: s.ignored ?? [],
             functions: serverFunctions(s.coverage, common, s.found.flatMap((d: any) => d.functions ?? []), run?.change_id ?? null),
+            variables,
           }),
           spans: spans.filter((x) => x.trace_id === s.trace_id).map((x) => toSpan({ ...x, start_ns: String(x.start_ns), end_ns: String(x.end_ns) })),
         })),
