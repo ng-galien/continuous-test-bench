@@ -57,16 +57,23 @@ async function holder(req) {
   return session ? verify(session) : null;
 }
 
-/** Connexion par le fournisseur d'identité, grant password du client notes ; rend la réponse du jeton ou null. */
+/** Connexion par le fournisseur d'identité, grant password du client notes ; rend le jeton, ou la cause du refus. */
 async function signIn(user, password) {
   const auth = Buffer.from(`notes:${secrets().notes_client_secret || ''}`).toString('base64');
-  const res = await fetch(`${idp}/token`, {
-    method: 'POST',
-    headers: { authorization: `Basic ${auth}`, 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'password', username: user, password, scope: 'notes' }).toString(),
-    signal: AbortSignal.timeout(2000),
-  });
-  return res.ok ? res.json() : null;
+  let res;
+  try {
+    res = await fetch(`${idp}/token`, {
+      method: 'POST',
+      headers: { authorization: `Basic ${auth}`, 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'password', username: user, password, scope: 'notes' }).toString(),
+      signal: AbortSignal.timeout(2000),
+    });
+  } catch (error) {
+    return { error: `Fournisseur injoignable (${idp}/token) : ${error.cause?.code || error.name}.` };
+  }
+  if (res.ok) return { token: await res.json() };
+  const body = await res.json().catch(() => ({}));
+  return { error: res.status === 400 && body.error === 'invalid_grant' ? 'Identifiant ou mot de passe refusé.' : `Fournisseur : HTTP ${res.status} ${body.error || ''}`.trim() + '.' };
 }
 
 function shell(res, status, title, content) {
@@ -125,8 +132,8 @@ async function route(req, res) {
   if (url.pathname === '/connexion') {
     if (req.method === 'POST') {
       const form = new URLSearchParams(await body(req));
-      const signed = await signIn(form.get('user') || '', form.get('password') || '').catch(() => null);
-      if (!signed) return shell(res, 401, 'Connexion', signInForm('Identifiant ou mot de passe refusé.'));
+      const { token: signed, error } = await signIn(form.get('user') || '', form.get('password') || '');
+      if (!signed) return shell(res, 401, 'Connexion', signInForm(error));
       res.writeHead(303, { location: '/compte', 'set-cookie': `notes_session=${signed.access_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${signed.expires_in}` });
       return res.end();
     }
