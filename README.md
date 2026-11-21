@@ -88,7 +88,12 @@ d'expérience.
 Un glyphe dit la sorte d'un parcours, navigateur ou HTTP, dans toutes les rubriques ; Parcours et Direct se filtrent
 par sorte. L'adresse porte le projet, la rubrique, l'objet ouvert et les filtres :
 `#/sample-app/parcours/tri-pagination`, `#/tous/boucle/changement-531`, `#/tous/direct/3019?sorte=http`,
-`#/banc/agents`. Le retour du navigateur revient à la vue quittée.
+`#/banc/agents`, `#/sample-app/couverture/features/tags/routes.js`. Le retour du navigateur revient à la vue
+quittée.
+
+Ctrl K ou Cmd K, ou la loupe en tête du menu, ouvre la recherche générale : parcours, exécutions, changements,
+fichiers, fonctions, agents, retours et rubriques, du projet choisi ou de tous ; sans texte, les objets ouverts
+récemment ; Entrée va à l'adresse de l'objet (`bench/screen/search.ts`).
 
 L'écran n'emploie pas les listes déroulantes ni les info-bulles du navigateur : un composant de choix (filtre en tête dès
 huit options) et une fiche d'information ancrée à l'objet, ouverte au survol, au focus ou à l'appui long, sur un

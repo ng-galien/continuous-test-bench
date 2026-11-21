@@ -1361,3 +1361,4 @@ html[data-menu='gouttière'] .nav-search span, html[data-menu='gouttière'] .nav
   .sr-row { min-height: 44px; grid-template-columns: 18px minmax(0, 1fr) auto; }
   .sr-detail { grid-column: 2 / -1; grid-row: 2; }
 }
+.feedback { scroll-margin-top: 48px; }
