@@ -79,17 +79,21 @@ d'expérience.
   groupe Banc, commun aux projets : Agents et Retours.
 - Synthèse, page d'arrivée : points ouverts, projets, rejeu en cours avec l'image de la page pilotée, derniers
   changements, agents actifs ; chaque ligne mène au détail.
-- Boucle : nombre de changements, délais de réponse et leur graphique, puis le fil des changements avec leur bilan
-  (« 12 propres », « 4 en écart sur 10 »), les rejeux demandés et les propositions.
+- Boucle : nombre de changements, délais de réponse et leur graphique, puis un fil filtré en Changements (bilan
+  « 12 propres », « 4 en écart sur 10 », ou « repris au changement 532 » quand un rejeu propre a suivi), Rejeux
+  demandés et Propositions : cartes en attente avec Valider et Refuser, puis les décisions.
 - Parcours : une ligne par parcours, groupée par projet, ceux à surveiller en tête ; le détail à l'ouverture.
-- Propositions, sans entrée de menu : cartes des propositions en attente avec Valider et Refuser, puis les décisions ;
-  la Synthèse, Boucle et chaque parcours y mènent.
 - Bandeau d'une ligne : banc, instances, rejeu en cours et son pas, dernier changement.
 
 Un glyphe dit la sorte d'un parcours, navigateur ou HTTP, dans toutes les rubriques ; Parcours et Direct se filtrent
 par sorte. L'adresse porte le projet, la rubrique, l'objet ouvert et les filtres :
-`#/sample-app/parcours/tri-pagination`, `#/tous/boucle/changement-531`, `#/tous/direct/3019?sorte=http`. Le retour du
-navigateur revient à la vue quittée.
+`#/sample-app/parcours/tri-pagination`, `#/tous/boucle/changement-531`, `#/tous/direct/3019?sorte=http`,
+`#/banc/agents`. Le retour du navigateur revient à la vue quittée.
+
+L'écran n'emploie pas les listes déroulantes ni les info-bulles du navigateur : un composant de choix (filtre en tête dès
+huit options) et une fiche d'information ancrée à l'objet, ouverte au survol, au focus ou à l'appui long, sur un
+parcours, une exécution, un carré de bande, un changement, une fonction désignée, un agent, un projet, une règle
+d'affichage ou un point du graphique des délais (`bench/screen/ui.ts`).
 
 Dans les rubriques Parcours et Direct, un parcours HTTP se lit en fil nommé : alias, méthode et chemin, statut, durée ;
 le détail d'un pas donne requête, réponse et ce que le serveur a exécuté (route, fonctions, SQL). La rubrique Parcours
@@ -290,7 +294,7 @@ cause lue dans le journal de l'application (`.run/app-<projet>.log`), et une ex�
 
 ### Validation
 
-La validation est un geste à part, absent des outils MCP. Elle se fait dans l'écran de suivi (page Propositions), ou
+La validation est un geste à part, absent des outils MCP. Elle se fait dans l'écran de suivi (Boucle, filtre Propositions), ou
 en ligne de commande :
 
 ```sh

@@ -1263,3 +1263,8 @@ a.bd-inst:hover .bd-inst-name, a.bd-inst:hover .bd-inst-init { color: var(--blue
 @container content (max-width: 1040px) {
   .sy-run .sy-tiles { max-width: 440px; }
 }
+.seg { flex-wrap: wrap; max-width: 100%; }
+.seg button { white-space: nowrap; }
+@container content (max-width: 560px) {
+  .seg button { padding: 4px 8px; }
+}
