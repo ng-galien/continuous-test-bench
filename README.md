@@ -86,7 +86,8 @@ d'expérience.
 - Parcours : une ligne par parcours, groupée par projet, ceux à surveiller en tête ; le détail à l'ouverture.
 - Bandeau d'une ligne : banc, instances, rejeu en cours et son pas, dernier changement.
 
-Un glyphe dit la sorte d'un parcours, navigateur ou HTTP, dans toutes les rubriques ; Parcours et Direct se filtrent
+Un glyphe dit la sorte d'un parcours, navigateur ou HTTP, dans toutes les rubriques ; une étiquette dit son compte
+dans Parcours, le fil nommé, Direct et Boucle ; Parcours et Direct se filtrent
 par sorte. L'adresse porte le projet, la rubrique, l'objet ouvert et les filtres :
 `#/sample-app/parcours/tri-pagination`, `#/tous/boucle/changement-531`, `#/tous/direct/3019?sorte=http`,
 `#/banc/agents`, `#/sample-app/couverture/features/tags/routes.js`. Le retour du navigateur revient à la vue
@@ -244,6 +245,55 @@ Secrets : `secrets` dans le contrat nomme un fichier JSON du projet, hors dépô
 `{"reading_password": "…"}`). Leur valeur ne s'écrit ni dans les pas, ni dans les mesures, ni dans les vues. Une capture
 née d'une requête qui porte un secret, ou employée dans un en-tête `Authorization`, se masque de même (`{{token}}`) :
 base, traces, réponses des outils, direct. Sa valeur ne vit qu'en mémoire du banc, le temps de la session ou du rejeu.
+
+### Comptes
+
+Un projet déclare ses comptes dans le fichier que nomme `accounts` dans son contrat (`notes-app/bench/accounts.json`) ;
+une valeur secrète s'y écrit `{{nom}}`, lue du fichier des secrets. Une façon par compte :
+
+```json
+{
+  "administrateur": { "oauth": { "issuer": "http://127.0.0.1:4462", "grant": "password", "client": "notes", "secret": "{{notes_client_secret}}", "user": "alice", "password": "{{alice_password}}" } },
+  "service": { "oauth": { "token": "http://127.0.0.1:4462/token", "grant": "client_credentials", "client": "notes", "secret": "{{notes_client_secret}}" } },
+  "lecteur": { "hurl": "bench/connexion-lecture.hurl" },
+  "cle": { "token": "{{notes_api_key}}", "header": "X-Api-Key" },
+  "navigateur": { "browser": [{ "goto": "/connexion" }, { "fill": { "label": "Identifiant", "value": "alice" } }, { "fill": { "label": "Mot de passe", "value": "{{alice_password}}" } }, { "click": { "role": "button", "name": "Se connecter" } }] },
+  "anonyme": {}
+}
+```
+
+- `oauth` : OAuth 2, `token` (adresse du jeton) ou `issuer` (découverte OpenID) ; client authentifié par Basic.
+- `hurl` : suite de connexion en texte Hurl, jouée sans mesure ; la capture `account_token` donne le jeton, les cookies
+  reçus la session.
+- `token` : jeton ou clé fixe ; `header` nomme son en-tête (`Authorization: Bearer` par défaut).
+- `browser` : actions de navigateur jouées une fois ; les cookies du contexte forment la session.
+
+Une configuration fautive est refusée avec le compte et la raison : au démarrage du moteur, à la relecture du contrat
+(`contract-error`), quand le fichier change (`accounts-error`) et à l'usage.
+
+`session_open` et `replay` prennent `account`. Le parcours et son compte forment un couple, `notes-suppression@lecteur`,
+avec sa référence, ses exécutions et sa sélection ; un même parcours se rejoue ainsi sous plusieurs comptes. Le banc
+obtient la session avant le premier pas, la garde en mémoire jusqu'à une minute de son expiration (`expires_in`,
+`Max-Age`), puis la renouvelle ; une session obtenue sur l'origine de l'application se renouvelle quand elle redémarre.
+Un pas HTTP reçoit `Authorization: Bearer {{account_token}}` (ou `Cookie: {{account_cookie}}`) quand il ne le donne pas ;
+un parcours de navigateur reçoit les cookies dans son contexte. Le texte rendu commence par la ligne du compte :
+
+```hurl
+# compte : lecteur
+
+# Supprimer la note
+DELETE http://127.0.0.1:4461/api/carnets/{{carnet}}/notes/{{id}}
+Authorization: Bearer {{account_token}}
+HTTP 403
+```
+
+`hurl --test --variable account_token=… --variable carnet=… parcours.hurl` le rejoue. Sans compte, la connexion
+s'écrit à la main dans le parcours.
+
+Un fournisseur injoignable ou une connexion refusée termine l'exécution en erreur, sans écart :
+`compte lecteur : connexion impossible : fournisseur injoignable (http://127.0.0.1:4462/token) : ECONNREFUSED`. Les
+événements `account-session` et `account-failed` de `loop_event` la consignent, sans valeur secrète. Jetons et cookies ne
+vivent qu'en mémoire du banc ; masqués `{{account_token}}` partout ailleurs.
 
 Une valeur ignorée qui garde la même forme aux deux passages est signalée dans `notes`, avec l'assertion de forme à
 mettre à la place.
@@ -423,8 +473,9 @@ seul projet. La commande prend `--project` (`display-check`, `display-rules`).
 Le menu de l'écran liste les projets quand plusieurs sont inscrits ; « Tous les projets » nomme le projet de chaque
 ligne et de chaque vignette. Le bandeau donne l'état de l'instance de chaque projet.
 
-Projets du dépôt : `sample-app` (port 4460, inspecteur 9339, base `app`) et `notes-app` (port 4461, inspecteur
-9340, base `notes`).
+Projets du dépôt : `sample-app` (port 4460, inspecteur 9339, base `app`), `notes-app` (port 4461, inspecteur
+9340, base `notes`) et `idp-app`, fournisseur d'identité de test OAuth 2 (port 4462, inspecteur 9341, sans base). Une
+base est facultative dans un contrat.
 
 `query` rend `limit` lignes (200 par défaut, 2000 au plus) à partir de `offset`, avec `total` et `next`.
 
@@ -442,7 +493,8 @@ Le banc ne connaît de l'application que ce que déclare son contrat (`sample-ap
 - ses répertoires de sources et la correspondance entre adresses de scripts et fichiers ;
 - ses règles de classement et ses invariants ;
 - sa configuration d'affichage ;
-- le fichier de ses secrets, hors dépôt.
+- le fichier de ses secrets, hors dépôt ;
+- le fichier de ses comptes.
 
 L'application n'importe rien du banc.
 
