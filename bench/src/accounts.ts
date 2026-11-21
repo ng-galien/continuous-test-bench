@@ -299,8 +299,8 @@ async function obtain(b: Project, name: string, spec: Account): Promise<AccountS
     const actions = JSON.parse(fillSecrets(JSON.stringify(spec.browser), Object.fromEntries(Object.entries(secrets).map(([k, v]) => [k, JSON.stringify(v).slice(1, -1)])))) as BrowserAction[];
     await b.server.hold(owner);
     try {
-      const cookies = await browserLogin(await b.browsers.get(false), b.contract.baseUrl, actions, shown);
-      if (!cookies.length) throw new Error('aucun cookie après la connexion de navigateur');
+      const { cookies, path: page } = await browserLogin(await b.browsers.get(false), b.contract.baseUrl, actions, shown);
+      if (!cookies.length) throw new Error(`aucun cookie après la connexion de navigateur, page ${page}`);
       return { ...base, method: 'browser', cookies, expiresAt: cookieExpiry(cookies), pid: b.server.pid ?? null };
     } finally {
       await b.server.release(owner);

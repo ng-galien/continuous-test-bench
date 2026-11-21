@@ -230,7 +230,7 @@ export type SessionCookie = { name: string; value: string; domain: string; path:
  * Connexion de navigateur d'un compte : les actions jouées une fois dans un contexte neuf, sans mesure ; rend les cookies
  * du contexte. Une action impossible lève une erreur qui nomme son rang et `shown`, sa description sans valeur secrète.
  */
-export async function browserLogin(browser: Browser, baseUrl: string, actions: BrowserAction[], shown: string[], timeoutMs = 5000): Promise<SessionCookie[]> {
+export async function browserLogin(browser: Browser, baseUrl: string, actions: BrowserAction[], shown: string[], timeoutMs = 5000): Promise<{ cookies: SessionCookie[]; path: string }> {
   const context = await browser.newContext({ viewport: { width: 1100, height: 800 }, locale: 'fr-FR' });
   try {
     const page = await context.newPage();
@@ -242,7 +242,8 @@ export async function browserLogin(browser: Browser, baseUrl: string, actions: B
         throw new Error(`pas ${i + 1} (${shown[i]}) : ${String((e as Error).message || e).split('\n')[0]}`);
       }
     }
-    return (await context.cookies()).map((c) => ({ name: c.name, value: c.value, domain: c.domain, path: c.path, expires: c.expires, httpOnly: c.httpOnly, secure: c.secure, sameSite: c.sameSite }));
+    const cookies = (await context.cookies()).map((c) => ({ name: c.name, value: c.value, domain: c.domain, path: c.path, expires: c.expires, httpOnly: c.httpOnly, secure: c.secure, sameSite: c.sameSite }));
+    return { cookies, path: new URL(page.url()).pathname };
   } finally {
     await context.close().catch(() => {});
   }
