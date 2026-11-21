@@ -865,7 +865,7 @@ export function inferAsserts(first: Pass, second: Pass | null, options: { skip?:
     if (typeof v1 !== 'string') return null;
     let t = v1;
     for (const [name, value] of Object.entries(first.vars)) {
-      if (!value || (generated.has(name) ? value.length < 4 : value.length < 2)) continue;
+      if (!value || own.has(name) || (generated.has(name) ? value.length < 4 : value.length < 2)) continue;
       const esc = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       t = t.replace(new RegExp(`(?<![0-9A-Za-z])${esc}(?![0-9A-Za-z])`, 'g'), `{{${name}}}`);
     }
