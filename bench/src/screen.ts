@@ -3,7 +3,10 @@ import http from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
 import type pg from 'pg';
-import { describeAction } from './driver.ts';
+import { describeAction, kindOf } from './driver.ts';
+import type { HttpAction } from './http.ts';
+import { toSpan } from './live.ts';
+import { httpStepView, plumbing, serverFunctions } from './thread.ts';
 import { deviationKey } from './compare.ts';
 import { loadContract, ports, root, runDir } from './config.ts';
 import { all, connect, one } from './db.ts';
@@ -57,6 +60,7 @@ const staticFiles: Record<string, string> = {
   '/screen.ts': 'screen.ts',
   '/explorer.ts': 'explorer.ts',
   '/live.ts': 'live.ts',
+  '/thread.ts': 'thread.ts',
 };
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.ts': 'text/javascript; charset=utf-8' };
 
@@ -222,11 +226,11 @@ export class Screen {
       ),
       all<any>(
         this.reader,
-        `select p.id, p.journey_name, p.kind, p.run_id, p.proposed_by, p.reason, p.status, p.created_at, p.withdrawn_by, p.withdrawn_at,
+        `select p.id, p.journey_name, p.kind, p.run_id, p.definition->'actions'->0 ? 'request' as http, p.proposed_by, p.reason, p.status, p.created_at, p.withdrawn_by, p.withdrawn_at,
                 v.decision, v.validated_by, v.reason as decision_reason, v.at as decided_at
            from proposal p left join validation v on v.proposal_id = p.id order by p.id`,
       ),
-      all<any>(this.reader, `select id, name, title, jsonb_array_length(definition->'actions') as steps, created_at from journey order by name`),
+      all<any>(this.reader, `select id, name, title, jsonb_array_length(definition->'actions') as steps, definition->'actions'->0 ? 'request' as http, created_at from journey order by name`),
       all<any>(
         this.reader,
         `select r.id, r.journey_id, r.created_at, r.replaced_at, r.replaced_by, r.proposal_id, p.kind, p.proposed_by, v.validated_by, v.reason
@@ -333,6 +337,7 @@ export class Screen {
       return {
         name: j.name,
         title: j.title,
+        kind: j.http ? 'http' : 'browser',
         steps: j.steps,
         state: active ? 'référence' : 'sans référence',
         running: activeRuns.find((r) => r.journey === j.name) ?? null,
@@ -359,6 +364,7 @@ export class Screen {
       journeyItems.push({
         name: p.journey_name,
         title: '',
+        kind: p.http ? 'http' : 'browser',
         steps: null,
         state: 'candidat',
         running: null,
@@ -510,6 +516,64 @@ export class Screen {
     return { ...d.proposal, variables: d.variables, groups: groups.map(({ key, ...g }) => g), steps: d.steps };
   }
 
+  /** Fil d'un parcours HTTP : sa dernière exécution close, sinon sa référence, sinon sa proposition en attente. */
+  async journeyThread(name: string) {
+    const run = await one<any>(
+      this.reader,
+      `select r.id, r.capture_id, r.trigger, r.requested_by, r.change_id, r.outcome, r.error, r.started_at, r.finished_at
+         from run r join journey j on j.id = r.journey_id where j.name = $1 and r.finished_at is not null order by r.id desc limit 1`,
+      [name],
+    );
+    const fallback = run
+      ? null
+      : await one<any>(
+          this.reader,
+          `select r.capture_id, 'reference' as origin, r.created_at from reference r join journey j on j.id = r.journey_id where j.name = $1 and r.replaced_at is null
+           union all
+           select capture_id, 'proposal', created_at from proposal where journey_name = $1 and status = 'pending'
+           limit 1`,
+          [name],
+        );
+    const captureId = run?.capture_id ?? fallback?.capture_id;
+    if (!captureId) throw new BenchError(`Parcours sans exécution : ${name}.`);
+    const steps = await all<any>(
+      this.reader,
+      `select s.ordinal, s.action, s.outcome, s.error, s.measures, s.coverage, s.duration_ms, s.trace_id,
+              coalesce((select jsonb_agg(jsonb_build_object('measure', d.measure, 'kind', d.kind, 'reference', d.reference, 'observed', d.observed, 'functions', d.changed_functions) order by d.id)
+                          from deviation d where d.run_id = $2 and d.ordinal = s.ordinal), '[]') as found,
+              (select x.volatile_ignored from run_step x where x.run_id = $2 and x.ordinal = s.ordinal) as ignored
+         from capture_step s where s.capture_id = $1 and s.ordinal > 0 order by s.ordinal`,
+      [captureId, run?.id ?? null],
+    );
+    const spans = steps.length
+      ? await all<any>(this.reader, `select * from span where source = 'server' and trace_id = any($1) order by start_ns`, [steps.map((s) => s.trace_id)])
+      : [];
+    const common = await plumbing(this.reader);
+    const designated = steps.flatMap((s) => s.found.flatMap((d: any) => d.functions ?? []))[0] ?? null;
+    return {
+      journey: name,
+      source: run
+        ? { kind: 'run', run: run.id, trigger: run.trigger, by: run.requested_by, change: run.change_id, outcome: run.outcome, error: run.error, at: run.finished_at }
+        : { kind: fallback.origin, at: fallback.created_at },
+      durationMs: steps.reduce((n, s) => n + s.duration_ms, 0),
+      designated: designated ? { file: designated.file, function: designated.function, line: designated.lines?.[0] ?? null } : null,
+      steps: steps
+        .filter((s) => kindOf(s.action) === 'http')
+        .map((s) => ({
+          step: s.ordinal,
+          state: s.outcome === 'failed' ? 'impossible' : s.found.length ? 'écarts' : 'fait',
+          durationMs: s.duration_ms,
+          error: s.error,
+          http: httpStepView(s.action as HttpAction, s.measures, {
+            diffs: s.found,
+            ignored: s.ignored ?? [],
+            functions: serverFunctions(s.coverage, common, s.found.flatMap((d: any) => d.functions ?? []), run?.change_id ?? null),
+          }),
+          spans: spans.filter((x) => x.trace_id === s.trace_id).map((x) => toSpan({ ...x, start_ns: String(x.start_ns), end_ns: String(x.end_ns) })),
+        })),
+    };
+  }
+
   async runDetail(id: number) {
     const run = await one<any>(
       this.reader,
@@ -595,6 +659,8 @@ export class Screen {
         const value = await fileCoverage(this.reader, this.sources, this.contract, url.searchParams.get('path') || '', uncovered);
         return value ? json(res, 200, value) : json(res, 404, { error: 'Fichier inconnu.' });
       }
+      const thread = url.pathname.match(/^\/api\/journey\/([a-z0-9-]+)\/thread$/);
+      if (req.method === 'GET' && thread) return json(res, 200, await this.journeyThread(thread[1]));
       let m = url.pathname.match(/^\/api\/run\/(\d+)$/);
       if (req.method === 'GET' && m) return json(res, 200, await this.runDetail(Number(m[1])));
       if (req.method === 'POST' && url.pathname.startsWith('/api/')) {

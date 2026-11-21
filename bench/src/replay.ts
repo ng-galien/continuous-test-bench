@@ -462,6 +462,7 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
   const t0 = Date.now();
   const live = b.live.begin({ kind: 'rehearsal', journey, by, total: recorded.length });
   const captured = capturedNames(recorded.map((r) => r.action));
+  const common = kindOf(recorded[0].action) === 'http' ? await plumbing(b.pool) : new Set<string>();
   const tab = await openRunner(kindOf(recorded[0].action), b.browsers, false).catch((e: Error) => {
     b.live.end(live, { outcome: 'error', error: e.message });
     throw e;
@@ -515,7 +516,9 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
         ...stepFacts,
         state: found.length ? 'écarts' : 'fait',
         deviations: found.length,
-        ...(httpAction ? { http: httpStepView(httpAction, step.measures, { diffs: found, ignored: comparison.volatileIgnored }) } : {}),
+        ...(httpAction
+          ? { http: httpStepView(httpAction, step.measures, { diffs: found, ignored: comparison.volatileIgnored, functions: serverFunctions(step.coverage, common, [], null) }) }
+          : {}),
       });
     }
   } catch (e) {

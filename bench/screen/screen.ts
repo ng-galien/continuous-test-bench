@@ -1,5 +1,6 @@
 import { createExplorer, sharePercent, type Explorer } from './explorer.ts';
 import { createLive } from './live.ts';
+import { createThread, type ThreadStep } from './thread.ts';
 
 const byId = (id: string) => document.getElementById(id) as HTMLElement;
 declare global {
@@ -53,7 +54,7 @@ const OUTCOME: Record<string, any> = {
   error: ['erreur', 'red'],
   null: ['en cours', 'blue'],
 };
-const MEASURE: Record<string, any> = { aria: "arbre d'accessibilité", text: 'texte', network: 'réseau', action: 'action', latencyMs: 'durée du pas', requests: 'requêtes', pageHeight: 'hauteur de page', console: 'console' };
+const MEASURE: Record<string, any> = { status: 'statut', body: 'corps', headers: 'en-têtes', aria: "arbre d'accessibilité", text: 'texte', network: 'réseau', action: 'action', latencyMs: 'durée du pas', requests: 'requêtes', pageHeight: 'hauteur de page', console: 'console' };
 const CLASS: Record<string, any> = { strict: 'invariant strict', budget: 'budget', invariant: 'invariant global' };
 const KIND: Record<string, any> = { added: 'ajouté', removed: 'manquant', changed: 'changé', impossible: 'impossible', exceeded: 'dépassé', budget: 'dépassé' };
 const PROPOSAL_STATUS: Record<string, any> = { pending: ['en attente', 'blue'], validated: ['validée', 'green'], rejected: ['refusée', ''], withdrawn: ['retirée', ''] };
@@ -635,6 +636,43 @@ async function decide(id: any, decision: any) {
 
 const JSTATE: Record<string, any> = { référence: 'green', candidat: 'blue', remplacé: '', 'sans référence': 'red' };
 
+const threads = new Map<string, { key: string; data?: any; error?: string }>();
+
+/** Fil du parcours HTTP : sa dernière exécution close, relue quand une autre exécution ou proposition arrive. */
+function threadSection(j: any) {
+  const key = `${j.lastRun?.id ?? ''}|${j.pending.join(',')}|${j.references[0]?.id ?? ''}`;
+  const t = threads.get(j.name);
+  if (!t || t.key !== key) {
+    threads.set(j.name, { key, ...(t?.data ? { data: t.data } : {}) });
+    loadThread(j.name, key);
+  }
+  const d = threads.get(j.name)!;
+  if (d.error) return `<div class="warn">${esc(d.error)}</div>`;
+  if (!d.data) return '<div class="loading">chargement</div>';
+  const x = d.data;
+  const src = x.source;
+  const title =
+    src.kind === 'run' ? (src.trigger === 'change' && src.change ? `Rejeu après changement ${src.change}` : 'Rejeu demandé') : src.kind === 'reference' ? 'Référence' : 'Proposition';
+  const bad = x.steps.reduce((n: number, s: ThreadStep) => n + s.http.diffs.length, 0);
+  const head = `<div class="th-runhead"><span class="th-rt">${esc(title)}</span><span class="th-rm">${plural(x.steps.length, 'pas', 'pas')}</span><span class="th-rm num">${esc(dur(x.durationMs))}</span>${
+    src.kind === 'run' ? (bad ? tag(plural(bad, 'écart', 'écarts'), 'red') : src.outcome === 'clean' ? tag('propre', 'green') : outcomeTag(src.outcome)) : ''
+  }${x.designated ? `<span class="th-rf">${esc(short(x.designated.file))}${x.designated.line ? ` · ligne ${x.designated.line}` : ''}</span>` : ''}</div>`;
+  return `${head}${src.error ? `<div class="warn">${esc(clean(src.error))}</div>` : ''}${thread.html(`journey-${j.name}`, x.steps)}`;
+}
+
+async function loadThread(name: string, key: string) {
+  try {
+    const res = await fetch(`/api/journey/${encodeURIComponent(name)}/thread`);
+    const body = await res.json();
+    if (threads.get(name)?.key !== key) return;
+    threads.set(name, res.ok ? { key, data: body } : { key, error: body.error || 'Fil illisible' });
+  } catch {
+    threads.set(name, { key, error: 'Écran de suivi injoignable' });
+  } finally {
+    render();
+  }
+}
+
 function viewParcours(s: any) {
   const items = s.journeys || [];
   if (!items.length) return `<div class="view-head"><h1>Parcours</h1></div>${empty('Aucun parcours', 'Un parcours apparaît ici dès qu\'un agent en propose un.')}`;
@@ -650,12 +688,12 @@ function viewParcours(s: any) {
     if (j.pending.length) facts.push(`<span><a href="#validations">${plural(j.pending.length, 'proposition en attente', 'propositions en attente')}</a></span>`);
     return `<article class="journey">
       <div class="journey-head" role="button" tabindex="0" aria-expanded="${open}" data-toggle="${key}">
-        <div class="journey-name"><span class="mono">${esc(j.name)}</span>${tag(j.state, JSTATE[j.state])}${j.running ? tag(`rejeu en cours, pas ${j.running.step}`, 'blue') : ''}</div>
+        <div class="journey-name"><span class="mono">${esc(j.name)}</span>${j.kind === 'http' ? tag('HTTP') : ''}${tag(j.state, JSTATE[j.state])}${j.running ? tag(`rejeu en cours, pas ${j.running.step}`, 'blue') : ''}</div>
         <div class="strip" aria-label="exécutions récentes">${strip}</div>
         ${j.title ? `<div class="journey-title">${esc(j.title)}</div>` : ''}
         <div class="journey-facts">${facts.join('')}</div>
       </div>
-      ${open ? `<div class="journey-body"><div class="block-title">Historique des références</div>${j.references.length ? j.references.map((r: any) => `<div class="ref"><div>${tag(r.state, JSTATE[r.state])}</div><div><b>Référence ${r.id}</b> <span class="muted">du ${time(r.since)}${r.until ? ` au ${time(r.until)}, remplacée par la référence ${r.replacedBy}` : ''}</span><br><span class="muted">proposition ${r.proposal} (${esc(KINDP[r.kind])}) par ${esc(r.proposedBy)}, validée par ${esc(r.validatedBy)}</span></div><div class="why">${esc(r.reason)}</div></div>`).join('') : '<div class="faint">aucune référence validée</div>'}</div>` : ''}
+      ${open ? `<div class="journey-body">${j.kind === 'http' ? threadSection(j) : ''}<div class="block-title">Historique des références</div>${j.references.length ? j.references.map((r: any) => `<div class="ref"><div>${tag(r.state, JSTATE[r.state])}</div><div><b>Référence ${r.id}</b> <span class="muted">du ${time(r.since)}${r.until ? ` au ${time(r.until)}, remplacée par la référence ${r.replacedBy}` : ''}</span><br><span class="muted">proposition ${r.proposal} (${esc(KINDP[r.kind])}) par ${esc(r.proposedBy)}, validée par ${esc(r.validatedBy)}</span></div><div class="why">${esc(r.reason)}</div></div>`).join('') : '<div class="faint">aucune référence validée</div>'}</div>` : ''}
     </article>`;
   });
   return `<div class="view-head"><h1>Parcours</h1><span class="legend"><span><i style="background:var(--green)"></i>propre</span><span><i style="background:var(--red)"></i>écart ou erreur</span><span><i style="background:var(--slate-mark);opacity:.55"></i>interrompu</span><span><i style="background:var(--blue)"></i>en cours</span><span><i style="background:var(--ink-3);height:7px"></i>rejeu demandé par un agent</span></span></div><div class="journeys">${cards.join('')}</div>`;
@@ -1660,7 +1698,8 @@ function viewDelais(s: any) {
 
 /* Direct */
 
-const live = createLive({ esc, time, dur, tag, plural, onChange: () => render() });
+const thread = createThread({ esc, dur, tag, short, onChange: () => render() });
+const live = createLive({ esc, time, dur, tag, plural, thread, onChange: () => render() });
 
 function viewDirect() {
   const ls = liveStatus();
@@ -1811,6 +1850,7 @@ function connect() {
 }
 
 document.addEventListener('click', (ev) => {
+  if (thread.click(ev.target as HTMLElement)) return;
   if (currentView() === 'direct' && live.click(ev.target as HTMLElement)) return;
   const srcLink = (ev.target as HTMLElement).closest<HTMLElement>('[data-source]');
   if (srcLink) {

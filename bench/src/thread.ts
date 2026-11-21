@@ -21,6 +21,8 @@ export type HttpStepView = {
   headers: Record<string, string>;
   body: unknown;
   captured: Variables;
+  /** Variable capturée et chemin de sa valeur dans le corps ($.id) ou en-tête lu. */
+  capture: Record<string, string>;
   diffs: ThreadDiff[];
   ignored: ThreadIgnored[];
   functions: ThreadFunction[];
@@ -54,7 +56,7 @@ export async function plumbing(pool: pg.Pool): Promise<Set<string>> {
   return plumbingCache.set;
 }
 
-/** Fonctions du serveur exécutées par le pas, sans la plomberie ; les fonctions désignées portent leur changement. */
+/** Fonctions du serveur exécutées par le pas, sans la plomberie : la route, celles de son dossier, les autres ; une fonction désignée porte son changement. */
 export function serverFunctions(coverage: StepCoverage | null, common: Set<string>, designated: Designated[], change: number | null): ThreadFunction[] {
   const out: ThreadFunction[] = [];
   for (const [file, c] of Object.entries(coverage ?? {})) {
@@ -65,7 +67,10 @@ export function serverFunctions(coverage: StepCoverage | null, common: Set<strin
       out.push({ file, name: f.name, line: f.start, change: d ? d.change ?? change : null, designated: Boolean(d) });
     }
   }
-  return out.sort((a, b) => Number(b.name.includes(' /')) - Number(a.name.includes(' /')));
+  const route = out.find((f) => f.name.includes(' /'));
+  const dir = (file: string) => file.slice(0, file.lastIndexOf('/'));
+  const rank = (f: ThreadFunction) => (f === route ? 0 : route && dir(f.file) === dir(route.file) ? 1 : 2);
+  return out.sort((a, b) => rank(a) - rank(b));
 }
 
 export function httpStepView(
@@ -84,6 +89,7 @@ export function httpStepView(
     headers: http?.headers ?? {},
     body: http?.body ?? null,
     captured: http?.captured ?? {},
+    capture: Object.fromEntries(Object.entries(action.capture ?? {}).map(([k, c]) => [k, 'json' in c ? c.json : `header ${c.header}`])),
     diffs: extra.diffs ?? [],
     ignored: (extra.ignored ?? []).filter((v) => v.measure === 'body' || v.measure === 'headers'),
     functions: extra.functions ?? [],

@@ -59,7 +59,7 @@ function spanDetail(row: SpanRow): string {
   return '';
 }
 
-function toSpan(row: SpanRow): LiveSpan {
+export function toSpan(row: SpanRow): LiveSpan {
   const start = BigInt(row.start_ns);
   return {
     id: row.span_id,

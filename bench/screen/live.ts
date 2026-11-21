@@ -2,7 +2,9 @@
  Le fil vient du banc par /api/live ; il n'est ouvert que pendant que la rubrique est affichée. */
 
 type Span = { id: string; parent: string | null; name: string; detail: string; kind: number | null; status: number | null; startMs: number; durationMs: number };
-type Step = { step: number; action: string; startedAt: string; durationMs: number | null; state: string; error: string | null; place: string | null; deviations: number; spans: Span[] };
+import type { HttpView, ThreadStep } from './thread.ts';
+
+type Step = { step: number; action: string; startedAt: string; durationMs: number | null; state: string; error: string | null; place: string | null; deviations: number; spans: Span[]; http?: HttpView };
 type Execution = {
   id: string;
   kind: 'change' | 'agent' | 'session' | 'rehearsal';
@@ -24,6 +26,7 @@ export type LiveHelpers = {
   dur: (ms: number | null | undefined) => string;
   tag: (text: unknown, color?: string) => string;
   plural: (n: number, one: string, many: string) => string;
+  thread: { html: (scope: string, steps: ThreadStep[]) => string };
   onChange: () => void;
 };
 
@@ -234,7 +237,7 @@ export function createLive(h: LiveHelpers) {
         ${e.error ? `<div class="lv-error warn">${esc(e.error)}</div>` : ''}
         ${progress(e)}
       </header>
-      <div class="lv-body">
+      ${e.steps.some((s) => s.http) ? `<div class="lv-thread">${h.thread.html(`live-${e.id}`, e.steps.filter((s) => s.http) as ThreadStep[])}</div>` : `<div class="lv-body">
         <div class="lv-screen">
           <div class="lv-place mono" title="${place}">${place || '&nbsp;'}</div>
           <div class="lv-frame"><img id="live-frame" alt="Page pilotée par le banc" hidden><span class="lv-frame-empty faint" id="live-frame-empty">${e.finishedAt ? 'image non conservée' : 'aucune image'}</span></div>
@@ -247,7 +250,7 @@ export function createLive(h: LiveHelpers) {
           <div class="block-title">${plural(e.steps.length, 'pas', 'pas')}${e.total ? `<span class="faint">sur ${e.total}</span>` : ''}</div>
           <div class="steps">${steps || '<div class="lv-traces-empty faint">aucun pas</div>'}</div>
         </section>
-      </div>
+      </div>`}
     </article>`;
   }
 

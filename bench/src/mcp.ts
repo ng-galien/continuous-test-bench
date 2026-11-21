@@ -82,7 +82,7 @@ export function buildServer(bench: Bench): McpServer {
     {
       title: 'Ouvrir une session',
       description:
-        "Ouvre une fenêtre de navigateur visible pour vérifier un parcours, nouveau (title obligatoire) ou existant (réenregistrement). " +
+        "Ouvre une session pour vérifier un parcours, nouveau (title obligatoire) ou existant (réenregistrement). Le pilote naît au premier pas : fenêtre de navigateur visible pour une action de page, client HTTP sans navigateur pour une requête ; un parcours ne mêle pas les deux. " +
         'Arguments : journey, agent, title (nouveau parcours), variables (facultatif). variables déclare les espaces de données propres à chaque exécution, par exemple {"shelf": {"kind": "unique", "prefix": "etagere"}} ; écrivez ensuite ${shelf} dans les actions.',
       inputSchema: {
         journey: z.string().describe('Nom du parcours : minuscules, chiffres et tirets'),
@@ -105,7 +105,7 @@ export function buildServer(bench: Bench): McpServer {
         'session_observe rend l\'arbre entier. Actions, une seule clé : ' + actionVocabulary + '. Écrivez ${nom} pour une variable du parcours. ' +
         'Une action refusée ou impossible n\'est pas enregistrée ; l\'action suivante d\'une autre sorte est alors retenue une fois (held) pour ne pas enregistrer un pas sur une page restée en l\'état. ' +
         'session_undo retire le dernier pas. Plusieurs pas en un appel : actions [action, …] à la place de action ; l\'enregistrement s\'arrête au premier pas refusé, impossible ou retenu (stoppedAt : rang dans la liste, action, raison) ; ' +
-        'la réponse résume chaque pas enregistré (recorded) et donne le détail du dernier (last). Arguments : session, action ou actions.',
+        'la réponse résume chaque pas enregistré (recorded) et donne le détail du dernier (last) ; un pas HTTP rend dans recorded statut, en-têtes retenus, corps, valeurs capturées (captured), durée, trace et fonctions exécutées. Arguments : session, action ou actions.',
       inputSchema: { session: z.string(), action: action.optional(), actions: z.array(action).optional().describe('Plusieurs actions, exécutées dans l\'ordre jusqu\'au premier refus') },
     },
     guarded((a: any) => {
