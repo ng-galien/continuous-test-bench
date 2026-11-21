@@ -171,6 +171,7 @@ function renderScope() {
   if (list.length < 2) {
     el.hidden = true;
     el.innerHTML = '';
+    delete el.dataset.sig;
     return;
   }
   el.hidden = false;
@@ -616,7 +617,7 @@ function viewBoucle(s: any) {
   </div>`;
   const rows = loop.slice(0, state.loopLimit).map((x: any) => (x.type === 'change' ? changeRow(x) : x.type === 'replay' ? replayRow(x) : proposalRow(x))).join('');
   return `<div class="view-head"><h1>Boucle</h1><span class="faint">${plural(loop.length, 'événement', 'événements')}</span></div>${figures}
-    ${rows ? `<div class="list">${rows}</div>${loop.length > state.loopLimit ? `<div style="margin-top:10px"><button type="button" class="btn" data-more>${Math.min(40, loop.length - state.loopLimit)} événements plus anciens</button></div>` : ''}` : empty('Aucun changement de code', 'Le banc consigne ici chaque enregistrement de fichier de l\'application.')}`;
+    ${rows ? `<div class="list">${rows}</div>${loop.length > state.loopLimit ? `<div style="margin-top:10px"><button type="button" class="btn" data-more>${Math.min(40, loop.length - state.loopLimit)} événements plus anciens</button></div>` : ''}` : empty('Aucun changement de code', '')}`;
 }
 
 /* Validations */
@@ -785,7 +786,7 @@ async function loadThread(name: string, key: string) {
 
 function viewParcours(s: any) {
   const items = s.journeys || [];
-  if (!items.length) return `<div class="view-head"><h1>Parcours</h1></div>${empty('Aucun parcours', 'Un parcours apparaît ici dès qu\'un agent en propose un.')}`;
+  if (!items.length) return `<div class="view-head"><h1>Parcours</h1></div>${empty('Aucun parcours', '')}`;
   const cards = items.map((j: any) => {
     const key = `journey-${j.name}`;
     const open = state.open.has(key);

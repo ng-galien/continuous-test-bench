@@ -44,6 +44,8 @@ const OUTCOME: Record<string, [string, string]> = {
   fermée: ['fermé', ''],
   'arrêt du banc': ['arrêt du banc', ''],
 };
+/** Une reconnexion plus courte ne compte pas comme une liaison perdue. */
+const lostAfterMs = 4000;
 const STEP_DOT: Record<string, string> = { 'en cours': 'busy pulse', fait: 'ok', écarts: 'bad', impossible: 'bad', 'non enregistré': 'hollow' };
 
 function spanLabel(s: Span): string {
@@ -87,6 +89,7 @@ export function createLive(h: LiveHelpers) {
     retry: null as ReturnType<typeof setTimeout> | null,
     linked: false,
     heard: false,
+    lostAt: 0,
     pinned: null as string | null,
     step: null as { exec: string; step: number } | null,
     wanted: false,
@@ -107,6 +110,7 @@ export function createLive(h: LiveHelpers) {
     if (state.source || state.retry) return;
     const es = new EventSource('/api/live');
     state.source = es;
+    state.lostAt = Date.now();
     es.addEventListener('hello', (ev) => {
       const body = JSON.parse((ev as MessageEvent).data);
       state.executions = new Map(body.executions.map((e: Execution) => [e.id, e]));
@@ -133,7 +137,9 @@ export function createLive(h: LiveHelpers) {
       paint();
     });
     es.onerror = () => {
+      if (state.linked) state.lostAt = Date.now();
       state.linked = false;
+      setTimeout(changed, lostAfterMs + 100);
       changed();
       if (es.readyState === EventSource.CLOSED) {
         state.source = null;
@@ -297,7 +303,7 @@ export function createLive(h: LiveHelpers) {
     const e = shown();
     const status = benchDown
       ? `<span class="lv-state"><span class="dot bad"></span>${esc(benchDown)}</span>`
-      : !state.linked && state.heard
+      : !state.linked && state.heard && Date.now() - state.lostAt > lostAfterMs
         ? `<span class="lv-state"><span class="dot bad"></span>liaison perdue</span>`
         : !state.heard
           ? ''
