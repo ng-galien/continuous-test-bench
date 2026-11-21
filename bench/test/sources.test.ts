@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { changedLines, expandSourcePaths, functionIndex, innermostFunction } from '../src/sources.ts';
+import { changedLines, expandSourcePaths, functionIndex, innermostFunction, sourceDirOf } from '../src/sources.ts';
 import { executedLines } from '../src/coverage.ts';
 
 const before = ['function a() {', '  return 1;', '}', '', 'function b(q) {', '  if (q) {', '    return q;', '  }', '  return 0;', '}', ''].join('\n');
@@ -79,4 +79,11 @@ test('les lignes inchangées d une version vue se retrouvent dans la version cou
   assert.equal(map.has(2), false);
   assert.deepEqual([map.get(3), map.get(4), map.get(5)], [2, 3, 4]);
   assert.equal(unchangedLineMap(current, current).size, current.split('\n').length);
+});
+
+test('un fichier temporaire d éditeur n est pas une source', () => {
+  const contract = { sources: [{ dir: 'app', side: 'server' }] } as any;
+  assert.ok(sourceDirOf(contract, 'app/features/tags/store.js'));
+  for (const name of ['store.js.tmp.69634.326692bbb032', 'store.js.tmp', 'store.js~', '.store.js.swp', 'store.js.swp', '#store.js#'])
+    assert.equal(sourceDirOf(contract, `app/features/tags/${name}`), undefined, name);
 });

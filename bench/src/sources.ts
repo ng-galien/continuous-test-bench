@@ -8,8 +8,12 @@ import { root, type Contract, type SourceDir } from './config.ts';
 
 export const hashOf = (content: string) => crypto.createHash('sha256').update(content).digest('hex').slice(0, 16);
 
+/** Fichier temporaire d'un éditeur : écriture atomique (store.js.tmp.1234.abcd), sauvegarde (~), échange (.swp). */
+export const editorTemporary = (name: string) => /\.tmp(\.[^/]*)?$|~$|\.sw[a-p]$|^#.*#$|\.crswap$/.test(name);
+
 export function sourceDirOf(contract: Contract, relPath: string): SourceDir | undefined {
-  if (path.posix.basename(relPath).startsWith('.')) return undefined;
+  const name = path.posix.basename(relPath);
+  if (name.startsWith('.') || editorTemporary(name)) return undefined;
   const matches = contract.sources.filter((s) => {
     if (!relPath.startsWith(s.dir + '/')) return false;
     const rest = relPath.slice(s.dir.length + 1);
