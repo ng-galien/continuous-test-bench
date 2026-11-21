@@ -9,12 +9,14 @@ export type HttpView = {
   alias: string;
   method: string;
   path: string;
-  request: { headers?: Record<string, string>; json?: unknown; form?: Record<string, string> };
+  request: { headers?: Record<string, string>; json?: unknown; form?: Record<string, string>; body?: string };
   status: number | null;
   headers: Record<string, string>;
   body: unknown;
   captured: Record<string, string>;
   capture: Record<string, string>;
+  /** Sorte d'une valeur vérifiée ou ignorée, par chemin dans le corps. */
+  marks?: Record<string, { kind: 'liée' | 'forme' | 'ignorée' | 'exacte'; text: string }>;
   diffs: Diff[];
   ignored: Ignored[];
   functions: Fn[];
@@ -86,11 +88,22 @@ export function createThread(h: ThreadHelpers) {
   /** Valeur remplacée par une ligne de comparaison : la clé reste, la valeur change. */
   const swap = (l: Line, value: string) => ({ depth: l.depth, html: l.html.replace(/^(<span class="th-key">.*?<\/span>: )?.*?(,?)$/, (_m, k = '', c) => `${k}${esc(value)}${c}`) });
 
+  /** Corps écrit : JSON mis en lignes, variables {{nom}} comprises, sinon texte. */
+  function bodyLines(text: string): Line[] {
+    try {
+      const value = JSON.parse(text.replace(/(?<!")\$\{([a-zA-Z0-9_]+)\}(?!")/g, '"${$1}"'));
+      return jsonLines(value).map((l) => ({ ...l, html: l.html.replace(/\$\{([a-zA-Z0-9_]+)\}/g, '<span class="th-var">$1</span>') }));
+    } catch {
+      return text.split('\n').map((l) => ({ depth: 0, html: pathHtml(l) }));
+    }
+  }
+
   function requestPane(v: HttpView) {
     const r = v.request;
     const lines: Line[] = [
       ...Object.entries(r.headers ?? {}).map(([k, x]) => ({ depth: 0, html: `<span class="th-key">${esc(k)}</span>: ${pathHtml(x)}` })),
       ...(r.json !== undefined ? jsonLines(r.json) : []),
+      ...(r.body !== undefined ? bodyLines(r.body) : []),
       ...Object.entries(r.form ?? {}).map(([k, x]) => ({ depth: 0, html: `<span class="th-key">${esc(k)}</span>=${pathHtml(x)}` })),
     ];
     return `<div class="th-pane"><div class="th-ph">Requête</div><div class="th-code">${lines.length ? lines.map((l) => lineHtml(l)).join('') : '<div class="th-ln faint"><span class="th-g"></span><span>sans corps</span></div>'}</div></div>`;
@@ -99,9 +112,20 @@ export function createThread(h: ThreadHelpers) {
   function responsePane(v: HttpView) {
     const born = new Map(Object.entries(v.capture).map(([name, p]) => [capturePath(p), name]));
     const ignored = new Map(v.ignored.filter((x) => x.measure === 'body').map((x) => [diffPath(x.observed), x.rules]));
+    const marks = v.marks ?? {};
+    const note = (html: string, tip: string) => ` <span class="faint mono" data-tip="${esc(tip)}">${html}</span>`;
     const lines = jsonLines(v.body).map((l) => {
-      if (l.path && born.has(l.path)) return lineHtml(l, 'th-capt', '');
-      if (l.path && ignored.has(l.path)) return `<div class="th-ln" data-tip="${esc(ignored.get(l.path)!.join(', '))}"><span class="th-g"></span><span style="padding-left:${l.depth * 2}ch" class="th-vol">${l.html}</span></div>`;
+      const mark = l.path ? marks[l.path] : undefined;
+      if (l.path && born.has(l.path)) return lineHtml({ ...l, html: `${l.html} <span class="th-var">${esc(born.get(l.path)!)}</span>` }, 'th-capt', '');
+      if (mark?.kind === 'ignorée' || (l.path && ignored.has(l.path))) {
+        const tip = mark?.kind === 'ignorée' ? mark.text : ignored.get(l.path!)!.join(', ');
+        return `<div class="th-ln" data-tip="${esc(tip)}"><span class="th-g"></span><span style="padding-left:${l.depth * 2}ch" class="th-vol">${l.html}</span>${note('ignorée', tip)}</div>`;
+      }
+      if (mark?.kind === 'liée') {
+        const name = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/.exec(mark.text)?.[1] ?? mark.text;
+        return lineHtml({ ...l, html: `${l.html} <span class="th-var" data-tip="${esc(mark.text)}">${esc(name)}</span>` });
+      }
+      if (mark?.kind === 'forme') return lineHtml({ ...l, html: `${l.html}${note(esc(mark.text), `forme : ${mark.text}`)}` });
       return lineHtml(l);
     });
     const head = Object.entries(v.headers).filter(([k]) => k !== 'content-type');
@@ -116,10 +140,18 @@ export function createThread(h: ThreadHelpers) {
       if (d.reference !== null && d.reference !== undefined) out.push(lineHtml({ depth: 0, html: `<span class="th-key">${esc(label)}</span> ${esc(typeof d.reference === 'string' ? d.reference : JSON.stringify(d.reference))}` }, 'ref', 'référence'));
       if (d.observed !== null && d.observed !== undefined) out.push(lineHtml({ depth: 0, html: `<span class="th-key">${esc(label)}</span> ${esc(typeof d.observed === 'string' ? d.observed : JSON.stringify(d.observed))}` }, 'obs', 'observé'));
     }
-    const body = v.diffs.filter((x) => x.measure === 'body');
+    const lines = jsonLines(v.body);
+    const paths = new Set(lines.map((l) => l.path).filter(Boolean));
+    const all = v.diffs.filter((x) => x.measure === 'body');
+    const loose = all.filter((d) => d.kind !== 'removed' && !paths.has(diffPath(d.observed)));
+    for (const d of loose) {
+      out.push(lineHtml({ depth: 0, html: esc(String(d.reference)) }, 'ref', 'référence'));
+      out.push(lineHtml({ depth: 0, html: esc(String(d.observed)) }, 'obs', 'observé'));
+    }
+    const body = all.filter((d) => !loose.includes(d));
     const changed = new Map(body.filter((d) => d.kind === 'changed').map((d) => [diffPath(d.observed), d]));
     const added = new Set(body.filter((d) => d.kind === 'added').map((d) => diffPath(d.observed)));
-    for (const l of jsonLines(v.body)) {
+    for (const l of lines) {
       const d = l.path ? changed.get(l.path) : undefined;
       if (d) {
         out.push(lineHtml(swap(l, diffValue(d.reference)), 'ref', 'référence'));
