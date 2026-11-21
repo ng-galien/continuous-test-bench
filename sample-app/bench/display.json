@@ -13,5 +13,7 @@
     { "name": "marge du contenu", "selector": "main", "property": "padding-left", "expected": "16px" },
     { "name": "bouton", "selector": "form button", "property": "background-color", "expected": "#2F5F9E" }
   ],
-  "exceptions": []
+  "exceptions": [
+    { "rule": "text-size", "selector": "#books .shelf-sens", "reason": "Flèche de tri ▲ ▼ à côté du titre de colonne : un signe, pas un texte à lire." }
+  ]
 }

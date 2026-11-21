@@ -10,3 +10,8 @@ button { padding: 0.4rem 0.8rem; border: 1px solid #2f5f9e; background: #2f5f9e;
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1rem; }
 dt { font-weight: 600; }
 dd { margin: 0; }
+button { font-size: 0.875rem; }
+@media (max-width: 767px) {
+  button, input, select { min-height: 44px; min-width: 44px; }
+  nav a, td a, main > p > a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
+}

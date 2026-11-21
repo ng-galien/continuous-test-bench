@@ -10,7 +10,7 @@ style.textContent = `
 #notes .notes-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
 #notes .notes-list li { background: #fff; border: 1px solid #d9e2ec; border-radius: 4px; padding: 0.5rem 0.75rem; }
 #notes .notes-list p { margin: 0 0 0.3rem; white-space: pre-wrap; }
-#notes .notes-list time { color: #52606d; font-size: 0.85rem; margin-right: 0.75rem; }
+#notes .notes-list time { color: #52606d; font-size: 0.875rem; margin-right: 0.75rem; }
 #notes .notes-remove { padding: 0.2rem 0.6rem; border-color: #9fb3c8; background: #fff; color: #1f2933; }
 #notes .notes-empty { color: #52606d; }
 `;
