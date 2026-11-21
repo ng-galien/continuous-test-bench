@@ -297,7 +297,7 @@ export function createExplorer(opts: ExplorerOptions) {
         if (m) out.push({ kind: 'fn', fn, file: f, score: m.score + 2, pos: m.pos });
       }
     }
-    out.sort((a, b) => b.score - a.score || (a.kind === 'file' ? -1 : 1));
+    out.sort((a, b) => (a.kind === b.kind ? b.score - a.score : a.kind === 'file' ? -1 : 1));
     return out;
   }
 

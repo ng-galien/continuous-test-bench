@@ -153,11 +153,20 @@ function route(): Route {
 
 /** Adresse d'une rubrique, d'un objet ouvert et de filtres ; le projet est celui choisi sauf mention. */
 function href(view: string, obj = '', project: string | null = null, query = '') {
-  const tail = `${view}${obj ? `/${encodeURIComponent(obj)}` : ''}${query ? `?${query}` : ''}`;
+  const tail = `${view}${obj ? `/${obj.split('/').map(encodeURIComponent).join('/')}` : ''}${query ? `?${query}` : ''}`;
   if (BANC.has(view)) return `#/banc/${tail}`;
   const r = route();
   const p = project === null ? (r.banc ? savedProject() : r.project) : project;
   return `#/${encodeURIComponent(p || 'tous')}/${tail}`;
+}
+/** Fichier ouvert dans Couverture : chemin sans le nom du projet de l'adresse. */
+function covHref(path: string, project: string | null = null) {
+  const p = project ?? (route().banc ? savedProject() : route().project);
+  return href('couverture', p && path.startsWith(p + '/') ? path.slice(p.length + 1) : path, project);
+}
+/** Chemin complet du fichier désigné par l'adresse de Couverture. */
+function covPath(r: { project: string; obj: string }) {
+  return r.project && r.obj && !r.obj.startsWith(r.project + '/') ? `${r.project}/${r.obj}` : r.obj;
 }
 /** Carte d'une proposition, ou la liste des propositions : Boucle filtrée sur « Propositions ». */
 const propHref = (id: any = '', project: string | null = null) => href('boucle', id ? `carte-${id}` : '', project, 'type=propositions');
@@ -261,7 +270,16 @@ function projectHref(name: string) {
 /** Arbre de couverture réduit aux fichiers du projet choisi. */
 function scopedTree(tree: any) {
   const p = chosen();
-  return p ? { ...tree, files: tree.files.filter((f: any) => f.p.startsWith(p + '/')) } : tree;
+  if (!p) return tree;
+  const index = new Map<number, number>();
+  const files = tree.files.filter((f: any, i: number) => {
+    if (!f.p.startsWith(p + '/')) return false;
+    index.set(i, index.size);
+    return true;
+  });
+  /* Les fonctions désignent leur fichier par son rang : rangs renumérotés dans la liste réduite. */
+  const functions = (tree.functions || []).filter((fn: any) => index.has(fn[0])).map((fn: any) => [index.get(fn[0]), ...fn.slice(1)]);
+  return { ...tree, files, functions };
 }
 
 /** État vide : une ligne grise. */
@@ -568,7 +586,7 @@ function causeHtml(cause: any) {
 
 /** Fonction désignée : lien vers sa source dans Couverture, fiche au survol. */
 const fnLink = (f: any) =>
-  `<a href="${esc(href('couverture', f.file))}" class="src-link" data-source="${esc(f.file)}|${f.lines?.[0] || 1}" data-card="fn|${esc(f.file)}|${esc(f.function)}|${f.lines?.[0] || ''}">${esc(short(f.file))} ${fnLabel(f.function)}</a>`;
+  `<a href="${esc(covHref(f.file))}" class="src-link fn-link" data-source="${esc(f.file)}|${f.lines?.[0] || 1}" data-card="fn|${esc(f.file)}|${esc(f.function)}|${f.lines?.[0] || ''}"><span class="fn-path">&lrm;${esc(short(f.file))}&lrm;</span> ${fnLabel(f.function)}</a>`;
 
 function blame(fns: any) {
   if (!fns?.length) return '<span class="faint">aucune fonction modifiée exécutée dans ce pas</span>';
@@ -692,7 +710,7 @@ const propTags = (props: any[]) => props.map((p: any) => `<a class="tag ${(PROPO
 function deviantRuns(project: string, runs: any[], back = new Set<string>()) {
   return runs
     .filter((r) => runBad(r.outcome))
-    .map((r) => `<span class="run-chip" data-card="run|${esc(project || '')}|${esc(r.journey)}|${r.run}">${kindGlyph(journeyKind(project, r.journey))}<span class="mono">${esc(r.journey)}</span>${back.has(r.journey) ? tag(OUTCOME[r.outcome][0]) : outcomeTag(r.outcome)}${r.groups ? `<span class="faint">${plural(r.groups, 'groupe', 'groupes')}</span>` : ''}${propTags(r.proposals)}</span>`)
+    .map((r) => `<span class="run-chip" data-card="run|${esc(project || '')}|${esc(r.journey)}|${r.run}">${kindGlyph(journeyKind(project, r.journey))}<span class="mono">${esc(r.journey)}</span>${back.has(r.journey) ? tag(OUTCOME[r.outcome][0]) : outcomeTag(r.outcome)}${r.groups ? `<span class="faint nowrap">${plural(r.groups, 'groupe', 'groupes')}</span>` : ''}${propTags(r.proposals)}</span>`)
     .join('');
 }
 
@@ -730,9 +748,9 @@ function changeRow(c: any) {
     body += `<div class="block-title">Fichiers modifiés</div><ul class="plain-list">${c.files.map((f: any) => `<li class="file">${esc(f.path)} ${f.functions?.length ? `<span class="fn">${esc(f.functions.join(', '))}</span>` : ''} <span class="faint">${f.lines?.length ? `lignes ${esc(f.lines.join(', '))}` : 'aucune ligne'}</span></li>`).join('')}</ul>`;
     if (c.includes?.length) body += `<div class="block-title">Reprend les changements</div><div>${esc(c.includes.join(', '))}</div>`;
     if (c.interrupted) body += `<div class="block-title">Interruption</div><div>${esc(c.interrupted)}</div>`;
-    if (c.appDown) body += `<div class="block-title">Application en panne</div>${c.appDown.cause ? causeHtml(c.appDown.cause) : '<div class="muted">aucune cause lue</div>'}`;
-    if (c.responded) body += `<div class="block-title">Réponse</div><div>${time(c.responseAt)}, ${dur(c.delayMs)} après la détection${c.notReplayed.length ? `<span class="muted">, non rejoués : ${esc(c.notReplayed.join(', '))}</span>` : ''}</div>`;
     const common = sharedError(c.runs);
+    if (c.appDown && (c.appDown.cause || !common)) body += `<div class="block-title">Application en panne</div>${c.appDown.cause ? causeHtml(c.appDown.cause) : '<div class="muted">aucune cause lue</div>'}`;
+    if (c.responded) body += `<div class="block-title">Réponse</div><div>${time(c.responseAt)}, ${dur(c.delayMs)} après la détection${c.notReplayed.length ? `<span class="muted">, non rejoués : ${esc(c.notReplayed.join(', '))}</span>` : ''}</div>`;
     if (common) body += `<div class="block-title">Cause commune<span class="faint">${plural(c.runs.filter((r: any) => runBad(r.outcome)).length, 'rejeu', 'rejeux')}</span></div><div class="warn">${esc(clean(common))}</div>`;
     for (const r of c.runs.filter((r: any) => r.outcome !== 'clean' && !(common && r.error === common))) {
       body += `<h3 style="margin-top:16px" class="run-chip">${kindGlyph(journeyKind(c.project, r.journey))}<span class="mono">${esc(r.journey)}</span><span class="faint">exécution ${r.run}</span>${outcomeTag(r.outcome)}</h3>`;
@@ -835,7 +853,8 @@ function viewBoucle(s: any) {
   </div>`;
   const chart = all.length ? delaysChart(all, med) : '';
   const counts: Record<string, number> = { changements: changes.length, rejeux: replays.length, propositions: (s.pending || []).length };
-  const seg = `<span class="seg" role="group" aria-label="Fil">${LOOP_TYPES.map(([k, l]) => `<button type="button" data-loop-type="${k}" aria-pressed="${type === k}">${l}<span class="num faint">${counts[k]}</span></button>`).join('')}</span>`;
+  /* Un seul compte de changements à l'écran : le chiffre exact ; le filtre ne compte que les propositions en attente. */
+  const seg = `<span class="seg" role="group" aria-label="Fil">${LOOP_TYPES.map(([k, l]) => `<button type="button" data-loop-type="${k}" aria-pressed="${type === k}">${l}${k === 'propositions' && counts[k] ? `<span class="num faint">${counts[k]}</span>` : ''}</button>`).join('')}</span>`;
   let list = '';
   if (type === 'propositions') {
     list = viewPropositions(s);
@@ -846,7 +865,7 @@ function viewBoucle(s: any) {
       ? `<div class="list">${rows}</div>${items.length > state.loopLimit ? `<div class="more-row"><button type="button" class="btn" data-more>${Math.min(40, items.length - state.loopLimit)} plus anciens</button></div>` : ''}`
       : empty(type === 'rejeux' ? 'Aucun rejeu demandé' : 'Aucun changement');
   }
-  return `<div class="view-head"><h1>Boucle</h1></div><div class="filters">${seg}</div>${figures}${chart}${list}`;
+  return `<div class="view-head"><h1>Boucle</h1></div><div class="filters">${seg}</div>${type === 'changements' ? figures + chart : ''}${list}`;
 }
 
 /* Validations */
@@ -1230,7 +1249,7 @@ const srcSaved = (() => {
   }
 })();
 const src: { [k: string]: any } = {
-  path: (route().view === 'couverture' && route().obj) || srcSaved.path || null,
+  path: (route().view === 'couverture' && covPath(route())) || srcSaved.path || null,
   mode: 'courante',
   line: null,
   data: null,
@@ -1845,7 +1864,7 @@ function openSource(path: any, line: any, { scroll = true, fromExplorer = false 
   }
   src.line = line ? Number(line) : null;
   if (explorer) explorer.setOpen(path, !fromExplorer);
-  const target = href('couverture', path);
+  const target = covHref(path);
   if (currentView() !== 'couverture') location.hash = target;
   else {
     if (location.hash !== target) {
@@ -2316,7 +2335,7 @@ function cardFor(kind: string, key: string): Card | null {
         ['Parcours', own?.journeys?.length ? esc(own.journeys.join(', ')) : ''],
         ['Désignée', by.length ? by.slice(0, 4).map((x: any) => `changement ${x.id}`).join(', ') + (by.length > 4 ? ` +${by.length - 4}` : '') : ''],
       ],
-      href: href('couverture', file),
+      href: covHref(file),
     };
   }
   if (kind === 'agent') {
@@ -2692,7 +2711,7 @@ window.addEventListener('hashchange', () => {
     if (src.tree) getExplorer().setTree(scopedTree(src.tree));
   }
   if (r.view !== before.view) state.flash = null;
-  if (r.view === 'couverture' && r.obj && r.obj !== src.path) openSource(r.obj, null, { scroll: false, fromExplorer: true });
+  if (r.view === 'couverture' && r.obj && covPath(r) !== src.path) openSource(covPath(r), null, { scroll: false, fromExplorer: true });
   state.rendered = '';
   render();
   if (r.view !== before.view || r.project !== before.project) window.scrollTo(0, 0);

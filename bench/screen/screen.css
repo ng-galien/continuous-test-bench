@@ -1268,3 +1268,11 @@ a.bd-inst:hover .bd-inst-name, a.bd-inst:hover .bd-inst-init { color: var(--blue
 @container content (max-width: 560px) {
   .seg button { padding: 4px 8px; }
 }
+
+/* Troisième tour */
+.fn-link { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; min-width: 0; vertical-align: bottom; }
+.fn-path { direction: rtl; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
+.fn-link b, .fn-link .fn-state { flex: none; white-space: nowrap; }
+.blame { min-width: 0; }
+.nowrap { white-space: nowrap; }
+.run-chip { flex-wrap: nowrap; }
