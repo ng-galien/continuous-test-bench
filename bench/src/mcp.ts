@@ -3,6 +3,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import * as z from 'zod';
 import { BenchError } from './common.ts';
+import { loadDisplay } from './config.ts';
+import { rulesInForce } from './display/config.ts';
 import type { Bench } from './engine.ts';
 import { awaitResponse, replayReply } from './response.ts';
 import { rehearse } from './replay.ts';
@@ -270,6 +272,19 @@ export function buildServer(bench: Bench): McpServer {
     'coverage_read',
     { title: 'Couverture', description: 'Part de l\'application exercée par les références actives, fonctions par parcours, code modifié non exercé au dernier changement. Aucun argument.', inputSchema: {} },
     guarded(() => bench.coverage()),
+  );
+
+  register(
+    'display_rules',
+    {
+      title: "Règles d'affichage",
+      description: "Règles d'affichage en vigueur pour le projet, lues de sa configuration : largeurs, règles et leurs paramètres, valeurs de référence, exceptions avec leur raison. Aucun argument.",
+      inputSchema: {},
+    },
+    guarded(async () => {
+      const config = loadDisplay(bench.contract);
+      return config ? rulesInForce(config) : { display: 'aucune configuration d\'affichage dans le contrat' };
+    }),
   );
 
   register(

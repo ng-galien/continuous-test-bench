@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { root, runDir } from './config.ts';
+import { loadDisplay, root, runDir } from './config.ts';
 import { checkInvariants, compareStep, type Deviation, type Measures, type Variables } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { actionTimeoutAfterCauseMs } from './browser.ts';
 import { describeAction, kindOf, openRunner, type Action } from './driver.ts';
 import type { HttpAction } from './http.ts';
-import { activeReference, BenchError, capturedNames, generateValues, journeyByName, saveStep, sleep, substitute, type ChangedFile } from './common.ts';
+import { activeReference, BenchError, capturedNames, generateValues, journeyByName, saveDisplay, saveStep, sleep, substitute, type ChangedFile, type RunDefect } from './common.ts';
+import type { DisplayConfig } from './display/config.ts';
 import { httpStepView, plumbing, serverFunctions } from './thread.ts';
 import * as designation from './designation.ts';
 import { groupDeviations, zoneGroups } from './response.ts';
@@ -119,6 +120,12 @@ export async function replay(
     startError = `navigateur impossible à démarrer : ${String(e.message || e).split('\n')[0]}`;
     return null;
   });
+  let display: DisplayConfig | null = null;
+  try {
+    display = kind === 'browser' ? loadDisplay(b.contract) : null;
+  } catch (e) {
+    startError ??= (e as Error).message;
+  }
   const frames = opened?.frames();
   if (frames) b.live.attach(live, frames);
   const tab = opened!;
@@ -126,6 +133,7 @@ export async function replay(
   let error: string | null = null;
   const deviations: (Deviation & { id?: number; step: number; action: string; traceId: string; changedFunctions: unknown[] })[] = [];
   const volatile: { step: number; measure: string; rules: string[]; reference: string; observed: string }[] = [];
+  const displayed: RunDefect[] = [];
   const executed: StepCoverage[] = [];
   let outcome: 'clean' | 'deviations' | 'failed' | 'interrupted' | 'error' = 'clean';
   const earlierChanged: { file: string; function: string; lines: number[]; step: number }[] = [];
@@ -172,6 +180,7 @@ export async function replay(
             lock: b.lock,
             visited,
             onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
+            display,
             ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
           }),
           Math.min(remaining, stepTimeoutMs),
@@ -208,6 +217,7 @@ export async function replay(
       step.action = ref.action;
       const breaches = checkInvariants(step.measures, b.invariants);
       await saveStep(b.pool, capture!.id, ref.ordinal, step, breaches);
+      const defects = await saveDisplay(b.pool, capture!.id, ref.ordinal, step.display);
       visited.push(step.measures.url);
       executed.push(step.coverage);
       const inStep = changedFiles ? designation.changedFunctionsIn(b, step.coverage, changedFiles, step.measures.network, step.measures.console) : [];
@@ -226,10 +236,12 @@ export async function replay(
       const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured);
       for (const d of [...comparison.deviations, ...breaches]) deviations.push({ ...base, ...d });
       const stepDeviations = comparison.deviations.length + breaches.length;
+      for (const d of defects) displayed.push({ step: ref.ordinal, action: base.action, ...d, changedFunctions });
       b.live.stepEnd(live, ref.ordinal, {
         ...stepFacts,
-        state: stepDeviations ? 'écarts' : 'fait',
+        state: stepDeviations || defects.length ? 'écarts' : 'fait',
         deviations: stepDeviations,
+        display: defects,
         ...(httpAction
           ? {
               http: httpStepView(httpAction, step.measures, {
@@ -252,7 +264,7 @@ export async function replay(
     error = (e as Error).message;
     throw e;
   } finally {
-    b.live.end(live, { outcome: outcome === 'clean' && deviations.length ? 'deviations' : outcome, error });
+    b.live.end(live, { outcome: outcome === 'clean' && (deviations.length || displayed.length) ? 'deviations' : outcome, error });
     b.active.delete(run!.id);
     if (trigger === 'agent' && !b.changeRunning) b.status = { phase: b.active.size ? b.status.phase : 'au repos', since: new Date() };
     if (opened) await withTimeout(opened.close(), 3000).catch(() => {});
@@ -261,8 +273,9 @@ export async function replay(
   if (outcome === 'interrupted' || outcome === 'error') {
     deviations.length = 0;
     volatile.length = 0;
+    displayed.length = 0;
   }
-  if (outcome === 'clean' && deviations.length) outcome = 'deviations';
+  if (outcome === 'clean' && (deviations.length || displayed.length)) outcome = 'deviations';
   for (const d of deviations) {
     const row = await one<{ id: number }>(
       b.pool,
@@ -294,6 +307,7 @@ export async function replay(
       changedFunctions: d.changedFunctions,
     })),
     volatileIgnored: volatile,
+    display: displayed,
     executed,
     notExecuted,
   };
@@ -389,7 +403,7 @@ export async function errorRun(b: Bench, journeyName: string, changeId: number, 
   );
   await b.event('replay-finished', { run: run!.id, change: changeId, journey: journeyName, detail: { outcome: 'error', error: message } });
   b.live.end(b.live.begin({ kind: 'change', journey: journeyName, change: changeId, run: run!.id }), { outcome: 'error', error: message });
-  return { run: run!.id, journey: journeyName, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], executed: [] as StepCoverage[], notExecuted: [] as string[] };
+  return { run: run!.id, journey: journeyName, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], display: [] as RunDefect[], executed: [] as StepCoverage[], notExecuted: [] as string[] };
 }
 
 export async function waitForRestart(b: Bench, superseded: () => string | null, logOffset = appLogSize()): Promise<void> {

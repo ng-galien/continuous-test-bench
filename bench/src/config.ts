@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseDisplayConfig, type DisplayConfig } from './display/config.ts';
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const dataDir = path.join(root, '.data');
@@ -33,6 +34,8 @@ export type Contract = {
   sources: SourceDir[];
   rules: string;
   invariants: string;
+  /** Configuration d'affichage du projet, à côté du contrat ; sans elle, l'affichage n'est pas mesuré. */
+  display?: string;
 };
 
 export type Tolerance = { ratio: number; absolute: number };
@@ -66,3 +69,11 @@ export function loadInvariants(contract: Contract): Invariants {
 }
 
 export const pgEnv = () => ({ PGHOST: pgDir, PGPORT: String(ports.pg), PGUSER: 'bench' });
+
+export const displayPath = (contract: Contract) => (contract.display ? path.resolve(path.dirname(contractPath), contract.display) : null);
+
+/** Configuration d'affichage du projet, relue à chaque appel ; null quand le contrat n'en déclare pas. */
+export function loadDisplay(contract: Contract): DisplayConfig | null {
+  const file = displayPath(contract);
+  return file ? parseDisplayConfig(JSON.parse(fs.readFileSync(file, 'utf8'))) : null;
+}

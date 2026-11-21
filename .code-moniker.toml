@@ -15,6 +15,7 @@ components = [
   "browser-driver",
   "playwright",
   "protocol-sdk",
+  "display",
 ]
 
 [aliases]
@@ -35,6 +36,8 @@ assembly_source = "source ~ '**/dir:src/module:engine/**'"
 assembly_target = "target ~ '**/dir:src/module:engine/**'"
 browser_driver_source = "source ~ '**/dir:src/module:browser/**'"
 playwright_target = "target ~ '**/external_pkg:playwright/**'"
+display_source = "source ~ '**/dir:src/dir:display/**'"
+display_target = "target ~ '**/dir:src/dir:display/**'"
 protocol_sdk_target = "target ~ '**/external_pkg:@modelcontextprotocol/**'"
 engine_target = "(target ~ '**/dir:src/module:replay/**' OR target ~ '**/dir:src/module:selection/**' OR target ~ '**/dir:src/module:response/**' OR target ~ '**/dir:src/module:designation/**' OR target ~ '**/dir:src/module:sessions/**' OR target ~ '**/dir:src/module:proposals/**' OR target ~ '**/dir:src/module:browser/**' OR target ~ '**/dir:src/module:engine/**')"
 
@@ -94,3 +97,9 @@ id        = "protocol-sdk-dependency-stays-in-mcp-and-command"
 expr      = "$server_source AND NOT $mcp_source AND $imports => NOT $protocol_sdk_target"
 message   = "Le SDK du protocole MCP est importé hors du serveur MCP."
 rationale = "Le protocole est porté par le serveur MCP côté banc et par la commande côté client."
+
+[[refs.where]]
+id        = "display-dependency-stays-in-display"
+expr      = "$display_source AND $imports => $display_target"
+message   = "Le moteur d'affichage importe un module hors de bench/src/display."
+rationale = "Le moteur d'affichage reçoit la configuration du projet et une page à mesurer ; il ne dépend d'aucun projet, ni du contrat, ni du navigateur, ni du reste du banc."

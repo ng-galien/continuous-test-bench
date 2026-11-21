@@ -5,6 +5,7 @@ import type { Contract } from './config.ts';
 import type { Deviation, Variables } from './compare.ts';
 import { one } from './db.ts';
 import { actionSchema, type Action, type StepResult } from './driver.ts';
+import type { DisplayFinding, DisplayResult } from './display/sweep.ts';
 
 export type JourneyDefinition = {
   name: string;
@@ -95,6 +96,29 @@ export async function saveStep(pool: pg.Pool, captureId: number, ordinal: number
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
     [captureId, ordinal, step.action, step.outcome, step.error, step.measures, JSON.stringify(breaches), step.coverage, step.traceId, step.startedAt, step.durationMs],
   );
+}
+
+/** Défaut d'affichage enregistré : image de sa largeur en base (image), sans le relevé. */
+export type ShownDefect = Omit<DisplayFinding, 'touch'> & { input: 'doigt' | 'souris'; image?: { id: number; width: number; height: number } };
+
+/** Défaut d'affichage d'une exécution : son pas, l'action du pas et les fonctions modifiées exécutées. */
+export type RunDefect = ShownDefect & { step: number; action: string; changedFunctions: unknown[] };
+
+/** Enregistre l'affichage mesuré d'un pas : images des largeurs en défaut, défauts avec leur image. */
+export async function saveDisplay(pool: pg.Pool, captureId: number, ordinal: number, display: DisplayResult | undefined): Promise<ShownDefect[]> {
+  if (!display) return [];
+  const images = new Map<number, { id: number; width: number; height: number }>();
+  for (const image of display.images) {
+    const row = await one<{ id: number }>(pool, 'insert into display_image (capture_id, ordinal, width, jpeg) values ($1, $2, $3, $4) returning id', [captureId, ordinal, image.width, Buffer.from(image.jpeg)]);
+    images.set(image.width, { id: row!.id, width: image.imageWidth, height: image.imageHeight });
+  }
+  const defects: ShownDefect[] = display.findings.map(({ touch, ...f }) => ({ ...f, input: touch ? 'doigt' : 'souris', ...(images.has(f.width) ? { image: images.get(f.width)! } : {}) }));
+  await pool.query('update capture_step set display = $3 where capture_id = $1 and ordinal = $2', [
+    captureId,
+    ordinal,
+    JSON.stringify({ widths: display.widths, durationMs: display.durationMs, ...(display.error ? { error: display.error } : {}), defects }),
+  ]);
+  return defects;
 }
 
 const scriptExtensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts'];

@@ -6,7 +6,8 @@ import { parseArgs } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { clusterRunning, startCluster, stopCluster } from '../src/cluster.ts';
-import { loadContract, pgEnv, ports, root, runDir } from '../src/config.ts';
+import { loadContract, loadDisplay, pgEnv, ports, root, runDir } from '../src/config.ts';
+import { rulesInForce, rulesText } from '../src/display/config.ts';
 import { connect, migrate, readOnlyQuery } from '../src/db.ts';
 import type { Bench } from '../src/engine.ts';
 
@@ -489,6 +490,12 @@ async function screen() {
   console.log(`écran de suivi : ${url}`);
 }
 
+function displayRules() {
+  const config = loadDisplay(loadContract());
+  if (!config) return console.log("aucune configuration d'affichage dans le contrat");
+  console.log(rest.includes('--json') ? JSON.stringify(rulesInForce(config), null, 2) : rulesText(config));
+}
+
 async function sql() {
   const pool = connect('bench_reader', 1);
   try {
@@ -511,6 +518,7 @@ ctb follow-up <retour> (--fixed <commit> | --dismissed "<raison>" | --reopen) --
 ctb feedback-withdraw <retour> --by "<nom de son auteur>"   retire un retour d'essai et ses événements"
 ctb mcp [--list | <outil> '<arguments JSON>' [--time]]   sortie : le JSON seul ; durée sur la sortie d'erreur au terminal ou avec --time
 ctb mcp <outil> - <<'JSON' … JSON   arguments lus sur l'entrée standard (libellés avec apostrophe)
+ctb display-rules [--json]  règles d'affichage en vigueur pour le projet, avec leurs valeurs et exceptions
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
 ctb sql "<requête en lecture seule>"`;
 
@@ -531,6 +539,7 @@ try {
   else if (command === 'sql') await sql();
   else if (command === 'query') await query();
   else if (command === 'screen') await screen();
+  else if (command === 'display-rules') displayRules();
   else console.log(usage);
 } catch (error) {
   console.error((error as Error).message);

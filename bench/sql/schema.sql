@@ -226,6 +226,17 @@ select j.name as journey, r.id as reference, c.id as capture, c.origin, run.id a
  where r.replaced_at is null
  group by j.name, r.id, c.id, c.origin, run.id, c.finished_at, f.key, f.value->>'hash';
 
+alter table capture_step add column if not exists display jsonb;
+comment on column capture_step.display is 'Affichage mesuré du pas : largeurs et durée de chacune, défauts par règle avec l''image de leur largeur (null : non mesuré).';
+create table if not exists display_image (
+  id serial primary key,
+  capture_id int not null references capture (id) on delete cascade,
+  ordinal int not null,
+  width int not null,
+  jpeg bytea not null,
+  created_at timestamptz not null default now()
+);
+
 create table if not exists bench_state (
   id int primary key check (id = 1),
   phase text not null,

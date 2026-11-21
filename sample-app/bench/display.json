@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "widths": [390, 1100],
+  "heights": { "touch": 844, "pointer": 800 },
+  "touchBelow": 768,
+  "thresholds": true,
+  "rules": {
+    "text-size": { "params": { "minimum": { "touch": 14, "pointer": 13 } } },
+    "touch-target": { "params": { "minimum": 44 } }
+  },
+  "design": [
+    { "name": "texte courant", "selector": "body", "property": "color", "expected": "#1F2933" },
+    { "name": "marge du contenu", "selector": "main", "property": "padding-left", "expected": "16px" },
+    { "name": "bouton", "selector": "form button", "property": "background-color", "expected": "#2F5F9E" }
+  ],
+  "exceptions": []
+}

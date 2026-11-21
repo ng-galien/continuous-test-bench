@@ -1,6 +1,7 @@
 import { createExplorer, sharePercent, type Explorer } from './explorer.ts';
 import { createLive } from './live.ts';
 import { createThread, type ThreadStep } from './thread.ts';
+import { defectsHtml, type Defect } from './display.ts';
 
 const byId = (id: string) => document.getElementById(id) as HTMLElement;
 declare global {
@@ -639,15 +640,31 @@ const JSTATE: Record<string, any> = { référence: 'green', candidat: 'blue', re
 
 const threads = new Map<string, { key: string; data?: any; error?: string }>();
 
-/** Fil du parcours HTTP : sa dernière exécution close, relue quand une autre exécution ou proposition arrive. */
-function threadSection(j: any) {
+/** Fil d'un parcours : sa dernière exécution close, relue quand une autre exécution ou proposition arrive ; null pendant le chargement. */
+function threadData(j: any): { data?: any; error?: string } {
   const key = `${j.lastRun?.id ?? ''}|${j.pending.join(',')}|${j.references[0]?.id ?? ''}`;
   const t = threads.get(j.name);
   if (!t || t.key !== key) {
     threads.set(j.name, { key, ...(t?.data ? { data: t.data } : {}) });
     loadThread(j.name, key);
   }
-  const d = threads.get(j.name)!;
+  return threads.get(j.name)!;
+}
+
+/** Affichage de la dernière exécution d'un parcours de navigateur : défauts sur leur pas, image de la largeur fautive. */
+function displaySection(j: any) {
+  const d = threadData(j);
+  if (d.error || !d.data?.display || d.data.source.kind !== 'run') return '';
+  const steps = d.data.display;
+  if (!steps.length) return `<div class="block-title">Affichage</div><div>${tag('sans défaut', 'green')}</div>`;
+  return `<div class="block-title">Affichage<span class="faint">exécution ${d.data.source.run}</span></div>${steps
+    .map((s: any) => `<div class="dp-step"><div class="dp-sh"><span class="step-n num">${s.step}</span><span>${esc(s.action)}</span>${tag(plural(s.defects.length, 'défaut', 'défauts'), 'red')}</div>${defectsHtml(s.defects, { esc, tag })}</div>`)
+    .join('')}`;
+}
+
+/** Fil du parcours HTTP : sa dernière exécution close, relue quand une autre exécution ou proposition arrive. */
+function threadSection(j: any) {
+  const d = threadData(j);
   if (d.error) return `<div class="warn">${esc(d.error)}</div>`;
   if (!d.data) return '<div class="loading">chargement</div>';
   const x = d.data;
@@ -694,7 +711,7 @@ function viewParcours(s: any) {
         ${j.title ? `<div class="journey-title">${esc(j.title)}</div>` : ''}
         <div class="journey-facts">${facts.join('')}</div>
       </div>
-      ${open ? `<div class="journey-body">${j.kind === 'http' ? threadSection(j) : ''}<div class="block-title">Historique des références</div>${j.references.length ? j.references.map((r: any) => `<div class="ref"><div>${tag(r.state, JSTATE[r.state])}</div><div><b>Référence ${r.id}</b> <span class="muted">du ${time(r.since)}${r.until ? ` au ${time(r.until)}, remplacée par la référence ${r.replacedBy}` : ''}</span><br><span class="muted">proposition ${r.proposal} (${esc(KINDP[r.kind])}) par ${esc(r.proposedBy)}, validée par ${esc(r.validatedBy)}</span></div><div class="why">${esc(r.reason)}</div></div>`).join('') : '<div class="faint">aucune référence validée</div>'}</div>` : ''}
+      ${open ? `<div class="journey-body">${j.kind === 'http' ? threadSection(j) : displaySection(j)}<div class="block-title">Historique des références</div>${j.references.length ? j.references.map((r: any) => `<div class="ref"><div>${tag(r.state, JSTATE[r.state])}</div><div><b>Référence ${r.id}</b> <span class="muted">du ${time(r.since)}${r.until ? ` au ${time(r.until)}, remplacée par la référence ${r.replacedBy}` : ''}</span><br><span class="muted">proposition ${r.proposal} (${esc(KINDP[r.kind])}) par ${esc(r.proposedBy)}, validée par ${esc(r.validatedBy)}</span></div><div class="why">${esc(r.reason)}</div></div>`).join('') : '<div class="faint">aucune référence validée</div>'}</div>` : ''}
     </article>`;
   });
   return `<div class="view-head"><h1>Parcours</h1><span class="legend"><span><i style="background:var(--green)"></i>propre</span><span><i style="background:var(--red)"></i>écart ou erreur</span><span><i style="background:var(--slate-mark);opacity:.55"></i>interrompu</span><span><i style="background:var(--blue)"></i>en cours</span><span><i style="background:var(--ink-3);height:7px"></i>rejeu demandé par un agent</span></span></div><div class="journeys">${cards.join('')}</div>`;
@@ -1700,7 +1717,7 @@ function viewDelais(s: any) {
 /* Direct */
 
 const thread = createThread({ esc, dur, tag, short, onChange: () => render() });
-const live = createLive({ esc, time, dur, tag, plural, thread, onChange: () => render() });
+const live = createLive({ esc, time, dur, tag, plural, thread, defects: (list: Defect[]) => defectsHtml(list, { esc, tag }), onChange: () => render() });
 
 function viewDirect() {
   const ls = liveStatus();

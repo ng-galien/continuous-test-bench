@@ -4,6 +4,8 @@ import type { Measures } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import type { ServerCoverage } from './inspector.ts';
 import type { FrameSource } from './live.ts';
+import type { DisplayConfig } from './display/config.ts';
+import type { DisplayResult } from './display/sweep.ts';
 import { browserActionSchema, describeBrowserAction, Tab, type BrowserAction, type Browsers } from './browser.ts';
 import { describeHttpAction, httpActionSchema, HttpClient, type HttpAction } from './http.ts';
 
@@ -22,6 +24,8 @@ export type StepResult = {
   startedAt: Date;
   durationMs: number;
   warnings: string[];
+  /** Affichage mesuré aux largeurs du projet, après les mesures du pas. */
+  display?: DisplayResult;
 };
 
 export type StepOptions = {
@@ -35,6 +39,8 @@ export type StepOptions = {
   visited?: string[];
   /** Reçoit l'identifiant de trace du pas avant l'action. */
   onTrace?: (traceId: string) => void;
+  /** Mesure l'affichage du pas selon cette configuration. */
+  display?: DisplayConfig | null;
 };
 
 export interface Runner {

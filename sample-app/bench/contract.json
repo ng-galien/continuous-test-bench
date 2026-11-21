@@ -28,5 +28,6 @@
     { "dir": "sample-app/public", "side": "browser", "urlPrefix": "/static/" }
   ],
   "rules": "rules.json",
-  "invariants": "invariants.json"
+  "invariants": "invariants.json",
+  "display": "display.json"
 }

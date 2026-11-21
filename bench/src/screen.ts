@@ -539,7 +539,7 @@ export class Screen {
     if (!captureId) throw new BenchError(`Parcours sans exécution : ${name}.`);
     const steps = await all<any>(
       this.reader,
-      `select s.ordinal, s.action, s.outcome, s.error, s.measures, s.coverage, s.duration_ms, s.trace_id,
+      `select s.ordinal, s.action, s.outcome, s.error, s.measures, s.coverage, s.duration_ms, s.trace_id, s.display,
               coalesce((select jsonb_agg(jsonb_build_object('measure', d.measure, 'kind', d.kind, 'reference', d.reference, 'observed', d.observed, 'functions', d.changed_functions) order by d.id)
                           from deviation d where d.run_id = $2 and d.ordinal = s.ordinal), '[]') as found,
               (select x.volatile_ignored from run_step x where x.run_id = $2 and x.ordinal = s.ordinal) as ignored
@@ -558,6 +558,9 @@ export class Screen {
         : { kind: fallback.origin, at: fallback.created_at },
       durationMs: steps.reduce((n, s) => n + s.duration_ms, 0),
       designated: designated ? { file: designated.file, function: designated.function, line: designated.lines?.[0] ?? null } : null,
+      display: steps.some((s) => s.display)
+        ? steps.filter((s) => s.display?.defects?.length).map((s) => ({ step: s.ordinal, action: describeAction(s.action), defects: s.display.defects }))
+        : null,
       steps: steps
         .filter((s) => kindOf(s.action) === 'http')
         .map((s) => ({
@@ -660,6 +663,13 @@ export class Screen {
         const uncovered = ((this.coverageCache?.value as any)?.uncovered || []) as any[];
         const value = await fileCoverage(this.reader, this.sources, this.contract, url.searchParams.get('path') || '', uncovered);
         return value ? json(res, 200, value) : json(res, 404, { error: 'Fichier inconnu.' });
+      }
+      const image = url.pathname.match(/^\/api\/display\/image\/(\d+)$/);
+      if (req.method === 'GET' && image) {
+        const row = await one<{ jpeg: Buffer }>(this.reader, 'select jpeg from display_image where id = $1', [Number(image[1])]);
+        if (!row) return json(res, 404, { error: 'Image inconnue.' });
+        res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'max-age=31536000, immutable' });
+        return res.end(row.jpeg);
       }
       const thread = url.pathname.match(/^\/api\/journey\/([a-z0-9-]+)\/thread$/);
       if (req.method === 'GET' && thread) return json(res, 200, await this.journeyThread(thread[1]));

@@ -3,8 +3,9 @@
 
 type Span = { id: string; parent: string | null; name: string; detail: string; kind: number | null; status: number | null; startMs: number; durationMs: number };
 import type { HttpView, ThreadStep } from './thread.ts';
+import type { Defect } from './display.ts';
 
-type Step = { step: number; action: string; startedAt: string; durationMs: number | null; state: string; error: string | null; place: string | null; deviations: number; spans: Span[]; http?: HttpView };
+type Step = { step: number; action: string; startedAt: string; durationMs: number | null; state: string; error: string | null; place: string | null; deviations: number; spans: Span[]; http?: HttpView; display?: Defect[] };
 type Execution = {
   id: string;
   kind: 'change' | 'agent' | 'session' | 'rehearsal';
@@ -27,6 +28,7 @@ export type LiveHelpers = {
   tag: (text: unknown, color?: string) => string;
   plural: (n: number, one: string, many: string) => string;
   thread: { html: (scope: string, steps: ThreadStep[]) => string };
+  defects: (list: Defect[]) => string;
   onChange: () => void;
 };
 
@@ -214,7 +216,7 @@ export function createLive(h: LiveHelpers) {
     return `<div class="lv-step ${now ? 'now' : ''}" role="button" tabindex="0" data-live-step="${esc(e.id)}|${s.step}" ${selected ? 'aria-current="true"' : ''}>
       <span class="step-n num">${s.step}</span>
       <span class="lv-step-action">${esc(s.action)}</span>
-      <span class="lv-step-side"><span class="faint">${esc(facts)}</span><span class="num faint">${s.durationMs === null ? '' : dur(s.durationMs)}</span><span class="dot ${STEP_DOT[s.state] || ''}" title="${esc(s.state)}"></span></span>
+      <span class="lv-step-side">${s.display?.length ? tag(plural(s.display.length, "défaut d'affichage", "défauts d'affichage"), 'red') : ''}<span class="faint">${esc(facts)}</span><span class="num faint">${s.durationMs === null ? '' : dur(s.durationMs)}</span><span class="dot ${STEP_DOT[s.state] || ''}" title="${esc(s.state)}"></span></span>
       ${s.place || s.error ? `<span class="lv-step-place">${s.place ? `<span class="mono">${esc(s.place)}</span>` : ''}${s.error ? `<span class="warn">${esc(s.error)}</span>` : ''}</span>` : ''}
     </div>`;
   }
@@ -243,6 +245,7 @@ export function createLive(h: LiveHelpers) {
           <div class="lv-frame"><img id="live-frame" alt="Page pilotée par le banc" hidden><span class="lv-frame-empty faint" id="live-frame-empty">${e.finishedAt ? 'image non conservée' : 'aucune image'}</span></div>
         </div>
         <section class="lv-traces" aria-label="Traces du pas">
+          ${traced?.display?.length ? `<div class="block-title">Affichage du pas ${traced.step}</div>${h.defects(traced.display)}` : ''}
           <div class="block-title">${traced ? `Traces du pas ${traced.step}<span class="faint">${esc(traced.action)}</span>` : 'Traces'}</div>
           ${spansHtml(traced)}
         </section>

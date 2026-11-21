@@ -5,6 +5,7 @@ import { describeAction, kindOf, type Action } from './driver.ts';
 import type { HttpAction } from './http.ts';
 import type { SpanRow } from './otlp.ts';
 import { httpStepView, plumbing, serverFunctions, type HttpStepView } from './thread.ts';
+import type { ShownDefect } from './common.ts';
 
 /** Sorte d'une exécution suivie en direct. */
 export type LiveKind = 'change' | 'agent' | 'session' | 'rehearsal';
@@ -25,6 +26,8 @@ export type LiveStep = {
   spans: LiveSpan[];
   /** Pas HTTP : requête, réponse, écarts et fonctions du serveur. */
   http?: HttpStepView;
+  /** Défauts d'affichage du pas. */
+  display?: ShownDefect[];
 };
 
 export type LiveExecution = {
@@ -159,12 +162,13 @@ export class Live {
   stepEnd(
     id: string | undefined,
     step: number,
-    result: { state: LiveStep['state']; durationMs?: number | null; error?: string | null; place?: string | null; deviations?: number; http?: HttpStepView },
+    result: { state: LiveStep['state']; durationMs?: number | null; error?: string | null; place?: string | null; deviations?: number; http?: HttpStepView; display?: ShownDefect[] },
   ) {
     const s = this.find(id)?.steps.find((x) => x.step === step);
     if (!s) return;
     Object.assign(s, { state: result.state, durationMs: result.durationMs ?? s.durationMs, error: result.error ?? null, place: result.place ?? s.place, deviations: result.deviations ?? 0 });
     if (result.http) s.http = result.http;
+    if (result.display?.length) s.display = result.display;
     this.touch(id!);
   }
 

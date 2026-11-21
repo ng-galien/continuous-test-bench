@@ -6,6 +6,7 @@ import type { Runner, StepOptions, StepResult } from './driver.ts';
 import { insertSpans, type SpanRow } from './otlp.ts';
 import { urlToSource } from './sources.ts';
 import { hex, mapCoverage, waitForServerSpans } from './step-trace.ts';
+import { measureDisplay, type DisplaySurface } from './display/sweep.ts';
 
 /** Pilote de navigateur : Chromium par Playwright, seul module du banc qui l'importe. */
 
@@ -246,6 +247,22 @@ export class Tab implements Runner {
     else await page.keyboard.press(action.press.key);
   }
 
+  /** Page vue par le moteur d'affichage. */
+  surface(): DisplaySurface {
+    const page = this.page;
+    return {
+      viewport: () => page.viewportSize() ?? { width: 1100, height: 800 },
+      resize: (width, height) => page.setViewportSize({ width, height }),
+      evaluate: (fn, arg) => page.evaluate(fn as any, arg) as any,
+      screenshot: async (maxHeight) => {
+        const size = await page.evaluate(() => ({ width: document.documentElement.clientWidth, height: document.documentElement.scrollHeight }));
+        const height = Math.min(size.height, maxHeight);
+        const jpeg = await page.screenshot({ type: 'jpeg', quality: 60, fullPage: true, clip: { x: 0, y: 0, width: size.width, height } });
+        return { jpeg, width: size.width, height };
+      },
+    };
+  }
+
   async measure(): Promise<Omit<Measures, 'network' | 'console' | 'durationMs'>> {
     const page = this.page;
     const aria = (await page.locator('body').ariaSnapshot({ timeout: 3000 }).catch(() => '')).split('\n').filter((l) => l.trim());
@@ -258,7 +275,7 @@ export class Tab implements Runner {
   }
 
   async step(options: StepOptions): Promise<StepResult> {
-    const { action: anyAction, contract, pool, server, lock, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace } = options;
+    const { action: anyAction, contract, pool, server, lock, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace, display: displayConfig } = options;
     const action = anyAction as BrowserAction;
     return lock(async () => {
       const traceId = hex(16);
@@ -324,7 +341,9 @@ export class Tab implements Runner {
       ];
       await insertSpans(pool, spans);
       if (!Object.values(coverage).some((c) => c.side === 'server') && expectedServer) warnings.push('couverture serveur absente : inspecteur non joint');
-      return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
+      const display = displayConfig && !error ? await measureDisplay(this.surface(), displayConfig) : undefined;
+      if (display?.error) warnings.push(`affichage non mesuré : ${display.error}`);
+      return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings, ...(display ? { display } : {}) };
     });
   }
 }

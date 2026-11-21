@@ -45,6 +45,33 @@ export function groupDeviations(deviations: RunDeviation[], rules?: Rules) {
   return groups.map(({ key, ...g }) => g);
 }
 
+const defectSample = 3;
+
+/**
+ * Défauts d'affichage d'une exécution, regroupés par règle, largeur et valeur attendue : nombre d'éléments, les premiers
+ * avec leur valeur mesurée et leurs pas ; ni image ni rectangle.
+ */
+export function groupDefects(defects: any[]) {
+  const groups: any[] = [];
+  for (const d of defects) {
+    const key = JSON.stringify([d.rule, d.width, d.expected]);
+    let g = groups.find((x) => x.key === key);
+    if (!g) groups.push((g = { key, rule: d.rule, title: d.title, width: d.width, input: d.input, expected: d.expected, elements: [], changedFunctions: [] }));
+    const e = g.elements.find((x: any) => x.element === d.element && x.value === d.value && x.detail === d.detail);
+    if (e) {
+      if (!e.steps.includes(d.step)) e.steps.push(d.step);
+    } else g.elements.push({ element: d.element, ...(d.label ? { label: d.label } : {}), value: d.value, ...(d.detail ? { detail: d.detail } : {}), steps: [d.step] });
+    for (const f of d.changedFunctions ?? []) if (!g.changedFunctions.some((x: any) => x.file === f.file && x.function === f.function)) g.changedFunctions.push(f);
+  }
+  return groups.map(({ key, elements, changedFunctions, ...g }) => ({
+    ...g,
+    count: elements.length,
+    elements: elements.slice(0, defectSample),
+    ...(elements.length > defectSample ? { more: elements.length - defectSample } : {}),
+    ...(changedFunctions.length ? { changedFunctions } : {}),
+  }));
+}
+
 /** Numéros de ligne en plages : [6,7,8,10] → "6-8, 10". */
 export function lineRanges(lines: number[]): string {
   const sorted = [...new Set(lines)].sort((a, b) => a - b);
@@ -128,15 +155,20 @@ export function compactResponse(full: any) {
   const runs = full.runs.map((r: any) => {
     const rules: Record<string, number> = {};
     for (const v of r.volatileIgnored ?? []) for (const rule of v.rules ?? []) rules[rule] = (rules[rule] || 0) + 1;
-    const { volatileIgnored, deviations, ...rest } = r;
-    return { ...rest, deviations: zoneGroups(deviations ?? []), ...(Object.keys(rules).length ? { volatileIgnored: rules } : {}) };
+    const { volatileIgnored, deviations, display, ...rest } = r;
+    return {
+      ...rest,
+      deviations: zoneGroups(deviations ?? []),
+      ...(display?.length ? { display: groupDefects(display) } : {}),
+      ...(Object.keys(rules).length ? { volatileIgnored: rules } : {}),
+    };
   });
   return withLineRanges({
     ...full,
     runs,
     note:
       'Réponse courte : lignes en plages ; écarts consécutifs d\'une même zone de la page regroupés (zone : nombre de groupes, kinds : écarts par sorte, sample : les nœuds les moins profonds, moreAtSameDepth : nœuds de même profondeur non montrés ; changedFunctions absent : aucune fonction modifiée désignée) ; ' +
-      'volatileIgnored : valeurs ignorées comptées par règle. ids sert à deviation_read et à propose_replacement ; detail: true rend la réponse complète.',
+      'volatileIgnored : valeurs ignorées comptées par règle ; display : défauts d\'affichage par règle, largeur et valeur attendue (count : éléments en défaut, elements : les premiers avec leurs pas, more : les autres). ids sert à deviation_read et à propose_replacement ; detail: true rend la réponse complète.',
   });
 }
 
@@ -178,6 +210,7 @@ export async function recordResponse(
       outcome: r.outcome,
       ...((r as any).error ? { error: (r as any).error } : {}),
       deviations: r.deviations,
+      ...(r.display?.length ? { display: r.display } : {}),
       volatileIgnored: r.volatileIgnored.map((v) => ({ step: v.step, measure: v.measure, rules: v.rules, reference: v.reference, observed: v.observed })),
     })),
     uncovered,
@@ -186,7 +219,7 @@ export async function recordResponse(
   await b.pool.query('insert into response (change_id, ready_at, delay_ms, body) values ($1, $2, $3, $4)', [changeId, readyAt, delayMs, body]);
   await b.event('response', {
     change: changeId,
-    detail: { delayMs, replayed: body.replayed, deviations: runs.reduce((n, r) => n + r.deviations.length, 0), uncovered: uncovered.length, unlinked: unlinked.length },
+    detail: { delayMs, replayed: body.replayed, deviations: runs.reduce((n, r) => n + r.deviations.length, 0), display: runs.reduce((n, r) => n + (r.display?.length ?? 0), 0), uncovered: uncovered.length, unlinked: unlinked.length },
   });
   const waiters = b.responseWaiters.splice(0);
   waiters.forEach((w) => w());
@@ -211,6 +244,7 @@ export function shapeRuns(bodyRuns: any[], rules?: Rules) {
     deviationCount: (r.deviations ?? []).length,
     ...(perRun[i].fromCause ? { fromCause: perRun[i].fromCause } : {}),
     deviations: groupsByRun[i],
+    ...(r.display?.length ? { displayCount: r.display.length, display: r.display } : {}),
     volatileIgnored: r.volatileIgnored,
   }));
   return { causes, inEveryGroup, runs };
