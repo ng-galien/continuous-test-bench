@@ -46,7 +46,8 @@ le `PATH`, indiquez son répertoire par `CTB_PG_BIN`.
 
 ```sh
 npm install
-node bench/bin/ctb.ts up             # base jetable, banc, application de test et écran de suivi en marche
+node bench/bin/ctb.ts up             # base jetable, banc, applications des projets inscrits et écran de suivi en marche
+node bench/bin/ctb.ts project add sample-app   # inscrit le projet du dossier et lance son application
 node bench/bin/ctb.ts status
 node bench/bin/ctb.ts restart-bench  # relance le banc et l'écran
 node bench/bin/ctb.ts down
@@ -270,7 +271,7 @@ Pour éprouver ces délais, relancez le banc seul avec un délai court, par exem
 Un navigateur qui ne démarre pas termine le rejeu en erreur « navigateur impossible à démarrer », en base, au bandeau et
 dans la rubrique Direct. Une application qui ne répond plus pendant un rejeu le termine en erreur « application injoignable », sans écart de
 comportement. Un changement après lequel l'application ne démarre plus est rendu avec `appDown` : le message et la
-cause lue dans le journal de l'application (`.run/app.log`), et une exécution en erreur par parcours.
+cause lue dans le journal de l'application (`.run/app-<projet>.log`), et une exécution en erreur par parcours.
 
 ### Validation
 
@@ -324,6 +325,33 @@ ctb display-check [parcours…]   # rejoue les parcours de navigateur et résume
 
 Le moteur (`bench/src/display/`) n'importe que ses propres modules ; le pilote de navigateur lui fournit la page.
 Chaque parcours a son propre contexte de navigateur : la mesure d'un parcours ne change pas la largeur d'un autre.
+
+## Projets
+
+Un serveur de banc, une base et un écran servent plusieurs projets. Un projet est un dossier qui porte
+`bench/contract.json` ; ses chemins (sources, démarrage, règles, invariants, affichage) se lisent depuis ce dossier.
+
+```sh
+ctb project add <dossier>   # inscrit le projet, crée sa base dans la grappe du banc, lance son application
+ctb project remove <nom>    # retire le projet et arrête son application ; son historique reste en base
+```
+
+Le banc tient un moteur par projet inscrit : contrat, couverture du serveur, surveillance des sources, sessions,
+changements. Base, navigateur, fil du direct et limite des rejeux simultanés sont communs. Un changement de code d'un
+projet ne rejoue que ses parcours. Un chemin enregistré commence par le nom du projet (`sample-app/features/…`).
+
+Chaque outil prend `project`. Avec un seul projet inscrit, il est facultatif ; avec plusieurs, un appel qui ne le
+donne pas est refusé avec la liste des projets, sauf quand `session`, `run`, `deviation`, `proposal` ou `change`
+désigne le projet. `query` lit toute la base ; chaque table porte `project_id`. Un nom de parcours appartient à un
+seul projet. La commande prend `--project` (`display-check`, `display-rules`).
+
+L'écran porte un sélecteur de projet quand plusieurs sont inscrits ; « Tous les projets » nomme le projet de chaque
+ligne et de chaque vignette. Le bandeau donne l'état de l'instance de chaque projet.
+
+Projets du dépôt : `sample-app` (port 4460, inspecteur 9339, base `app`) et `notes-app` (port 4461, inspecteur
+9340, base `notes`).
+
+`query` rend `limit` lignes (200 par défaut, 2000 au plus) à partir de `offset`, avec `total` et `next`.
 
 ## Contrat d'une application observée
 
