@@ -3,6 +3,7 @@ import type { Measures, Variables } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import type { HttpAction } from './http.ts';
+import { assertKind, captureText, fill, inferAsserts, jsonPathNodes, nodePath, parseAssert, parseQuery, parseQueryWithFilters, renderHurl } from './hurl.ts';
 
 /** Lecture d'un pas HTTP pour l'écran : la même forme sert au direct et à la rubrique Parcours. */
 
@@ -11,18 +12,23 @@ export type ThreadIgnored = { measure: string; rules: string[]; reference: strin
 export type ThreadFunction = { file: string; name: string; line: number; change: number | null; designated: boolean };
 export type Designated = { file: string; function: string; change?: number };
 
+/** Sorte d'une valeur de la réponse, sous son chemin dans le corps (items[1].addedAt). */
+export type HttpMark = { kind: 'liée' | 'forme' | 'ignorée' | 'exacte'; text: string };
+
 export type HttpStepView = {
   alias: string;
   method: string;
   /** Chemin tel qu'enregistré, variables ${nom} comprises. */
   path: string;
-  request: { headers?: Record<string, string>; json?: unknown; form?: Record<string, string> };
+  request: { headers?: Record<string, string>; json?: unknown; form?: Record<string, string>; body?: string };
   status: number | null;
   headers: Record<string, string>;
   body: unknown;
   captured: Variables;
   /** Variable capturée et chemin de sa valeur dans le corps ($.id) ou en-tête lu. */
   capture: Record<string, string>;
+  /** Sorte de chaque valeur vérifiée ou ignorée, par chemin dans le corps ; vide pour un pas sans assertions. */
+  marks: Record<string, HttpMark>;
   diffs: ThreadDiff[];
   ignored: ThreadIgnored[];
   functions: ThreadFunction[];
@@ -90,25 +96,110 @@ export function serverFunctions(coverage: StepCoverage | null, common: Set<strin
   return out.sort((a, b) => rank(a) - rank(b));
 }
 
+/** Prédicat d'une assertion, sans sa requête : « == {{book}} », « isIsoDate ». */
+const predicateOf = (text: string) => {
+  try {
+    return parseQueryWithFilters(text, 0).rest.trim();
+  } catch {
+    return text;
+  }
+};
+
+/** Chemins du corps désignés par une requête jsonpath, variables remplacées. */
+function pathsOf(query: string, body: unknown, vars: Record<string, string>): string[] {
+  try {
+    const { query: q } = parseQuery(query, 0);
+    if (q.kind !== 'jsonpath') return [];
+    return jsonPathNodes(body, fill(q.arg, vars)).map((n) => nodePath(n.path) || '$');
+  } catch {
+    return [];
+  }
+}
+
+/** Sortes des valeurs du corps d'après les assertions et les valeurs ignorées du pas. */
+export function marksOf(action: HttpAction, body: unknown, vars: Record<string, string>): Record<string, HttpMark> {
+  const marks: Record<string, HttpMark> = {};
+  if (body === null || typeof body !== 'object') return marks;
+  for (const text of action.asserts ?? []) {
+    try {
+      if (parseAssert(text, 0).filters.length) continue;
+    } catch {
+      continue;
+    }
+    for (const p of pathsOf(text, body, vars)) marks[p] = { kind: assertKind(text), text: predicateOf(text) };
+  }
+  for (const i of action.ignored ?? []) for (const p of pathsOf(i.query, body, vars)) marks[p] = { kind: 'ignorée', text: i.reason };
+  return marks;
+}
+
+/** Écart d'une assertion placé sous le chemin de sa valeur : « chemin: attendu », « chemin: observé ». */
+function placed(d: ThreadDiff, body: unknown, vars: Record<string, string>): ThreadDiff {
+  if (d.measure !== 'body' || typeof d.reference !== 'string' || !/^jsonpath\s/.test(d.reference)) return d;
+  const query = d.reference.replace(/\s+\((?:[^()]|\([^)]*\))*\)$/, '');
+  const paths = pathsOf(query, body, vars);
+  if (paths.length > 1) return d;
+  const target = paths[0] ?? /^jsonpath\s+"((?:[^"\\]|\\.)*)"/.exec(query)?.[1]?.replace(/^\$\.?/, '');
+  if (!target || /[?*]/.test(target)) return d;
+  return { ...d, reference: `${target}: ${predicateOf(d.reference)}`, observed: d.observed === 'absent' ? null : `${target}: ${d.observed}`, kind: d.observed === 'absent' ? 'removed' : d.kind };
+}
+
 export function httpStepView(
   action: HttpAction,
   measures: Measures | null,
-  extra: { diffs?: ThreadDiff[]; ignored?: ThreadIgnored[]; functions?: ThreadFunction[] } = {},
+  extra: { diffs?: ThreadDiff[]; ignored?: ThreadIgnored[]; functions?: ThreadFunction[]; variables?: Record<string, string> } = {},
 ): HttpStepView {
   const http = measures?.http;
-  const { headers, json, form } = action.request;
+  const { headers, json, form, body } = action.request;
+  const vars = { ...(extra.variables ?? {}), ...(http?.captured ?? {}) };
   return {
     alias: action.alias,
     method: action.request.method,
     path: action.request.path,
-    request: { ...(headers ? { headers } : {}), ...(json !== undefined ? { json } : {}), ...(form ? { form } : {}) },
+    request: { ...(headers ? { headers } : {}), ...(json !== undefined ? { json } : {}), ...(form ? { form } : {}), ...(body !== undefined ? { body } : {}) },
     status: http?.status ?? null,
     headers: http?.headers ?? {},
     body: http?.body ?? null,
     captured: http?.captured ?? {},
-    capture: Object.fromEntries(Object.entries(action.capture ?? {}).map(([k, c]) => [k, 'json' in c ? c.json : `header ${c.header}`])),
-    diffs: extra.diffs ?? [],
+    capture: Object.fromEntries(
+      Object.entries(action.capture ?? {}).map(([k, c]) => {
+        const at = http ? pathsOf(captureText(c), http.body, vars) : [];
+        return [k, at.length === 1 ? `$.${at[0]}` : 'json' in c ? c.json : 'header' in c ? `header ${c.header}` : c.query];
+      }),
+    ),
+    marks: http ? marksOf(action, http.body, vars) : {},
+    diffs: (extra.diffs ?? []).map((d) => (http ? placed(d, http.body, vars) : d)),
     ignored: (extra.ignored ?? []).filter((v) => v.measure === 'body' || v.measure === 'headers'),
     functions: extra.functions ?? [],
   };
+}
+
+/**
+ * Texte Hurl d'un parcours HTTP enregistré. Un pas sans assertions (enregistré avant le texte Hurl, comparé à son
+ * corps entier) s'écrit avec les assertions tirées de son enregistrement : valeur capturée liée, valeur d'une règle
+ * volatile ignorée avec le nom de la règle, autre valeur exacte, listes par rang.
+ */
+export function journeyText(
+  steps: { action: HttpAction; measures: Measures }[],
+  baseUrl: string,
+  variables: Variables,
+  generated: string[],
+  rules: { volatile: { name: string; pattern: string; measures: string[] }[] },
+): string {
+  const entries = steps.map(({ action, measures }) => {
+    if (action.asserts || !measures.http) return action;
+    const http = measures.http;
+    const volatile = (path: string, value: unknown) => {
+      const line = `${path.replace(/^\$\.?/, '')}: ${JSON.stringify(value)}`;
+      const hit = rules.volatile.find((r) => r.measures.includes('body') && new RegExp(r.pattern).test(line));
+      return hit ? `règle ${hit.name}` : null;
+    };
+    const { asserts, ignored } = inferAsserts({ body: http.body, headers: http.headers, vars: variables }, null, {
+      generated,
+      ordered: true,
+      ownCaptures: Object.keys(action.capture ?? {}),
+      volatile,
+    });
+    return { ...action, status: http.status, asserts, ...(ignored.length ? { ignored } : {}) };
+  });
+  return renderHurl(entries, baseUrl);
 }

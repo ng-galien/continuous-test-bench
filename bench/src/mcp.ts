@@ -14,7 +14,7 @@ import { awaitResponse, replayReply } from './response.ts';
 import { rehearse } from './replay.ts';
 import * as review from './review.ts';
 import { agentReplay } from './selection.ts';
-import { actAll, act, actionVocabulary, closeSession, observe, openSession, undo } from './sessions.ts';
+import { actAll, act, actHurl, actionVocabulary, closeSession, observe, openSession, undo } from './sessions.ts';
 import { state } from './state.ts';
 
 const action = z
@@ -119,13 +119,21 @@ export function buildServer(bench: Bench): McpServer {
         'session_observe rend l\'arbre entier. Actions, une seule clé : ' + actionVocabulary + '. Écrivez ${nom} pour une variable du parcours. ' +
         'Une action refusée ou impossible n\'est pas enregistrée ; l\'action suivante d\'une autre sorte est alors retenue une fois (held) pour ne pas enregistrer un pas sur une page restée en l\'état. ' +
         'session_undo retire le dernier pas. Plusieurs pas en un appel : actions [action, …] à la place de action ; l\'enregistrement s\'arrête au premier pas refusé, impossible ou retenu (stoppedAt : rang dans la liste, action, raison) ; ' +
-        'la réponse résume chaque pas enregistré (recorded) et donne le détail du dernier (last) ; un pas HTTP rend dans recorded statut, en-têtes retenus, corps, valeurs capturées (captured), durée, trace et fonctions exécutées. Arguments : session, action ou actions.',
-      inputSchema: { session: z.string(), action: action.optional(), actions: z.array(action).optional().describe('Plusieurs actions, exécutées dans l\'ordre jusqu\'au premier refus') },
+        'la réponse résume chaque pas enregistré (recorded) et donne le détail du dernier (last). ' +
+        'Parcours HTTP : hurl, un texte Hurl ; ses requêtes sont jouées et ajoutées à la session, puis toute la session est rejouée avec des variables neuves ; ' +
+        'la réponse rend chaque pas (statut, corps, captured), les valeurs liées d\'elles-mêmes (bound) et text, le parcours complété des assertions déduites : exacte (==), liée (== {{variable}}), de forme (isInteger, isIsoDate, isUuid, matches). ' +
+        'Corrigez text puis passez-le à session_propose. Arguments : session, et action, actions ou hurl.',
+      inputSchema: {
+        session: z.string(),
+        action: action.optional(),
+        actions: z.array(action).optional().describe('Plusieurs actions, exécutées dans l\'ordre jusqu\'au premier refus'),
+        hurl: z.string().optional().describe('Parcours HTTP en texte Hurl'),
+      },
     },
     guarded((a: any) => {
-      if ((a.action === undefined) === (a.actions === undefined)) throw new BenchError('session_act : donnez action (une action) ou actions (une liste), l\'un des deux.');
+      if ([a.action, a.actions, a.hurl].filter((x) => x !== undefined).length !== 1) throw new BenchError('session_act : donnez action, actions ou hurl, un seul des trois.');
       const p = bench.ofSession(a.session, a.project);
-      return a.actions ? actAll(p, a.session, a.actions) : act(p, a.session, a.action);
+      return a.hurl !== undefined ? actHurl(p, a.session, a.hurl) : a.actions ? actAll(p, a.session, a.actions) : act(p, a.session, a.action);
     }),
   );
 
@@ -149,10 +157,12 @@ export function buildServer(bench: Bench): McpServer {
     'session_propose',
     {
       title: 'Proposer une référence',
-      description: 'Propose les pas enregistrés de la session comme référence du parcours, avec une raison, puis ferme la session. La validation se fait hors des outils des agents. Arguments : session, agent (votre nom), reason.',
-      inputSchema: { session: z.string(), agent: z.string(), reason: z.string() },
+      description:
+        'Propose les pas enregistrés de la session comme référence du parcours, avec une raison, puis ferme la session. La validation se fait hors des outils des agents. ' +
+        'hurl : le texte rendu par session_act, corrigé ; mêmes requêtes, captures et options ; ses assertions et valeurs ignorées remplacent celles des pas une fois vérifiées par un passage neuf. Arguments : session, agent (votre nom), reason, hurl (facultatif).',
+      inputSchema: { session: z.string(), agent: z.string(), reason: z.string(), hurl: z.string().optional().describe('Texte Hurl corrigé du parcours HTTP') },
     },
-    guarded((a: any) => proposals.proposeReference(bench.ofSession(a.session, a.project), a.session, a.agent, a.reason)),
+    guarded((a: any) => proposals.proposeReference(bench.ofSession(a.session, a.project), a.session, a.agent, a.reason, a.hurl)),
   );
 
   register(

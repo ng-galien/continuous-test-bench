@@ -172,6 +172,7 @@ export async function replay(
             pool: b.pool,
             server: b.server,
             visited,
+            variables: { ...values },
             onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
             ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
           }),
@@ -241,6 +242,7 @@ export async function replay(
                 diffs: [...comparison.deviations, ...breaches],
                 ignored: comparison.volatileIgnored,
                 functions: serverFunctions(step.coverage, common, stepDeviations ? changedFunctions : [], options.change?.id ?? null),
+                variables: values,
               }),
             }
           : {}),
@@ -494,6 +496,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
           pool: b.pool,
           server: b.server,
           visited,
+          variables: { ...values },
           onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
         }),
         stepTimeoutMs,
@@ -529,7 +532,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
         deviations: found.length,
         display: defects,
         ...(httpAction
-          ? { http: httpStepView(httpAction, step.measures, { diffs: found, ignored: comparison.volatileIgnored, functions: serverFunctions(step.coverage, common, [], null) }) }
+          ? { http: httpStepView(httpAction, step.measures, { diffs: found, ignored: comparison.volatileIgnored, functions: serverFunctions(step.coverage, common, [], null), variables: values }) }
           : {}),
       });
     }

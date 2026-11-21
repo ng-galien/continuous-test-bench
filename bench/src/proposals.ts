@@ -8,7 +8,9 @@ import type { HttpAction } from './http.ts';
 import { activeReference, ajv, BenchError, validateJourney, type JourneyDefinition, capturedNames } from './common.ts';
 import type { Project } from './project.ts';
 import { event } from './state.ts';
-import { closeSession, session } from './sessions.ts';
+import { closeSession, secondPass, session } from './sessions.ts';
+import { HurlError, parseHurl, requestBlock } from './hurl.ts';
+import { journeyText } from './thread.ts';
 import { httpOfStep, noRules, writtenIn } from './review.ts';
 export { awaitDecision, awaitProposal, capNote, decisionOf, maxWaitMs, writtenIn } from './review.ts';
 import { urlToSource } from './sources.ts';
@@ -32,10 +34,46 @@ const pendingWarning = (journey: string, others: { proposal: number; proposedBy:
       }
     : {};
 
-export async function proposeReference(b: Project, sessionId: string, agent: string, reason: string) {
+/**
+ * Texte corrigé d'un parcours HTTP : requêtes, captures et options identiques aux pas enregistrés ; ses assertions et
+ * valeurs ignorées remplacent celles des pas, une fois vérifiées par un passage neuf.
+ */
+async function applyText(b: Project, s: ReturnType<typeof session>, text: string) {
+  const refused = (m: string) => new BenchError(`Texte refusé, rien n'est proposé : ${m}`);
+  let entries;
+  try {
+    entries = parseHurl(text, b.contract.baseUrl);
+  } catch (e) {
+    if (e instanceof HurlError) throw refused(e.message);
+    throw e;
+  }
+  if (s.kind !== 'http') throw refused('la session n\'enregistre pas un parcours HTTP.');
+  if (entries.length !== s.steps.length) throw refused(`${entries.length} requêtes pour ${s.steps.length} pas enregistrés.`);
+  const actions = entries.map((e, i) => {
+    const recorded = s.steps[i].action as HttpAction;
+    if (requestBlock(e, b.contract.baseUrl) !== requestBlock(recorded, b.contract.baseUrl)) {
+      throw refused(`ligne ${e.line} : requête, captures ou options différentes du pas ${i + 1} enregistré ; une autre requête se joue par session_act.`);
+    }
+    const { line, ...rest } = e;
+    return { ...recorded, alias: rest.alias, status: rest.status ?? recorded.status, asserts: rest.asserts ?? [], stated: rest.asserts ?? [], ...(rest.ignored ? { ignored: rest.ignored } : { ignored: undefined }) } as HttpAction;
+  });
+  const pass = await secondPass(b, s, actions);
+  for (const [i, x] of pass.exchanges.entries()) {
+    const unmet = [...(x.failed ?? []), ...(actions[i].status !== undefined && actions[i].status !== x.status ? [{ expected: `HTTP ${actions[i].status}`, actual: String(x.status) }] : [])];
+    if (unmet.length) throw refused(`ligne ${entries[i].line} (pas ${i + 1}) : ${unmet.map((f) => `attendu ${f.expected}, observé ${f.actual}`).join(' ; ')}.`);
+  }
+  if (pass.stopped) throw refused(`passage de vérification arrêté, ${pass.stopped}.`);
+  for (const [i, a] of actions.entries()) {
+    s.steps[i].action = JSON.parse(JSON.stringify(a));
+    await b.pool.query('update capture_step set action = $3 where capture_id = $1 and ordinal = $2', [s.captureId, i + 1, s.steps[i].action]);
+  }
+}
+
+export async function proposeReference(b: Project, sessionId: string, agent: string, reason: string, text?: string) {
   const s = session(b, sessionId);
   if (!reason?.trim()) throw new BenchError('Une raison est obligatoire.');
   if (!s.steps.length) throw new BenchError('La session ne contient aucun pas réussi.');
+  if (text !== undefined) await applyText(b, s, text);
   const definition: JourneyDefinition = { name: s.journey, title: s.title, variables: s.variables, actions: s.steps.map((st) => st.action) };
   if (!validateJourney(definition)) throw new BenchError(`Parcours invalide : ${ajv.errorsText(validateJourney.errors)}`);
   const proposal = await one<{ id: number }>(
@@ -406,6 +444,9 @@ export async function proposalView(b: Project, id: number) {
     ...(origins ? { byOrigin: origins } : {}),
     ...(proposal.run_id ? { deviations: deviations.map((e) => (e.ids.length && e.ids.every((x: number) => foreignIds.has(x)) ? { foreign: true, ...e } : e)) } : baseRef ? { againstReference: { reference: base.reference, deviationCount: computedCount, deviations } } : {}),
     ignoredAtReplay: [...ignored.values()].map((e) => ({ rule: e.rule, count: e.count, steps: [...e.steps], example: e.example })),
+    ...(rows.some((r) => (r.measures as Measures).http)
+      ? { text: journeyText(rows.map((r) => ({ action: r.action, measures: r.measures })), b.contract.baseUrl, variables, Object.keys(proposal.definition?.variables ?? {}), b.rules) }
+      : {}),
     steps,
     validation,
     note:

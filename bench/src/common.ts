@@ -4,7 +4,7 @@ import type pg from 'pg';
 import type { Contract } from './config.ts';
 import type { Deviation, Variables } from './compare.ts';
 import { one } from './db.ts';
-import { actionSchema, type Action, type StepResult } from './driver.ts';
+import { actionSchema, browserInputSchema, type Action, type StepResult } from './driver.ts';
 import type { DisplayFinding, DisplayResult } from './display/sweep.ts';
 
 export type JourneyDefinition = {
@@ -40,7 +40,7 @@ export function capturedNames(actions: unknown[]): string[] {
 }
 
 export const ajv = new Ajv({ allErrors: true });
-export const validateAction = ajv.compile(actionSchema);
+export const validateAction = ajv.compile(browserInputSchema);
 export const validateJourney = ajv.compile(journeySchema);
 
 export class BenchError extends Error {

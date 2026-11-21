@@ -3,8 +3,10 @@ import { checkInvariants, lineChanges, type Deviation, type Variables } from './
 import type pg from 'pg';
 import { all, one } from './db.ts';
 import { describeAction, kindOf, openRunner, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
-import { httpActionProblem, httpVocabulary, type HttpAction } from './http.ts';
+import { HttpClient, hurlVocabulary, loadSecrets, type HttpAction } from './http.ts';
+import { checkedPath, HurlError, inferAsserts, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, type HurlEntry } from './hurl.ts';
 import { BenchError, generateValues, journeyByName, placeholders, saveStep, substitute, validateAction, type JourneyDefinition } from './common.ts';
+import type { HttpExchange } from './compare.ts';
 import { unreachableIn, waitReachable } from './replay.ts';
 import type { Project } from './project.ts';
 import { event, publishState } from './state.ts';
@@ -43,7 +45,7 @@ export const actionVocabulary =
   'fill {"fill": {"label": "Titre", "value": "Dune"}} (champ désigné par son étiquette) ; select {"select": {"label": "Étagère", "option": "Romans"}} ; ' +
   'press {"press": {"key": "Enter", "label": "Recherche"}} (label facultatif : touche sur la page sans champ) ; reload {"reload": true} (recharge la page) ; ' +
   'revisit {"revisit": 3} (revient à l\'adresse du pas 3 de l\'exécution, page créée pendant le parcours comprise) ; ' +
-  httpVocabulary;
+  hurlVocabulary;
 
 const actionKind = (action: unknown) => (action && typeof action === 'object' ? Object.keys(action as object)[0] ?? '' : '');
 
@@ -104,6 +106,7 @@ export function summarizeStep(step: StepResult, breaches: Deviation[], previous?
       headers: http.headers,
       body: http.body,
       ...(Object.keys(http.captured).length ? { captured: http.captured } : {}),
+      ...(http.attempts ? { attempts: http.attempts } : {}),
       durationMs: step.durationMs,
       traceId: step.traceId,
       breaches,
@@ -170,20 +173,18 @@ export function session(b: Project, id: string): Session {
   return s;
 }
 
-export async function act(b: Project, sessionId: string, rawAction: unknown) {
+export async function act(b: Project, sessionId: string, rawAction: unknown, fromHurl = false) {
   const s = session(b, sessionId);
   const kind = kindOf(rawAction);
-  const problem = kind === 'http' ? httpActionProblem(rawAction) : null;
-  if (problem) {
-    s.refused = { action: JSON.stringify(rawAction), kind: actionKind(rawAction) };
-    throw new BenchError(`Pas refusé, non exécuté, aucun pas enregistré : ${problem}`);
+  if (kind === 'http' && !fromHurl) {
+    throw new BenchError('Pas refusé, non exécuté : un parcours HTTP s\'écrit en texte Hurl, par session_act {"session": "…", "hurl": "…"}.');
   }
   if (s.kind && s.kind !== kind) {
     throw new BenchError(
       `Pas refusé : la session enregistre un parcours ${s.kind === 'http' ? 'HTTP' : 'de navigateur'} ; un parcours ne mêle pas pas de navigateur et pas HTTP.`,
     );
   }
-  if (!validateAction(rawAction)) {
+  if (!fromHurl && !validateAction(rawAction)) {
     s.refused = { action: JSON.stringify(rawAction), kind: actionKind(rawAction) };
     throw new BenchError(
       `Action refusée, non exécutée, aucun pas enregistré : une action sémantique est attendue, avec une seule clé parmi ${actionVocabulary} ; ` +
@@ -220,9 +221,15 @@ export async function act(b: Project, sessionId: string, rawAction: unknown) {
     pool: b.pool,
     server: b.server,
     visited: s.steps.map((st) => st.measures.url),
+    variables: { ...s.values },
     onTrace: (traceId) => b.live.trace(s.live, ordinal, traceId),
   });
   step.action = recorded;
+  const unmet = step.measures.http?.failed;
+  if (step.outcome === 'done' && unmet?.length) {
+    step.outcome = 'failed';
+    step.error = `assertion non tenue : ${unmet.map((f) => `${f.expected}, observé ${f.actual}`).join(' ; ')}`;
+  }
   const unreachable = unreachableIn(step.measures, step.error) || (b.lastDownAt >= stepStart ? 'application signalée injoignable pendant le pas' : null);
   if (unreachable) {
     b.live.stepEnd(s.live, ordinal, { state: 'non enregistré', error: unreachable, durationMs: step.durationMs });
@@ -236,7 +243,7 @@ export async function act(b: Project, sessionId: string, rawAction: unknown) {
     place: placeOf(step.measures.url),
     deviations: breaches.length,
     ...(httpAction
-      ? { http: httpStepView(httpAction, step.measures, { diffs: breaches, functions: serverFunctions(step.coverage, await plumbing(b.pool, b.id), [], null) }) }
+      ? { http: httpStepView(httpAction, step.measures, { diffs: breaches, functions: serverFunctions(step.coverage, await plumbing(b.pool, b.id), [], null), variables: s.values }) }
       : {}),
   });
   const previous = s.steps.at(-1);
@@ -401,4 +408,207 @@ export async function closeSession(b: Project, sessionId: string, reason: 'ferm�
   await event(b, 'session-closed', { journey: s.journey, actor: s.agent, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason } });
   await publishState(b);
   return { closed: sessionId };
+}
+
+const idKey = /^(id|uuid|key|token)$|(Id|_id|Uuid|Token|_token)$/;
+
+/** Variables ${nom} écrites dans la requête d'un pas. */
+function requestVariables(r: HttpAction['request']): string[] {
+  const text = JSON.stringify([r.path, r.headers ?? {}, r.body ?? '', r.json ?? null, r.form ?? {}, r.cookies ?? {}]);
+  return [...new Set([...text.matchAll(/\$\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]))];
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Liaison automatique : une valeur écrite dans la requête (segment de chemin, paramètre, en-tête, champ d'identifiant
+ * du corps) égale à un identifiant ou un jeton rendu par un pas enregistré devient une capture de ce pas et ${nom}.
+ */
+async function autoBind(b: Project, s: Session, entry: HurlEntry) {
+  const bound: { line?: number; value: string; variable: string; step: number }[] = [];
+  const candidates: { value: string; step: number; query: string; name: string }[] = [];
+  s.steps.forEach((st, i) => {
+    const http = st.measures.http;
+    if (!http) return;
+    if (http.headers.location) candidates.push({ value: http.headers.location, step: i, query: 'header "Location"', name: 'location' });
+    if (http.body && typeof http.body === 'object') {
+      for (const node of jsonPathNodes(http.body, '$..*')) {
+        const key = node.path.at(-1);
+        if (typeof key !== 'string' || !idKey.test(key) || !['string', 'number'].includes(typeof node.value)) continue;
+        const value = String(node.value);
+        if (value.length < 2) continue;
+        candidates.push({ value, step: i, query: `jsonpath "${jsonPathOf(node.path)}"`, name: key.replace(/[^A-Za-z0-9_]/g, '_') });
+      }
+    }
+  });
+  if (!candidates.length) return bound;
+  const variableFor = async (c: (typeof candidates)[number]) => {
+    const existing = Object.entries(s.values).find(([, v]) => v === c.value)?.[0];
+    if (existing) return existing;
+    let name = c.name;
+    if (name in s.values) name = `${c.name}_${c.step + 1}`;
+    const action = s.steps[c.step].action as HttpAction;
+    action.capture = { ...(action.capture ?? {}), [name]: { query: c.query } };
+    s.values[name] = c.value;
+    await b.pool.query('update capture_step set action = $3 where capture_id = $1 and ordinal = $2', [s.captureId, c.step + 1, action]);
+    await b.pool.query('update capture set variables = $2 where id = $1', [s.captureId, s.values]);
+    return name;
+  };
+  const r = entry.request;
+  const segments = r.path.split(/([/?&=])/);
+  for (let k = 0; k < segments.length; k++) {
+    const c = candidates.find((x) => x.value === decodeURIComponent(segments[k]) && !x.value.startsWith('/'));
+    if (!c) continue;
+    const name = await variableFor(c);
+    segments[k] = '${' + name + '}';
+    bound.push({ line: entry.line, value: c.value, variable: name, step: c.step + 1 });
+  }
+  r.path = segments.join('');
+  for (const [h, v] of Object.entries(r.headers ?? {})) {
+    const token = /^(Bearer |Token )?(.+)$/i.exec(v)!;
+    const c = candidates.find((x) => x.value === token[2]);
+    if (!c) continue;
+    const name = await variableFor(c);
+    r.headers![h] = `${token[1] ?? ''}\${${name}}`;
+    bound.push({ line: entry.line, value: c.value, variable: name, step: c.step + 1 });
+  }
+  if (r.body !== undefined && r.bodyType === 'json') {
+    for (const c of candidates) {
+      const re = new RegExp(`("[A-Za-z_]*(?:id|Id|_id|uuid|Uuid|token|Token|key)"\\s*:\\s*)(?:"${escapeRe(c.value)}"|${escapeRe(c.value)}(?![0-9.]))`, 'g');
+      if (!re.test(r.body)) continue;
+      const name = await variableFor(c);
+      r.body = r.body.replace(re, (_m, head) => (/^-?\d+(\.\d+)?$/.test(c.value) ? `${head}\${${name}}` : `${head}"\${${name}}"`));
+      bound.push({ line: entry.line, value: c.value, variable: name, step: c.step + 1 });
+    }
+  }
+  return bound;
+}
+
+/**
+ * Second passage d'un parcours HTTP : ses pas rejoués avec des variables neuves, sans enregistrement. Rend l'échange de
+ * chaque pas joué, ses variables, et la raison d'un arrêt.
+ */
+export async function secondPass(b: Project, s: Pick<Session, 'variables'>, actions: HttpAction[]) {
+  const vars = generateValues(s.variables);
+  const client = new HttpClient();
+  const exchanges: HttpExchange[] = [];
+  let stopped: string | null = null;
+  for (const [i, a] of actions.entries()) {
+    const step = await client.step({ action: substitute(a, vars), contract: b.contract, pool: b.pool, server: b.server, variables: { ...vars } }).catch((e: Error) => {
+      stopped = `pas ${i + 1} : ${e.message}`;
+      return null;
+    });
+    if (!step) break;
+    if (step.outcome === 'failed' || !step.measures.http) {
+      stopped = `pas ${i + 1} (${a.alias}) : ${step.error}`;
+      break;
+    }
+    Object.assign(vars, step.measures.http.captured);
+    exchanges.push(step.measures.http);
+  }
+  return { exchanges, vars, stopped };
+}
+
+/** Variables connues avant chaque pas, captures du pas comprises (Hurl capture avant de vérifier). */
+function varsByStep(steps: StepResult[], generated: Variables, values: Variables): Variables[] {
+  const acc: Variables = { ...generated };
+  return steps.map((st) => {
+    for (const name of Object.keys((st.action as HttpAction).capture ?? {})) acc[name] = st.measures.http?.captured[name] ?? values[name];
+    return { ...acc };
+  });
+}
+
+/** Assertions de chaque pas HTTP de la session, déduites des deux passages ; celles de l'agent et les valeurs ignorées gardées. */
+async function inferSession(b: Project, s: Session) {
+  const actions = s.steps.map((st) => st.action as HttpAction);
+  const pass = await secondPass(b, s, actions);
+  const firstVars = varsByStep(s.steps, s.generated, s.values);
+  const secondVars: Variables[] = [];
+  const acc: Variables = {};
+  for (const x of pass.exchanges) secondVars.push({ ...Object.assign(acc, x.captured) });
+  const generatedNames = Object.keys(s.generated);
+  const notes: string[] = [];
+  for (const [i, st] of s.steps.entries()) {
+    const a = st.action as HttpAction;
+    const http = st.measures.http!;
+    const second = pass.exchanges[i] ?? null;
+    const stated = a.stated ?? [];
+    const skip = [...stated, ...(a.ignored ?? []).map((x) => x.query)].map(checkedPath);
+    const gen2 = second ? Object.fromEntries(generatedNames.map((n) => [n, pass.vars[n]])) : {};
+    const { asserts } = inferAsserts(
+      { body: http.body, headers: http.headers, vars: firstVars[i] },
+      second ? { body: second.body, headers: second.headers, vars: { ...gen2, ...secondVars[i] } } : null,
+      { skip, generated: generatedNames, ownCaptures: Object.keys(a.capture ?? {}) },
+    );
+    if (second && second.status !== http.status) notes.push(`pas ${i + 1} (${a.alias}) : statut ${http.status}, puis ${second.status} au second passage`);
+    const next: HttpAction = { ...a, status: http.status, asserts: [...stated, ...asserts] };
+    st.action = next;
+    await b.pool.query('update capture_step set action = $3 where capture_id = $1 and ordinal = $2', [s.captureId, i + 1, next]);
+  }
+  if (pass.stopped) notes.unshift(`second passage arrêté, ${pass.stopped} : les pas suivants n'ont aucune valeur de forme`);
+  return notes;
+}
+
+/** Texte Hurl des pas HTTP de la session. */
+export const sessionText = (b: Project, s: Session) => renderHurl(s.steps.map((st) => st.action as HttpAction), b.contract.baseUrl);
+
+/**
+ * Parcours HTTP en texte Hurl : les entrées sont jouées dans l'ordre et ajoutées à la session, puis toute la session
+ * est rejouée une seconde fois avec des variables neuves ; la réponse rend le texte complété des assertions déduites.
+ */
+export async function actHurl(b: Project, sessionId: string, text: string) {
+  const s = session(b, sessionId);
+  if (s.kind === 'browser') throw new BenchError('Texte refusé : la session enregistre un parcours de navigateur ; un parcours ne mêle pas pas de navigateur et pas HTTP.');
+  let entries: HurlEntry[];
+  try {
+    entries = parseHurl(text, b.contract.baseUrl);
+  } catch (e) {
+    if (e instanceof HurlError) throw new BenchError(`Texte refusé, aucun pas joué : ${e.message}`);
+    throw e;
+  }
+  const known = new Set([...Object.keys(s.values), ...Object.keys(loadSecrets(b.contract))]);
+  const bound: Awaited<ReturnType<typeof autoBind>> = [];
+  for (const e of entries) {
+    bound.push(...(await autoBind(b, s, e)));
+    for (const name of requestVariables(e.request)) {
+      if (!known.has(name)) throw new BenchError(`Texte refusé, aucun pas joué : ligne ${e.line} : variable inconnue {{${name}}} (variables de la session, captures des pas précédents, secrets du projet).`);
+    }
+    for (const name of Object.keys(e.capture ?? {})) known.add(name);
+  }
+  const recorded: Record<string, unknown>[] = [];
+  for (const [i, entry] of entries.entries()) {
+    const { line, ...action } = entry;
+    if (action.asserts?.length) action.stated = [...action.asserts];
+    let result: any;
+    try {
+      result = await act(b, sessionId, action, true);
+    } catch (error) {
+      if (!(error instanceof BenchError)) throw error;
+      result = { recorded: false, refused: error.message };
+    }
+    if (!result.recorded) {
+      const reason = result.held ?? result.refused ?? result.error ?? result.note ?? 'pas non enregistré';
+      const notes = s.steps.length ? await inferSession(b, s) : [];
+      return {
+        recorded,
+        steps: s.steps.length,
+        stoppedAt: { line, alias: entry.alias, reason },
+        notRun: entries.length - i - 1,
+        ...(bound.length ? { bound } : {}),
+        ...(notes.length ? { notes } : {}),
+        ...(s.steps.length ? { text: sessionText(b, s) } : {}),
+      };
+    }
+    const { recorded: _r, codeVersion: _c, outcome: _o, error: _e, ...detail } = result;
+    recorded.push(detail);
+  }
+  const notes = await inferSession(b, s);
+  await publishState(b);
+  return {
+    recorded,
+    steps: s.steps.length,
+    ...(bound.length ? { bound } : {}),
+    ...(notes.length ? { notes } : {}),
+    text: sessionText(b, s),
+  };
 }

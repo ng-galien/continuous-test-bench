@@ -37,6 +37,8 @@ export type ContractFile = {
   invariants: string;
   /** Configuration d'affichage du projet ; sans elle, l'affichage n'est pas mesuré. */
   display?: string;
+  /** Fichier JSON des secrets du projet, hors dépôt : {"nom": "valeur"}, employés par {{nom}} dans un parcours HTTP. */
+  secrets?: string;
 };
 
 /**
@@ -87,6 +89,7 @@ export function loadProject(dir: string): Contract {
     rules: path.join(abs, inside(raw.rules)),
     invariants: path.join(abs, inside(raw.invariants)),
     ...(raw.display ? { display: path.join(abs, inside(raw.display)) } : {}),
+    ...(raw.secrets ? { secrets: path.join(abs, inside(raw.secrets)) } : {}),
   };
 }
 

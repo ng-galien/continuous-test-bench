@@ -23,6 +23,10 @@ export type HttpExchange = {
   headers: Record<string, string>;
   body: unknown;
   captured: Variables;
+  /** Assertions du pas qui ne tiennent pas ; absent d'un pas sans assertions, comparé à son enregistrement entier. */
+  failed?: { expected: string; actual: string }[];
+  /** Envois d'une requête reprise jusqu'à ce que ses assertions tiennent. */
+  attempts?: number;
 };
 
 export type Deviation = {
@@ -295,7 +299,13 @@ const split = (vars: Variables, captured: string[]) => {
   return { generated, taken };
 };
 
-/** Pas HTTP : statut, en-têtes retenus, corps ; les variables capturées sont masquées valeur par valeur. */
+/** Mesure d'une assertion : statut, en-têtes (header, cookie) ou corps. */
+const measureOfAssert = (text: string) => (/^status\b/.test(text) ? 'status' : /^(header|cookie)\b/.test(text) ? 'headers' : 'body');
+
+/**
+ * Pas HTTP : statut, puis les assertions du pas quand il en porte ; sinon en-têtes retenus et corps entier, les
+ * variables capturées masquées valeur par valeur.
+ */
 function compareHttp(ref: Measures, obs: Measures, rules: Rules, refVars: Variables, obsVars: Variables, captured: string[], out: StepComparison) {
   const r = ref.http!;
   const o = obs.http;
@@ -304,6 +314,11 @@ function compareHttp(ref: Measures, obs: Measures, rules: Rules, refVars: Variab
     return;
   }
   if (r.status !== o.status) out.deviations.push({ measure: 'status', class: 'strict', kind: 'changed', reference: r.status, observed: o.status });
+  if (o.failed) {
+    for (const f of o.failed) out.deviations.push({ measure: measureOfAssert(f.expected), class: 'strict', kind: 'changed', reference: f.expected, observed: f.actual });
+    budget('latencyMs', ref.durationMs, obs.durationMs, rules.budgets.latencyMs, out);
+    return;
+  }
   const rv = split(refVars, captured);
   const ov = split(obsVars, captured);
   const headerLines = (h: Record<string, string>) => Object.entries(h).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}: ${v}`);

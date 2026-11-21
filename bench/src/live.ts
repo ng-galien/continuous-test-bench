@@ -261,7 +261,7 @@ export class Live {
   async seed(pool: pg.Pool) {
     const captures = (
       await pool.query(
-        `select c.id, c.project_id, p.name as project, c.journey_name, c.origin, c.agent, c.started_at, c.finished_at, r.id as run, r.trigger, r.requested_by, r.change_id, r.outcome, r.error,
+        `select c.id, c.project_id, p.name as project, c.journey_name, c.variables, c.origin, c.agent, c.started_at, c.finished_at, r.id as run, r.trigger, r.requested_by, r.change_id, r.outcome, r.error,
                 exists (select 1 from proposal p where p.capture_id = c.id) as proposed,
                 (select count(*)::int from capture_step x where x.capture_id = r2.capture_id and x.ordinal > 0) as total
            from capture c left join project p on p.id = c.project_id left join run r on r.capture_id = c.id left join reference r2 on r2.id = r.reference_id
@@ -314,6 +314,7 @@ export class Live {
                   diffs: s.found,
                   ignored: s.ignored ?? [],
                   functions: serverFunctions(s.coverage, common, s.found.flatMap((d: any) => d.functions ?? []), c.change_id),
+                  variables: c.variables ?? {},
                 }),
               }
             : {}),

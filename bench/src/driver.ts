@@ -34,6 +34,8 @@ export type StepOptions = {
   actionTimeoutMs?: number;
   /** Adresse de chaque pas précédent de l'exécution, pour revisit. */
   visited?: string[];
+  /** Valeurs des variables, pour les {{nom}} des captures et des assertions d'un pas HTTP. */
+  variables?: Record<string, string>;
   /** Reçoit l'identifiant de trace du pas avant l'action. */
   onTrace?: (traceId: string) => void;
 };
@@ -51,7 +53,10 @@ export interface Runner {
   close(): Promise<void>;
 }
 
+/** Pas d'un parcours enregistré : action de navigateur, ou pas HTTP lu d'un texte Hurl. */
 export const actionSchema = { type: 'object', oneOf: [...browserActionSchema.oneOf, httpActionSchema] } as const;
+/** Action qu'un agent envoie par session_act : de navigateur seulement ; un pas HTTP s'écrit en texte Hurl. */
+export const browserInputSchema = { type: 'object', oneOf: browserActionSchema.oneOf } as const;
 
 export const kindOf = (action: unknown): DriverKind => (action && typeof action === 'object' && 'request' in action ? 'http' : 'browser');
 

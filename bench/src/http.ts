@@ -1,35 +1,28 @@
+import fs from 'node:fs';
 import type { HttpExchange, Measures, NetworkEntry, Variables } from './compare.ts';
+import type { Contract } from './config.ts';
 import type { Runner, StepOptions, StepResult } from './driver.ts';
+import { aliasMax, captureText, captureValue, check, type CheckResult, type HurlCapture, type HurlEntry, type Response } from './hurl.ts';
 import { insertSpans } from './otlp.ts';
 import { urlToSource } from './sources.ts';
 import { hex, mapCoverage, waitForServerSpans } from './step-trace.ts';
 
 /**
- * Pilote HTTP : un pas est une requête nommée par son alias. Sa forme suit celle d'une collection de requêtes :
- * méthode, chemin avec variables ${nom}, en-têtes, corps JSON ou formulaire, captures de la réponse réemployées ensuite.
+ * Pilote HTTP : un pas est une entrée d'un texte Hurl (hurl.ts), nommée par son alias : requête, captures réemployées
+ * ensuite, assertions vérifiées sur la réponse, reprise bornée jusqu'à ce qu'elles tiennent. Les entrées d'un même
+ * pilote partagent leurs cookies, comme les entrées d'un fichier Hurl.
  */
 
-export type HttpCapture = { json: string } | { header: string };
+export type HttpAction = HurlEntry;
+export type HttpCapture = HurlCapture;
+export { aliasMax };
 
-export type HttpAction = {
-  alias: string;
-  request: {
-    method: string;
-    path: string;
-    headers?: Record<string, string>;
-    json?: unknown;
-    form?: Record<string, string>;
-  };
-  capture?: Record<string, HttpCapture>;
-};
-
-export const aliasMax = 40;
-export const httpMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
 /** En-têtes de réponse retenus dans les mesures, en plus de ceux que nomme une capture. */
 export const keptHeaders = ['content-type', 'location'];
 
 const stringMap = { type: 'object', additionalProperties: { type: 'string' } } as const;
 
+/** Forme enregistrée d'un pas HTTP, lue d'un texte Hurl ; un agent ne l'écrit pas. */
 export const httpActionSchema = {
   required: ['alias', 'request'],
   properties: {
@@ -38,57 +31,51 @@ export const httpActionSchema = {
       type: 'object',
       required: ['method', 'path'],
       properties: {
-        method: { enum: httpMethods },
+        method: { type: 'string', pattern: '^[A-Z]+$' },
         path: { type: 'string', pattern: '^/' },
         headers: stringMap,
         json: {},
         form: stringMap,
+        body: { type: 'string' },
+        bodyType: { enum: ['json', 'text'] },
+        cookies: stringMap,
       },
-      not: { required: ['json', 'form'] },
       additionalProperties: false,
     },
-    capture: {
-      type: 'object',
-      propertyNames: { pattern: '^[a-zA-Z0-9_]+$' },
-      additionalProperties: {
-        oneOf: [
-          { type: 'object', required: ['json'], properties: { json: { type: 'string', pattern: '^\\$' } }, additionalProperties: false },
-          { type: 'object', required: ['header'], properties: { header: { type: 'string', minLength: 1 } }, additionalProperties: false },
-        ],
-      },
-    },
+    capture: { type: 'object', propertyNames: { pattern: '^[a-zA-Z0-9_]+$' }, additionalProperties: { type: 'object' } },
+    status: { type: 'integer' },
+    asserts: { type: 'array', items: { type: 'string' } },
+    stated: { type: 'array', items: { type: 'string' } },
+    ignored: { type: 'array', items: { type: 'object', required: ['query', 'reason'], properties: { query: { type: 'string' }, reason: { type: 'string' } } } },
+    retry: { type: 'object', required: ['count', 'intervalMs'], properties: { count: { type: 'integer' }, intervalMs: { type: 'integer' } } },
   },
   additionalProperties: false,
 } as const;
 
-export const httpVocabulary =
-  'request {"alias": "Créer un livre", "request": {"method": "POST", "path": "/api/shelves/${shelf}/books", "json": {"title": "Dune"}}, ' +
-  '"capture": {"book": {"json": "$.id"}}} : alias obligatoire, deux à quatre mots, 40 caractères au plus ; corps json ou form ; ' +
-  'en-têtes dans request.headers ; capture d\'une valeur du corps ($.chemin) ou d\'un en-tête ({"header": "Location"}), réemployée par ${book} dans les pas suivants';
-
-/** Raison du refus d'un pas HTTP mal formé, ou null. */
-export function httpActionProblem(action: unknown): string | null {
-  const a = action as Partial<HttpAction>;
-  if (typeof a.alias !== 'string' || !a.alias.trim()) return `alias manquant : chaque pas HTTP porte un alias de deux à quatre mots, ${aliasMax} caractères au plus, qui dit ce que le pas fait.`;
-  const length = [...a.alias].length;
-  if (length > aliasMax) return `alias trop long (${length} caractères, ${aliasMax} au plus) : « ${a.alias} ». Deux à quatre mots qui disent ce que le pas fait.`;
-  return null;
-}
+export const hurlVocabulary =
+  'parcours HTTP : hurl, un texte à la syntaxe de Hurl (hurl.dev), adresses absolues sur l\'origine du projet ; chaque requête précédée de son alias en commentaire (# Créer un livre, 40 caractères au plus) ; ' +
+  'variables {{nom}} ; [Captures] nom: jsonpath "$.id" | header "Location" | cookie "sid" | regex "n°(\\d+)" ; [Asserts] ; [Options] retry: 10, retry-interval: 500ms ; ' +
+  'une valeur ignorée : # jsonpath "$.x" ignorée : raison';
 
 export function describeHttpAction(action: HttpAction): string {
   return `${action.alias} (${action.request.method} ${action.request.path})`;
 }
 
-/** Valeur désignée par un chemin $.a.b[0] dans un corps JSON ; undefined quand elle manque. */
-export function jsonAt(body: unknown, path: string): unknown {
-  let value: unknown = body;
-  const tokens = path.slice(1).matchAll(/\.([^.[\]]+)|\[(\d+)\]|\['([^']+)'\]/g);
-  for (const t of tokens) {
-    if (value === null || typeof value !== 'object') return undefined;
-    const key = t[1] ?? t[3] ?? Number(t[2]);
-    value = (value as Record<string | number, unknown>)[key];
+/** Secrets du projet, lus du fichier que nomme son contrat ; aucun sans fichier. */
+export function loadSecrets(contract: Contract): Record<string, string> {
+  if (!contract.secrets) return {};
+  try {
+    return JSON.parse(fs.readFileSync(contract.secrets, 'utf8'));
+  } catch {
+    return {};
   }
-  return value;
+}
+
+/** Valeurs des secrets remplacées par {{nom}}. */
+export function hideSecrets(text: string, secrets: Record<string, string>): string {
+  let out = text;
+  for (const [name, value] of Object.entries(secrets)) if (value && value.length >= 4) out = out.split(value).join(`{{${name}}}`);
+  return out;
 }
 
 const connectionErrors: Record<string, string> = {
@@ -98,15 +85,20 @@ const connectionErrors: Record<string, string> = {
   EPIPE: 'net::ERR_CONNECTION_CLOSED',
 };
 
-function requestBody(action: HttpAction): { body?: string; type?: string } {
-  if (action.request.json !== undefined) return { body: JSON.stringify(action.request.json), type: 'application/json' };
-  if (action.request.form) return { body: new URLSearchParams(action.request.form).toString(), type: 'application/x-www-form-urlencoded' };
+function requestBody(r: HttpAction['request']): { body?: string; type?: string } {
+  if (r.json !== undefined) return { body: JSON.stringify(r.json), type: 'application/json' };
+  if (r.form) return { body: new URLSearchParams(r.form).toString(), type: 'application/x-www-form-urlencoded' };
+  if (r.body !== undefined) return { body: r.body, ...(r.bodyType === 'json' ? { type: 'application/json' } : {}) };
   return {};
 }
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class HttpClient implements Runner {
   readonly kind = 'http';
   private last: HttpExchange | null = null;
+  /** Cookies reçus, renvoyés aux entrées suivantes. */
+  private jar = new Map<string, string>();
 
   frames() {
     return null;
@@ -125,14 +117,35 @@ export class HttpClient implements Runner {
   async step(options: StepOptions): Promise<StepResult> {
     const { contract, pool, server, actionTimeoutMs = 5000, onTrace } = options;
     const action = options.action as HttpAction;
+    const vars = { ...(options.variables ?? {}) };
+    const secrets = loadSecrets(contract);
     const traceId = hex(16);
     onTrace?.(traceId);
     const actionSpanId = hex(8);
     const clientSpanId = hex(8);
     const holder = {};
     await server.hold(holder);
-    const { body, type } = requestBody(action);
-    const headers: Record<string, string> = { ...(type ? { 'content-type': type } : {}), ...action.request.headers, traceparent: `00-${traceId}-${clientSpanId}-01` };
+    const unknown = new Set<string>();
+    const fillIn = (text: string) =>
+      text.replace(/\$\{([A-Za-z0-9_]+)\}/g, (m, n) => {
+        if (n in secrets) return secrets[n];
+        if (n in vars) return vars[n];
+        unknown.add(n);
+        return m;
+      });
+    const r = action.request;
+    const path = fillIn(r.path);
+    const { body: rawBody, type } = requestBody(r);
+    const body = rawBody === undefined ? undefined : fillIn(rawBody);
+    const given = Object.fromEntries(Object.entries(r.headers ?? {}).map(([k, v]) => [k, fillIn(v)]));
+    const cookies = new Map([...this.jar, ...Object.entries(r.cookies ?? {}).map(([k, v]) => [k, fillIn(v)] as [string, string])]);
+    const hasCookie = Object.keys(given).some((k) => k.toLowerCase() === 'cookie');
+    const headers: Record<string, string> = {
+      ...(type ? { 'content-type': type } : {}),
+      ...(cookies.size && !hasCookie ? { cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join('; ') } : {}),
+      ...given,
+      traceparent: `00-${traceId}-${clientSpanId}-01`,
+    };
     const startedAt = new Date();
     const t0 = performance.now();
     let error: string | null = null;
@@ -140,43 +153,79 @@ export class HttpClient implements Runner {
     let status = 0;
     let kept: Record<string, string> = {};
     let parsed: unknown = '';
-    const captured: Variables = {};
-    try {
-      const res = await fetch(contract.baseUrl + action.request.path, {
-        method: action.request.method,
-        headers,
-        body,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(Math.max(actionTimeoutMs, 1000)),
-      });
-      status = res.status;
-      const text = await res.text();
-      const wanted = new Set([...keptHeaders, ...Object.values(action.capture ?? {}).flatMap((c) => ('header' in c ? [c.header.toLowerCase()] : []))]);
-      kept = Object.fromEntries([...res.headers].filter(([k]) => wanted.has(k)));
-      parsed = text;
-      if (/json/.test(res.headers.get('content-type') ?? '') && text) {
-        try {
-          parsed = JSON.parse(text);
-        } catch {}
-      }
-      for (const [name, from] of Object.entries(action.capture ?? {})) {
-        const value = 'json' in from ? jsonAt(parsed, from.json) : res.headers.get(from.header) ?? undefined;
-        if (value === undefined || value === null) {
-          error = `capture ${name} : ${'json' in from ? from.json : `en-tête ${from.header}`} absent de la réponse`;
-          break;
+    let captured: Variables = {};
+    let failed: CheckResult[] | undefined;
+    let attempts = 0;
+    const tries = 1 + (action.retry?.count ?? 0);
+    if (unknown.size) error = `variable inconnue : ${[...unknown].map((n) => `{{${n}}}`).join(', ')}`;
+    while (!error && attempts < tries) {
+      attempts++;
+      error = null;
+      captured = {};
+      try {
+        const res = await fetch(contract.baseUrl + path, {
+          method: r.method,
+          headers,
+          body,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(Math.max(actionTimeoutMs, 1000)),
+        });
+        status = res.status;
+        const text = hideSecrets(await res.text(), secrets);
+        const setCookies = res.headers.getSetCookie();
+        for (const c of setCookies) {
+          const [pair] = c.split(';');
+          const at = pair.indexOf('=');
+          if (at > 0) this.jar.set(pair.slice(0, at).trim(), pair.slice(at + 1).trim());
         }
-        captured[name] = typeof value === 'object' ? JSON.stringify(value) : String(value);
+        const wanted = new Set([...keptHeaders, ...Object.values(action.capture ?? {}).flatMap((c) => ('header' in c ? [c.header.toLowerCase()] : 'query' in c && /^header\s/.test(c.query) ? [/"(.*)"/.exec(c.query)?.[1]?.toLowerCase() ?? ''] : []))]);
+        kept = Object.fromEntries([...res.headers].filter(([k]) => wanted.has(k)).map(([k, v]) => [k, hideSecrets(v, secrets)]));
+        parsed = text;
+        let json: unknown = undefined;
+        if (/json/.test(res.headers.get('content-type') ?? '') && text) {
+          try {
+            json = parsed = JSON.parse(text);
+          } catch {}
+        }
+        const response: Response = { status, headers: [...res.headers], setCookies, text, json };
+        for (const [name, from] of Object.entries(action.capture ?? {})) {
+          const value = captureValue(from, response, vars);
+          if (value === undefined || value === null) {
+            error = `capture ${name} : ${captureText(from)} absent de la réponse`;
+            break;
+          }
+          captured[name] = hideSecrets(typeof value === 'object' ? JSON.stringify(value) : String(value), secrets);
+        }
+        if (action.asserts) {
+          const scope = { ...vars, ...captured };
+          failed = action.asserts.map((a) => check(a, response, scope)).filter((c) => !c.ok);
+        }
+        const settled = !error && (action.status === undefined || action.status === status) && !failed?.length;
+        if (settled || attempts >= tries) break;
+      } catch (e) {
+        const code = (e as any)?.cause?.code as string | undefined;
+        failure = code && connectionErrors[code] ? connectionErrors[code] : (e as Error).name === 'TimeoutError' ? 'délai dépassé' : String((e as Error).message);
+        error = `${r.method} ${r.path} : ${failure}`;
+        break;
       }
-    } catch (e) {
-      const code = (e as any)?.cause?.code as string | undefined;
-      failure = code && connectionErrors[code] ? connectionErrors[code] : (e as Error).name === 'TimeoutError' ? 'délai dépassé' : String((e as Error).message);
-      error = `${action.request.method} ${action.request.path} : ${failure}`;
+      error = null;
+      await sleep(action.retry!.intervalMs);
     }
     const durationMs = Math.round(performance.now() - t0);
-    const exchange: HttpExchange = { method: action.request.method, path: action.request.path, status, headers: kept, body: parsed, captured };
+    const shownPath = hideSecrets(path, secrets);
+    const exchange: HttpExchange = {
+      method: r.method,
+      path: shownPath,
+      status,
+      headers: kept,
+      body: parsed,
+      captured,
+      ...(failed ? { failed } : {}),
+      ...(attempts > 1 ? { attempts } : {}),
+    };
     this.last = exchange;
-    const network: NetworkEntry[] = [{ method: action.request.method, path: action.request.path, status, type: 'fetch', durationMs, ...(failure ? { failure } : {}) }];
-    const expected = failure ? 0 : 1;
+    const network: NetworkEntry[] = [{ method: r.method, path: shownPath, status, type: 'fetch', durationMs, ...(failure ? { failure } : {}) }];
+    const expected = failure ? Math.max(0, attempts - 1) : attempts;
     const received = await waitForServerSpans(pool, traceId, expected).catch(() => 0);
     const serverScripts = await server.release(holder, (url) => Boolean(urlToSource(contract, url)));
     const warnings = received < expected ? [`traces serveur : ${received} reçue(s) sur ${expected} requête(s) vers l'application après 2 s`] : [];
@@ -203,16 +252,16 @@ export class HttpClient implements Runner {
         parent_span_id: actionSpanId,
         source: 'bench',
         service: 'continuous-test-bench',
-        name: `${action.request.method} ${action.request.path}`,
+        name: `${r.method} ${r.path}`,
         kind: 3,
         start_ns: String(startNs),
         end_ns: String(endNs),
         status_code: failure || status >= 500 ? 2 : 1,
-        attributes: { 'http.request.method': action.request.method, 'url.path': action.request.path, 'http.response.status_code': status },
+        attributes: { 'http.request.method': r.method, 'url.path': r.path, 'http.response.status_code': status },
       },
     ]);
     if (!failure && !Object.values(coverage).some((c) => c.side === 'server')) warnings.push('couverture serveur absente : inspecteur non joint');
-    const measures: Measures = { url: contract.baseUrl + action.request.path, aria: [], text: [], network, console: [], pageHeight: 0, durationMs, http: exchange };
+    const measures: Measures = { url: contract.baseUrl + shownPath, aria: [], text: [], network, console: [], pageHeight: 0, durationMs, http: exchange };
     return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
   }
 }

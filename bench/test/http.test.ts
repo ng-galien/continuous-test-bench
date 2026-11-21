@@ -3,7 +3,7 @@ import test from 'node:test';
 import { compareStep, type Measures } from '../src/compare.ts';
 import type { Rules } from '../src/config.ts';
 import { validateAction } from '../src/common.ts';
-import { httpActionProblem, jsonAt } from '../src/http.ts';
+import { captureValue } from '../src/hurl.ts';
 
 const rules: Rules = {
   version: 1,
@@ -22,22 +22,19 @@ const step = (status: number, body: unknown, captured: Record<string, string> = 
   http: { method: 'GET', path: '/api', status, headers: { 'content-type': 'application/json' }, body, captured },
 });
 
-test('un pas HTTP sans alias ou à l\'alias trop long est refusé avec sa raison', () => {
+test('un pas HTTP n\'entre plus en JSON : seules les actions de navigateur passent par action', () => {
   const request = { method: 'GET', path: '/api/books/${book}' };
-  assert.match(httpActionProblem({ request })!, /alias manquant/);
-  assert.match(httpActionProblem({ alias: '  ', request })!, /alias manquant/);
-  assert.match(httpActionProblem({ alias: 'Compter les livres de chaque étiquette de l\'étagère', request })!, /alias trop long \(51 caractères, 40 au plus\)/);
-  assert.equal(httpActionProblem({ alias: 'Lire le livre', request }), null);
-  assert.equal(validateAction({ alias: 'Lire le livre', request }), true);
-  assert.equal(validateAction({ alias: 'Créer', request: { ...request, json: {}, form: {} } }), false);
-  assert.equal(validateAction({ alias: 'Créer', request, capture: { book: { json: '$.id' } } }), true);
+  assert.equal(validateAction({ alias: 'Lire le livre', request }), false);
+  assert.equal(validateAction({ goto: '/shelves/a' }), true);
 });
 
-test('une capture lit une valeur du corps par son chemin', () => {
+test('une capture d\'un pas enregistré avant le texte Hurl se lit encore', () => {
   const body = { tags: [{ name: 'classique', books: 2 }], id: 7 };
-  assert.equal(jsonAt(body, '$.id'), 7);
-  assert.equal(jsonAt(body, '$.tags[0].books'), 2);
-  assert.equal(jsonAt(body, '$.missing.x'), undefined);
+  const r = { status: 200, headers: [['location', '/b/7']] as [string, string][], setCookies: [], text: '', json: body };
+  assert.equal(captureValue({ json: '$.id' }, r, {}), 7);
+  assert.equal(captureValue({ json: '$.tags[0].books' }, r, {}), 2);
+  assert.equal(captureValue({ json: '$.missing.x' }, r, {}), undefined);
+  assert.equal(captureValue({ header: 'Location' }, r, {}), '/b/7');
 });
 
 test('statut et corps comparés ; clés dans tout ordre, valeur capturée et valeur volatile ignorées', () => {
@@ -64,4 +61,14 @@ test('une valeur capturée se masque seulement quand elle est la valeur entière
   assert.equal(mask('id: 1', 'body', none, { note: '1' }, ['note']).masked, 'id: ${note}');
   assert.equal(mask('text: Note 1', 'body', none, { note: '1' }, ['note']).masked, 'text: Note 1');
   assert.deepEqual(variablesIn('/carnets/carnet-ab12', 'url', { carnet: 'carnet-ab12' }), ['carnet']);
+});
+
+test('un pas porteur d\'assertions est comparé par elles : l\'assertion non tenue est l\'écart', () => {
+  const ref = step(201, { id: 'a1', addedAt: '2026-11-21T10:00:00.000Z' });
+  const obs = step(201, { id: 'b2', addedAt: 'hier' });
+  obs.http!.failed = [{ expected: 'jsonpath "$.addedAt" isIsoDate', actual: '"hier"' }];
+  const out = compareStep(ref, obs, rules, {}, {}, []);
+  assert.deepEqual(out.deviations.map((d) => [d.measure, d.reference, d.observed]), [['body', 'jsonpath "$.addedAt" isIsoDate', '"hier"']]);
+  obs.http!.failed = [];
+  assert.deepEqual(compareStep(ref, obs, rules, {}, {}, []).deviations, []);
 });
