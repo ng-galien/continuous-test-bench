@@ -33,7 +33,7 @@ const assetTypes: Record<string, string> = {
 
 /** Version de la page servie : change dès qu'un de ses fichiers change ; une page ouverte se recharge alors seule. */
 function pageVersion(): string {
-  return Object.values(staticFiles)
+  return pageFiles()
     .map((f) => {
       try {
         const st = fs.statSync(path.join(staticDir, f));
@@ -54,14 +54,15 @@ function serveFile(res: http.ServerResponse, dir: string, rel: string): boolean 
 }
 
 const staticDir = path.join(root, 'bench', 'screen');
-const staticFiles: Record<string, string> = {
-  '/': 'index.html',
-  '/screen.css': 'screen.css',
-  '/screen.ts': 'screen.ts',
-  '/explorer.ts': 'explorer.ts',
-  '/live.ts': 'live.ts',
-  '/thread.ts': 'thread.ts',
-};
+/** Fichiers de la page, relus à chaque requête : un module nouveau de bench/screen est servi sans relance de l'écran. */
+function staticFile(pathname: string): string | null {
+  if (pathname === '/') return 'index.html';
+  const name = pathname.slice(1);
+  if (!/^[a-z0-9-]+\.(ts|css)$/.test(name)) return null;
+  return fs.existsSync(path.join(staticDir, name)) ? name : null;
+}
+
+const pageFiles = () => fs.readdirSync(staticDir).filter((f) => /\.(ts|css|html)$/.test(f)).sort();
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.ts': 'text/javascript; charset=utf-8' };
 
 /** Le code de la page est en TypeScript : ses types sont retirés à la lecture, sans étape de compilation. */
@@ -618,8 +619,9 @@ export class Screen {
   handle = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     const url = new URL(req.url || '/', 'http://localhost');
     try {
-      if (req.method === 'GET' && staticFiles[url.pathname]) {
-        const file = path.join(staticDir, staticFiles[url.pathname]);
+      const page = req.method === 'GET' ? staticFile(url.pathname) : null;
+      if (page) {
+        const file = path.join(staticDir, page);
         const body = pageFile(file);
         res.writeHead(200, { 'content-type': mime[path.extname(file)], 'cache-control': 'no-store' });
         return res.end(body);

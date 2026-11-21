@@ -8,6 +8,7 @@ declare global {
     monaco: any;
     require: any;
     MonacoEnvironment: any;
+    ctbStarted: boolean;
   }
 }
 
@@ -2024,3 +2025,7 @@ initExplorerSplit();
 render();
 state.connectAt = Date.now();
 connect();
+window.ctbStarted = true;
+try {
+  sessionStorage.removeItem('ctb.retry');
+} catch {}

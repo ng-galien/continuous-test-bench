@@ -39,5 +39,15 @@
   </div>
 </div>
 <script type="module" src="/screen.ts"></script>
+<script>
+  /* Page sans code chargé (écran relancé pendant le chargement) : nouvel essai, 30 au plus. */
+  setTimeout(function retry() {
+    if (window.ctbStarted) return;
+    var n = 0;
+    try { n = Number(sessionStorage.getItem('ctb.retry') || 0); sessionStorage.setItem('ctb.retry', String(n + 1)); } catch (e) {}
+    if (n >= 30) return;
+    fetch('/', { cache: 'no-store' }).then((r) => (r.ok ? location.reload() : setTimeout(retry, 2000)), () => setTimeout(retry, 2000));
+  }, 3000);
+</script>
 </body>
 </html>
