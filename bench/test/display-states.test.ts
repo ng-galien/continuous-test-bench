@@ -1,0 +1,77 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Browsers, Tab } from '../src/browser.ts';
+import { parseDisplayConfig } from '../src/display/config.ts';
+import { newPlan } from '../src/display/sweep.ts';
+
+/** États qui changent l'affichage sans changer le HTML : chaque pas est mesuré, la page avant et après le geste. */
+
+const config = parseDisplayConfig({ version: 1, widths: [390, 1100], heights: { touch: 844, pointer: 800 }, touchBelow: 768 });
+const browsers = new Browsers();
+let tab: Tab;
+
+before(async () => {
+  tab = await Tab.open(await browsers.get(false));
+});
+after(async () => {
+  await tab.close();
+  await browsers.close();
+});
+
+const page = (body: string, style = '') =>
+  `<!doctype html><html lang="fr"><head><meta name="viewport" content="width=device-width"><style>body{margin:0;font:16px sans-serif} main{padding:0 16px} input{box-sizing:border-box;width:100%;min-height:44px} a{display:inline-block;min-height:44px;min-width:44px}${style}</style></head><body><main>${body}</main></body></html>`;
+
+const defects = async () => (await tab.display(config, newPlan(true))).findings.map((f) => `${f.rule} ${f.width} ${f.element}`);
+
+test('une règle de style insérée par un écouteur de saisie est mesurée au pas de la saisie', async () => {
+  await tab.page.setContent(
+    page(`<form id="f"><input id="t" aria-label="Titre"></form><script>document.querySelector('#f').addEventListener('input', () => document.styleSheets[0].insertRule('#f input { width: 600px; }', 0));</script>`),
+  );
+  assert.deepEqual(await defects(), []);
+  await tab.page.fill('#t', 'Dune');
+  assert.deepEqual(await defects(), ['off-screen 390 #t', 'horizontal-scroll 390 #t']);
+});
+
+test('un champ qui grandit avec sa valeur est mesuré avec la valeur saisie', async () => {
+  await tab.page.setContent(page('<input id="t" aria-label="Titre">', 'input{width:auto;min-width:44px;field-sizing:content}'));
+  assert.deepEqual(await defects(), []);
+  await tab.page.fill('#t', 'Un titre de livre bien plus long que la largeur d un téléphone tenu en main');
+  assert.deepEqual(await defects(), ['off-screen 390 #t', 'horizontal-scroll 390 #t']);
+});
+
+test('le style d un champ qui a le focus est mesuré', async () => {
+  await tab.page.setContent(page('<input id="t" aria-label="Titre">', 'input:focus{width:600px}'));
+  assert.deepEqual(await defects(), []);
+  await tab.page.focus('#t');
+  assert.deepEqual(await defects(), ['off-screen 390 #t', 'horizontal-scroll 390 #t']);
+});
+
+test('une image chargée tard à la largeur du téléphone est attendue avant le relevé', async () => {
+  const wide = '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="20"/>';
+  const small = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>';
+  await tab.page.route('http://essai.test/**', async (route) => {
+    const url = route.request().url();
+    if (url.endsWith('/large.svg')) await new Promise((done) => setTimeout(done, 300));
+    await route.fulfill(
+      url.endsWith('.svg')
+        ? { contentType: 'image/svg+xml', body: url.endsWith('/large.svg') ? wide : small }
+        : { contentType: 'text/html', body: page('<picture id="p"><source media="(max-width: 500px)" srcset="/large.svg"><img alt="Couverture" src="/petite.svg"></picture>') },
+    );
+  });
+  await tab.page.goto('http://essai.test/');
+  assert.deepEqual(await defects(), ['off-screen 390 #p', 'horizontal-scroll 390 #p']);
+  await tab.page.unroute('http://essai.test/**');
+});
+
+test('un libellé déplacé sur un lien recouvre la commande', async () => {
+  await tab.page.setContent(
+    page('<nav><a href="#a">Ajouter un livre</a></nav><form><label for="q" style="display:block;position:relative;top:-44px;padding-left:200px">Rechercher</label><input id="q"></form>'),
+  );
+  assert.deepEqual(await defects(), ['covered-target 1100 main › nav › a', 'covered-target 390 main › nav › a']);
+});
+
+test('une largeur au doigt est mesurée en écran tactile, puis la page retrouve son état', async () => {
+  await tab.page.setContent(page('<input id="t" aria-label="Titre">', '@media (hover: none) { input { width: 600px } }'));
+  assert.deepEqual(await defects(), ['off-screen 390 #t', 'horizontal-scroll 390 #t']);
+  assert.deepEqual(await tab.page.evaluate(() => [matchMedia('(hover: none)').matches, matchMedia('(pointer: coarse)').matches, innerWidth]), [false, false, 1100]);
+});

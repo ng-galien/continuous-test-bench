@@ -44,6 +44,10 @@ export type SnapshotElement = {
   inHeader: boolean;
   content: boolean;
   header: boolean;
+  /** Libellé : clé du champ qu'il désigne. */
+  labelControl: string;
+  /** Commande : clé de l'élément qui la recouvre en un point où on la touche, vide sinon. */
+  covered: string;
   /** Rangs des exceptions du projet dont le sélecteur contient l'élément. */
   except: number[];
 };
@@ -194,6 +198,25 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
     }
   };
 
+  /** Élément le plus haut au centre et aux coins (retrait de 2 px) de la partie visible à l'écran, quand ce n'est ni elle, ni un de ses descendants ou ancêtres, ni son libellé. */
+  const coverOf = (element: Element, visible: Box): string => {
+    const shown = intersect(visible, { x: 0, y: 0, w: viewportWidth, h: viewportHeight });
+    if (shown.w < 6 || shown.h < 6) return '';
+    const points = [
+      [shown.x + shown.w / 2, shown.y + shown.h / 2],
+      [shown.x + 2, shown.y + 2],
+      [shown.x + shown.w - 2, shown.y + 2],
+      [shown.x + 2, shown.y + shown.h - 2],
+      [shown.x + shown.w - 2, shown.y + shown.h - 2],
+    ];
+    for (const [x, y] of points) {
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || hit === element || element.contains(hit) || hit.contains(element)) continue;
+      if (hit instanceof HTMLLabelElement && hit.control === element) continue;
+      return keyOf(hit);
+    }
+    return '';
+  };
   const scrolling = document.scrollingElement ?? document.documentElement;
   const elements: SnapshotElement[] = [];
   const page: Box = { x: -1e6, y: -1e6, w: 2e6, h: 2e6 };
@@ -266,6 +289,8 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
         inHeader: Boolean(element.closest('header, nav, [role=toolbar], [role=tablist], [role=menubar], thead')),
         content: matches(element, options.contentSelector),
         header: matches(element, options.headerSelector),
+        labelControl: tag === 'label' && (element as HTMLLabelElement).control ? keyOf((element as HTMLLabelElement).control!) : '',
+        covered: interactive && !interactiveAncestor ? coverOf(element, visibleBox) : '',
         except: exceptOf(element),
       });
     }
@@ -384,7 +409,8 @@ export function readThresholds(): Threshold[] {
 /**
  * Laisse la mise en page se poser après un changement de largeur : une image, où passent les gestionnaires de
  * redimensionnement et de requêtes média ; si des éléments sont apparus ou ont
- * disparu, jusqu'à un nombre stable ; puis les animations finies et les polices. Passée à l'évaluation dans la page.
+ * disparu, jusqu'à un nombre stable ; puis les animations finies, les images en chargement (une seconde au plus) et
+ * les polices. Passée à l'évaluation dans la page.
  */
 export async function settleLayout(): Promise<void> {
   const frame = () => new Promise((done) => requestAnimationFrame(() => done(undefined)));
@@ -400,19 +426,19 @@ export async function settleLayout(): Promise<void> {
   }
   const finite = document.getAnimations().filter((animation) => animation.playState === 'running' && Number.isFinite(Number(animation.effect?.getComputedTiming?.().endTime ?? Infinity)));
   if (finite.length) await Promise.race([Promise.all(finite.map((animation) => animation.finished.catch(() => undefined))), new Promise((done) => setTimeout(done, 1000))]);
+  const pending = [...document.images].filter((image) => !image.complete);
+  if (pending.length)
+    await Promise.race([Promise.all(pending.map((image) => image.decode().catch(() => undefined))), new Promise((done) => setTimeout(done, 1000))]);
   if (document.fonts.status !== 'loaded') await document.fonts.ready;
 }
 
-/** Ce que le moteur lit avant de mesurer : empreinte du DOM et chemins des feuilles de style et scripts chargés. */
-export type PageFacts = { signature: string; resources: string[] };
+/** Ce que le moteur lit avant de mesurer : chemins des feuilles de style et scripts chargés. */
+export type PageFacts = { resources: string[] };
 
 /** Passée à l'évaluation dans la page. */
 export function pageFacts(): PageFacts {
-  const html = document.documentElement.outerHTML;
-  let hash = 0;
-  for (let index = 0; index < html.length; index++) hash = (hash * 31 + html.charCodeAt(index)) | 0;
   const paths = [...document.querySelectorAll('link[rel~=stylesheet][href], script[src]')].map((element) =>
     new URL(element.getAttribute('href') ?? element.getAttribute('src') ?? '', location.href).pathname,
   );
-  return { signature: `${html.length}:${(hash >>> 0).toString(36)}`, resources: [...new Set(paths)] };
+  return { resources: [...new Set(paths)] };
 }

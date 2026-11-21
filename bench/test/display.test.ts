@@ -16,7 +16,7 @@ function el(over: Partial<SnapshotElement>): SnapshotElement {
     display: 'block', position: 'static', flexDirection: 'row', flexWrap: 'nowrap', overflowX: 'visible', overflowY: 'visible', textOverflow: 'clip',
     lineClamp: '', scrollWidth: rect.w, clientWidth: rect.w, scrollHeight: rect.h, clientHeight: rect.h, scrollableX: false, scrollableY: false,
     clippedBy: -1, isSvg: false, commandLabelled: false, hasBlockChildren: false, inlineChildren: 0, inHeader: false, content: false, header: false,
-    except: [], ...over,
+    labelControl: '', covered: '', except: [], ...over,
   };
 }
 
@@ -125,7 +125,7 @@ function fakeSurface(signature: string, resources: string[] = []) {
       log.push(`largeur ${w}`);
     },
     evaluate: async (fn: any) => {
-      if (fn.name === 'pageFacts') return { signature, resources } as any;
+      if (fn.name === 'pageFacts') return { resources } as any;
       if (fn.name === 'readThresholds') return [{ width: 768, query: '(max-width: 767px)', source: '/s.css' }] as any;
       if (fn.name === 'collectSnapshot') {
         log.push(`relevé ${width}`);
@@ -139,7 +139,7 @@ function fakeSurface(signature: string, resources: string[] = []) {
   return { surface, log };
 }
 
-test('un pas que le changement ne touche pas est mesuré à la largeur du parcours seule', async () => {
+test('un pas que le changement ne touche pas est mesuré à la largeur du parcours seule ; chaque pas est mesuré', async () => {
   const config = parseDisplayConfig({ ...base, thresholds: true });
   const plan = newPlan(false, ['/static/style.css']);
   const quiet = fakeSurface('a', ['/static/other.css']);
@@ -149,8 +149,28 @@ test('un pas que le changement ne touche pas est mesuré à la largeur du parcou
   const result = await measureDisplay(touched.surface, config, plan);
   assert.equal(result.scope, 'all');
   assert.equal(result.touched, true);
-  assert.deepEqual(touched.log, ['relevé 1100', 'doigt', 'largeur 390', 'relevé 390', 'largeur 767', 'relevé 767', 'souris', 'largeur 768', 'relevé 768', 'largeur 1100']);
+  const all = ['relevé 1100', 'doigt', 'largeur 390', 'relevé 390', 'largeur 767', 'relevé 767', 'souris', 'largeur 768', 'relevé 768', 'largeur 1100'];
+  assert.deepEqual(touched.log, all);
   const again = fakeSurface('b', ['/static/style.css']);
-  assert.equal((await measureDisplay(again.surface, config, plan)).scope, 'same');
-  assert.deepEqual(again.log, []);
+  assert.equal((await measureDisplay(again.surface, config, plan)).scope, 'all');
+  assert.deepEqual(again.log, all);
+});
+
+test('un champ qui recouvre un lien est un chevauchement ; un champ et son libellé ne le sont pas', () => {
+  const link = el({ key: 'nav › a', tag: 'a', interactive: true, rect: { x: 16, y: 76, w: 108, h: 44 }, visibleRect: { x: 16, y: 76, w: 108, h: 44 } });
+  const field = el({ key: '#q', tag: 'input', interactive: true, rect: { x: 16, y: 114, w: 358, h: 44 }, visibleRect: { x: 16, y: 114, w: 358, h: 44 } });
+  const label = el({ key: 'label', tag: 'label', labelControl: '#q', text: 'Rechercher', textRect: { x: 16, y: 120, w: 90, h: 18, lines: 1 }, visibleTextRect: { x: 16, y: 120, w: 90, h: 18 } });
+  const found = findingsOf(snap([link, field, label]), parseDisplayConfig(base), 390, true).filter((f) => f.rule === 'overlap');
+  assert.deepEqual(found.map((f) => [f.element, f.detail]), [['nav › a', 'avec #q']]);
+});
+
+test('un texte qui dépasse sa boîte et l écran nomme son élément, hors écran et en défilement horizontal', () => {
+  const h1 = el({ key: 'h1', text: 'Titre très long', rect: { x: 16, y: 10, w: 358, h: 30 }, visibleRect: { x: 16, y: 10, w: 358, h: 30 }, textRect: { x: 16, y: 10, w: 465, h: 30, lines: 1 }, visibleTextRect: { x: 16, y: 10, w: 465, h: 30 } });
+  const s = snap([h1]);
+  s.document.scrollWidth = 481;
+  const found = findingsOf(s, parseDisplayConfig(base), 390, true);
+  assert.deepEqual(found.filter((f) => ['off-screen', 'horizontal-scroll'].includes(f.rule)).map((f) => [f.rule, f.element, f.value]), [
+    ['off-screen', 'h1', "jusqu'à 481 px"],
+    ['horizontal-scroll', 'h1', 'page de 481 px'],
+  ]);
 });

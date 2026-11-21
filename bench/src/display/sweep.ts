@@ -18,11 +18,12 @@ export type DisplaySurface = {
 /**
  * Ce que le rejeu demande au moteur. full : toutes les largeurs. Sinon la largeur courante, et les largeurs ajoutées
  * quand touched (le pas ou un pas précédent exécute un fichier changé) ou quand la page charge une ressource de
- * changedResources. Une page dont l'empreinte a déjà été mesurée de la même façon dans l'exécution n'est pas remesurée.
+ * changedResources. Chaque pas est mesuré : aucune empreinte de page ne voit tout ce qui change l'affichage (valeur et
+ * focus des champs, survol, règles insérées par script, polices et images chargées tard).
  */
-export type DisplayPlan = { full: boolean; touched: boolean; changedResources: string[]; seen: { full: Set<string>; current: Set<string> } };
+export type DisplayPlan = { full: boolean; touched: boolean; changedResources: string[] };
 
-export const newPlan = (full: boolean, changedResources: string[] = []): DisplayPlan => ({ full, touched: false, changedResources, seen: { full: new Set(), current: new Set() } });
+export const newPlan = (full: boolean, changedResources: string[] = []): DisplayPlan => ({ full, touched: false, changedResources });
 
 export type DisplayFinding = {
   rule: string;
@@ -45,8 +46,8 @@ export type DisplayResult = {
   findings: DisplayFinding[];
   images: DisplayImage[];
   durationMs: number;
-  /** all : toutes les largeurs ; current : largeur du parcours ; same : page déjà mesurée dans l'exécution. */
-  scope: 'all' | 'current' | 'same';
+  /** all : toutes les largeurs ; current : largeur du parcours. */
+  scope: 'all' | 'current';
   /** La page charge une ressource changée. */
   touched: boolean;
   error?: string;
@@ -93,15 +94,13 @@ export function findingsOf(snapshot: Snapshot, config: DisplayConfig, width: num
 export async function measureDisplay(surface: DisplaySurface, config: DisplayConfig, plan: DisplayPlan = newPlan(true)): Promise<DisplayResult> {
   const t0 = performance.now();
   const start = surface.viewport();
-  const result: DisplayResult = { widths: [], findings: [], images: [], durationMs: 0, scope: 'same', touched: false };
+  const result: DisplayResult = { widths: [], findings: [], images: [], durationMs: 0, scope: 'current', touched: false };
   let resized = false;
   let touching = false;
   try {
     const facts = await surface.evaluate(pageFacts, undefined);
     result.touched = facts.resources.some((r) => plan.changedResources.includes(r));
     const all = plan.full || plan.touched || result.touched;
-    if (plan.seen.full.has(facts.signature) || (!all && plan.seen.current.has(facts.signature))) return result;
-    (all ? plan.seen.full : plan.seen.current).add(facts.signature);
     result.scope = all ? 'all' : 'current';
     const options: CollectOptions = {
       keyAttribute: config.keyAttribute,

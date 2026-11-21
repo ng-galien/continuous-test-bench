@@ -40,6 +40,13 @@ export function ancestors(s: Snapshot, index: number): number[] {
 
 const insideHorizontalScroller = (s: Snapshot, index: number) => ancestors(s, index).some((a) => s.elements[a].scrollableX);
 const floating = (s: Snapshot, index: number) => [index, ...ancestors(s, index)].some((i) => ['fixed', 'sticky'].includes(s.elements[i].position));
+/** Bords d'un élément, texte qui dépasse sa boîte compris ; visible : partie non masquée par un conteneur. */
+function extent(e: SnapshotElement, visible = true): { left: number; right: number } {
+  const box = visible ? e.visibleRect : e.rect;
+  const text = visible ? e.visibleTextRect : e.textRect;
+  return { left: Math.min(box.x, text?.x ?? box.x), right: Math.max(box.x + box.w, text ? text.x + text.w : -Infinity) };
+}
+
 const intersect = (a: Box, b: Box): Box => {
   const x = Math.max(a.x, b.x);
   const y = Math.max(a.y, b.y);
@@ -49,14 +56,14 @@ const intersect = (a: Box, b: Box): Box => {
 const overlap: DisplayRule = {
   id: 'overlap',
   title: 'Chevauchement',
-  statement: 'Deux textes ou commandes ne se recouvrent pas, sauf entre couches fixes et contenu.',
+  statement: 'Deux textes ou commandes, champs compris, ne se recouvrent pas, sauf un champ et son libellé, et entre couches fixes et contenu.',
   input: 'all',
   params: { minimum: 3 },
   evaluate(s, p) {
     const boxes: { index: number; rect: Box }[] = [];
     s.elements.forEach((e, index) => {
       if (e.visibleTextRect && e.visibleTextRect.w > 0 && e.visibleTextRect.h > 0) boxes.push({ index, rect: e.visibleTextRect });
-      if (e.interactive && !e.insideInteractive && !['input', 'textarea', 'select'].includes(e.tag)) boxes.push({ index, rect: e.visibleRect });
+      if (e.interactive && !e.insideInteractive) boxes.push({ index, rect: e.visibleRect });
     });
     boxes.sort((a, b) => a.rect.y - b.rect.y);
     const chains = new Map<number, Set<number>>();
@@ -69,6 +76,8 @@ const overlap: DisplayRule = {
         const b = boxes[j];
         if (a.index === b.index || chain(a.index).has(b.index) || chain(b.index).has(a.index)) continue;
         if (floating(s, a.index) !== floating(s, b.index)) continue;
+        const [ea, eb] = [s.elements[a.index], s.elements[b.index]];
+        if ((ea.labelControl && ea.labelControl === eb.key) || (eb.labelControl && eb.labelControl === ea.key)) continue;
         const crossing = intersect(a.rect, b.rect);
         if (crossing.w < num(p.minimum) || crossing.h < num(p.minimum)) continue;
         const pair = [a.index, b.index].sort((x, y) => x - y).join('|');
@@ -89,12 +98,15 @@ const offScreen: DisplayRule = {
   params: { tolerance: 1 },
   evaluate(s, p) {
     const width = s.viewport.width;
-    const out = (e: SnapshotElement) => e.visibleRect.x < -num(p.tolerance) || e.visibleRect.x + e.visibleRect.w > width + num(p.tolerance);
+    const out = (e: SnapshotElement) => {
+      const { left, right } = extent(e);
+      return left < -num(p.tolerance) || right > width + num(p.tolerance);
+    };
     return s.elements.flatMap((e, index) => {
       if (!out(e) || e.position === 'fixed' || insideHorizontalScroller(s, index)) return [];
       if (e.parent >= 0 && out(s.elements[e.parent])) return [];
-      const right = e.visibleRect.x + e.visibleRect.w;
-      return [{ index, value: right > width ? `jusqu'à ${px(right)}` : `depuis ${px(e.visibleRect.x)}`, expected: `de 0 à ${width} px` }];
+      const { left, right } = extent(e);
+      return [{ index, value: right > width ? `jusqu'à ${px(right)}` : `depuis ${px(left)}`, expected: `de 0 à ${width} px` }];
     });
   },
 };
@@ -111,10 +123,10 @@ const horizontalScroll: DisplayRule = {
     if (s.document.scrollWidth - width > num(p.tolerance)) {
       let culprit = -1;
       s.elements.forEach((e, index) => {
-        const right = e.rect.x + e.rect.w;
+        const right = extent(e, false).right;
         if (right <= width + num(p.tolerance) || insideHorizontalScroller(s, index)) return;
-        if (e.parent >= 0 && s.elements[e.parent].rect.x + s.elements[e.parent].rect.w > width + num(p.tolerance)) return;
-        if (culprit < 0 || right > s.elements[culprit].rect.x + s.elements[culprit].rect.w) culprit = index;
+        if (e.parent >= 0 && extent(s.elements[e.parent], false).right > width + num(p.tolerance)) return;
+        if (culprit < 0 || right > extent(s.elements[culprit], false).right) culprit = index;
       });
       hits.push({ index: culprit, value: `page de ${s.document.scrollWidth} px`, expected: `${width} px` });
     }
@@ -176,6 +188,17 @@ const touchTarget: DisplayRule = {
       const size = Math.min(e.touchRect.w, e.touchRect.h);
       return size < num(p.minimum) - 0.5 ? [{ index, value: `${Math.round(e.touchRect.w)} × ${Math.round(e.touchRect.h)} px`, expected: `au moins ${p.minimum} px` }] : [];
     });
+  },
+};
+
+const coveredTarget: DisplayRule = {
+  id: 'covered-target',
+  title: 'Commande recouverte',
+  statement: "Aucun autre élément ne recouvre une commande au centre ni aux coins de sa partie visible à l'écran.",
+  input: 'all',
+  params: {},
+  evaluate(s) {
+    return s.elements.flatMap((e, index) => (e.covered ? [{ index, value: `par ${e.covered}`, expected: 'à découvert' }] : []));
   },
 };
 
@@ -413,6 +436,7 @@ export const displayRules: DisplayRule[] = [
   truncatedText,
   clippedContent,
   touchTarget,
+  coveredTarget,
   textSize,
   iconSize,
   edgeMargin,

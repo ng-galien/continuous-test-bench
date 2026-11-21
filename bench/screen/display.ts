@@ -13,6 +13,8 @@ export type Defect = {
   detail?: string;
   box?: { x: number; y: number; w: number; h: number };
   image?: { id: number; width: number; height: number };
+  /** Pas où le même défaut se répète (rubrique Parcours). */
+  steps?: number[];
 };
 
 type Helpers = { esc: (v: unknown) => string; tag: (text: unknown, color?: string) => string };
@@ -21,11 +23,12 @@ const pct = (v: number, of: number) => `${Math.max(0, Math.min(100, (v / of) * 1
 
 export function defectsHtml(defects: Defect[], h: Helpers): string {
   const { esc, tag } = h;
-  const widths = [...new Set(defects.map((d) => d.width))].sort((a, b) => a - b);
-  return `<div class="dp">${widths
-    .map((width) => {
-      const list = defects.filter((d) => d.width === width);
-      const image = list.find((d) => d.image)?.image;
+  const shots = [...new Set(defects.map((d) => `${d.width}|${d.image?.id ?? ''}`))];
+  return `<div class="dp">${shots
+    .map((shotKey) => {
+      const list = defects.filter((d) => `${d.width}|${d.image?.id ?? ''}` === shotKey);
+      const width = list[0].width;
+      const image = list[0].image;
       const boxes = image
         ? list
             .map((d, i) =>
@@ -44,11 +47,25 @@ export function defectsHtml(defects: Defect[], h: Helpers): string {
         <span class="dp-n num">${i + 1}</span>
         <span class="dp-main"><span class="dp-head">${tag(d.title, 'red')}<span class="mono faint">${esc(d.rule)}</span></span>
         <span class="dp-el mono">${esc(d.element)}${d.label ? ` <span class="faint">« ${esc(d.label)} »</span>` : ''}</span>
-        <span class="dp-val">mesuré <b>${esc(d.value)}</b> · attendu ${esc(d.expected)}${d.detail ? ` <span class="faint">${esc(d.detail)}</span>` : ''}</span></span>
+        <span class="dp-val">mesuré <b>${esc(d.value)}</b> · attendu ${esc(d.expected)}${d.detail ? ` <span class="faint">${esc(d.detail)}</span>` : ''}</span>
+        ${d.steps ? `<span class="faint">pas ${d.steps.join(', ')}</span>` : ''}</span>
       </li>`,
         )
         .join('');
-      return `<div class="dp-width"><div class="dp-wh"><b class="num">${width} px</b><span class="faint">${esc(list[0].input)}</span></div>${shot}<ol class="dp-list">${rows}</ol></div>`;
+      return `<div class="dp-width"><div class="dp-wh"><b class="num">${width} px</b><span class="faint">${esc(list[0].input)}${list[0].steps ? ` · image du pas ${list[0].steps[0]}` : ''}</span></div>${shot}<ol class="dp-list">${rows}</ol></div>`;
     })
     .join('')}</div>`;
+}
+
+/** Défauts de plusieurs pas : un même défaut (règle, largeur, élément, valeurs) se lit une fois, avec ses pas ; image et cadre de son premier pas. */
+export function mergeSteps(steps: { step: number; defects: Defect[] }[]): Defect[] {
+  const out = new Map<string, Defect>();
+  for (const s of steps)
+    for (const d of s.defects) {
+      const key = JSON.stringify([d.rule, d.width, d.element, d.value, d.expected, d.detail ?? '']);
+      const seen = out.get(key);
+      if (seen) seen.steps!.push(s.step);
+      else out.set(key, { ...d, steps: [s.step] });
+    }
+  return [...out.values()];
 }

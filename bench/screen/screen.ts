@@ -1,7 +1,7 @@
 import { createExplorer, sharePercent, type Explorer } from './explorer.ts';
 import { createLive } from './live.ts';
 import { createThread, type ThreadStep } from './thread.ts';
-import { defectsHtml, type Defect } from './display.ts';
+import { defectsHtml, mergeSteps, type Defect } from './display.ts';
 
 const byId = (id: string) => document.getElementById(id) as HTMLElement;
 declare global {
@@ -657,9 +657,8 @@ function displaySection(j: any) {
   if (d.error || !d.data?.display || d.data.source.kind !== 'run') return '';
   const steps = d.data.display;
   if (!steps.length) return `<div class="block-title">Affichage</div><div>${tag('sans défaut', 'green')}</div>`;
-  return `<div class="block-title">Affichage<span class="faint">exécution ${d.data.source.run}</span></div>${steps
-    .map((s: any) => `<div class="dp-step"><div class="dp-sh"><span class="step-n num">${s.step}</span><span>${esc(s.action)}</span>${tag(plural(s.defects.length, 'défaut', 'défauts'), 'red')}</div>${defectsHtml(s.defects, { esc, tag })}</div>`)
-    .join('')}`;
+  const merged = mergeSteps(steps);
+  return `<div class="block-title">Affichage<span class="faint">exécution ${d.data.source.run}</span>${tag(plural(merged.length, 'défaut', 'défauts'), 'red')}</div>${defectsHtml(merged, { esc, tag })}`;
 }
 
 /** Fil du parcours HTTP : sa dernière exécution close, relue quand une autre exécution ou proposition arrive. */
