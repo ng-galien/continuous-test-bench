@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { assertKind, captureValue, check, inferAsserts, jsonPathNodes, parseHurl, renderHurl, type Response } from '../src/hurl.ts';
+
+const base = 'http://127.0.0.1:4460';
+
+const text = `# Ouvrir une session
+POST ${base}/api/reading/session
+{"password": "{{reading_password}}"}
+HTTP 201
+[Captures]
+token: jsonpath "$.token"
+
+# Ajouter un livre
+POST ${base}/api/reading/lists/{{list}}/items
+Authorization: Bearer {{token}}
+[Options]
+retry: 3
+retry-interval: 200ms
+{"title": "Dune", "rank": {{rank}}}
+HTTP 201
+[Asserts]
+jsonpath "$.title" == "Dune" # titre écrit
+# jsonpath "$.addedAt" ignorée : heure du serveur
+`;
+
+test('un texte Hurl se lit en pas : alias, requête, captures, options, assertions, valeurs ignorées', () => {
+  const [a, b] = parseHurl(text, base);
+  assert.equal(a.alias, 'Ouvrir une session');
+  assert.deepEqual(a.request, { method: 'POST', path: '/api/reading/session', body: '{"password": "${reading_password}"}', bodyType: 'json' });
+  assert.deepEqual(a.capture, { token: { query: 'jsonpath "$.token"' } });
+  assert.equal(a.status, 201);
+  assert.equal(b.request.path, '/api/reading/lists/${list}/items');
+  assert.deepEqual(b.request.headers, { Authorization: 'Bearer ${token}' });
+  assert.deepEqual(b.retry, { count: 3, intervalMs: 200 });
+  assert.deepEqual(b.asserts, ['jsonpath "$.title" == "Dune"']);
+  assert.deepEqual(b.ignored, [{ query: 'jsonpath "$.addedAt"', reason: 'heure du serveur' }]);
+});
+
+test('un texte fautif est refusé avec la ligne et la raison', () => {
+  assert.throws(() => parseHurl(`GET ${base}/api`, base), /ligne 1 : pas sans alias/);
+  assert.throws(() => parseHurl(`# Compter les livres de chaque étiquette de l'étagère\nGET ${base}/api`, base), /ligne 1 : alias trop long \(51 caractères, 40 au plus\)/);
+  assert.throws(() => parseHurl(`# Lire\nGET http://ailleurs/api`, base), /ligne 2 : adresse sur http:\/\/127.0.0.1:4460 attendue/);
+  assert.throws(() => parseHurl(`# Lire\nGET ${base}/api\nHTTP 200\n[Asserts]\njsonpath "$.a" vaut 3`, base), /ligne 5 : prédicat inconnu : vaut/);
+  assert.throws(() => parseHurl(`# Lire\nGET ${base}/api\nHTTP 200\n{"a": 1}`, base), /ligne 4 : corps de réponse non pris en charge/);
+  assert.throws(() => parseHurl(`# Lire\nGET ${base}/api\n[Options]\nretry: -1`, base), /ligne 4 : retry : entier de 0 à 60/);
+  assert.throws(() => parseHurl(`# Lire\nGET ${base}/api\nHTTP 200\n[Asserts]\njsonpath "$.a[?@.x=" exists`, base), /ligne 5 : JSONPath/);
+});
+
+const response = (json: unknown, extra: Partial<Response> = {}): Response => ({ status: 200, headers: [['content-type', 'application/json']], setCookies: [], text: JSON.stringify(json), json, ...extra });
+
+test('JSONPath RFC 9535 : filtre, conjonction, coercion d\'un résultat unique', () => {
+  const doc = { items: [{ id: 'b', title: 'Fondation', n: 2 }, { id: 'a', title: 'Dune', n: 1 }] };
+  assert.deepEqual(jsonPathNodes(doc, "$.items[?@.id=='a'].title").map((n) => n.value), ['Dune']);
+  assert.deepEqual(jsonPathNodes(doc, '$.items[?(@.n > 1 && @.title == "Fondation")].id').map((n) => n.value), ['b']);
+  assert.deepEqual(jsonPathNodes(doc, '$.items[*].n').map((n) => n.value), [2, 1]);
+  assert.deepEqual(jsonPathNodes(doc, '$..title').map((n) => n.value), ['Fondation', 'Dune']);
+  const r = response(doc);
+  assert.equal(check("jsonpath \"$.items[?@.id=='{{dune}}'].title\" == \"Dune\"", r, { dune: 'a' }).ok, true);
+  assert.equal(check('jsonpath "$.items" count == 2', r, {}).ok, true);
+  assert.equal(check('jsonpath "$.items[?@.title==\'Dune\' && @.n==1]" exists', r, {}).ok, true);
+  assert.deepEqual(check('jsonpath "$.items[0].n" == {{rank}}', r, { rank: '3' }), { ok: false, expected: 'jsonpath "$.items[0].n" == {{rank}} (3)', actual: '2' });
+});
+
+test('captures : en-tête, cookie, expression sur un corps texte', () => {
+  const r: Response = { status: 201, headers: [['location', '/api/items/9']], setCookies: ['sid=ab12; Path=/; HttpOnly'], text: 'commande n° 4521 reçue', json: undefined };
+  assert.equal(captureValue({ query: 'header "Location"' }, r, {}), '/api/items/9');
+  assert.equal(captureValue({ query: 'cookie "sid"' }, r, {}), 'ab12');
+  assert.equal(captureValue({ query: 'cookie "sid[Path]"' }, r, {}), '/');
+  assert.equal(captureValue({ query: 'regex "n° (\\\\d+)"' }, r, {}), '4521');
+  assert.equal(check('cookie "sid[HttpOnly]" exists', r, {}).ok, true);
+});
+
+test('deux passages : valeur liée, de forme, exacte ; liste sans ordre par une clé', () => {
+  const first = {
+    body: { items: [{ id: 'u-2', title: 'Fondation', addedAt: '2026-11-21T10:00:00.000Z' }, { id: 'u-1', title: 'Dune', addedAt: '2026-11-21T10:00:01.000Z' }], list: 'liste-ab12cd' },
+    headers: { 'content-type': 'application/json' },
+    vars: { dune: 'u-1', fondation: 'u-2', list: 'liste-ab12cd' },
+  };
+  const second = {
+    body: { items: [{ id: 'v-1', title: 'Dune', addedAt: '2026-11-21T11:00:00.000Z' }, { id: 'v-2', title: 'Fondation', addedAt: '2026-11-21T11:00:02.000Z' }], list: 'liste-ff00ee' },
+    headers: { 'content-type': 'application/json' },
+    vars: { dune: 'v-1', fondation: 'v-2', list: 'liste-ff00ee' },
+  };
+  const { asserts } = inferAsserts(first, second, { generated: ['list'] });
+  assert.deepEqual(asserts, [
+    'header "content-type" == "application/json"',
+    'jsonpath "$.items" count == 2',
+    "jsonpath \"$.items[?@.id=='{{fondation}}'].title\" == \"Fondation\"",
+    "jsonpath \"$.items[?@.id=='{{fondation}}'].addedAt\" isIsoDate",
+    "jsonpath \"$.items[?@.id=='{{dune}}'].title\" == \"Dune\"",
+    "jsonpath \"$.items[?@.id=='{{dune}}'].addedAt\" isIsoDate",
+    'jsonpath "$.list" == "{{list}}"',
+  ]);
+  assert.deepEqual(asserts.map(assertKind), ['exacte', 'exacte', 'exacte', 'forme', 'exacte', 'forme', 'liée']);
+  const r = response(second.body);
+  for (const a of asserts.slice(1)) assert.equal(check(a, r, second.vars).ok, true, a);
+});
+
+test('un pas enregistré s\'écrit en texte Hurl relu à l\'identique', () => {
+  const entries = parseHurl(text, base);
+  const again = parseHurl(renderHurl(entries, base), base).map(({ line, ...e }) => e);
+  assert.deepEqual(again, entries.map(({ line, ...e }) => e));
+});
+
+test('attente bornée : la requête se rejoue jusqu\'à ce que ses assertions tiennent ; cookies et secrets', async () => {
+  const http = await import('node:http');
+  const { HttpClient } = await import('../src/http.ts');
+  let polls = 0;
+  const seen: string[] = [];
+  const server = http.createServer((req, res) => {
+    seen.push(`${req.url} ${req.headers.cookie ?? ''} ${req.headers.authorization ?? ''}`);
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/login') {
+      res.setHeader('set-cookie', 'sid=s1; Path=/');
+      return res.end(JSON.stringify({ ok: true, echo: req.headers.authorization }));
+    }
+    polls++;
+    res.end(JSON.stringify({ state: polls < 3 ? 'pending' : 'done' }));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = (server.address() as { port: number }).port;
+  const origin = `http://127.0.0.1:${port}`;
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const secrets = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-')), 'secrets.json');
+  fs.writeFileSync(secrets, JSON.stringify({ key: 'cle-secrete' }));
+  const contract = { baseUrl: origin, sources: [], secrets } as any;
+  const pool = { query: async () => ({ rows: [{ n: 9 }] }) } as any;
+  const coverage = { hold: async () => {}, release: async () => [] } as any;
+  const [login, poll] = parseHurl(`# Se connecter\nGET ${origin}/login\nAuthorization: Key {{key}}\n\n# Attendre la fin\nGET ${origin}/job\n[Options]\nretry: 5\nretry-interval: 10ms\nHTTP 200\n[Asserts]\njsonpath "$.state" == "done"\n`, origin);
+  const client = new HttpClient();
+  try {
+    const a = await client.step({ action: login, contract, pool, server: coverage, variables: {} });
+    assert.deepEqual(a.measures.http!.body, { ok: true, echo: 'Key {{key}}' });
+    const b = await client.step({ action: poll, contract, pool, server: coverage, variables: {} });
+    assert.equal(b.measures.http!.attempts, 3);
+    assert.deepEqual(b.measures.http!.failed, []);
+    assert.match(seen[0], /Key cle-secrete$/);
+    assert.match(seen[1], /sid=s1/);
+    polls = -100;
+    const c = await client.step({ action: poll, contract, pool, server: coverage, variables: {} });
+    assert.equal(c.measures.http!.attempts, 6);
+    assert.deepEqual(c.measures.http!.failed, [{ ok: false, expected: 'jsonpath "$.state" == "done"', actual: '"pending"' }]);
+  } finally {
+    server.close();
+  }
+});
