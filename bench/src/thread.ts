@@ -29,7 +29,7 @@ export type HttpStepView = {
 };
 
 export const plumbingShare = 0.6;
-let plumbingCache: { key: string; set: Set<string> } | undefined;
+const plumbingCache = new Map<number, { key: string; set: Set<string> }>();
 
 /** Plomberie : fonctions serveur exécutées dans au moins 60 % des pas des références actives qui exécutent du code serveur. */
 export function commonFunctions(steps: StepCoverage[], share = plumbingShare): Set<string> {
@@ -45,15 +45,23 @@ export function commonFunctions(steps: StepCoverage[], share = plumbingShare): S
   return new Set([...counts].filter(([, n]) => n / total >= share).map(([key]) => key));
 }
 
-export async function plumbing(pool: pg.Pool): Promise<Set<string>> {
-  const key = (await one<{ key: string }>(pool, "select coalesce(string_agg(capture_id::text, ',' order by id), '') as key from reference where replaced_at is null"))!.key;
-  if (plumbingCache?.key === key) return plumbingCache.set;
+/** Plomberie d'un projet, d'après les pas de ses références actives. */
+export async function plumbing(pool: pg.Pool, project: number): Promise<Set<string>> {
+  const key = (await one<{ key: string }>(
+    pool,
+    "select coalesce(string_agg(capture_id::text, ',' order by id), '') as key from reference where replaced_at is null and project_id = $1",
+    [project],
+  ))!.key;
+  const cached = plumbingCache.get(project);
+  if (cached?.key === key) return cached.set;
   const rows = await all<{ coverage: StepCoverage }>(
     pool,
-    'select s.coverage from capture_step s join reference r on r.capture_id = s.capture_id and r.replaced_at is null where s.ordinal > 0',
+    'select s.coverage from capture_step s join reference r on r.capture_id = s.capture_id and r.replaced_at is null where s.ordinal > 0 and r.project_id = $1',
+    [project],
   );
-  plumbingCache = { key, set: commonFunctions(rows.map((r) => r.coverage)) };
-  return plumbingCache.set;
+  const set = commonFunctions(rows.map((r) => r.coverage));
+  plumbingCache.set(project, { key, set });
+  return set;
 }
 
 /**

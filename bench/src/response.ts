@@ -1,11 +1,13 @@
-import { deviationKey } from './compare.ts';
+import { groupDeviations } from './compare.ts';
 import type { Rules } from './config.ts';
 import { one } from './db.ts';
 import { BenchError, type ChangedFile } from './common.ts';
 import * as designation from './designation.ts';
-import type { Bench } from './engine.ts';
+import type { Project } from './project.ts';
+import type { replay } from './replay.ts';
+import { event, state } from './state.ts';
 
-type ReplayResult = Awaited<ReturnType<Bench['replay']>>;
+type ReplayResult = Awaited<ReturnType<typeof replay>>;
 
 /** Changement traité, tel que sa réponse le rapporte. */
 export type ChangeOutcome = {
@@ -24,26 +26,7 @@ export type ChangeOutcome = {
   notClean?: { journey: string; run: number; outcome: string }[];
 };
 
-type RunDeviation = { id?: number; step: number; action: string; measure: string; class: string; kind: string; reference: unknown; observed: unknown; traceId: string; changedFunctions: unknown[] };
-
-/** Écarts identiques regroupés ; avec les règles, une valeur volatile qui diffère d'un écart à l'autre ne sépare pas le groupe (volatile : règles appliquées). */
-export function groupDeviations(deviations: RunDeviation[], rules?: Rules) {
-  const groups: any[] = [];
-  for (const d of deviations) {
-    const { key, rules: applied } = deviationKey(d, rules);
-    const g = groups.find((x) => x.key === key);
-    if (g) {
-      g.ids.push(d.id);
-      g.steps.push(d.step);
-      g.traceIds.push(d.traceId);
-      if (applied.length && (g.reference !== d.reference || g.observed !== d.observed)) g.volatile = applied;
-      for (const f of d.changedFunctions as any[]) if (!g.changedFunctions.some((x: any) => x.file === f.file && x.function === f.function)) g.changedFunctions.push(f);
-    } else {
-      groups.push({ key, ids: [d.id], steps: [d.step], firstAction: d.action, measure: d.measure, class: d.class, kind: d.kind, reference: d.reference, observed: d.observed, traceIds: [d.traceId], changedFunctions: [...(d.changedFunctions as any[])] });
-    }
-  }
-  return groups.map(({ key, ...g }) => g);
-}
+export { groupDeviations } from './compare.ts';
 
 const defectSample = 3;
 
@@ -172,7 +155,7 @@ export function compactResponse(full: any) {
   });
 }
 
-export async function recordInterruptedResponse(b: Bench, c: ChangeOutcome, interruption: string) {
+export async function recordInterruptedResponse(b: Project, c: ChangeOutcome, interruption: string) {
   const { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs } = c;
   const body = {
     change: { id: changeId, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
@@ -185,12 +168,12 @@ export async function recordInterruptedResponse(b: Bench, c: ChangeOutcome, inte
     note: 'Changement repris avec le suivant : la réponse au changement suivant porte aussi ces fichiers.',
   };
   await b.pool.query('insert into response (change_id, ready_at, delay_ms, body) values ($1, $2, $3, $4)', [changeId, readyAt, delayMs, body]);
-  await b.event('response', { change: changeId, detail: { delayMs, interrupted: interruption } });
+  await event(b, 'response', { change: changeId, detail: { delayMs, interrupted: interruption } });
   console.log(`changement ${changeId} : interrompu (${interruption}), repris au suivant`);
 }
 
 export async function recordResponse(
-  b: Bench,
+  b: Project,
   c: ChangeOutcome,
   appDown: { message: string; cause: string | null; during?: string } | null,
   uncovered: { file: string; function: string; lines: number[] }[],
@@ -217,7 +200,7 @@ export async function recordResponse(
     unlinked,
   };
   await b.pool.query('insert into response (change_id, ready_at, delay_ms, body) values ($1, $2, $3, $4)', [changeId, readyAt, delayMs, body]);
-  await b.event('response', {
+  await event(b, 'response', {
     change: changeId,
     detail: { delayMs, replayed: body.replayed, deviations: runs.reduce((n, r) => n + r.deviations.length, 0), display: runs.reduce((n, r) => n + (r.display?.length ?? 0), 0), uncovered: uncovered.length, unlinked: unlinked.length },
   });
@@ -276,25 +259,27 @@ export function replayReply(run: any, files: ChangedFile[], detail = false, rule
   return { ...short, note: `${full.note} ${short.note}` };
 }
 
-export async function awaitResponse(b: Bench, after: number | undefined, timeoutMs: number, change?: number, paths?: string[], detail = false) {
+export async function awaitResponse(b: Project, after: number | undefined, timeoutMs: number, change?: number, paths?: string[], detail = false) {
   if (paths?.length && change !== undefined) throw new BenchError('change_response : paths et change s\'excluent ; paths choisit le premier changement qui porte un de ces fichiers.');
   const wanted = paths?.map((p) => p.trim()).filter(Boolean) ?? [];
   if (change !== undefined && after !== undefined) throw new BenchError('change_response : after et change s\'excluent ; change lit la réponse d\'un changement donné, after attend le premier changement suivant.');
-  if (change !== undefined && !(await one(b.pool, 'select 1 from code_change where id = $1', [change]))) {
-    const last = await one<{ id: number }>(b.pool, 'select max(id) as id from code_change');
-    throw new BenchError(`Aucun changement ${change} : le dernier changement enregistré est le ${last?.id ?? 'aucun'}.`);
+  if (change !== undefined && !(await one(b.pool, 'select 1 from code_change where id = $1 and project_id = $2', [change, b.id]))) {
+    const last = await one<{ id: number }>(b.pool, 'select max(id) as id from code_change where project_id = $1', [b.id]);
+    throw new BenchError(`Aucun changement ${change} dans ${b.name} : le dernier changement enregistré est le ${last?.id ?? 'aucun'}.`);
   }
   const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), 120000);
   for (;;) {
+    const params: unknown[] = change !== undefined ? [change] : [...(after === undefined ? [] : [after]), ...(wanted.length ? [wanted] : [])];
     const byPath = wanted.length ? ` and ${touchesPaths(after === undefined ? 1 : 2)}` : '';
+    const own = ` and change_id in (select id from code_change where project_id = $${params.length + 1})`;
     const row = await one<any>(
       b.pool,
       change !== undefined
-        ? `select * from response where change_id = $1 order by id desc limit 1`
+        ? `select * from response where change_id = $1${own} order by id desc limit 1`
         : after === undefined
-          ? `select * from response where not (body ? 'interrupted')${byPath} order by id desc limit 1`
-          : `select * from response where change_id > $1 and not (body ? 'interrupted')${byPath} order by change_id asc limit 1`,
-      change !== undefined ? [change] : [...(after === undefined ? [] : [after]), ...(wanted.length ? [wanted] : [])],
+          ? `select * from response where not (body ? 'interrupted')${byPath}${own} order by id desc limit 1`
+          : `select * from response where change_id > $1 and not (body ? 'interrupted')${byPath}${own} order by change_id asc limit 1`,
+      [...params, b.id],
     );
     if (row) {
       const body = row.body;
@@ -302,8 +287,8 @@ export async function awaitResponse(b: Bench, after: number | undefined, timeout
       const later = await one<{ id: number; files: string[] }>(
         b.pool,
         `select c.id, array(select f->>'path' from jsonb_array_elements(c.files) f where f->>'path' = any($2)) as files from code_change c
-          where c.id > $1 and exists (select 1 from jsonb_array_elements(c.files) f where f->>'path' = any($2)) order by c.id desc limit 1`,
-        [row.change_id, (body.change?.files ?? []).map((f: any) => f.path)],
+          where c.id > $1 and c.project_id = $3 and exists (select 1 from jsonb_array_elements(c.files) f where f->>'path' = any($2)) order by c.id desc limit 1`,
+        [row.change_id, (body.change?.files ?? []).map((f: any) => f.path), b.id],
       );
       const full = {
         changeId: row.change_id,
@@ -328,9 +313,9 @@ export async function awaitResponse(b: Bench, after: number | undefined, timeout
     }
     if (Date.now() >= deadline) {
       const capped = timeoutMs > 120000 ? { waitCappedMs: 120000, waitNote: `Attente demandée ${timeoutMs} ms, plafonnée à 120000 ms : rappelez pour attendre davantage.` } : {};
-      if (!wanted.length) return { pending: true, ...capped, state: b.state() };
-      const last = await one<{ id: number }>(b.pool, `select max(change_id) as id from response`);
-      return { pending: true, ...capped, paths: wanted, lastChange: last?.id ?? null, note: `Aucune réponse à un changement qui porte ${wanted.join(', ')}${after !== undefined ? ` après le changement ${after}` : ''} pendant l'attente.`, state: b.state() };
+      if (!wanted.length) return { pending: true, ...capped, state: state(b) };
+      const last = await one<{ id: number }>(b.pool, `select max(r.change_id) as id from response r join code_change c on c.id = r.change_id where c.project_id = $1`, [b.id]);
+      return { pending: true, ...capped, paths: wanted, lastChange: last?.id ?? null, note: `Aucune réponse à un changement qui porte ${wanted.join(', ')}${after !== undefined ? ` après le changement ${after}` : ''} pendant l'attente.`, state: state(b) };
     }
     await new Promise<void>((resolve) => {
       const t = setTimeout(resolve, Math.max(0, deadline - Date.now()));

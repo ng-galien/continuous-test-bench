@@ -13,7 +13,15 @@ function fakeBench(rows: (sql: string, params: unknown[]) => any[]) {
           return { rows: rows(sql, params) };
         },
       },
-      state: () => ({ phase: 'au repos' }),
+      id: 1,
+      name: 'sample-app',
+      status: { phase: 'au repos', since: new Date() },
+      active: new Map(),
+      sessions: new Map(),
+      app: { reachable: true, since: new Date() },
+      appFailure: null,
+      contract: { baseUrl: 'http://127.0.0.1:4460' },
+      server: {},
       responseWaiters: [],
     } as any,
   };
@@ -26,11 +34,11 @@ test('change_response avec paths cherche le premier changement qui porte ces fic
   const r: any = await awaitResponse(bench, 165, 100, undefined, ['features/shelf']);
   assert.equal(r.changeId, 172);
   assert.match(calls[0].sql, /change_id > \$1/);
-  assert.deepEqual(calls[0].params, [165, ['features/shelf']]);
+  assert.deepEqual(calls[0].params, [165, ['features/shelf'], 1]);
 });
 
 test('change_response avec paths sans réponse dit ce qu il attendait', async () => {
-  const { bench } = fakeBench((sql) => (sql.includes('max(change_id)') ? [{ id: 180 }] : []));
+  const { bench } = fakeBench((sql) => (sql.includes('max(r.change_id)') ? [{ id: 180 }] : []));
   const r: any = await awaitResponse(bench, 165, 50, undefined, ['features/shelf']);
   assert.equal(r.pending, true);
   assert.equal(r.lastChange, 180);

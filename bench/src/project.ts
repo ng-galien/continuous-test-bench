@@ -1,0 +1,61 @@
+import type pg from 'pg';
+import type { Contract, Invariants, Rules } from './config.ts';
+import type { Browsers } from './browser.ts';
+import type { ServerCoverage } from './inspector.ts';
+import type { Live } from './live.ts';
+import type { SourceProvider } from './source-provider.ts';
+import type { Slots } from './common.ts';
+import type { Session } from './sessions.ts';
+
+/** Ressources communes à tous les projets d'un banc. */
+export interface Shared {
+  pool: pg.Pool;
+  reader: pg.Pool;
+  browsers: Browsers;
+  live: Live;
+  /** Rejeux simultanés après un changement, tous projets confondus (CTB_PARALLEL_REPLAYS). */
+  slots: Slots;
+  /** Écrit l'état du banc et de chaque projet dans bench_state. */
+  publish(): Promise<void>;
+}
+
+export type ActiveRun = { journey: string; trigger: string; startedAt: Date; step: number; steps: number; by: string | null };
+
+/** Instance du moteur pour un projet : ce que les modules du moteur lisent et tiennent. */
+export interface Project {
+  id: number;
+  name: string;
+  shared: Shared;
+  pool: pg.Pool;
+  reader: pg.Pool;
+  browsers: Browsers;
+  live: Live;
+  contract: Contract;
+  rules: Rules;
+  invariants: Invariants;
+  rulesHash: string;
+  invariantsHash: string;
+  server: ServerCoverage;
+  sources: SourceProvider;
+
+  status: { phase: string; since: Date };
+  app: { reachable: boolean; since: Date };
+  lastDownAt: number;
+  downWaiters: (() => void)[];
+  appFailure: { message: string; cause: string | null; at: Date } | null;
+  active: Map<number, ActiveRun>;
+
+  sessions: Map<string, Session>;
+
+  changeChain: Promise<unknown>;
+  activitySeq: number;
+  queuedPaths: string[];
+  queuedAt: Date | undefined;
+  queuedOrigin: 'watch' | 'startup';
+  changeRunning: boolean;
+  carriedPaths: string[];
+  carriedChanges: number[];
+  blobContent: Map<string, string>;
+
+  responseWaiters: (() => void)[];
+}

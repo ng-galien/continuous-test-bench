@@ -7,16 +7,36 @@ import { describeAction, kindOf } from './driver.ts';
 import type { HttpAction } from './http.ts';
 import { toSpan } from './live.ts';
 import { httpStepView, plumbing, serverFunctions } from './thread.ts';
-import { deviationKey } from './compare.ts';
-import { loadContract, ports, root, runDir } from './config.ts';
+import { deviationKey, groupDeviations } from './compare.ts';
+import { appRunName, loadProject, loadRules, ports, root, runDir, type Contract, type Rules } from './config.ts';
 import { all, connect, one } from './db.ts';
-import { BenchError } from './common.ts';
-import { Bench } from './engine.ts';
-import { withTimeout } from './replay.ts';
-import { ownName } from './designation.ts';
-import { groupDeviations } from './response.ts';
+import { BenchError, withTimeout } from './common.ts';
+import { feedback, settleFeedback } from './feedback.ts';
+import { coverageMap } from './readings.ts';
+import { decide, proposalDetail } from './review.ts';
+import { ownName } from './sources.ts';
 import { coverageTree, fileCoverage, type CoverageMapView } from './source-coverage.ts';
-import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
+import { BenchSourceProvider, type SourceFile, type SourceProvider } from './source-provider.ts';
+
+/** Projet inscrit tel que l'écran le lit : son contrat, ses règles, ses sources. */
+type ScreenProject = { id: number; name: string; dir: string; contract: Contract; rules: Rules; sources: BenchSourceProvider };
+
+const noRules: Rules = { version: 0, volatile: [], budgets: {} as Rules['budgets'] };
+
+/** Sources de tous les projets : le nom du projet en tête de chaque chemin désigne son fournisseur. */
+class ProjectsSourceProvider implements SourceProvider {
+  projects: () => ScreenProject[];
+  constructor(projects: () => ScreenProject[]) {
+    this.projects = projects;
+  }
+  async list(): Promise<SourceFile[]> {
+    return (await Promise.all(this.projects().map((p) => p.sources.list()))).flat();
+  }
+  async read(path: string, version?: string) {
+    const p = this.projects().find((x) => path === x.name || path.startsWith(x.name + '/'));
+    return p ? p.sources.read(path, version) : null;
+  }
+}
 
 const monacoDir = path.join(root, 'node_modules', 'monaco-editor', 'min');
 const fontDirs: Record<string, string> = {
@@ -78,7 +98,7 @@ function pageFile(file: string): string | Buffer {
   return body;
 }
 
-type Probe = { process: 'en marche' | 'ne répond pas' | 'arrêté'; state: 'en marche' | 'ne répond pas' | 'arrêté'; checkedAt: string };
+type Probe = { process: 'en marche' | 'ne répond pas' | 'arrêté'; state: 'en marche' | 'ne répond pas' | 'arrêté'; checkedAt: string; url?: string };
 type BaseState = 'en marche' | 'injoignable' | 'lecture trop lente' | 'lecture en erreur';
 type LoopState = 'en marche' | 'lecture de la base trop lente' | 'lecture de la base en erreur';
 
@@ -118,11 +138,10 @@ const outcomeOrder = ['clean', 'deviations', 'failed', 'interrupted', 'error'];
 export class Screen {
   pool: pg.Pool;
   reader: pg.Pool;
-  bench: Bench;
-  contract = loadContract();
-  probes: { bench: Probe; app: Probe } = {
+  projects: ScreenProject[] = [];
+  probes: { bench: Probe; apps: Record<string, Probe> } = {
     bench: { process: 'arrêté', state: 'arrêté', checkedAt: new Date().toISOString() },
-    app: { process: 'arrêté', state: 'arrêté', checkedAt: new Date().toISOString() },
+    apps: {},
   };
   base: { state: BaseState; since: string; checkedAt: string } = { state: 'en marche', since: new Date().toISOString(), checkedAt: new Date().toISOString() };
   loop: { state: LoopState; since: string } = { state: 'en marche', since: new Date().toISOString() };
@@ -152,33 +171,62 @@ export class Screen {
     this.pool = connect('bench', 2);
     this.reader = connect('bench_reader', 4);
     for (const p of [this.pool, this.reader]) p.on('error', () => {});
-    this.sources = new BenchSourceProvider(this.reader, this.contract);
-    this.bench = new Bench(this.pool, this.reader, this.contract, this.sources);
+    this.sources = new ProjectsSourceProvider(() => this.projects);
   }
 
   sources: SourceProvider;
 
+  /** Projets inscrits, relus de la base ; un contrat est relu quand son fichier change. */
+  async refreshProjects() {
+    const rows = await all<{ id: number; name: string; dir: string }>(this.reader, 'select id, name, dir from project where dir is not null and retired_at is null order by id');
+    const next: ScreenProject[] = [];
+    for (const r of rows) {
+      const known = this.projects.find((p) => p.id === r.id && p.dir === r.dir);
+      try {
+        const stamp = fs.statSync(path.join(r.dir, 'bench', 'contract.json')).mtimeMs;
+        if (known && (known as any).stamp === stamp) {
+          next.push(known);
+          continue;
+        }
+        const contract = loadProject(r.dir);
+        const project = { id: r.id, name: r.name, dir: r.dir, contract, rules: loadRules(contract), sources: new BenchSourceProvider(this.reader, contract) };
+        Object.assign(project, { stamp });
+        next.push(project);
+      } catch (error) {
+        if (known) next.push(known);
+        else console.error(`${r.name} : contrat illisible : ${(error as Error).message}`);
+      }
+    }
+    this.projects = next;
+  }
+
+  rulesOf(name: string | null | undefined): Rules {
+    return this.projects.find((p) => p.name === name)?.rules ?? noRules;
+  }
+
   async refreshProbes() {
-    const [bench, app] = await Promise.all([
+    await this.refreshProjects().catch(() => {});
+    const [bench, ...apps] = await Promise.all([
       probe(`http://127.0.0.1:${ports.mcp}/mcp`, { method: 'GET' }, 'bench'),
-      probe(this.contract.baseUrl + this.contract.health, undefined, 'app'),
+      ...this.projects.map((p) => probe(p.contract.baseUrl + p.contract.health, undefined, appRunName(p.name)).then((x) => ({ ...x, url: p.contract.baseUrl }))),
     ]);
-    this.probes = { bench, app };
+    this.probes = { bench, apps: Object.fromEntries(this.projects.map((p, i) => [p.name, apps[i]])) };
   }
 
   private async currentSignature(): Promise<string> {
-    const probes = `${this.probes.bench.process}|${this.probes.app.process}`;
+    const probes = `${this.probes.bench.process}|${Object.entries(this.probes.apps).map(([k, v]) => `${k}:${v.process}`).join(',')}`;
     this.readingSince ??= Date.now();
     try {
       const row = await one<any>(
         this.reader,
         `select (select coalesce(max(id), 0) from loop_event) as e, (select updated_at from bench_state where id = 1) as s,
-                (select coalesce(max(id), 0) || '/' || count(*) || '/' || coalesce(max(settled_at)::text, '') || '/' || count(*) filter (where status = 'ouvert') from feedback) as f, (select count(*) from capture_step) as c`,
+                (select coalesce(max(id), 0) || '/' || count(*) || '/' || coalesce(max(settled_at)::text, '') || '/' || count(*) filter (where status = 'ouvert') from feedback) as f, (select count(*) from capture_step) as c,
+                (select coalesce(string_agg(id || ':' || dir || ':' || coalesce(retired_at::text, ''), ',' order by id), '') from project) as p`,
       );
       this.verifiedAt = new Date();
       this.readingSince = null;
       this.setBase('en marche');
-      return `${probes}|${row.e}|${row.s?.toISOString?.() ?? ''}|${row.f}|${row.c}`;
+      return `${probes}|${row.e}|${row.s?.toISOString?.() ?? ''}|${row.f}|${row.c}|${row.p}`;
     } catch (error) {
       this.readingSince = null;
       this.setBase(baseStateOf(error));
@@ -218,20 +266,21 @@ export class Screen {
   }
 
   async snapshot() {
+    await this.refreshProjects();
     const [state, changes, proposals, journeys, references, runs, feedback, events, decisions] = await Promise.all([
       one<any>(this.reader, 'select to_jsonb(b) as s from bench_state b where id = 1'),
       all<any>(
         this.reader,
-        `select c.id, c.detected_at, c.ready_at, c.origin, c.includes, c.files, r.delay_ms, r.ready_at as response_at, r.body
-           from code_change c left join response r on r.change_id = c.id order by c.id desc limit 120`,
+        `select c.id, x.name as project, c.detected_at, c.ready_at, c.origin, c.includes, c.files, r.delay_ms, r.ready_at as response_at, r.body
+           from code_change c left join project x on x.id = c.project_id left join response r on r.change_id = c.id order by c.id desc limit 120`,
       ),
       all<any>(
         this.reader,
-        `select p.id, p.journey_name, p.kind, p.run_id, p.definition->'actions'->0 ? 'request' as http, p.proposed_by, p.reason, p.status, p.created_at, p.withdrawn_by, p.withdrawn_at,
+        `select p.id, x.name as project, p.journey_name, p.kind, p.run_id, p.definition->'actions'->0 ? 'request' as http, p.proposed_by, p.reason, p.status, p.created_at, p.withdrawn_by, p.withdrawn_at,
                 v.decision, v.validated_by, v.reason as decision_reason, v.at as decided_at
-           from proposal p left join validation v on v.proposal_id = p.id order by p.id`,
+           from proposal p left join project x on x.id = p.project_id left join validation v on v.proposal_id = p.id order by p.id`,
       ),
-      all<any>(this.reader, `select id, name, title, jsonb_array_length(definition->'actions') as steps, definition->'actions'->0 ? 'request' as http, created_at from journey order by name`),
+      all<any>(this.reader, `select j.id, x.name as project, j.name, j.title, jsonb_array_length(j.definition->'actions') as steps, j.definition->'actions'->0 ? 'request' as http, j.created_at from journey j left join project x on x.id = j.project_id order by j.name`),
       all<any>(
         this.reader,
         `select r.id, r.journey_id, r.created_at, r.replaced_at, r.replaced_by, r.proposal_id, p.kind, p.proposed_by, v.validated_by, v.reason
@@ -239,17 +288,17 @@ export class Screen {
       ),
       all<any>(
         this.reader,
-        `select r.id, r.journey_id, j.name as journey, r.reference_id, r.change_id, r.trigger, r.requested_by, r.outcome, r.error, r.started_at, r.finished_at,
+        `select r.id, x.name as project, r.journey_id, j.name as journey, r.reference_id, r.change_id, r.trigger, r.requested_by, r.outcome, r.error, r.started_at, r.finished_at,
                 (select count(*) from deviation d where d.run_id = r.id)::int as deviations,
                 (select count(*) from capture_step s where s.capture_id = r.capture_id)::int as done_steps
-           from run r join journey j on j.id = r.journey_id order by r.id desc limit 600`,
+           from run r join journey j on j.id = r.journey_id left join project x on x.id = r.project_id order by r.id desc limit 600`,
       ),
       all<any>(
         this.reader,
-        `select f.id, f.at, f.agent, f.source, f.nature, f.text, f.about, f.delay_ms, f.status, f.fix_commit, f.reason, f.settled_by, f.settled_at,
+        `select f.id, x.name as project, f.at, f.agent, f.source, f.nature, f.text, f.about, f.delay_ms, f.status, f.fix_commit, f.reason, f.settled_by, f.settled_at,
                 coalesce((select jsonb_agg(jsonb_build_object('at', e.at, 'by', e.actor, 'status', e.detail->>'status', 'commit', e.detail->>'commit', 'reason', e.detail->>'reason') order by e.at)
                             from loop_event e where e.kind = 'feedback-follow-up' and (e.detail->>'feedback')::int = f.id), '[]') as history
-           from feedback f order by f.id desc`,
+           from feedback f left join project x on x.id = f.project_id order by f.id desc`,
       ),
       all<any>(
         this.reader,
@@ -262,8 +311,8 @@ export class Screen {
       ),
       all<any>(
         this.reader,
-        `select v.id, v.proposal_id, v.decision, v.validated_by, v.reason, v.at, p.journey_name, p.kind, p.proposed_by, p.run_id
-           from validation v join proposal p on p.id = v.proposal_id order by v.id desc limit 40`,
+        `select v.id, x.name as project, v.proposal_id, v.decision, v.validated_by, v.reason, v.at, p.journey_name, p.kind, p.proposed_by, p.run_id
+           from validation v join proposal p on p.id = v.proposal_id left join project x on x.id = p.project_id order by v.id desc limit 40`,
       ),
     ]);
 
@@ -275,7 +324,7 @@ export class Screen {
     const changeItems = changes.map((c) => {
       const body = c.body;
       const respRuns = (body?.runs || []).map((r: any) => {
-        const groups = groupDeviations(r.deviations || [], this.bench.rules);
+        const groups = groupDeviations(r.deviations || [], this.rulesOf(c.project));
         return {
           run: r.run,
           journey: r.journey,
@@ -294,6 +343,7 @@ export class Screen {
       return {
         type: 'change',
         id: c.id,
+        project: c.project,
         at: c.detected_at,
         origin: c.origin,
         includes: c.includes,
@@ -317,6 +367,7 @@ export class Screen {
       .map((r) => ({
         type: 'replay',
         id: r.id,
+        project: r.project,
         at: r.started_at,
         journey: r.journey,
         by: r.requested_by,
@@ -337,11 +388,12 @@ export class Screen {
       const active = refs.find((r) => !r.replaced_at);
       return {
         name: j.name,
+        project: j.project,
         title: j.title,
         kind: j.http ? 'http' : 'browser',
         steps: j.steps,
         state: active ? 'référence' : 'sans référence',
-        running: activeRuns.find((r) => r.journey === j.name) ?? null,
+        running: activeRuns.find((r) => r.journey === j.name && (!r.project || r.project === j.project)) ?? null,
         lastRun: last ? { id: last.id, at: last.finished_at, outcome: last.outcome, trigger: last.trigger, by: last.requested_by, deviations: last.deviations, error: last.error } : null,
         history: own.slice(0, 40).reverse().map((r) => ({ id: r.id, outcome: r.outcome, at: r.started_at, trigger: r.trigger })),
         counts: Object.fromEntries(outcomeOrder.map((o) => [o, own.filter((r) => r.outcome === o).length])),
@@ -364,6 +416,7 @@ export class Screen {
     for (const p of proposals.filter((p) => p.kind === 'reference' && p.status === 'pending' && !known.has(p.journey_name))) {
       journeyItems.push({
         name: p.journey_name,
+        project: p.project,
         title: '',
         kind: p.http ? 'http' : 'browser',
         steps: null,
@@ -398,7 +451,7 @@ export class Screen {
     for (const a of agents.values()) a.open = openSessions.filter((s) => s.agent === a.agent);
 
     const responded = changeItems.filter((c) => c.responded);
-    const delays = responded.map((c) => ({ change: c.id, at: c.at, delayMs: c.delayMs, interrupted: Boolean(c.interrupted), replayed: c.replayed.length, deviations: c.runs.some((r: any) => r.outcome !== 'clean'), appDown: Boolean(c.appDown) })).reverse();
+    const delays = responded.map((c) => ({ change: c.id, project: c.project, at: c.at, delayMs: c.delayMs, interrupted: Boolean(c.interrupted), replayed: c.replayed.length, deviations: c.runs.some((r: any) => r.outcome !== 'clean'), appDown: Boolean(c.appDown) })).reverse();
 
     return {
       now: new Date(),
@@ -406,10 +459,15 @@ export class Screen {
       dataAt: this.verifiedAt,
       probes: this.allProbes(),
       refresh: this.loop,
-      app: { name: this.contract.name, url: this.contract.baseUrl },
+      projects: this.projects.map((p) => ({ name: p.name, url: p.contract.baseUrl, app: (bench?.projects || []).find((x: any) => x.project === p.name)?.app ?? null })),
       bench,
       activeRuns: activeRuns.map((r) => ({ ...r, runningMs: Date.now() - new Date(r.startedAt).getTime() })),
-      lastChange: changeItems[0] ? { id: changeItems[0].id, at: changeItems[0].at, files: changeItems[0].files.map((f: any) => f.path), responded: changeItems[0].responded } : null,
+      lastChanges: Object.fromEntries(
+        [...new Set(changeItems.map((c) => c.project))].map((name) => {
+          const c = changeItems.find((x) => x.project === name)!;
+          return [name, { id: c.id, project: name, at: c.at, files: c.files.map((f: any) => f.path), responded: c.responded }];
+        }),
+      ),
       loop: loop.slice(0, 150),
       journeys: journeyItems,
       pending,
@@ -422,6 +480,7 @@ export class Screen {
     };
   }
 
+  /** Couverture de chaque projet, et de tous : part exercée, fonctions, code modifié non exercé. */
   private async coverage(changeItems: any[]) {
     const key = await one<any>(
       this.reader,
@@ -429,35 +488,50 @@ export class Screen {
               (select coalesce(string_agg(selection_capture_id::text, ',' order by id), '') from reference where replaced_at is null) ||
               ':' || (select coalesce(max(observed_at)::text, '') from source_head) as k`,
     );
-    if (this.coverageCache && this.coverageCache.key === key?.k) return this.coverageCache.value;
-    const map = await this.bench.coverageMap();
-    const seen = new Set<string>();
-    const uncovered: any[] = [];
-    for (const c of changeItems) {
-      if (!c.responded || c.interrupted) continue;
-      for (const u of c.uncovered as { file: string; function: string; lines: number[] }[]) {
-        const k = `${u.file}|${u.function}`;
-        if (seen.has(k)) continue;
-        seen.add(k);
-        const file = map.files.find((f) => f.file === u.file);
-        if (!file) continue;
-        const fn = file.functions.find((f) => f.name === ownName(u.function));
-        if (fn ? fn.exercised > 0 : u.function !== '(niveau module)' || file.side === 'server' || file.exercised > 0) continue;
-        uncovered.push({ ...u, change: c.id, at: c.at });
-      }
-    }
-    const fns = map.files.flatMap((f) => f.functions);
-    const value = {
-      key: String(key?.k ?? ''),
-      exercisedShare: map.exercisedShare,
-      lines: map.files.reduce((n, f) => n + f.lines, 0),
-      exercised: map.files.reduce((n, f) => n + f.exercised, 0),
-      functions: fns.length,
-      functionsHit: fns.filter((f) => f.exercised > 0).length,
-      journeys: Object.keys(map.journeys),
-      uncovered,
+    const k = `${key?.k}|${this.projects.map((p) => `${p.id}:${p.dir}`).join(',')}`;
+    if (this.coverageCache && this.coverageCache.key === k) return this.coverageCache.value;
+    type Map = Awaited<ReturnType<typeof coverageMap>>;
+    const maps = new globalThis.Map<string, Map>();
+    for (const p of this.projects) maps.set(p.name, await coverageMap({ id: p.id, pool: this.reader, contract: p.contract, sources: p.sources }));
+    const merged: Map = {
+      exercisedShare: 0,
+      files: [...maps.values()].flatMap((m) => m.files),
+      otherFiles: [...maps.values()].flatMap((m) => m.otherFiles),
+      journeys: Object.assign({}, ...[...maps.values()].map((m) => m.journeys)),
+      lastUncovered: [],
     };
-    this.coverageCache = { key: key?.k, value, map };
+    const summary = (map: Map, project: string | null) => {
+      const seen = new Set<string>();
+      const uncovered: any[] = [];
+      for (const c of changeItems) {
+        if (!c.responded || c.interrupted || (project && c.project !== project)) continue;
+        for (const u of c.uncovered as { file: string; function: string; lines: number[] }[]) {
+          const key = `${u.file}|${u.function}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const file = map.files.find((f) => f.file === u.file);
+          if (!file) continue;
+          const fn = file.functions.find((f) => f.name === ownName(u.function));
+          if (fn ? fn.exercised > 0 : u.function !== '(niveau module)' || file.side === 'server' || file.exercised > 0) continue;
+          uncovered.push({ ...u, change: c.id, project: c.project, at: c.at });
+        }
+      }
+      const fns = map.files.flatMap((f) => f.functions);
+      const lines = map.files.reduce((n, f) => n + f.lines, 0);
+      const exercised = map.files.reduce((n, f) => n + f.exercised, 0);
+      return {
+        key: k,
+        exercisedShare: lines ? Math.round((exercised / lines) * 1000) / 10 : 0,
+        lines,
+        exercised,
+        functions: fns.length,
+        functionsHit: fns.filter((f) => f.exercised > 0).length,
+        journeys: Object.keys(map.journeys),
+        uncovered,
+      };
+    };
+    const value = { ...summary(merged, null), byProject: Object.fromEntries([...maps].map(([name, map]) => [name, summary(map, name)])) };
+    this.coverageCache = { key: k, value, map: merged };
     this.treeCache = null;
     return value;
   }
@@ -503,10 +577,12 @@ export class Screen {
   }
 
   private async proposalView(id: number) {
-    const d: any = await this.bench.proposalDetail(id);
+    const owner = await one<{ project: string }>(this.reader, 'select x.name as project from proposal p join project x on x.id = p.project_id where p.id = $1', [id]);
+    const rules = this.rulesOf(owner?.project);
+    const d: any = await proposalDetail(this.reader, rules, id);
     const groups: any[] = [];
     for (const x of d.deviations) {
-      const key = JSON.stringify([deviationKey({ ...x, reference: x.before, observed: x.after }, this.bench.rules).key, x.explanation]);
+      const key = JSON.stringify([deviationKey({ ...x, reference: x.before, observed: x.after }, rules).key, x.explanation]);
       const g = groups.find((y) => y.key === key);
       if (g) {
         g.ids.push(x.id);
@@ -514,7 +590,7 @@ export class Screen {
         for (const f of x.changed_functions || []) if (!g.functions.some((y: any) => y.file === f.file && y.function === f.function)) g.functions.push(f);
       } else groups.push({ key, ids: [x.id], steps: [x.step], measure: x.measure, class: x.class, kind: x.kind, before: x.before, after: x.after, explanation: x.explanation, functions: [...(x.changed_functions || [])] });
     }
-    return { ...d.proposal, variables: d.variables, groups: groups.map(({ key, ...g }) => g), steps: d.steps };
+    return { ...d.proposal, project: owner?.project ?? null, variables: d.variables, groups: groups.map(({ key, ...g }) => g), steps: d.steps };
   }
 
   /** Fil d'un parcours HTTP : sa dernière exécution close, sinon sa référence, sinon sa proposition en attente. */
@@ -549,7 +625,7 @@ export class Screen {
     const spans = steps.length
       ? await all<any>(this.reader, `select * from span where source = 'server' and trace_id = any($1) order by start_ns`, [steps.map((s) => s.trace_id)])
       : [];
-    const common = await plumbing(this.reader);
+    const common = await plumbing(this.reader, (await one<{ project_id: number }>(this.reader, 'select project_id from journey where name = $1', [name]))?.project_id ?? 0);
     const designated = steps.flatMap((s) => s.found.flatMap((d: any) => d.functions ?? []))[0] ?? null;
     return {
       journey: name,
@@ -581,7 +657,7 @@ export class Screen {
   async runDetail(id: number) {
     const run = await one<any>(
       this.reader,
-      `select r.*, j.name as journey from run r join journey j on j.id = r.journey_id where r.id = $1`,
+      `select r.*, j.name as journey, x.name as project from run r join journey j on j.id = r.journey_id left join project x on x.id = r.project_id where r.id = $1`,
       [id],
     );
     if (!run) throw new BenchError(`Exécution inconnue : ${id}.`);
@@ -613,7 +689,7 @@ export class Screen {
     const steps = await one<any>(this.reader, 'select count(*)::int as n from capture_step where capture_id = $1', [run.capture_id]);
     return {
       run: { id: run.id, journey: run.journey, outcome: run.outcome, error: run.error, trigger: run.trigger, by: run.requested_by, change: run.change_id, reference: run.reference_id, startedAt: run.started_at, finishedAt: run.finished_at, steps: steps?.n ?? 0 },
-      groups: groupDeviations(deviations as any, this.bench.rules),
+      groups: groupDeviations(deviations as any, this.rulesOf(run.project)),
       volatileIgnored: volatile.flatMap((v) => (v.volatile_ignored || []).map((x: any) => ({ step: v.ordinal, ...x }))),
       proposals: proposals.map((p) => ({ ...slimProposal({ ...p, journey_name: run.journey, run_id: id }), explanations: p.explanations })),
     };
@@ -661,7 +737,9 @@ export class Screen {
       }
       if (req.method === 'GET' && url.pathname === '/api/coverage/file') {
         const uncovered = ((this.coverageCache?.value as any)?.uncovered || []) as any[];
-        const value = await fileCoverage(this.reader, this.sources, this.contract, url.searchParams.get('path') || '', uncovered);
+        const file = url.searchParams.get('path') || '';
+        const owner = this.projects.find((p) => file.startsWith(p.name + '/'));
+        const value = owner ? await fileCoverage(this.reader, this.sources, owner.contract, file, uncovered) : null;
         return value ? json(res, 200, value) : json(res, 404, { error: 'Fichier inconnu.' });
       }
       const image = url.pathname.match(/^\/api\/display\/image\/(\d+)$/);
@@ -685,7 +763,8 @@ export class Screen {
       if (req.method === 'POST' && url.pathname === '/api/feedback') {
         const body = JSON.parse(await readBody(req));
         if (!String(body.by || '').trim()) return json(res, 400, { error: 'Le nom de celui qui dépose le retour est obligatoire.' });
-        const result = await this.bench.feedback({ agent: String(body.by), nature: String(body.nature || ''), text: String(body.text || ''), source: 'humain' });
+        const project = this.projects.find((p) => p.name === body.project)?.id ?? null;
+        const result = await feedback(this.pool, { agent: String(body.by), nature: String(body.nature || ''), text: String(body.text || ''), source: 'humain', project });
         void this.tick();
         return json(res, 200, result);
       }
@@ -695,7 +774,7 @@ export class Screen {
         if (!['non retenu', 'ouvert'].includes(body.status)) return json(res, 400, { error: 'Suite attendue depuis l\'écran : non retenu ou ouvert.' });
         if (!String(body.by || '').trim()) return json(res, 400, { error: 'Le nom de celui qui consigne la suite est obligatoire.' });
         if (body.status === 'non retenu' && !String(body.reason || '').trim()) return json(res, 400, { error: 'Une raison est obligatoire.' });
-        const result = await this.bench.settleFeedback({ feedback: Number(m[1]), status: body.status, reason: body.status === 'non retenu' ? String(body.reason).trim() : undefined, by: String(body.by).trim() });
+        const result = await settleFeedback(this.pool, { feedback: Number(m[1]), status: body.status, reason: body.status === 'non retenu' ? String(body.reason).trim() : undefined, by: String(body.by).trim() });
         void this.tick();
         return json(res, 200, result);
       }
@@ -705,7 +784,7 @@ export class Screen {
         if (!['validated', 'rejected'].includes(body.decision)) return json(res, 400, { error: 'Décision attendue : validated ou rejected.' });
         if (!String(body.by || '').trim()) return json(res, 400, { error: 'Le nom de celui qui décide est obligatoire.' });
         if (!String(body.reason || '').trim()) return json(res, 400, { error: 'Une raison est obligatoire.' });
-        const result = await this.bench.decide(Number(m[1]), body.decision, String(body.by).trim(), String(body.reason).trim());
+        const result = await decide(this.pool, Number(m[1]), body.decision, String(body.by).trim(), String(body.reason).trim());
         void this.tick();
         return json(res, 200, result);
       }
@@ -719,6 +798,7 @@ export class Screen {
 function slimProposal(p: any) {
   return {
     proposal: p.id,
+    project: p.project ?? null,
     journey: p.journey_name,
     kind: p.kind,
     run: p.run_id ?? null,

@@ -62,6 +62,50 @@ export type ChangedFile = {
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`sans réponse après ${ms} ms`)), ms);
+    promise.then(
+      (v) => (clearTimeout(t), resolve(v)),
+      (e) => (clearTimeout(t), reject(e)),
+    );
+  });
+}
+
+/** Places partagées : au plus `size` détenteurs à la fois, les autres attendent dans l'ordre d'arrivée. */
+export class Slots {
+  size: number;
+  private held = 0;
+  private waiting: (() => void)[] = [];
+
+  constructor(size: number) {
+    this.size = size;
+  }
+
+  async take(): Promise<() => void> {
+    if (this.held >= this.size) await new Promise<void>((resolve) => this.waiting.push(resolve));
+    else this.held++;
+    let given = false;
+    return () => {
+      if (given) return;
+      given = true;
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.held--;
+    };
+  }
+}
+
+export type EventFields = { change?: number; run?: number; proposal?: number; journey?: string; actor?: string; detail?: unknown };
+
+/** Consigne un événement de la boucle ; `project` nul pour un événement du banc. */
+export async function insertEvent(pool: pg.Pool, project: number | null, kind: string, fields: EventFields) {
+  await pool.query(
+    'insert into loop_event (kind, change_id, run_id, proposal_id, journey_name, actor, detail, project_id) values ($1, $2, $3, $4, $5, $6, $7, $8)',
+    [kind, fields.change ?? null, fields.run ?? null, fields.proposal ?? null, fields.journey ?? null, fields.actor ?? null, fields.detail ?? {}, project],
+  );
+}
+
 export function substitute<T>(value: T, vars: Variables): T {
   return JSON.parse(JSON.stringify(value).replace(/\$\{([a-zA-Z0-9_]+)\}/g, (m, name) => (name in vars ? vars[name] : m)));
 }
@@ -78,8 +122,9 @@ export function generateValues(variables: JourneyDefinition['variables']): Varia
   return out;
 }
 
-export async function journeyByName(pool: pg.Pool, name: string) {
-  return one<{ id: number; name: string; title: string; definition: JourneyDefinition }>(pool, 'select * from journey where name = $1', [name]);
+/** Parcours d'un projet par son nom. */
+export async function journeyByName(pool: pg.Pool, name: string, project: number) {
+  return one<{ id: number; name: string; title: string; definition: JourneyDefinition; project_id: number }>(pool, 'select * from journey where name = $1 and project_id = $2', [name, project]);
 }
 
 export async function activeReference(pool: pg.Pool, journeyId: number) {
@@ -92,9 +137,9 @@ export async function activeReference(pool: pg.Pool, journeyId: number) {
 
 export async function saveStep(pool: pg.Pool, captureId: number, ordinal: number, step: StepResult, breaches: Deviation[]) {
   await pool.query(
-    `insert into capture_step (capture_id, ordinal, action, outcome, error, measures, breaches, coverage, trace_id, started_at, duration_ms)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-    [captureId, ordinal, step.action, step.outcome, step.error, step.measures, JSON.stringify(breaches), step.coverage, step.traceId, step.startedAt, step.durationMs],
+    `insert into capture_step (capture_id, ordinal, action, outcome, error, measures, breaches, coverage, trace_id, started_at, duration_ms, warnings)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    [captureId, ordinal, step.action, step.outcome, step.error, step.measures, JSON.stringify(breaches), step.coverage, step.traceId, step.startedAt, step.durationMs, JSON.stringify(step.warnings ?? [])],
   );
 }
 

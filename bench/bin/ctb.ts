@@ -5,11 +5,12 @@ import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { clusterRunning, startCluster, stopCluster } from '../src/cluster.ts';
-import { loadContract, loadDisplay, pgEnv, ports, root, runDir } from '../src/config.ts';
+import { clusterRunning, ensureDatabase, startCluster, stopCluster } from '../src/cluster.ts';
+import { appRunName, loadDisplay, loadProject, pgEnv, ports, root, runDir, type Contract } from '../src/config.ts';
 import { rulesInForce, rulesText } from '../src/display/config.ts';
-import { connect, migrate, readOnlyQuery } from '../src/db.ts';
-import type { Bench } from '../src/engine.ts';
+import { all, connect, migrate, one, readOnlyQuery } from '../src/db.ts';
+import * as feedbackRecords from '../src/feedback.ts';
+import * as review from '../src/review.ts';
 
 class UsageError extends Error {}
 
@@ -68,6 +69,48 @@ async function stopProcess(name: string) {
   fs.rmSync(pidFile(name), { force: true });
 }
 
+type Registered = { id: number; name: string; dir: string; contract: Contract | null; error?: string };
+
+/** Projets inscrits, avec leur contrat lu du dossier. */
+async function registered(): Promise<Registered[]> {
+  if (!clusterRunning()) return [];
+  const pool = connect('bench_reader', 1);
+  try {
+    const rows = await all<{ id: number; name: string; dir: string }>(pool, 'select id, name, dir from project where dir is not null and retired_at is null order by id').catch(() => []);
+    return rows.map((r) => {
+      try {
+        return { ...r, contract: loadProject(r.dir) };
+      } catch (error) {
+        return { ...r, contract: null, error: (error as Error).message };
+      }
+    });
+  } finally {
+    await pool.end();
+  }
+}
+
+/** Projet d'une commande : nommé par --project, ou le seul inscrit. */
+async function pickProject(name?: string): Promise<Registered & { contract: Contract }> {
+  const list = (await registered()).filter((p) => p.contract);
+  const names = list.map((p) => p.name).join(', ') || 'aucun';
+  const p = name ? list.find((x) => x.name === name) : list.length === 1 ? list[0] : undefined;
+  if (!p) throw new UsageError(name ? `Projet inconnu : ${name}. Projets inscrits : ${names}.` : list.length ? `Plusieurs projets inscrits : --project parmi ${names}.` : 'Aucun projet inscrit : ctb project add <dossier>.');
+  return p as Registered & { contract: Contract };
+}
+
+/** Lance l'application d'un projet (sa base créée au besoin) et attend sa route de santé. */
+async function startApp(contract: Contract) {
+  ensureDatabase(contract.database);
+  const name = appRunName(contract.name);
+  if (!alive(name)) {
+    const env = serviceEnv() as Record<string, string>;
+    const appEnv = Object.fromEntries(Object.entries(contract.start.env).map(([k, v]) => [k, v.replace(/\$\{(\w+)\}/g, (_m: string, n: string) => env[n] ?? '')]));
+    const [cmd, ...args] = contract.start.command;
+    launch(name, cmd === 'node' ? process.execPath : cmd, args, contract.start.cwd, appEnv);
+  }
+  if (!(await waitFor(contract.baseUrl + contract.health, undefined, 20000))) throw new Error(`${contract.name} ne répond pas : voir .run/${name}.log`);
+}
+
 async function up() {
   const t0 = Date.now();
   startCluster();
@@ -77,28 +120,81 @@ async function up() {
   const env = serviceEnv();
   if (!alive('bench')) await launchBench(env);
   else if (!(await waitFor(`http://127.0.0.1:${ports.mcp}/mcp`, { method: 'GET' }, 20000))) throw new Error('le banc ne répond pas : voir .run/bench.log');
-  const contract = loadContract();
-  if (!alive('app')) {
-    const appEnv = Object.fromEntries(
-      Object.entries(contract.start.env).map(([k, v]) => [k, v.replace(/\$\{(\w+)\}/g, (_m, n) => (env as Record<string, string>)[n] ?? '')]),
-    );
-    const [cmd, ...args] = contract.start.command;
-    launch('app', cmd === 'node' ? process.execPath : cmd, args, path.join(root, contract.start.cwd), appEnv);
+  const projects = await registered();
+  for (const p of projects) {
+    if (!p.contract) console.error(`${p.name} : ${p.error}`);
+    else await startApp(p.contract);
   }
-  if (!(await waitFor(contract.baseUrl + contract.health, undefined, 20000))) throw new Error("l'application ne répond pas : voir .run/app.log");
   if (!alive('screen')) launch('screen', process.execPath, [path.join(root, 'bench/bin/ctb.ts'), 'screen'], root, env);
   if (!(await waitFor(`http://127.0.0.1:${ports.screen}/`, undefined, 10000))) throw new Error("l'écran de suivi ne répond pas : voir .run/screen.log");
-  console.log(`base, banc, application et écran de suivi en marche (${Date.now() - t0} ms)`);
-  console.log(`  application      ${contract.baseUrl}`);
+  console.log(`base, banc, applications et écran de suivi en marche (${Date.now() - t0} ms)`);
+  for (const p of projects) if (p.contract) console.log(`  ${p.name.padEnd(16)} ${p.contract.baseUrl}`);
+  if (!projects.length) console.log('  aucun projet : ctb project add <dossier>');
   console.log(`  serveur MCP      http://127.0.0.1:${ports.mcp}/mcp`);
   console.log(`  écran de suivi   http://127.0.0.1:${ports.screen}/`);
-  console.log(`  journaux         .run/bench.log, .run/app.log, .run/screen.log`);
+  console.log(`  journaux         .run/`);
 }
 
 async function down() {
-  for (const name of ['screen', 'app', 'bench']) await stopProcess(name);
+  await stopProcess('screen');
+  for (const p of await registered()) await stopProcess(appRunName(p.name));
+  await stopProcess('bench');
   stopCluster();
-  console.log('écran de suivi, application, banc et base arrêtés');
+  console.log('écran de suivi, applications, banc et base arrêtés');
+}
+
+/** ctb project add <dossier> | remove <nom> */
+async function project() {
+  const [verb, target] = rest;
+  if (!clusterRunning()) throw new UsageError('la base est arrêtée : ctb up démarre tout');
+  if (verb === 'add' && target) {
+    const contract = loadProject(target);
+    const pool = connect('bench', 1);
+    try {
+      await migrate(pool);
+      const same = await one<{ name: string }>(
+        pool,
+        `select name from project where dir is not null and retired_at is null and name <> $1 and dir = $2`,
+        [contract.name, contract.dir],
+      );
+      if (same) throw new UsageError(`${contract.dir} est déjà inscrit sous le nom ${same.name}.`);
+      for (const other of await registered()) {
+        if (other.name !== contract.name && other.contract?.baseUrl === contract.baseUrl) throw new UsageError(`${contract.baseUrl} est l'adresse du projet ${other.name}.`);
+      }
+      const current = await one<{ dir: string | null; retired_at: Date | null }>(pool, 'select dir, retired_at from project where name = $1', [contract.name]);
+      if (current?.dir && !current.retired_at && current.dir !== contract.dir) throw new UsageError(`Le projet ${contract.name} est inscrit depuis ${current.dir} : ctb project remove ${contract.name} d'abord.`);
+      await startApp(contract);
+      await pool.query(
+        `insert into project (name, dir, registered_at) values ($1, $2, now())
+         on conflict (name) do update set dir = excluded.dir, registered_at = case when project.retired_at is null and project.dir = excluded.dir then project.registered_at else now() end, retired_at = null`,
+        [contract.name, contract.dir],
+      );
+      const deadline = Date.now() + 20000;
+      let served = false;
+      while (!served && Date.now() < deadline && alive('bench')) {
+        const row = await one<{ projects: { project: string }[] }>(pool, 'select projects from bench_state where id = 1');
+        served = Boolean(row?.projects?.some((p) => p.project === contract.name));
+        if (!served) await sleep(250);
+      }
+      console.log(`${contract.name} inscrit : ${contract.dir}, ${contract.baseUrl}${served ? ', servi par le banc' : alive('bench') ? ', pas encore servi par le banc : voir .run/bench.log' : ', banc arrêté'}`);
+    } finally {
+      await pool.end();
+    }
+    return;
+  }
+  if (verb === 'remove' && target) {
+    const pool = connect('bench', 1);
+    try {
+      const row = await one<{ id: number }>(pool, 'update project set retired_at = now() where name = $1 and dir is not null and retired_at is null returning id', [target]);
+      if (!row) throw new UsageError(`Projet non inscrit : ${target}.`);
+      await stopProcess(appRunName(target));
+      console.log(`${target} retiré ; son historique reste en base`);
+    } finally {
+      await pool.end();
+    }
+    return;
+  }
+  throw new UsageError('Usage : ctb project add <dossier> | ctb project remove <nom>');
 }
 
 /** Sessions d'enregistrement actives (action depuis moins de sessionIdleMs, ou ouvertes depuis moins longtemps). */
@@ -137,7 +233,7 @@ async function restartBench() {
   launch('screen', process.execPath, [path.join(root, 'bench/bin/ctb.ts'), 'screen'], root, serviceEnv());
   if (!(await waitFor(`http://127.0.0.1:${ports.screen}/`, undefined, 10000))) throw new Error("l'écran de suivi ne répond pas : voir .run/screen.log");
   console.log(
-    `banc relancé (processus ${before ?? 'absent'} → ${alive('bench')}), écran relancé (processus ${screenBefore ?? 'absent'} → ${alive('screen')}), ${Date.now() - t0} ms ; base et application inchangées`,
+    `banc relancé (processus ${before ?? 'absent'} → ${alive('bench')}), écran relancé (processus ${screenBefore ?? 'absent'} → ${alive('screen')}), ${Date.now() - t0} ms ; base et applications inchangées`,
   );
 }
 
@@ -151,16 +247,22 @@ async function responds(url: string, init?: RequestInit): Promise<boolean> {
 }
 
 async function status() {
-  const contract = loadContract();
   const db = clusterRunning();
   const benchUp = Boolean(alive('bench'));
   const benchResponds = benchUp && (await responds(`http://127.0.0.1:${ports.mcp}/mcp`, { method: 'GET' }));
-  const appUp = Boolean(alive('app'));
-  const appResponds = await responds(contract.baseUrl + contract.health);
   const say = (up: boolean, ok: boolean, what: string) => (!up ? 'arrêté' : ok ? 'en marche' : `processus présent, ${what} ne répond pas`);
   console.log(`base         ${db ? 'en marche' : 'arrêtée'}`);
   console.log(`banc         ${say(benchUp, benchResponds, 'serveur MCP')}`);
-  console.log(`application  ${say(appUp, appResponds, contract.health)}`);
+  for (const p of await registered()) {
+    if (!p.contract) {
+      console.log(`${p.name.padEnd(12)} ${p.error}`);
+      continue;
+    }
+    const appUp = Boolean(alive(appRunName(p.name)));
+    const appResponds = await responds(p.contract.baseUrl + p.contract.health);
+    console.log(`${p.name.padEnd(12)} ${say(appUp, appResponds, p.contract.health)}, ${p.contract.baseUrl}`);
+    if (appUp && !appResponds) process.exitCode = 2;
+  }
   const screenUp = Boolean(alive('screen'));
   const screenResponds = screenUp && (await responds(`http://127.0.0.1:${ports.screen}/`));
   console.log(`écran        ${say(screenUp, screenResponds, 'la page')}${screenResponds ? `, http://127.0.0.1:${ports.screen}/` : ''}`);
@@ -171,7 +273,7 @@ async function status() {
       const st = rows[0];
       if (st) {
         console.log(`phase        ${st.phase} depuis ${new Date(st.phase_since).toLocaleTimeString('fr-FR')}`);
-        for (const r of st.active_runs) console.log(`rejeu        ${r.run} ${r.journey} (${r.trigger}), pas ${r.step}, depuis ${Math.round((Date.now() - new Date(r.startedAt).getTime()) / 1000)} s`);
+        for (const r of st.active_runs) console.log(`rejeu        ${r.run} ${r.project ? `${r.project} ` : ''}${r.journey} (${r.trigger}), pas ${r.step}, depuis ${Math.round((Date.now() - new Date(r.startedAt).getTime()) / 1000)} s`);
       }
       const open = await pool.query("select id, journey_id, started_at from run where finished_at is null order by id");
       if (open.rows.length && !(st?.active_runs || []).length) {
@@ -184,7 +286,6 @@ async function status() {
     }
   }
   if (benchUp && !benchResponds) process.exitCode = 2;
-  if (appUp && !appResponds) process.exitCode = 2;
 }
 
 async function readStdin(): Promise<string> {
@@ -194,29 +295,33 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function query() {
-  const sqlText = (rest.join(' ') || (await readStdin())).trim();
-  if (!sqlText) throw new UsageError("Usage : ctb query \"select …\" ou ctb query <<'SQL' … SQL");
+/** Appelle un outil du banc et rend son JSON ; une erreur d'outil devient l'erreur de la commande. */
+async function callTool(name: string, args: Record<string, unknown>, timeout = 180000): Promise<any> {
   const client = new Client({ name: 'ctb-cli', version: '0.1.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${ports.mcp}/mcp`)));
   try {
-    const result: any = await client.callTool({ name: 'query', arguments: { sql: sqlText } });
-    for (const c of result.content || []) console.log(c.text);
-    if (result.isError) process.exitCode = 1;
+    const result: any = await client.callTool({ name, arguments: args }, undefined, { timeout });
+    const text = (result.content || []).map((c: any) => c.text).join('\n');
+    if (result.isError) throw new UsageError(text);
+    return JSON.parse(text);
   } finally {
     await client.close();
   }
 }
 
-async function withBench<T>(fn: (bench: Bench) => Promise<T>): Promise<T> {
-  const { Bench } = await import('../src/engine.ts');
+async function query() {
+  const sqlText = (rest.join(' ') || (await readStdin())).trim();
+  if (!sqlText) throw new UsageError("Usage : ctb query \"select …\" ou ctb query <<'SQL' … SQL");
+  console.log(JSON.stringify(await callTool('query', { sql: sqlText }), null, 1));
+}
+
+/** Base du banc, le temps d'une commande. */
+async function withPool<T>(fn: (pool: ReturnType<typeof connect>) => Promise<T>): Promise<T> {
   const pool = connect('bench', 2);
-  const reader = connect('bench_reader', 1);
   try {
-    return await fn(new Bench(pool, reader, loadContract()));
+    return await fn(pool);
   } finally {
     await pool.end();
-    await reader.end();
   }
 }
 
@@ -228,14 +333,14 @@ async function decide(decision: 'validated' | 'rejected') {
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { by: { type: 'string' }, reason: { type: 'string' } } });
   const id = Number(positionals[0]);
   if (!id) throw new UsageError(`Usage : ctb ${decision === 'validated' ? 'validate' : 'reject'} <proposition> --by "<nom>" --reason "<raison>"`);
-  print(await withBench((b) => b.decide(id, decision, values.by || '', values.reason || '')));
+  print(await withPool((pool) => review.decide(pool, id, decision, values.by || '', values.reason || '')));
 }
 
 async function withdrawProposal() {
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { by: { type: 'string' } } });
   const id = Number(positionals[0]);
   if (!id || !values.by) throw new UsageError('Usage : ctb withdraw <proposition> --by "<nom de son proposant>"');
-  print(await withBench((b) => b.withdrawProposal(id, values.by!)));
+  print(await withPool((pool) => review.withdraw(pool, id, values.by!)));
 }
 
 const show = (v: unknown) => (v === null || v === undefined ? '(absent)' : typeof v === 'string' ? v : JSON.stringify(v));
@@ -245,9 +350,8 @@ async function proposal() {
   const id = Number(positionals[0]);
   const waitMs = values.wait !== undefined ? Number(values.wait) : undefined;
   if (waitMs !== undefined && !(waitMs >= 0)) throw new UsageError('--wait <ms> : attente maximale en millisecondes');
-  const proposals = await import('../src/proposals.ts');
   if (!id && waitMs !== undefined) {
-    const found: any = await withBench((b) => proposals.awaitProposal(b, values.after ? Number(values.after) : undefined, waitMs, Infinity));
+    const found: any = await withPool((pool) => review.awaitProposal(pool, values.after ? Number(values.after) : undefined, waitMs, Infinity));
     if (values.json) return print(found);
     if (!found.proposal) {
       console.log(found.note);
@@ -255,28 +359,28 @@ async function proposal() {
       return;
     }
     const p = found.proposal;
-    return console.log(`${p.id}  ${p.kind === 'reference' ? 'référence  ' : 'remplacement'}  ${p.journey}${p.run ? ` (exécution ${p.run})` : ''}  par ${p.proposedBy}  (attendue ${found.waitedMs} ms)`);
+    return console.log(`${p.id}  ${p.project}  ${p.kind === 'reference' ? 'référence  ' : 'remplacement'}  ${p.journey}${p.run ? ` (exécution ${p.run})` : ''}  par ${p.proposedBy}  (attendue ${found.waitedMs} ms)`);
   }
   if (id && waitMs !== undefined) {
-    const wait = await withBench((b) => proposals.awaitDecision(b, id, waitMs, Infinity));
+    const wait = await withPool((pool) => review.awaitDecision(pool, id, waitMs, Infinity));
     if (!values.json) console.log(wait.status === 'pending' ? `Toujours en attente après ${wait.waitedMs} ms.` : wait.status.startsWith('pending') ? `Toujours en attente, mais la référence comparée a été remplacée (après ${wait.waitedMs} ms).` : `Décision prise après ${wait.waitedMs} ms d'attente.`);
     if (wait.status.startsWith('pending')) process.exitCode = 3;
   }
   if (!id) {
-    const pending = await withBench((b) => b.pendingProposals());
+    const pending = await withPool((pool) => review.pendingProposals(pool));
     if (values.json) return print(pending);
     if (!pending.length) return console.log('Aucune proposition en attente.');
     for (const p of pending as any[]) {
-      console.log(`${p.id}  ${p.kind === 'reference' ? 'référence  ' : 'remplacement'}  ${p.journey_name}${p.run_id ? ` (exécution ${p.run_id})` : ''}  par ${p.proposed_by}${p.compared_reference_replaced ? `  (compare à la référence ${p.compared_reference_replaced}, remplacée depuis)` : ''}`);
+      console.log(`${p.id}  ${p.project}  ${p.kind === 'reference' ? 'référence  ' : 'remplacement'}  ${p.journey_name}${p.run_id ? ` (exécution ${p.run_id})` : ''}  par ${p.proposed_by}${p.compared_reference_replaced ? `  (compare à la référence ${p.compared_reference_replaced}, remplacée depuis)` : ''}`);
     }
     return;
   }
   if (!values.full) {
-    const view: any = await withBench((b) => proposals.proposalView(b, id));
+    const view: any = await callTool('proposal_read', { proposal: id });
     if (values.json) return print(view);
     return printProposalView(view);
   }
-  const detail: any = await withBench((b) => b.proposalDetail(id));
+  const detail: any = await callTool('proposal_read', { proposal: id, detail: true });
   if (values.json) return print(detail);
   const p = detail.proposal;
   console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}, état ${p.status}`);
@@ -427,12 +531,12 @@ function printProposalView(v: any) {
 
 async function feedbacks() {
   const { values } = parseArgs({ args: rest, options: { all: { type: 'boolean' }, json: { type: 'boolean' } } });
-  const list: any[] = await withBench((b) => b.listFeedback(values.all ? {} : { status: 'ouvert' }));
+  const list: any[] = await withPool((pool) => feedbackRecords.listFeedback(pool, values.all ? {} : { status: 'ouvert' }));
   if (values.json) return print(list);
   if (!list.length) return console.log(values.all ? 'Aucun retour.' : 'Aucun retour ouvert.');
   for (const f of list) {
     const suite = !f.status ? '' : f.status === 'corrigé' ? `  corrigé par ${f.commit.slice(0, 7)} (${f.settled_by})` : f.status === 'non retenu' ? `  non retenu : ${f.reason} (${f.settled_by})` : '  ouvert';
-    console.log(`${String(f.id).padStart(3)}  ${f.nature.padEnd(8)}  ${f.agent}${f.about ? `, ${f.about}` : ''}${suite}`);
+    console.log(`${String(f.id).padStart(3)}  ${f.nature.padEnd(8)}  ${f.agent}${f.project ? `, ${f.project}` : ''}${f.about ? `, ${f.about}` : ''}${suite}`);
     console.log(`     ${f.text}`);
   }
 }
@@ -451,14 +555,14 @@ async function followUp() {
     : values.dismissed !== undefined
       ? { feedback: id, status: 'non retenu', reason: values.dismissed, by: values.by }
       : { feedback: id, status: 'ouvert', reason: values.reason, by: values.by };
-  print(await withBench((b) => b.settleFeedback(input)));
+  print(await withPool((pool) => feedbackRecords.settleFeedback(pool, input)));
 }
 
 async function withdrawFeedback() {
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { by: { type: 'string' } } });
   const id = Number(positionals[0]);
   if (!id || !values.by) throw new UsageError('Usage : ctb feedback-withdraw <retour> --by "<nom de son auteur>"');
-  print(await withBench((b) => b.withdrawFeedback({ feedback: id, by: values.by! })));
+  print(await withPool((pool) => feedbackRecords.withdrawFeedback(pool, { feedback: id, by: values.by! })));
 }
 
 async function mcpCall() {
@@ -492,36 +596,37 @@ async function screen() {
 
 /** Passage complet : chaque parcours de navigateur nommé, ou tous, rejoué ; l'affichage est mesuré à chaque pas et à toutes les largeurs. */
 async function displayCheck() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' } } });
+  const p = await pickProject(values.project);
   const pool = connect('bench_reader', 1);
   let names: string[];
   try {
-    const { rows } = await readOnlyQuery(pool, "select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null join capture_step s on s.capture_id = r.capture_id and s.ordinal = 1 where not (s.action ? 'request') order by j.name", 500);
-    names = rows.map((r: any) => r.name).filter((n: string) => !rest.length || rest.includes(n));
+    const { rows } = await readOnlyQuery(
+      pool,
+      `select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null join capture_step s on s.capture_id = r.capture_id and s.ordinal = 1
+        where not (s.action ? 'request') and j.project_id = ${Number(p.id)} order by j.name`,
+      500,
+    );
+    names = rows.map((r: any) => r.name).filter((n: string) => !positionals.length || positionals.includes(n));
   } finally {
     await pool.end();
   }
-  const unknown = rest.filter((n) => !names.includes(n));
-  if (unknown.length) throw new UsageError(`Parcours de navigateur inconnu : ${unknown.join(', ')}.`);
-  const client = new Client({ name: 'ctb', version: '0.1.0' });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${ports.mcp}/mcp`)));
-  try {
-    for (const journey of names) {
-      const t0 = Date.now();
-      const result: any = await client.callTool({ name: 'replay', arguments: { journey, agent: 'ctb display-check' } }, undefined, { timeout: 300000 });
-      const body = JSON.parse(result.content?.[0]?.text ?? '{}');
-      const run = body.runs?.[0] ?? {};
-      const groups = (run.display ?? []).map((g: any) => `${g.rule} ${g.width} px × ${g.count}`).join(', ');
-      console.log(`${journey.padEnd(22)} ${String(body.outcome ?? body.error).padEnd(11)} ${String(run.displayCount ?? 0).padStart(3)} défaut(s)  ${Date.now() - t0} ms${groups ? `  ${groups}` : ''}`);
-    }
-  } finally {
-    await client.close();
+  const unknown = positionals.filter((n) => !names.includes(n));
+  if (unknown.length) throw new UsageError(`Parcours de navigateur inconnu dans ${p.name} : ${unknown.join(', ')}.`);
+  for (const journey of names) {
+    const t0 = Date.now();
+    const body = await callTool('replay', { journey, agent: 'ctb display-check', project: p.name }, 300000).catch((e: Error) => ({ error: e.message }));
+    const run = body.runs?.[0] ?? {};
+    const groups = (run.display ?? []).map((g: any) => `${g.rule} ${g.width} px × ${g.count}`).join(', ');
+    console.log(`${journey.padEnd(22)} ${String(body.outcome ?? body.error).padEnd(11)} ${String(run.displayCount ?? 0).padStart(3)} défaut(s)  ${Date.now() - t0} ms${groups ? `  ${groups}` : ''}`);
   }
 }
 
-function displayRules() {
-  const config = loadDisplay(loadContract());
+async function displayRules() {
+  const { values } = parseArgs({ args: rest, options: { project: { type: 'string' }, json: { type: 'boolean' } } });
+  const config = loadDisplay((await pickProject(values.project)).contract);
   if (!config) return console.log("aucune configuration d'affichage dans le contrat");
-  console.log(rest.includes('--json') ? JSON.stringify(rulesInForce(config), null, 2) : rulesText(config));
+  console.log(values.json ? JSON.stringify(rulesInForce(config), null, 2) : rulesText(config));
 }
 
 async function sql() {
@@ -535,6 +640,8 @@ async function sql() {
 }
 
 const usage = `ctb up | down | status
+ctb project add <dossier>   inscrit le projet du dossier (bench/contract.json) et lance son application
+ctb project remove <nom>    retire le projet ; son historique reste en base
 ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend la fin des sessions d'enregistrement actives (action depuis moins de 5 min), sauf --force
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
 ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>]
@@ -546,8 +653,8 @@ ctb follow-up <retour> (--fixed <commit> | --dismissed "<raison>" | --reopen) --
 ctb feedback-withdraw <retour> --by "<nom de son auteur>"   retire un retour d'essai et ses événements"
 ctb mcp [--list | <outil> '<arguments JSON>' [--time]]   sortie : le JSON seul ; durée sur la sortie d'erreur au terminal ou avec --time
 ctb mcp <outil> - <<'JSON' … JSON   arguments lus sur l'entrée standard (libellés avec apostrophe)
-ctb display-check [parcours…]   rejoue les parcours de navigateur nommés, ou tous, et résume leurs défauts d'affichage
-ctb display-rules [--json]  règles d'affichage en vigueur pour le projet, avec leurs valeurs et exceptions
+ctb display-check [--project <nom>] [parcours…]   rejoue les parcours de navigateur nommés, ou tous, et résume leurs défauts d'affichage
+ctb display-rules [--project <nom>] [--json]  règles d'affichage en vigueur pour le projet, avec leurs valeurs et exceptions
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
 ctb sql "<requête en lecture seule>"`;
 
@@ -568,7 +675,8 @@ try {
   else if (command === 'sql') await sql();
   else if (command === 'query') await query();
   else if (command === 'screen') await screen();
-  else if (command === 'display-rules') displayRules();
+  else if (command === 'display-rules') await displayRules();
+  else if (command === 'project') await project();
   else if (command === 'display-check') await displayCheck();
   else console.log(usage);
 } catch (error) {

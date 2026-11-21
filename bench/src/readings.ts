@@ -2,22 +2,25 @@ import type { StepCoverage } from './coverage.ts';
 import { all, one, readOnlyQuery } from './db.ts';
 import { functionIndex, innermostFunction, significantLines, sourceDirOf, unchangedLineMap } from './sources.ts';
 import { BenchError, isScript, servedPath } from './common.ts';
-import type { Bench } from './engine.ts';
+import type { Project } from './project.ts';
 
-export async function listJourneys(b: Bench) {
+type Reading = Pick<Project, 'id' | 'pool' | 'contract' | 'sources'>;
+
+export async function listJourneys(b: Reading) {
   return all(
     b.pool,
     `select j.name, j.title, jsonb_array_length(j.definition->'actions') as steps, r.id as reference, r.created_at as reference_since,
-            v.validated_by, (select count(*) from proposal p where p.journey_name = j.name and p.status = 'pending')::int as pending_proposals,
+            v.validated_by, (select count(*) from proposal p where p.journey_name = j.name and p.project_id = j.project_id and p.status = 'pending')::int as pending_proposals,
             case when r.id is null then null else jsonb_build_object('capture', c.id, 'run', run.id, 'at', c.finished_at) end as seen_by_reference
        from journey j left join reference r on r.journey_id = j.id and r.replaced_at is null
        left join validation v on v.id = r.validation_id
        left join capture c on c.id = r.selection_capture_id
-       left join run on run.capture_id = c.id order by j.name`,
+       left join run on run.capture_id = c.id where j.project_id = $1 order by j.name`,
+    [b.id],
   );
 }
 
-export async function deviationDetail(b: Bench, id: number) {
+export async function deviationDetail(b: Reading, id: number) {
   const d = await one<any>(b.pool, 'select d.*, r.capture_id, r.reference_id from deviation d join run r on r.id = d.run_id where d.id = $1', [id]);
   if (!d) throw new BenchError(`Écart inconnu : ${id}.`);
   const ref = await one<any>(
@@ -39,11 +42,12 @@ export async function deviationDetail(b: Bench, id: number) {
  * Couverture des exécutions proposées en remplacement, en attente : par fichier à sa version courante, lignes exécutées
  * par l'exécution proposée quand elles dépassent la part exercée par les références.
  */
-export async function pendingCoverage(b: Bench, exercised: Map<string, number>) {
+export async function pendingCoverage(b: Reading, exercised: Map<string, number>) {
   const rows = await all<{ proposal: number; journey: string; run: number; coverage: StepCoverage }>(
     b.pool,
     `select p.id as proposal, p.journey_name as journey, p.run_id as run, s.coverage from proposal p
-       join capture_step s on s.capture_id = p.capture_id and s.ordinal > 0 where p.status = 'pending' order by p.id, s.ordinal`,
+       join capture_step s on s.capture_id = p.capture_id and s.ordinal > 0 where p.status = 'pending' and p.project_id = $1 order by p.id, s.ordinal`,
+    [b.id],
   );
   const heads = new Map((await b.sources.list()).map((f) => [f.path, f.version]));
   const byProposal = new Map<number, { proposal: number; journey: string; run: number | null; lines: Map<string, Set<number>> }>();
@@ -69,7 +73,7 @@ export async function pendingCoverage(b: Bench, exercised: Map<string, number>) 
     .filter((e) => e.files.length);
 }
 
-export async function coverage(b: Bench) {
+export async function coverage(b: Reading) {
   const map = await coverageMap(b);
   const pending = await pendingCoverage(b, new Map(map.files.map((f: any) => [f.file, typeof f.exercised === 'number' ? f.exercised : 0])));
   return {
@@ -83,11 +87,12 @@ export async function coverage(b: Bench) {
   };
 }
 
-export async function coverageMap(b: Bench) {
+export async function coverageMap(b: Reading) {
   const refs = await all<{ name: string; coverage: StepCoverage }>(
     b.pool,
     `select j.name, s.coverage from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
-       join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0`,
+       join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0 where j.project_id = $1`,
+    [b.id],
   );
   const perJourney: Record<string, Record<string, string[]>> = {};
   const maps = new Map<string, Map<number, number>>();
@@ -125,7 +130,8 @@ export async function coverageMap(b: Bench) {
   const loadedBy = await all<{ name: string; path: string }>(
     b.pool,
     `select distinct j.name, n->>'path' as path from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
-       join capture_step s on s.capture_id = r.selection_capture_id, jsonb_array_elements(s.measures->'network') n`,
+       join capture_step s on s.capture_id = r.selection_capture_id, jsonb_array_elements(s.measures->'network') n where j.project_id = $1`,
+    [b.id],
   );
   for (const { path: rel } of list) {
     if (!isScript(rel)) {
@@ -161,7 +167,7 @@ export async function coverageMap(b: Bench) {
     });
     files.push({ file: rel, side: server ? 'server' : 'browser', lines: significant.length, exercised: hitSet.size, functions });
   }
-  const last = await one<{ body: any }>(b.pool, 'select body from response order by id desc limit 1');
+  const last = await one<{ body: any }>(b.pool, 'select r.body from response r join code_change c on c.id = r.change_id where c.project_id = $1 order by r.id desc limit 1', [b.id]);
   return {
     exercisedShare: total ? Math.round((covered / total) * 1000) / 10 : 0,
     files,
@@ -171,6 +177,6 @@ export async function coverageMap(b: Bench) {
   };
 }
 
-export async function query(b: Bench, sql: string) {
-  return readOnlyQuery(b.reader, sql);
+export async function query(reader: Project['reader'], sql: string, limit?: number, offset?: number) {
+  return readOnlyQuery(reader, sql, limit, offset);
 }

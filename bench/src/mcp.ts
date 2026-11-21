@@ -4,13 +4,18 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import * as z from 'zod';
 import { BenchError } from './common.ts';
 import { loadDisplay } from './config.ts';
+import { one, queryLimit } from './db.ts';
 import { rulesInForce } from './display/config.ts';
 import type { Bench } from './engine.ts';
+import { feedback, settleFeedback } from './feedback.ts';
+import * as proposals from './proposals.ts';
+import { coverage, deviationDetail, listJourneys, query } from './readings.ts';
 import { awaitResponse, replayReply } from './response.ts';
 import { rehearse } from './replay.ts';
+import * as review from './review.ts';
 import { agentReplay } from './selection.ts';
-import { actionVocabulary } from './sessions.ts';
-import * as proposals from './proposals.ts';
+import { actAll, act, actionVocabulary, closeSession, observe, openSession, undo } from './sessions.ts';
+import { state } from './state.ts';
 
 const action = z
   .record(z.string(), z.any())
@@ -64,19 +69,26 @@ export function buildServer(bench: Bench): McpServer {
     {
       instructions:
         "Banc de test continu. Vous vérifiez un parcours de l'application observée en pilotant le navigateur par session_open puis session_act ; " +
+        'project nomme le projet ; facultatif quand un seul est inscrit, ou quand session, run, deviation, proposal ou change le désigne. ' +
         'chaque action renvoie les mesures du pas. Quand le comportement est correct, session_propose en fait une proposition de référence. ' +
         "Une autorité valide hors de ces outils. À chaque changement de code, le banc rejoue les parcours concernés : change_response donne sa réponse. " +
         'Donnez votre retour d\'expérience par feedback. Chaque outil refuse un argument inconnu en donnant les arguments admis.',
     },
   );
 
-  const register = (name: string, config: { title: string; description: string; inputSchema: z.ZodRawShape }, handler: (args: any) => Promise<unknown>) =>
-    server.registerTool(name, { ...config, inputSchema: strict(name, config.inputSchema) }, handler as any);
+  const project = z.string().optional().describe('Projet ; facultatif avec un seul projet inscrit');
+  const register = (name: string, config: { title: string; description: string; inputSchema: z.ZodRawShape }, handler: (args: any) => Promise<unknown>) => {
+    const inputSchema = name === 'query' || name === 'feedback_follow_up' ? config.inputSchema : { ...config.inputSchema, project };
+    return server.registerTool(name, { ...config, inputSchema: strict(name, inputSchema) }, handler as any);
+  };
 
   register(
     'journeys',
-    { title: 'Parcours', description: 'Liste les parcours, leur référence active, son validateur, son dernier passage propre (seen_by_reference : la version des sources vue par la référence), les propositions en attente, et l\'état du banc : phase, rejeux en cours, application joignable ou non. Aucun argument.', inputSchema: {} },
-    guarded(async () => ({ journeys: await bench.listJourneys(), pendingProposals: await bench.pendingProposals(), state: bench.state() })),
+    { title: 'Parcours', description: 'Liste les parcours du projet, leur référence active, son validateur, son dernier passage propre (seen_by_reference : la version des sources vue par la référence), les propositions en attente, et l\'état du projet : phase, rejeux en cours, application joignable ou non ; projects : les projets inscrits.', inputSchema: {} },
+    guarded(async (a: any) => {
+      const p = bench.pick(a.project);
+      return { project: p.name, projects: [...bench.projects.keys()], journeys: await listJourneys(p), pendingProposals: await review.pendingProposals(p.pool, p.id), state: state(p) };
+    }),
   );
 
   register(
@@ -93,7 +105,7 @@ export function buildServer(bench: Bench): McpServer {
         variables: z.record(z.string(), z.object({ kind: z.literal('unique'), prefix: z.string() })).optional(),
       },
     },
-    guarded((a: any) => bench.openSession(a)),
+    guarded(({ project: name, ...a }: any) => openSession(bench.pick(name), a)),
   );
 
   register(
@@ -112,7 +124,8 @@ export function buildServer(bench: Bench): McpServer {
     },
     guarded((a: any) => {
       if ((a.action === undefined) === (a.actions === undefined)) throw new BenchError('session_act : donnez action (une action) ou actions (une liste), l\'un des deux.');
-      return a.actions ? bench.actAll(a.session, a.actions) : bench.act(a.session, a.action);
+      const p = bench.ofSession(a.session, a.project);
+      return a.actions ? actAll(p, a.session, a.actions) : act(p, a.session, a.action);
     }),
   );
 
@@ -123,13 +136,13 @@ export function buildServer(bench: Bench): McpServer {
       description: 'Retire de l\'enregistrement le dernier pas de la session. La page et les données restent dans leur état ; la réponse donne l\'adresse du pas précédent. Arguments : session.',
       inputSchema: { session: z.string() },
     },
-    guarded((a: any) => bench.undo(a.session)),
+    guarded((a: any) => undo(bench.ofSession(a.session, a.project), a.session)),
   );
 
   register(
     'session_observe',
     { title: 'Observer', description: 'Renvoie l\'état courant de la page de la session, arbre d\'accessibilité entier, sans enregistrer de pas. Arguments : session.', inputSchema: { session: z.string() } },
-    guarded((a: any) => bench.observe(a.session)),
+    guarded((a: any) => observe(bench.ofSession(a.session, a.project), a.session)),
   );
 
   register(
@@ -139,13 +152,13 @@ export function buildServer(bench: Bench): McpServer {
       description: 'Propose les pas enregistrés de la session comme référence du parcours, avec une raison, puis ferme la session. La validation se fait hors des outils des agents. Arguments : session, agent (votre nom), reason.',
       inputSchema: { session: z.string(), agent: z.string(), reason: z.string() },
     },
-    guarded((a: any) => bench.proposeReference(a.session, a.agent, a.reason)),
+    guarded((a: any) => proposals.proposeReference(bench.ofSession(a.session, a.project), a.session, a.agent, a.reason)),
   );
 
   register(
     'session_close',
     { title: 'Fermer une session', description: 'Ferme la session sans rien proposer. Arguments : session.', inputSchema: { session: z.string() } },
-    guarded((a: any) => bench.closeSession(a.session)),
+    guarded((a: any) => closeSession(bench.ofSession(a.session, a.project), a.session)),
   );
 
   register(
@@ -160,8 +173,9 @@ export function buildServer(bench: Bench): McpServer {
       inputSchema: { journey: z.string(), agent: z.string().optional(), detail: z.boolean().optional() },
     },
     guarded(async (a: any) => {
-      const { run, files } = await agentReplay(bench, a.journey, a.agent);
-      return Object.assign(replayReply(run, files, a.detail === true, bench.rules), { [denseReply]: a.detail !== true });
+      const p = bench.pick(a.project);
+      const { run, files } = await agentReplay(p, a.journey, a.agent);
+      return Object.assign(replayReply(run, files, a.detail === true, p.rules), { [denseReply]: a.detail !== true });
     }),
   );
 
@@ -174,7 +188,7 @@ export function buildServer(bench: Bench): McpServer {
         'issue (clean, deviations, failed, error), écarts groupés par zone, valeurs ignorées par règle, défauts d\'affichage à toutes les largeurs. Aucune exécution, référence ni écart écrits en base. Sert à savoir, avant de proposer, que le parcours se rejoue. Arguments : session ou proposal.',
       inputSchema: { session: z.string().optional(), proposal: z.number().int().optional() },
     },
-    guarded((a: any) => rehearse(bench, a)),
+    guarded(async ({ project: name, ...a }: any) => rehearse(a.session !== undefined ? bench.ofSession(a.session, name) : await bench.owner('proposal', a.proposal, name), a)),
   );
 
   register(
@@ -196,7 +210,7 @@ export function buildServer(bench: Bench): McpServer {
         ).describe('Une explication par écart, par groupe d\'écarts ({"deviations": [ids], "explanation": "…"}) ou pour tous les écarts venant d\'un fichier ({"file": "…", "explanation": "…"})'),
       },
     },
-    guarded((a: any) => bench.proposeReplacement(a)),
+    guarded(async ({ project: name, ...a }: any) => proposals.proposeReplacement(await bench.owner('run', a.run, name), a)),
   );
 
   register(
@@ -215,13 +229,16 @@ export function buildServer(bench: Bench): McpServer {
         waitMs: z.number().int().optional().describe('Attente maximale, 60000 par défaut'),
       },
     },
-    guarded(async (a: any) => Object.assign(await awaitResponse(bench, a.after, a.waitMs ?? 60000, a.change, a.paths, a.detail === true), { [denseReply]: a.detail !== true })),
+    guarded(async (a: any) => {
+      const p = a.change !== undefined && (await one(bench.shared.pool, 'select 1 from code_change where id = $1', [a.change])) ? await bench.owner('code_change', a.change, a.project) : bench.pick(a.project);
+      return Object.assign(await awaitResponse(p, a.after, a.waitMs ?? 60000, a.change, a.paths, a.detail === true), { [denseReply]: a.detail !== true });
+    }),
   );
 
   register(
     'deviation_read',
     { title: 'Lire un écart', description: 'Détail d\'un écart : pas de référence, pas observé, couverture et trace complète du pas. Arguments : deviation.', inputSchema: { deviation: z.number().int() } },
-    guarded((a: any) => bench.deviationDetail(a.deviation)),
+    guarded(async (a: any) => deviationDetail(await bench.owner('deviation', a.deviation, a.project), a.deviation)),
   );
 
   register(
@@ -240,9 +257,10 @@ export function buildServer(bench: Bench): McpServer {
       },
     },
     guarded(async (a: any) => {
-      if (a.waitMs && !a.detail) return proposals.decisionOf(bench, a.proposal, a.waitMs);
-      const wait = a.waitMs ? await proposals.awaitDecision(bench, a.proposal, a.waitMs) : undefined;
-      return { ...(wait ? { wait } : {}), ...(a.detail ? await bench.proposalDetail(a.proposal) : await proposals.proposalView(bench, a.proposal)) };
+      const p = await bench.owner('proposal', a.proposal, a.project);
+      if (a.waitMs && !a.detail) return review.decisionOf(p.pool, a.proposal, a.waitMs);
+      const wait = a.waitMs ? await review.awaitDecision(p.pool, a.proposal, a.waitMs) : undefined;
+      return { ...(wait ? { wait } : {}), ...(a.detail ? await review.proposalDetail(p.pool, p.rules, a.proposal) : await proposals.proposalView(p, a.proposal)) };
     }),
   );
 
@@ -253,7 +271,7 @@ export function buildServer(bench: Bench): McpServer {
       description: 'Retire votre proposition en attente : état withdrawn, aucune référence ne change. Seul le proposant la retire. Arguments : proposal, agent (votre nom).',
       inputSchema: { proposal: z.number().int(), agent: z.string() },
     },
-    guarded((a: any) => bench.withdrawProposal(a.proposal, a.agent)),
+    guarded(async (a: any) => review.withdraw((await bench.owner('proposal', a.proposal, a.project)).pool, a.proposal, a.agent)),
   );
 
   register(
@@ -267,13 +285,16 @@ export function buildServer(bench: Bench): McpServer {
         waitMs: z.number().int().optional().describe('Attente maximale, 60000 par défaut'),
       },
     },
-    guarded((a: any) => proposals.awaitProposal(bench, a.after, a.waitMs ?? 60000)),
+    guarded((a: any) => {
+      const p = bench.pick(a.project);
+      return review.awaitProposal(p.pool, a.after, a.waitMs ?? 60000, review.maxWaitMs, p.id);
+    }),
   );
 
   register(
     'coverage_read',
     { title: 'Couverture', description: 'Part de l\'application exercée par les références actives, fonctions par parcours, code modifié non exercé au dernier changement. Aucun argument.', inputSchema: {} },
-    guarded(() => bench.coverage()),
+    guarded((a: any) => coverage(bench.pick(a.project))),
   );
 
   register(
@@ -283,8 +304,8 @@ export function buildServer(bench: Bench): McpServer {
       description: "Règles d'affichage en vigueur pour le projet, lues de sa configuration : largeurs, règles et leurs paramètres, valeurs de référence, exceptions avec leur raison. Aucun argument.",
       inputSchema: {},
     },
-    guarded(async () => {
-      const config = loadDisplay(bench.contract);
+    guarded(async (a: any) => {
+      const config = loadDisplay(bench.pick(a.project).contract);
       return config ? rulesInForce(config) : { display: 'aucune configuration d\'affichage dans le contrat' };
     }),
   );
@@ -294,10 +315,11 @@ export function buildServer(bench: Bench): McpServer {
     {
       title: 'Interroger la base',
       description:
-        'Requête SQL en lecture seule sur la base du banc (tables journey, reference, proposal, validation, capture, capture_step, run, run_step, deviation, span, code_change, response, loop_event, feedback ; vue reference_seen_source : version de chaque script vue par chaque référence active). Argument : sql.',
-      inputSchema: { sql: z.string() },
+        'Requête SQL en lecture seule sur la base du banc, tous projets (tables project, journey, reference, proposal, validation, capture, capture_step, run, run_step, deviation, span, code_change, response, loop_event, feedback, chacune avec project_id ; vue reference_seen_source : version de chaque script vue par chaque référence active). ' +
+        `limit lignes (${queryLimit.default} par défaut, ${queryLimit.max} au plus) à partir de offset ; total et next disent la coupe. Arguments : sql, limit, offset.`,
+      inputSchema: { sql: z.string(), limit: z.number().int().optional(), offset: z.number().int().optional() },
     },
-    guarded((a: any) => bench.query(a.sql)),
+    guarded((a: any) => query(bench.shared.reader, a.sql, a.limit, a.offset)),
   );
 
   register(
@@ -313,7 +335,10 @@ export function buildServer(bench: Bench): McpServer {
         delayMs: z.number().int().optional(),
       },
     },
-    guarded((a: any) => bench.feedback(a)),
+    guarded(async ({ project: name, ...a }: any) => {
+      const named = name !== undefined ? bench.pick(name).id : await journeyProject(bench, `${a.about ?? ''} ${a.text ?? ''}`);
+      return feedback(bench.shared.pool, { ...a, project: named });
+    }),
   );
 
   const followUp = {
@@ -332,15 +357,21 @@ export function buildServer(bench: Bench): McpServer {
         'Un retour utile n\'attend pas de suite. Arguments : feedback, status, commit, reason, by.',
       inputSchema: followUp,
     },
-    guarded((a: any) => bench.settleFeedback(a)),
+    guarded((a: any) => settleFeedback(bench.shared.pool, a)),
   );
 
   return server;
 }
 
+/** Projet d'un parcours nommé dans un texte ; null sans parcours nommé. */
+async function journeyProject(bench: Bench, text: string): Promise<number | null> {
+  const row = await one<{ project_id: number }>(bench.shared.pool, 'select project_id from journey where position(name in $1) > 0 order by length(name) desc limit 1', [text]);
+  return row?.project_id ?? null;
+}
+
 export function startMcpHttp(bench: Bench, port: number): http.Server {
   const httpServer = http.createServer(async (req, res) => {
-    if (req.method === 'GET' && req.url === '/live') return bench.live.serve(req, res);
+    if (req.method === 'GET' && req.url === '/live') return bench.shared.live.serve(req, res);
     if (!req.url?.startsWith('/mcp')) {
       res.writeHead(404);
       res.end();

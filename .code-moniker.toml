@@ -67,17 +67,15 @@ rationale = "L'écran est un processus à part, lancé par la commande."
 
 [[refs.where]]
 id        = "screen-dependency-avoids-engine"
-severity  = "warn"
 expr      = "$screen_source AND $imports => NOT $engine_target"
 message   = "Le serveur de l'écran importe un module du moteur."
-rationale = "Le schéma de composants montre l'écran comme un processus qui lit la base. Limite proposée : l'écran ne dépend que des lectures, pas du moteur. À promouvoir en erreur quand les lectures de l'écran sont séparées du moteur, ou à retirer si l'écran doit employer le moteur."
+rationale = "L'écran est un processus qui lit la base : il emploie les lectures (readings.ts, source-coverage.ts), la validation (review.ts) et les retours (feedback.ts), jamais le moteur."
 
 [[refs.where]]
 id        = "command-dependency-avoids-engine"
-severity  = "warn"
 expr      = "$command_source AND $imports => NOT $engine_target"
 message   = "La commande ctb importe un module du moteur."
-rationale = "La commande parle au banc par le serveur MCP. Limite proposée : elle ne dépend que de la configuration, de la base et du démarrage. À promouvoir quand les lectures de la commande passent par le serveur ou par un module de lecture."
+rationale = "La commande parle au banc par le serveur MCP ; hors de lui, elle ne dépend que de la configuration, de la base, du démarrage, de la validation (review.ts) et des retours (feedback.ts)."
 
 [[refs.where]]
 id        = "playwright-dependency-stays-in-browser-driver"
@@ -87,10 +85,9 @@ rationale = "Le moteur ne connaît que l'interface d'un pilote (driver.ts) ; le 
 
 [[refs.where]]
 id        = "engine-dependency-avoids-assembly"
-severity  = "warn"
 expr      = "$server_source AND NOT $assembly_source AND NOT $daemon_source AND NOT $mcp_source AND NOT $screen_source AND $imports => NOT $assembly_target"
 message   = "Un module du moteur importe l'assemblage (engine.ts)."
-rationale = "L'assemblage importe les modules ; un module qui importe l'assemblage ferme un cycle. Limite proposée : les modules reçoivent une interface étroite. À promouvoir quand cette interface remplace la classe d'assemblage."
+rationale = "L'assemblage importe les modules ; un module qui importe l'assemblage ferme un cycle. Les modules reçoivent l'interface d'un projet (project.ts) ; engine.ts crée un moteur par projet inscrit."
 
 [[refs.where]]
 id        = "protocol-sdk-dependency-stays-in-mcp-and-command"

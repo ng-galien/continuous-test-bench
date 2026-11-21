@@ -4,7 +4,7 @@ import path from 'node:path';
 import * as acorn from 'acorn';
 import * as walk from 'acorn-walk';
 import { diffArrays } from 'diff';
-import { root, type Contract, type SourceDir } from './config.ts';
+import { fileOf, relOf, type Contract, type SourceDir } from './config.ts';
 
 export const hashOf = (content: string) => crypto.createHash('sha256').update(content).digest('hex').slice(0, 16);
 
@@ -23,24 +23,25 @@ export function sourceDirOf(contract: Contract, relPath: string): SourceDir | un
   return matches.sort((a, b) => b.dir.length - a.dir.length)[0];
 }
 
-function sourcesUnder(contract: Contract, dir: string, base: string, files: string[]): void {
+function sourcesUnder(contract: Contract, dir: string, files: string[], at: (rel: string) => string): void {
   let entries: fs.Dirent[];
   try {
-    entries = fs.readdirSync(path.join(base, dir), { withFileTypes: true });
+    entries = fs.readdirSync(at(dir), { withFileTypes: true });
   } catch {
     return;
   }
   for (const entry of entries) {
     if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
     const rel = `${dir}/${entry.name}`;
-    if (entry.isDirectory()) sourcesUnder(contract, rel, base, files);
+    if (entry.isDirectory()) sourcesUnder(contract, rel, files, at);
     else if (sourceDirOf(contract, rel)) files.push(rel);
   }
 }
 
 export function listSources(contract: Contract): string[] {
   const files: string[] = [];
-  for (const s of contract.sources) if (fs.existsSync(path.join(root, s.dir))) sourcesUnder(contract, s.dir, root, files);
+  const at = (rel: string) => fileOf(contract, rel);
+  for (const s of contract.sources) if (fs.existsSync(at(s.dir))) sourcesUnder(contract, s.dir, files, at);
   return [...new Set(files)].sort();
 }
 
@@ -48,10 +49,11 @@ export function listSources(contract: Contract): string[] {
  * Chemins signalés par la surveillance, ramenés à des fichiers sources : un dossier créé ou déplacé donne les fichiers
  * qu'il contient, un dossier disparu donne les fichiers connus qu'il contenait.
  */
-export function expandSourcePaths(contract: Contract, paths: string[], known: string[], base = root): string[] {
+export function expandSourcePaths(contract: Contract, paths: string[], known: string[], base?: string): string[] {
+  const at = (rel: string) => (base ? path.join(base, rel) : fileOf(contract, rel));
   const out: string[] = [];
   for (const rel of paths) {
-    const abs = path.join(base, rel);
+    const abs = at(rel);
     let stat: fs.Stats | undefined;
     try {
       stat = fs.statSync(abs);
@@ -59,7 +61,7 @@ export function expandSourcePaths(contract: Contract, paths: string[], known: st
       stat = undefined;
     }
     if (stat?.isDirectory()) {
-      sourcesUnder(contract, rel, base, out);
+      sourcesUnder(contract, rel, out, at);
       continue;
     }
     const under = stat ? [] : known.filter((k) => k.startsWith(rel + '/'));
@@ -71,10 +73,9 @@ export function expandSourcePaths(contract: Contract, paths: string[], known: st
 
 export function urlToSource(contract: Contract, url: string): { path: string; side: 'server' | 'browser' } | undefined {
   if (url.startsWith('file://')) {
-    const abs = new URL(url).pathname;
-    const rel = path.relative(root, abs).split(path.sep).join('/');
-    const dir = sourceDirOf(contract, rel);
-    return dir && dir.side === 'server' ? { path: rel, side: 'server' } : undefined;
+    const rel = relOf(contract, new URL(url).pathname);
+    const dir = rel ? sourceDirOf(contract, rel) : undefined;
+    return rel && dir && dir.side === 'server' ? { path: rel, side: 'server' } : undefined;
   }
   try {
     const u = new URL(url);
@@ -90,6 +91,9 @@ export function urlToSource(contract: Contract, url: string): { path: string; si
   }
   return undefined;
 }
+
+/** Nom propre de la fonction désignée, sans sa fonction englobante : celui que porte la couverture. */
+export const ownName = (label: string) => label.split(' › ').pop()!;
 
 export type LineChange = {
   oldChanged: number[];

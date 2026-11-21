@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { root, type Contract } from './config.ts';
+import { fileOf, root, type Contract } from './config.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
-import { changedLines, functionIndex, hashOf, innermostFunction, significantLines, sourceDirOf } from './sources.ts';
+import { changedLines, functionIndex, hashOf, innermostFunction, ownName, significantLines, sourceDirOf } from './sources.ts';
 import { isScript, servedPath, type ChangedFile } from './common.ts';
-import type { Bench } from './engine.ts';
+import type { Project } from './project.ts';
 
 const anonymous = (name: string) => name.startsWith('(anonyme');
 
@@ -21,8 +21,7 @@ export function functionName(index: ReturnType<typeof functionIndex>, line: numb
   return named ? `${named.name} › ${inner.name}` : inner.name;
 }
 
-/** Nom propre de la fonction désignée, sans sa fonction englobante : celui que porte la couverture. */
-export const ownName = (label: string) => label.split(' › ').pop()!;
+export { ownName } from './sources.ts';
 
 export type Designation = { file: string; function: string; lines: number[]; pageErrors?: string[]; change?: number };
 
@@ -136,20 +135,20 @@ export function hoistCommonDesignations<G extends { changedFunctions: any[] }>(g
   return { inEveryGroup, groupsByRun: groupsByRun.map((gs) => gs.map((g) => ({ ...g, changedFunctions: g.changedFunctions.filter((f) => !keys.has(key(f))) }))) };
 }
 
-export function changedFunctionsIn(b: Bench, coverage: StepCoverage, files: ChangedFile[], network: { path: string }[] = [], consoleErrors: string[] = []) {
-  return changedFunctionsInStep(b.contract, coverage, files, network, consoleErrors, (f) => b.blobContent.get(f.toHash!) ?? fs.readFileSync(path.join(root, f.path), 'utf8'));
+export function changedFunctionsIn(b: Project, coverage: StepCoverage, files: ChangedFile[], network: { path: string }[] = [], consoleErrors: string[] = []) {
+  return changedFunctionsInStep(b.contract, coverage, files, network, consoleErrors, (f) => b.blobContent.get(f.toHash!) ?? fs.readFileSync(fileOf(b.contract, f.path), 'utf8'));
 }
 
 /** Code modifié non exercé : une fonction que la référence exerçait n'est pas signalée quand une cause établie dans la même exécution l'explique. */
-export async function withoutCauseEffects(b: Bench, uncovered: { file: string; function: string; lines: number[] }[], runs: { journey: string; notExecuted: string[]; deviations: any[] }[]) {
+export async function withoutCauseEffects(b: Project, uncovered: { file: string; function: string; lines: number[] }[], runs: { journey: string; notExecuted: string[]; deviations: any[] }[]) {
   const affected = runs.filter((r) => r.notExecuted.length || r.deviations.some((d) => (d.changedFunctions || []).some((f: any) => causeFacts[f.function]))).map((r) => r.journey);
   if (!uncovered.length || !affected.length) return uncovered;
   const rows = await all<{ path: string; fn: string }>(
     b.pool,
     `select distinct f.key as path, fn->>'name' as fn from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
        join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0, jsonb_each(s.coverage) f, jsonb_array_elements(f.value->'functions') fn
-      where j.name = any($1)`,
-    [affected],
+      where j.name = any($1) and j.project_id = $2`,
+    [affected, b.id],
   );
   const exercised = new Set(rows.map((r) => `${r.path}\u0000${r.fn}`));
   return uncovered.filter((u) => !exercised.has(`${u.file}\u0000${ownName(u.function)}`));
@@ -159,11 +158,17 @@ export async function withoutCauseEffects(b: Bench, uncovered: { file: string; f
  * Code modifié non exercé. Le niveau module d'un script serveur compte comme exercé quand une exécution l'a chargé ou
  * quand le processus observé l'a chargé (loadedServer : chemins des scripts que l'inspecteur a vus analysés).
  */
-export function uncovered(files: ChangedFile[], executed: StepCoverage[], notExecuted: string[] = [], loadedServer: Set<string> = new Set()) {
+export function uncovered(
+  files: ChangedFile[],
+  executed: StepCoverage[],
+  notExecuted: string[] = [],
+  loadedServer: Set<string> = new Set(),
+  read: (rel: string) => string = (rel) => fs.readFileSync(path.join(root, rel), 'utf8'),
+) {
   const out: { file: string; function: string; lines: number[] }[] = [];
   for (const f of files) {
     if (!f.toHash || !isScript(f.path) || notExecuted.includes(f.path)) continue;
-    const content = fs.readFileSync(path.join(root, f.path), 'utf8');
+    const content = read(f.path);
     if (hashOf(content) !== f.toHash) continue;
     const hit = new Set<number>();
     for (const cov of executed) if (cov[f.path]?.hash === f.toHash) cov[f.path].lines.forEach((l) => hit.add(l));
@@ -185,15 +190,16 @@ export function uncovered(files: ChangedFile[], executed: StepCoverage[], notExe
  * passage propre), hors des fichiers du changement courant : leurs lignes sont rapportées à cette version, et chaque
  * désignation qui en vient nomme le changement qui a porté le fichier à sa version courante.
  */
-export async function sinceReference(b: Bench, journey: string, current: ChangedFile[]): Promise<ChangedFile[]> {
+export async function sinceReference(b: Project, journey: string, current: ChangedFile[]): Promise<ChangedFile[]> {
   const inChange = new Set(current.map((f) => f.path));
   const rows = await all<{ id: number; files: ChangedFile[] }>(
     b.pool,
     `select c.id, c.files from code_change c
-      where c.detected_at >= (select cap.started_at from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
-                               join capture cap on cap.id = r.selection_capture_id where j.name = $1)
+      where c.project_id = $2
+        and c.detected_at >= (select cap.started_at from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
+                               join capture cap on cap.id = r.selection_capture_id where j.name = $1 and j.project_id = $2)
       order by c.id`,
-    [journey],
+    [journey, b.id],
   );
   const seen = new Map<string, { from: string | null; change: number }>();
   for (const row of rows) {
@@ -269,7 +275,7 @@ export function settleDesignations(contract: Contract, deviations: SettledDeviat
   return [...changed];
 }
 
-export async function settleRunDesignations(b: Bench, runs: { deviations: any[]; files: ChangedFile[] }[]) {
+export async function settleRunDesignations(b: Project, runs: { deviations: any[]; files: ChangedFile[] }[]) {
   for (const run of runs) {
     for (const d of settleDesignations(b.contract, run.deviations, run.files)) {
       if (d.id) await b.pool.query('update deviation set changed_functions = $2 where id = $1', [d.id, JSON.stringify(d.changedFunctions)]);
@@ -302,7 +308,7 @@ export function leftPages(journey: string, steps: StepTrace[]): Map<string, { jo
 }
 
 /** Code modifié non exercé d'un script dont la page a été quittée pendant un pas : marqué pageLeft, il a pu s'exécuter sans mesure. */
-export async function markLeftPages(b: Bench, uncovered: { file: string; function: string; lines: number[] }[], runIds: number[]) {
+export async function markLeftPages(b: Project, uncovered: { file: string; function: string; lines: number[] }[], runIds: number[]) {
   const browser = uncovered.filter((u) => sourceDirOf(b.contract, u.file)?.side === 'browser');
   if (!browser.length || !runIds.length) return uncovered;
   const rows = await all<{ run: number; journey: string; measures: any; coverage: StepCoverage }>(

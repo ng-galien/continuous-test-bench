@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type pg from 'pg';
-import { root, type Contract } from './config.ts';
+import { fileOf, type Contract } from './config.ts';
 import { executedLines, type StepCoverage, type V8Script } from './coverage.ts';
 import { hashOf, urlToSource } from './sources.ts';
 
@@ -66,7 +66,7 @@ export async function mapCoverage(pool: pg.Pool, contract: Contract, scripts: (V
   for (const script of scripts) {
     const source = urlToSource(contract, script.url);
     if (!source) continue;
-    const file = path.join(root, source.path);
+    const file = fileOf(contract, source.path);
     if (script.source === undefined && !fs.existsSync(file)) continue;
     const content = script.source ?? fs.readFileSync(file, 'utf8');
     const { lines, functions } = executedLines(content, script.functions);

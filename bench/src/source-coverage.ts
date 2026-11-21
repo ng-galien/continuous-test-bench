@@ -129,8 +129,8 @@ export async function fileCoverage(
            from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
            join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0,
            jsonb_array_elements(s.measures->'network') n
-          where split_part(n->>'path', '?', 1) = $1 order by 1`,
-        [served],
+          where split_part(n->>'path', '?', 1) = $1 and j.project_id = (select id from project where name = $2) order by 1`,
+        [served, contract.name],
       )
     : [];
   const onHead = rows.filter((r) => r.cov?.hash === head.version);

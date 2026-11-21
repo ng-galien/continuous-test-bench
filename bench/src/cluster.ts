@@ -58,16 +58,19 @@ export function startCluster(): void {
       env: { ...process.env, LC_ALL: process.env.LC_ALL || 'en_US.UTF-8' },
     });
   }
-  for (const db of ['bench', 'app']) {
-    const exists = execFileSync(
-      path.join(bin, 'psql'),
-      ['-h', pgDir, '-p', String(ports.pg), '-U', 'bench', '-d', 'postgres', '-tAc', `select 1 from pg_database where datname = '${db}'`],
-      { encoding: 'utf8' },
-    ).trim();
-    if (!exists) {
-      execFileSync(path.join(bin, 'createdb'), ['-h', pgDir, '-p', String(ports.pg), '-U', 'bench', db], { stdio: 'ignore' });
-    }
-  }
+  ensureDatabase('bench');
+}
+
+/** Crée une base de la grappe du banc si elle n'existe pas : celle du banc, ou celle d'un projet. */
+export function ensureDatabase(db: string): void {
+  if (!/^[a-z_][a-z0-9_]*$/.test(db)) throw new Error(`Nom de base invalide : ${db}.`);
+  const bin = pgBin();
+  const exists = execFileSync(
+    path.join(bin, 'psql'),
+    ['-h', pgDir, '-p', String(ports.pg), '-U', 'bench', '-d', 'postgres', '-tAc', `select 1 from pg_database where datname = '${db}'`],
+    { encoding: 'utf8' },
+  ).trim();
+  if (!exists) execFileSync(path.join(bin, 'createdb'), ['-h', pgDir, '-p', String(ports.pg), '-U', 'bench', db], { stdio: 'ignore' });
 }
 
 export function stopCluster(): void {

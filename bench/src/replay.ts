@@ -1,33 +1,36 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadDisplay, root, runDir } from './config.ts';
+import { appLogOf, loadDisplay } from './config.ts';
 import { checkInvariants, compareStep, type Deviation, type Measures, type Variables } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { actionTimeoutAfterCauseMs } from './browser.ts';
 import { describeAction, kindOf, openRunner, type Action } from './driver.ts';
 import type { HttpAction } from './http.ts';
-import { activeReference, BenchError, capturedNames, generateValues, journeyByName, saveDisplay, saveStep, sleep, substitute, type ChangedFile, type RunDefect } from './common.ts';
+export { withTimeout } from './common.ts';
+import { activeReference, BenchError, withTimeout, capturedNames, generateValues, journeyByName, saveDisplay, saveStep, sleep, substitute, type ChangedFile, type RunDefect } from './common.ts';
 import type { DisplayConfig } from './display/config.ts';
 import { httpStepView, plumbing, serverFunctions } from './thread.ts';
 import * as designation from './designation.ts';
 import { groupDefects, groupDeviations, zoneGroups } from './response.ts';
-import type { Bench } from './engine.ts';
+import type { Project } from './project.ts';
+import { event, publishState, setPhase } from './state.ts';
+import { session } from './sessions.ts';
 import { placeOf } from './live.ts';
 
-const appLog = () => path.join(runDir, 'app.log');
+const appLog = (b: Pick<Project, 'name'>) => appLogOf(b.name);
 
-export function appLogSize(): number {
+export function appLogSize(b: Pick<Project, 'name'>): number {
   try {
-    return fs.statSync(appLog()).size;
+    return fs.statSync(appLog(b)).size;
   } catch {
     return 0;
   }
 }
 
-export function appLogSince(offset: number): string {
+export function appLogSince(b: Pick<Project, 'name'>, offset: number): string {
   try {
-    const fd = fs.openSync(appLog(), 'r');
+    const fd = fs.openSync(appLog(b), 'r');
     const size = fs.fstatSync(fd).size;
     const buffer = Buffer.alloc(Math.max(0, Math.min(size - offset, 65536)));
     fs.readSync(fd, buffer, 0, buffer.length, Math.max(offset, size - 65536));
@@ -38,11 +41,12 @@ export function appLogSince(offset: number): string {
   }
 }
 
-export function appLogCrashed(offset: number): boolean {
-  return /Failed running/.test(appLogSince(offset));
+export function appLogCrashed(b: Pick<Project, 'name'>, offset: number): boolean {
+  return /Failed running/.test(appLogSince(b, offset));
 }
 
-export function failureFromLog(text: string, rootDir = root): string | null {
+/** Erreur lue dans le journal ; son emplacement est rendu en chemin enregistré (dossier `dir` remplacé par `name`). */
+export function failureFromLog(text: string, dir: string, name?: string): string | null {
   const lines = text.split('\n');
   const i = lines.findIndex((l) => /^\w*(Error|Exception)\b.*:/.test(l) || /^\w+Error: /.test(l));
   if (i < 0) {
@@ -50,44 +54,34 @@ export function failureFromLog(text: string, rootDir = root): string | null {
     return stop ? `processus arrêté sans erreur dans le journal (arrêt demandé par le code, process.exit par exemple) : ${stop.trim()}` : null;
   }
   const location = [...lines.slice(0, i)].reverse().find((l) => /:\d+$/.test(l.trim()));
-  const where = location ? location.trim().replace(rootDir + '/', '') : null;
+  const where = location ? location.trim().replace(dir + '/', name ? name + '/' : '') : null;
   return [where, lines[i].trim()].filter(Boolean).join('\n');
 }
 
-export function lastFailureFromLog(text: string, rootDir = root): string | null {
+export function lastFailureFromLog(text: string, dir: string, name?: string): string | null {
   const start = text.lastIndexOf("Restarting '");
   const segment = start < 0 ? text : text.slice(start);
-  return /Failed running/.test(segment) ? failureFromLog(segment, rootDir) : null;
+  return /Failed running/.test(segment) ? failureFromLog(segment, dir, name) : null;
 }
 
-export function appLogFailure(offset: number): string | null {
-  return failureFromLog(appLogSince(offset));
+export function appLogFailure(b: Pick<Project, 'name' | 'contract'>, offset: number): string | null {
+  return failureFromLog(appLogSince(b, offset), b.contract.dir, b.name);
 }
 
 const runTimeoutMs = Number(process.env.CTB_RUN_TIMEOUT_MS || 60000);
 const stepTimeoutMs = Number(process.env.CTB_STEP_TIMEOUT_MS || 20000);
 
-export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`sans réponse après ${ms} ms`)), ms);
-    promise.then(
-      (v) => (clearTimeout(t), resolve(v)),
-      (e) => (clearTimeout(t), reject(e)),
-    );
-  });
-}
-
 const httpOf = (action: Action) => (kindOf(action) === 'http' ? (action as HttpAction) : null);
 
 export async function replay(
-  b: Bench,
+  b: Project,
   journeyName: string,
   trigger: 'change' | 'agent',
   options: { change?: { id: number; files: ChangedFile[] }; files?: ChangedFile[]; by?: string; shouldAbort?: () => string | null} = {},
 ) {
   const changedFiles = options.change?.files ?? options.files;
-  const journey = await journeyByName(b.pool, journeyName);
-  if (!journey) throw new BenchError(`Parcours inconnu : ${journeyName}.`);
+  const journey = await journeyByName(b.pool, journeyName, b.id);
+  if (!journey) throw new BenchError(`Parcours inconnu dans ${b.name} : ${journeyName}.`);
   const reference = await activeReference(b.pool, journey.id);
   if (!reference) throw new BenchError(`Le parcours ${journeyName} n'a pas de référence validée.`);
   const refCapture = await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [reference.capture_id]);
@@ -99,23 +93,23 @@ export async function replay(
   const values = generateValues(journey.definition.variables);
   const capture = await one<{ id: number }>(
     b.pool,
-    `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash) values ($1, $2, 'run', $3, $4, $5) returning id`,
-    [journey.id, journeyName, options.by ?? null, values, b.rulesHash],
+    `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash, project_id) values ($1, $2, 'run', $3, $4, $5, $6) returning id`,
+    [journey.id, journeyName, options.by ?? null, values, b.rulesHash, b.id],
   );
   const run = await one<{ id: number }>(
     b.pool,
-    `insert into run (journey_id, reference_id, capture_id, change_id, trigger, requested_by) values ($1, $2, $3, $4, $5, $6) returning id`,
-    [journey.id, reference.id, capture!.id, options.change?.id ?? null, trigger, options.by ?? null],
+    `insert into run (journey_id, reference_id, capture_id, change_id, trigger, requested_by, project_id) values ($1, $2, $3, $4, $5, $6, $7) returning id`,
+    [journey.id, reference.id, capture!.id, options.change?.id ?? null, trigger, options.by ?? null, b.id],
   );
-  await b.event('replay-started', { run: run!.id, change: options.change?.id, journey: journeyName, actor: options.by });
-  if (trigger === 'agent' && !b.changeRunning) b.setPhase(`rejeu de ${journeyName} demandé par ${options.by || 'un agent'}`);
+  await event(b, 'replay-started', { run: run!.id, change: options.change?.id, journey: journeyName, actor: options.by });
+  if (trigger === 'agent' && !b.changeRunning) setPhase(b, `rejeu de ${journeyName} demandé par ${options.by || 'un agent'}`);
   b.active.set(run!.id, { journey: journeyName, trigger, startedAt: new Date(), step: 0, steps: refSteps.length, by: options.by ?? null });
-  await b.publishState();
-  const live = b.live.begin({ kind: trigger, journey: journeyName, by: options.by, change: options.change?.id, run: run!.id, total: refSteps.length });
+  await publishState(b);
+  const live = b.live.begin({ project: b.name, kind: trigger, journey: journeyName, by: options.by, change: options.change?.id, run: run!.id, total: refSteps.length });
   let startError: string | null = null;
   const kind = kindOf(refSteps[0]?.action);
   const captured = capturedNames(refSteps.map((r) => r.action));
-  const common = kind === 'http' ? await plumbing(b.pool) : new Set<string>();
+  const common = kind === 'http' ? await plumbing(b.pool, b.id) : new Set<string>();
   const opened = await openRunner(kind, b.browsers, false).catch((e: Error) => {
     startError = `navigateur impossible à démarrer : ${String(e.message || e).split('\n')[0]}`;
     return null;
@@ -161,7 +155,7 @@ export async function replay(
         break;
       }
       b.active.get(run!.id)!.step = ref.ordinal;
-      void b.publishState();
+      void publishState(b);
       const httpAction = httpOf(ref.action);
       b.live.stepStart(live, ref.ordinal, describeAction(ref.action), httpAction ? httpStepView(httpAction, null) : undefined);
       const stepStart = Date.now();
@@ -267,7 +261,7 @@ export async function replay(
     b.active.delete(run!.id);
     if (trigger === 'agent' && !b.changeRunning) b.status = { phase: b.active.size ? b.status.phase : 'au repos', since: new Date() };
     if (opened) await withTimeout(opened.close(), 3000).catch(() => {});
-    await b.publishState();
+    await publishState(b);
   }
   if (outcome === 'interrupted' || outcome === 'error') {
     deviations.length = 0;
@@ -287,7 +281,7 @@ export async function replay(
   await b.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1', [run!.id, outcome, error]);
   await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, values]);
   if (outcome === 'clean') await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
-  await b.event('replay-finished', { run: run!.id, change: options.change?.id, journey: journeyName, detail: { outcome, deviations: deviations.length, error } });
+  await event(b, 'replay-finished', { run: run!.id, change: options.change?.id, journey: journeyName, detail: { outcome, deviations: deviations.length, error } });
   return {
     run: run!.id,
     journey: journeyName,
@@ -312,7 +306,7 @@ export async function replay(
   };
 }
 
-export async function monitorApp(b: Bench): Promise<void> {
+export async function monitorApp(b: Project): Promise<void> {
   let reachable = false;
   try {
     const res = await fetch(b.contract.baseUrl + b.contract.health, { signal: AbortSignal.timeout(1500) });
@@ -324,15 +318,15 @@ export async function monitorApp(b: Bench): Promise<void> {
   if (reachable !== b.app.reachable) {
     b.app = { reachable, since: new Date() };
     if (!reachable) b.downWaiters.splice(0).forEach((w) => w());
-    await b.event(reachable ? 'app-reachable' : 'app-unreachable', { detail: { url: b.contract.baseUrl + b.contract.health } });
-    await b.publishState();
+    await event(b, reachable ? 'app-reachable' : 'app-unreachable', { detail: { url: b.contract.baseUrl + b.contract.health } });
+    await publishState(b);
   }
   if (reachable && b.server.connected === false && !b.changeRunning) {
     const before = b.server.pid;
     await b.server.ensure().catch(() => {});
     if (before && b.server.pid && b.server.pid !== before) {
-      await b.event('app-restarted', { detail: { pidBefore: before, pidAfter: b.server.pid } });
-      await b.publishState();
+      await event(b, 'app-restarted', { detail: { pidBefore: before, pidAfter: b.server.pid } });
+      await publishState(b);
     }
   }
 }
@@ -349,7 +343,7 @@ export function unreachableIn(measures: Pick<Measures, 'url' | 'network'>, error
 }
 
 /** Attend que l'application réponde de nouveau, inspecteur rejoint ; rend false après le délai. */
-export async function waitReachable(b: Bench, ms: number): Promise<boolean> {
+export async function waitReachable(b: Project, ms: number): Promise<boolean> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if (await healthy(b)) {
@@ -361,7 +355,7 @@ export async function waitReachable(b: Bench, ms: number): Promise<boolean> {
   return false;
 }
 
-export async function healthy(b: Bench): Promise<boolean> {
+export async function healthy(b: Project): Promise<boolean> {
   try {
     const res = await fetch(b.contract.baseUrl + b.contract.health, { signal: AbortSignal.timeout(1000) });
     return res.ok;
@@ -370,48 +364,48 @@ export async function healthy(b: Bench): Promise<boolean> {
   }
 }
 
-export async function stoppedDuringReplay(b: Bench, logOffset: number, runs: { journey: string; outcome: string; error?: string }[]) {
+export async function stoppedDuringReplay(b: Project, logOffset: number, runs: { journey: string; outcome: string; error?: string }[]) {
   const deadline = Date.now() + 2500;
-  while (!appLogCrashed(logOffset) && Date.now() < deadline) {
+  while (!appLogCrashed(b, logOffset) && Date.now() < deadline) {
     if (await healthy(b)) break;
     await sleep(100);
   }
-  const crashed = appLogCrashed(logOffset);
+  const crashed = appLogCrashed(b, logOffset);
   if (!crashed && (await healthy(b))) return null;
   const first = runs.find((r) => r.outcome === 'error' && /^application injoignable/.test(r.error || ''))!;
   return {
     message: `l'application s'est arrêtée pendant le rejeu de ${first.journey} : les parcours suivants n'ont pas pu être vérifiés, et le code modifié non exercé n'est pas établi`,
-    cause: crashed ? appLogFailure(logOffset) : null,
+    cause: crashed ? appLogFailure(b, logOffset) : null,
     during: first.journey,
   };
 }
 
-export async function errorRun(b: Bench, journeyName: string, changeId: number, message: string) {
-  const journey = await journeyByName(b.pool, journeyName);
+export async function errorRun(b: Project, journeyName: string, changeId: number, message: string) {
+  const journey = await journeyByName(b.pool, journeyName, b.id);
   const reference = journey ? await activeReference(b.pool, journey.id) : undefined;
   const capture = await one<{ id: number }>(
     b.pool,
-    `insert into capture (journey_id, journey_name, origin, variables, rules_hash, finished_at) values ($1, $2, 'run', '{}', $3, now()) returning id`,
-    [journey?.id ?? null, journeyName, b.rulesHash],
+    `insert into capture (journey_id, journey_name, origin, variables, rules_hash, finished_at, project_id) values ($1, $2, 'run', '{}', $3, now(), $4) returning id`,
+    [journey?.id ?? null, journeyName, b.rulesHash, b.id],
   );
   const run = await one<{ id: number }>(
     b.pool,
-    `insert into run (journey_id, reference_id, capture_id, change_id, trigger, outcome, error, finished_at)
-     values ($1, $2, $3, $4, 'change', 'error', $5, now()) returning id`,
-    [journey!.id, reference!.id, capture!.id, changeId, message],
+    `insert into run (journey_id, reference_id, capture_id, change_id, trigger, outcome, error, finished_at, project_id)
+     values ($1, $2, $3, $4, 'change', 'error', $5, now(), $6) returning id`,
+    [journey!.id, reference!.id, capture!.id, changeId, message, b.id],
   );
-  await b.event('replay-finished', { run: run!.id, change: changeId, journey: journeyName, detail: { outcome: 'error', error: message } });
-  b.live.end(b.live.begin({ kind: 'change', journey: journeyName, change: changeId, run: run!.id }), { outcome: 'error', error: message });
+  await event(b, 'replay-finished', { run: run!.id, change: changeId, journey: journeyName, detail: { outcome: 'error', error: message } });
+  b.live.end(b.live.begin({ project: b.name, kind: 'change', journey: journeyName, change: changeId, run: run!.id }), { outcome: 'error', error: message });
   return { run: run!.id, journey: journeyName, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], display: [] as RunDefect[], executed: [] as StepCoverage[], notExecuted: [] as string[] };
 }
 
-export async function waitForRestart(b: Bench, superseded: () => string | null, logOffset = appLogSize()): Promise<void> {
+export async function waitForRestart(b: Project, superseded: () => string | null, logOffset = appLogSize(b)): Promise<void> {
   const before = b.server.pid;
   b.server.suspend(300);
   const deadline = Date.now() + 15000;
   const restartWindow = Date.now() + 2500;
   while (Date.now() < deadline && !superseded()) {
-    if (appLogCrashed(logOffset)) return;
+    if (appLogCrashed(b, logOffset)) return;
     await b.server.ensure().catch(() => {});
     const restarted = b.server.connected && b.server.pid !== before;
     if (restarted || (Date.now() > restartWindow && b.server.connected)) break;
@@ -419,13 +413,13 @@ export async function waitForRestart(b: Bench, superseded: () => string | null, 
     await sleep(100);
   }
   while (Date.now() < deadline && !superseded()) {
-    if (appLogCrashed(logOffset)) return;
+    if (appLogCrashed(b, logOffset)) return;
     try {
       const res = await fetch(b.contract.baseUrl + b.contract.health, { signal: AbortSignal.timeout(1000) });
       if (res.ok) {
         if (!b.app.reachable) {
           b.app = { reachable: true, since: new Date() };
-          await b.event('app-reachable', { detail: { url: b.contract.baseUrl + b.contract.health } });
+          await event(b, 'app-reachable', { detail: { url: b.contract.baseUrl + b.contract.health } });
         }
         return;
       }
@@ -439,14 +433,14 @@ export async function waitForRestart(b: Bench, superseded: () => string | null, 
  * navigateur visible, avec des variables neuves, et comparés aux pas de l'enregistrement. Aucune exécution, aucune
  * référence ni aucun écart n'est écrit en base.
  */
-export async function rehearse(b: Bench, input: { session?: string; proposal?: number }) {
+export async function rehearse(b: Project, input: { session?: string; proposal?: number }) {
   if ((input.session === undefined) === (input.proposal === undefined)) throw new BenchError('rehearse : donnez session ou proposal, l\'un des deux.');
   let journey: string;
   let captureId: number;
   let spec: Record<string, { kind: 'unique'; prefix: string }>;
   let by: string | null = null;
   if (input.session !== undefined) {
-    const s = b.session(input.session);
+    const s = session(b, input.session);
     by = s.agent;
     journey = s.journey;
     captureId = s.captureId;
@@ -473,9 +467,9 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
   const recordedVars = (await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [captureId]))?.variables ?? {};
   const values = generateValues(spec);
   const t0 = Date.now();
-  const live = b.live.begin({ kind: 'rehearsal', journey, by, total: recorded.length });
+  const live = b.live.begin({ project: b.name, kind: 'rehearsal', journey, by, total: recorded.length });
   const captured = capturedNames(recorded.map((r) => r.action));
-  const common = kindOf(recorded[0].action) === 'http' ? await plumbing(b.pool) : new Set<string>();
+  const common = kindOf(recorded[0].action) === 'http' ? await plumbing(b.pool, b.id) : new Set<string>();
   const tab = await openRunner(kindOf(recorded[0].action), b.browsers, false).catch((e: Error) => {
     b.live.end(live, { outcome: 'error', error: e.message });
     throw e;

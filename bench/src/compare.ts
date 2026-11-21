@@ -333,3 +333,25 @@ export function checkInvariants(m: Measures, inv: Invariants): Deviation[] {
   }
   return breaches;
 }
+
+type RunDeviation = { id?: number; step: number; action: string; measure: string; class: string; kind: string; reference: unknown; observed: unknown; traceId: string; changedFunctions: unknown[] };
+
+/** Écarts identiques regroupés ; avec les règles, une valeur volatile qui diffère d'un écart à l'autre ne sépare pas le groupe (volatile : règles appliquées). */
+export function groupDeviations(deviations: RunDeviation[], rules?: Rules) {
+  const groups: any[] = [];
+  for (const d of deviations) {
+    const { key, rules: applied } = deviationKey(d, rules);
+    const g = groups.find((x) => x.key === key);
+    if (g) {
+      g.ids.push(d.id);
+      g.steps.push(d.step);
+      g.traceIds.push(d.traceId);
+      if (applied.length && (g.reference !== d.reference || g.observed !== d.observed)) g.volatile = applied;
+      for (const f of d.changedFunctions as any[]) if (!g.changedFunctions.some((x: any) => x.file === f.file && x.function === f.function)) g.changedFunctions.push(f);
+    } else {
+      groups.push({ key, ids: [d.id], steps: [d.step], firstAction: d.action, measure: d.measure, class: d.class, kind: d.kind, reference: d.reference, observed: d.observed, traceIds: [d.traceId], changedFunctions: [...(d.changedFunctions as any[])] });
+    }
+  }
+  return groups.map(({ key, ...g }) => g);
+}
+

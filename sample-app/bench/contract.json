@@ -3,7 +3,7 @@
   "baseUrl": "http://127.0.0.1:4460",
   "health": "/health",
   "start": {
-    "cwd": "sample-app",
+    "cwd": ".",
     "command": ["node", "--watch", "--require", "./otel.js", "--inspect=127.0.0.1:9339", "server.js"],
     "env": {
       "APP_PORT": "4460",
@@ -24,10 +24,10 @@
     "browser": { "adapter": "chromium-v8" }
   },
   "sources": [
-    { "dir": "sample-app", "side": "server", "exclude": ["public", "e2e", "bench", "playwright.config.js", "package.json"] },
-    { "dir": "sample-app/public", "side": "browser", "urlPrefix": "/static/" }
+    { "dir": ".", "side": "server", "exclude": ["public", "e2e", "bench", "playwright.config.js", "package.json"] },
+    { "dir": "public", "side": "browser", "urlPrefix": "/static/" }
   ],
-  "rules": "rules.json",
-  "invariants": "invariants.json",
-  "display": "display.json"
+  "rules": "bench/rules.json",
+  "invariants": "bench/invariants.json",
+  "display": "bench/display.json"
 }

@@ -1,209 +1,222 @@
 import type pg from 'pg';
-import { loadInvariants, loadRules, type Contract, type Invariants, type Rules } from './config.ts';
+import { loadInvariants, loadProject, loadRules } from './config.ts';
 import { Browsers } from './browser.ts';
 import { ServerCoverage } from './inspector.ts';
-import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
-import type { ChangedFile, JourneyDefinition } from './common.ts';
-import * as feedbacks from './feedback.ts';
+import { BenchSourceProvider } from './source-provider.ts';
+import { BenchError, insertEvent, Slots } from './common.ts';
+import { all, one } from './db.ts';
 import { Live } from './live.ts';
-import * as proposals from './proposals.ts';
-import * as readings from './readings.ts';
-import * as replays from './replay.ts';
-import * as response from './response.ts';
-import * as selection from './selection.ts';
-import * as recording from './sessions.ts';
-import type { Session } from './sessions.ts';
+import type { Project, Shared } from './project.ts';
+import { monitorApp } from './replay.ts';
+import { onSourcesChanged, parallelReplays, startWatching } from './selection.ts';
+import { closeSession } from './sessions.ts';
 import * as state from './state.ts';
 
-/** Banc : état partagé et points d'entrée ; chaque responsabilité vit dans son module. */
+/** Projet inscrit, tel que la table project le porte. */
+export type ProjectRow = { id: number; name: string; dir: string };
+
+/** Moteur d'un projet : son contrat, sa couverture serveur, sa surveillance ; les ressources communes viennent du banc. */
+export function createProject(shared: Shared, row: ProjectRow): Project {
+  const contract = loadProject(row.dir);
+  if (contract.name !== row.name) throw new Error(`Le contrat de ${row.dir} nomme le projet ${contract.name}, inscrit sous le nom ${row.name}.`);
+  return {
+    id: row.id,
+    name: row.name,
+    shared,
+    pool: shared.pool,
+    reader: shared.reader,
+    browsers: shared.browsers,
+    live: shared.live,
+    contract,
+    rules: loadRules(contract),
+    invariants: loadInvariants(contract),
+    rulesHash: '',
+    invariantsHash: '',
+    server: new ServerCoverage(contract.coverage.server?.address || '127.0.0.1:9229'),
+    sources: new BenchSourceProvider(shared.pool, contract),
+    status: { phase: 'au repos', since: new Date() },
+    app: { reachable: false, since: new Date() },
+    lastDownAt: 0,
+    downWaiters: [],
+    appFailure: null,
+    active: new Map(),
+    sessions: new Map(),
+    changeChain: Promise.resolve(),
+    activitySeq: 0,
+    queuedPaths: [],
+    queuedAt: undefined,
+    queuedOrigin: 'watch',
+    changeRunning: false,
+    carriedPaths: [],
+    carriedChanges: [],
+    blobContent: new Map(),
+    responseWaiters: [],
+  };
+}
+
+/** Banc : les ressources communes et un moteur par projet inscrit. */
 export class Bench {
-  pool: pg.Pool;
-  reader: pg.Pool;
-  contract: Contract;
-  rules: Rules;
-  invariants: Invariants;
-  rulesHash = '';
-  invariantsHash = '';
-  server: ServerCoverage;
-  sources: SourceProvider;
-
-  // state.ts
-  status: { phase: string; since: Date } = { phase: 'au repos', since: new Date() };
+  shared: Shared;
+  projects = new Map<string, Project>();
   startedAt = new Date();
+  private watching = new Map<string, { close(): void }>();
+  private failed = new Map<string, string>();
 
-  // browser.ts
-  browsers = new Browsers();
-
-  // replay.ts
-  app: { reachable: boolean; since: Date } = { reachable: false, since: new Date() };
-  lastDownAt = 0;
-  downWaiters: (() => void)[] = [];
-  appFailure: { message: string; cause: string | null; at: Date } | null = null;
-  active = new Map<number, { journey: string; trigger: string; startedAt: Date; step: number; steps: number; by: string | null }>();
-
-  // sessions.ts
-  sessions = new Map<string, Session>();
-
-  // selection.ts
-  changeChain: Promise<unknown> = Promise.resolve();
-  activitySeq = 0;
-  queuedPaths: string[] = [];
-  queuedAt: Date | undefined;
-  queuedOrigin: 'watch' | 'startup' = 'watch';
-  changeRunning = false;
-  carriedPaths: string[] = [];
-  carriedChanges: number[] = [];
-  blobContent = new Map<string, string>();
-
-  // response.ts
-  responseWaiters: (() => void)[] = [];
-
-  // live.ts
-  live = new Live();
-
-  constructor(pool: pg.Pool, reader: pg.Pool, contract: Contract, sources?: SourceProvider) {
-    this.pool = pool;
-    this.reader = reader;
-    this.contract = contract;
-    this.sources = sources ?? new BenchSourceProvider(pool, contract);
-    this.rules = loadRules(contract);
-    this.invariants = loadInvariants(contract);
-    this.server = new ServerCoverage(contract.coverage.server?.address || '127.0.0.1:9229');
+  constructor(pool: pg.Pool, reader: pg.Pool) {
+    this.shared = { pool, reader, browsers: new Browsers(), live: new Live(), slots: new Slots(parallelReplays), publish: () => this.publish() };
   }
 
-  init() {
-    return state.init(this);
+  /** Accorde les moteurs aux projets inscrits : démarre les nouveaux, arrête les retirés. */
+  async reconcile(): Promise<void> {
+    const rows = await all<ProjectRow>(this.shared.pool, 'select id, name, dir from project where dir is not null and retired_at is null order by id');
+    for (const [name, p] of this.projects) if (!rows.some((r) => r.id === p.id && r.dir === p.contract.dir)) await this.stop(name);
+    for (const row of rows) {
+      if (this.projects.has(row.name)) continue;
+      await this.start(row).then(
+        () => this.failed.delete(row.name),
+        (error) => {
+          const message = (error as Error).message;
+          if (this.failed.get(row.name) !== message) console.error(`${row.name} : moteur non démarré : ${message}`);
+          this.failed.set(row.name, message);
+        },
+      );
+    }
   }
 
-  event(kind: string, fields: { change?: number; run?: number; proposal?: number; journey?: string; actor?: string; detail?: unknown }) {
-    return state.event(this, kind, fields);
+  private async start(row: ProjectRow) {
+    const p = createProject(this.shared, row);
+    const { drift, closedRuns } = await state.init(p);
+    this.projects.set(p.name, p);
+    this.watching.set(p.name, startWatching(p));
+    await monitorApp(p).catch(() => {});
+    await state.event(p, 'project-started', { detail: { dir: row.dir } });
+    await this.publish();
+    if (closedRuns.length) console.log(`${p.name} : exécutions closes au démarrage (interrompues) : ${closedRuns.join(', ')}`);
+    console.log(`${p.name} : moteur prêt (${row.dir})`);
+    if (!drift.length) return;
+    console.log(`${p.name} : sources changées pendant l'arrêt du banc : ${drift.join(', ')}`);
+    const startedAt = new Date();
+    void (async () => {
+      const deadline = Date.now() + 20000;
+      while (!p.app.reachable && Date.now() < deadline) {
+        await monitorApp(p).catch(() => {});
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      onSourcesChanged(p, drift, startedAt, 'startup');
+    })();
   }
 
-  setPhase(phase: string) {
-    return state.setPhase(this, phase);
+  private async stop(name: string) {
+    const p = this.projects.get(name);
+    if (!p) return;
+    this.watching.get(name)?.close();
+    this.watching.delete(name);
+    this.projects.delete(name);
+    await shutdownProject(p);
+    await insertEvent(this.shared.pool, p.id, 'project-stopped', {}).catch(() => {});
+    await this.publish();
+    console.log(`${name} : moteur arrêté`);
   }
 
-  publishState() {
-    return state.publishState(this);
+  /** Projet d'un appel : nommé, ou le seul inscrit ; sinon refus avec la liste des projets. */
+  pick(name?: string): Project {
+    if (name !== undefined) {
+      const p = this.projects.get(name);
+      if (!p) throw new BenchError(`Projet inconnu : ${name}. Projets inscrits : ${this.names()}.`);
+      return p;
+    }
+    if (this.projects.size === 1) return [...this.projects.values()][0];
+    throw new BenchError(this.projects.size ? `Plusieurs projets inscrits : donnez project, parmi ${this.names()}.` : 'Aucun projet inscrit : ctb project add <dossier>.');
+  }
+
+  names() {
+    return [...this.projects.keys()].join(', ') || 'aucun';
+  }
+
+  /** Projet qui porte une ligne de la base (exécution, écart, proposition, changement) ; `name`, s'il est donné, doit concorder. */
+  async owner(table: 'run' | 'proposal' | 'code_change' | 'deviation', id: number, name?: string): Promise<Project> {
+    const sql =
+      table === 'deviation'
+        ? 'select p.name from deviation d join run r on r.id = d.run_id join project p on p.id = r.project_id where d.id = $1'
+        : `select p.name from ${table} t join project p on p.id = t.project_id where t.id = $1`;
+    const row = await one<{ name: string }>(this.shared.pool, sql, [id]);
+    const labels = { run: 'Exécution', proposal: 'Proposition', code_change: 'Changement', deviation: 'Écart' } as const;
+    if (!row) throw new BenchError(`${labels[table]} inconnu${table === 'proposal' ? 'e' : ''} : ${id}.`);
+    if (name !== undefined && name !== row.name) throw new BenchError(`${labels[table]} ${id} : projet ${row.name}, pas ${name}.`);
+    const p = this.projects.get(row.name);
+    if (!p) throw new BenchError(`${labels[table]} ${id} : projet ${row.name}, non inscrit.`);
+    return p;
+  }
+
+  /** Projet d'une session ouverte ; `name`, s'il est donné, doit concorder. */
+  ofSession(id: string, name?: string): Project {
+    for (const p of this.projects.values()) {
+      if (!p.sessions.has(id)) continue;
+      if (name !== undefined && name !== p.name) throw new BenchError(`Session ${id} : projet ${p.name}, pas ${name}.`);
+      return p;
+    }
+    throw new BenchError(`Session inconnue ou fermée : ${id}.`);
   }
 
   state() {
-    return state.state(this);
+    const projects = [...this.projects.values()].map((p) => state.state(p));
+    const busy = projects.filter((p) => p.phase !== 'au repos');
+    return {
+      phase: busy.length ? busy.map((p) => (projects.length > 1 ? `${p.project} : ${p.phase}` : p.phase)).join(' ; ') : 'au repos',
+      since: busy.length ? busy.map((p) => p.since).sort((x, y) => +x - +y)[0] : (projects.map((p) => p.since).sort((x, y) => +y - +x)[0] ?? this.startedAt),
+      activeRuns: projects.flatMap((p) => p.activeRuns),
+      sessions: projects.flatMap((p) => p.sessions),
+      projects,
+    };
   }
 
-  shutdown() {
-    return state.shutdown(this);
+  async publish(): Promise<void> {
+    const s = this.state();
+    const apps = s.projects.map((p) => p.app);
+    await this.shared.pool
+      .query(
+        `insert into bench_state (id, phase, phase_since, active_runs, app_reachable, app_since, app_pid, sessions, bench_since, projects, updated_at)
+         values (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+         on conflict (id) do update set phase = excluded.phase, phase_since = excluded.phase_since, active_runs = excluded.active_runs,
+           app_reachable = excluded.app_reachable, app_since = excluded.app_since, app_pid = excluded.app_pid,
+           sessions = excluded.sessions, bench_since = excluded.bench_since, projects = excluded.projects, updated_at = now()`,
+        [
+          s.phase,
+          s.since,
+          JSON.stringify(s.activeRuns),
+          apps.every((a) => a.reachable),
+          apps.map((a) => a.since).sort((x, y) => +y - +x)[0] ?? this.startedAt,
+          apps.length === 1 ? (apps[0].pid ?? null) : null,
+          JSON.stringify(s.sessions),
+          this.startedAt,
+          JSON.stringify(s.projects.map(({ activeRuns, sessions, ...p }) => ({ ...p, activeRuns: activeRuns.length, sessions: sessions.length }))),
+        ],
+      )
+      .catch(() => {});
   }
 
-  noteSourceActivity() {
-    return selection.noteSourceActivity(this);
+  /** Surveillance d'une seconde : instance de chaque projet, puis inscriptions. */
+  async monitor(): Promise<void> {
+    await Promise.all([...this.projects.values()].map((p) => monitorApp(p).catch(() => {})));
+    await this.reconcile();
   }
 
-  onSourcesChanged(paths: string[], detectedAt: Date, origin: 'watch' | 'startup' = 'watch') {
-    return selection.onSourcesChanged(this, paths, detectedAt, origin);
+  async shutdown(): Promise<void> {
+    for (const name of [...this.projects.keys()]) {
+      this.watching.get(name)?.close();
+      await shutdownProject(this.projects.get(name)!);
+    }
+    this.projects.clear();
+    await this.shared.browsers.close();
   }
+}
 
-  replay(
-    journeyName: string,
-    trigger: 'change' | 'agent',
-    options: { change?: { id: number; files: ChangedFile[] }; files?: ChangedFile[]; by?: string; shouldAbort?: () => string | null } = {},
-  ) {
-    return replays.replay(this, journeyName, trigger, options);
+async function shutdownProject(p: Project): Promise<void> {
+  for (const [run] of p.active) {
+    await p.pool
+      .query(`update run set outcome = 'interrupted', error = 'banc arrêté pendant le rejeu', finished_at = now() where id = $1 and finished_at is null`, [run])
+      .catch(() => {});
   }
-
-  monitorApp() {
-    return replays.monitorApp(this);
-  }
-
-  awaitResponse(after: number | undefined, timeoutMs: number, change?: number) {
-    return response.awaitResponse(this, after, timeoutMs, change);
-  }
-
-  openSession(input: { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables'] }) {
-    return recording.openSession(this, input);
-  }
-
-  session(id: string) {
-    return recording.session(this, id);
-  }
-
-  act(sessionId: string, rawAction: unknown) {
-    return recording.act(this, sessionId, rawAction);
-  }
-
-  actAll(sessionId: string, actions: unknown[]) {
-    return recording.actAll(this, sessionId, actions);
-  }
-
-  undo(sessionId: string) {
-    return recording.undo(this, sessionId);
-  }
-
-  observe(sessionId: string) {
-    return recording.observe(this, sessionId);
-  }
-
-  closeSession(sessionId: string, reason: 'fermée' | 'proposée' | 'arrêt du banc' = 'fermée') {
-    return recording.closeSession(this, sessionId, reason);
-  }
-
-  proposeReference(sessionId: string, agent: string, reason: string) {
-    return proposals.proposeReference(this, sessionId, agent, reason);
-  }
-
-  proposeReplacement(input: { run: number; agent: string; reason: string; explanations: { deviation?: number; deviations?: number[]; explanation: string }[] }) {
-    return proposals.proposeReplacement(this, input);
-  }
-
-  withdrawProposal(proposalId: number, by: string) {
-    return proposals.withdraw(this, proposalId, by);
-  }
-
-  decide(proposalId: number, decision: 'validated' | 'rejected', by: string, reason: string) {
-    return proposals.decide(this, proposalId, decision, by, reason);
-  }
-
-  proposalDetail(id: number) {
-    return proposals.proposalDetail(this, id);
-  }
-
-  pendingProposals() {
-    return proposals.pendingProposals(this);
-  }
-
-  feedback(input: Parameters<typeof feedbacks.feedback>[1]) {
-    return feedbacks.feedback(this, input);
-  }
-
-  settleFeedback(input: Parameters<typeof feedbacks.settleFeedback>[1]) {
-    return feedbacks.settleFeedback(this, input);
-  }
-
-  withdrawFeedback(input: Parameters<typeof feedbacks.withdrawFeedback>[1]) {
-    return feedbacks.withdrawFeedback(this, input);
-  }
-
-  listFeedback(filter: { status?: string } = {}) {
-    return feedbacks.listFeedback(this, filter);
-  }
-
-  listJourneys() {
-    return readings.listJourneys(this);
-  }
-
-  deviationDetail(id: number) {
-    return readings.deviationDetail(this, id);
-  }
-
-  coverage() {
-    return readings.coverage(this);
-  }
-
-  coverageMap() {
-    return readings.coverageMap(this);
-  }
-
-  query(sql: string) {
-    return readings.query(this, sql);
-  }
+  for (const id of [...p.sessions.keys()]) await closeSession(p, id, 'arrêt du banc').catch(() => {});
+  p.server.close();
 }

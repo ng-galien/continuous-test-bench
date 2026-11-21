@@ -6,7 +6,8 @@ import { describeAction, kindOf, openRunner, type Action, type DriverKind, type 
 import { httpActionProblem, httpVocabulary, type HttpAction } from './http.ts';
 import { BenchError, generateValues, journeyByName, placeholders, saveStep, substitute, validateAction, type JourneyDefinition } from './common.ts';
 import { unreachableIn, waitReachable } from './replay.ts';
-import type { Bench } from './engine.ts';
+import type { Project } from './project.ts';
+import { event, publishState } from './state.ts';
 import { placeOf } from './live.ts';
 import { httpStepView, plumbing, plumbingShare, serverFunctions } from './thread.ts';
 
@@ -127,24 +128,33 @@ export function summarizeStep(step: StepResult, breaches: Deviation[], previous?
   };
 }
 
-export async function openSession(b: Bench, input: { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables'] }) {
+export async function openSession(b: Project, input: { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables'] }) {
   if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
   if (!/^[a-z0-9][a-z0-9-]*$/.test(input.journey)) throw new BenchError('Nom de parcours invalide : minuscules, chiffres et tirets.');
-  const existing = await journeyByName(b.pool, input.journey);
+  const taken = await one<{ project: string }>(
+    b.pool,
+    `select p.name as project from journey j join project p on p.id = j.project_id where j.name = $1 and j.project_id <> $2
+     union all
+     select p.name from proposal x join project p on p.id = x.project_id where x.journey_name = $1 and x.project_id <> $2 and x.status = 'pending'
+     limit 1`,
+    [input.journey, b.id],
+  );
+  if (taken) throw new BenchError(`Le nom de parcours ${input.journey} est pris par le projet ${taken.project}.`);
+  const existing = await journeyByName(b.pool, input.journey, b.id);
   const title = input.title || existing?.title;
   if (!title) throw new BenchError('Nouveau parcours : donnez un titre.');
   const variables = input.variables || existing?.definition.variables || {};
   const values = generateValues(variables);
   const capture = await one<{ id: number }>(
     b.pool,
-    `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash) values ($1, $2, 'session', $3, $4, $5) returning id`,
-    [existing?.id ?? null, input.journey, input.agent, values, b.rulesHash],
+    `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash, project_id) values ($1, $2, 'session', $3, $4, $5, $6) returning id`,
+    [existing?.id ?? null, input.journey, input.agent, values, b.rulesHash, b.id],
   );
   const id = crypto.randomBytes(6).toString('hex');
-  const live = b.live.begin({ kind: 'session', journey: input.journey, by: input.agent });
+  const live = b.live.begin({ project: b.name, kind: 'session', journey: input.journey, by: input.agent });
   b.sessions.set(id, { id, agent: input.agent, journey: input.journey, title, variables, values, generated: { ...values }, captureId: capture!.id, tab: null, kind: null, steps: [], startedAt: new Date(), lastActionAt: null, live });
-  await b.event('session-opened', { journey: input.journey, actor: input.agent, detail: { session: id, capture: capture!.id } });
-  await b.publishState();
+  await event(b, 'session-opened', { journey: input.journey, actor: input.agent, detail: { session: id, capture: capture!.id } });
+  await publishState(b);
   return {
     session: id,
     journey: input.journey,
@@ -154,14 +164,14 @@ export async function openSession(b: Bench, input: { journey: string; agent: str
   };
 }
 
-export function session(b: Bench, id: string): Session {
+export function session(b: Project, id: string): Session {
   const s = b.sessions.get(id);
   if (!s) throw new BenchError(`Session inconnue ou fermée : ${id}.`);
   return s;
 }
 
-export async function act(b: Bench, sessionId: string, rawAction: unknown) {
-  const s = b.session(sessionId);
+export async function act(b: Project, sessionId: string, rawAction: unknown) {
+  const s = session(b, sessionId);
   const kind = kindOf(rawAction);
   const problem = kind === 'http' ? httpActionProblem(rawAction) : null;
   if (problem) {
@@ -226,7 +236,7 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
     place: placeOf(step.measures.url),
     deviations: breaches.length,
     ...(httpAction
-      ? { http: httpStepView(httpAction, step.measures, { diffs: breaches, functions: serverFunctions(step.coverage, await plumbing(b.pool), [], null) }) }
+      ? { http: httpStepView(httpAction, step.measures, { diffs: breaches, functions: serverFunctions(step.coverage, await plumbing(b.pool, b.id), [], null) }) }
       : {}),
   });
   const previous = s.steps.at(-1);
@@ -243,13 +253,13 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
   }
   const versions = await recordingVersions(b.pool, s.captureId);
   s.lastActionAt = new Date();
-  await b.publishState();
+  await publishState(b);
   return {
     step: step.outcome === 'done' ? ordinal : null,
     recorded: step.outcome === 'done',
     ...(step.outcome === 'done' ? { codeVersion: versions.steps.at(-1)?.codeVersion ?? null } : {}),
     ...(versions.mixed ? { codeVersions: versions.groups, codeVersionsNote: versions.note } : {}),
-    ...summarizeStep(step, breaches, previous, await plumbing(b.pool)),
+    ...summarizeStep(step, breaches, previous, await plumbing(b.pool, b.id)),
     ...(step.outcome === 'failed' ? { note: "Action impossible : le pas n'est pas enregistré ; la page est dans l'état observé." } : {}),
   };
 }
@@ -258,7 +268,7 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
  * Plusieurs actions en un appel, dans l'ordre : l'enregistrement s'arrête au premier pas non enregistré (action refusée,
  * impossible, retenue ou application injoignable) et le nomme. Chaque pas enregistré est résumé ; le dernier rendu en entier.
  */
-export async function actAll(b: Bench, sessionId: string, actions: unknown[]) {
+export async function actAll(b: Project, sessionId: string, actions: unknown[]) {
   if (!Array.isArray(actions) || !actions.length) throw new BenchError('session_act : actions est une liste non vide d\'actions.');
   const recorded: Record<string, unknown>[] = [];
   let last: any = null;
@@ -268,20 +278,20 @@ export async function actAll(b: Bench, sessionId: string, actions: unknown[]) {
       result = await act(b, sessionId, actions[i]);
     } catch (error) {
       if (!(error instanceof BenchError)) throw error;
-      return { recorded, steps: b.session(sessionId).steps.length, stoppedAt: { index: i + 1, action: actions[i], reason: error.message }, notRun: actions.length - i - 1, ...(last ? { last } : {}) };
+      return { recorded, steps: session(b, sessionId).steps.length, stoppedAt: { index: i + 1, action: actions[i], reason: error.message }, notRun: actions.length - i - 1, ...(last ? { last } : {}) };
     }
     last = result;
     if (!result.recorded) {
       const reason = result.held ?? result.refused ?? result.error ?? result.note ?? 'pas non enregistré';
-      return { recorded, steps: b.session(sessionId).steps.length, stoppedAt: { index: i + 1, action: actions[i], reason }, notRun: actions.length - i - 1, last };
+      return { recorded, steps: session(b, sessionId).steps.length, stoppedAt: { index: i + 1, action: actions[i], reason }, notRun: actions.length - i - 1, last };
     }
     if (result.status !== undefined) {
       const { recorded: _r, codeVersion: _c, outcome: _o, error: _e, ...detail } = result;
       recorded.push(detail);
     } else recorded.push({ step: result.step, action: result.action, url: result.url, durationMs: result.durationMs, ...(result.breaches?.length ? { breaches: result.breaches.length } : {}) });
   }
-  const http = b.session(sessionId).kind === 'http';
-  return { recorded, steps: b.session(sessionId).steps.length, ...(http ? {} : { last }) };
+  const http = session(b, sessionId).kind === 'http';
+  return { recorded, steps: session(b, sessionId).steps.length, ...(http ? {} : { last }) };
 }
 
 type VersionGroup = { steps: string; codeVersion: number | null };
@@ -304,8 +314,10 @@ export function versionGroups(steps: { ordinal: number; codeVersion: number | nu
  */
 export async function recordingVersions(pool: pg.Pool, captureId: number) {
   await pool.query(
-    `update capture_step s set code_version = (select max(c.id) from code_change c where c.detected_at <= s.started_at)
-      where s.capture_id = $1 and s.code_version is distinct from (select max(c.id) from code_change c where c.detected_at <= s.started_at)`,
+    `with k as (select project_id from capture where id = $1)
+     update capture_step s set code_version = (select max(c.id) from code_change c, k where c.detected_at <= s.started_at and c.project_id = k.project_id)
+      where s.capture_id = $1
+        and s.code_version is distinct from (select max(c.id) from code_change c, k where c.detected_at <= s.started_at and c.project_id = k.project_id)`,
     [captureId],
   );
   const rows = await all<{ ordinal: number; code_version: number | null }>(
@@ -324,7 +336,7 @@ export async function recordingVersions(pool: pg.Pool, captureId: number) {
   };
 }
 
-async function refuseDuringRestart(b: Bench, s: Session, step: StepResult, signal: string) {
+async function refuseDuringRestart(b: Project, s: Session, step: StepResult, signal: string) {
   const back = await waitReachable(b, restartWaitMs);
   const previous = s.steps.at(-1)?.measures.url;
   let restored: string | null = null;
@@ -333,8 +345,8 @@ async function refuseDuringRestart(b: Bench, s: Session, step: StepResult, signa
     restored = await s.tab!.restore(target);
   }
   s.lastActionAt = new Date();
-  await b.event('session-step-refused', { journey: s.journey, actor: s.agent, detail: { session: s.id, action: describeAction(step.action), signal } });
-  await b.publishState();
+  await event(b, 'session-step-refused', { journey: s.journey, actor: s.agent, detail: { session: s.id, action: describeAction(step.action), signal } });
+  await publishState(b);
   return {
     step: null,
     recorded: false,
@@ -349,8 +361,8 @@ async function refuseDuringRestart(b: Bench, s: Session, step: StepResult, signa
 }
 
 /** Retire le dernier pas enregistré de la session ; la page reste dans l'état observé. */
-export async function undo(b: Bench, sessionId: string) {
-  const s = b.session(sessionId);
+export async function undo(b: Project, sessionId: string) {
+  const s = session(b, sessionId);
   const last = s.steps.pop();
   if (!last) throw new BenchError('Aucun pas enregistré dans cette session.');
   const ordinal = s.steps.length + 1;
@@ -358,8 +370,8 @@ export async function undo(b: Bench, sessionId: string) {
   b.live.dropStep(s.live, ordinal);
   s.refused = null;
   s.lastActionAt = new Date();
-  await b.event('session-step-removed', { journey: s.journey, actor: s.agent, detail: { session: s.id, step: ordinal, action: describeAction(last.action) } });
-  await b.publishState();
+  await event(b, 'session-step-removed', { journey: s.journey, actor: s.agent, detail: { session: s.id, step: ordinal, action: describeAction(last.action) } });
+  await publishState(b);
   const previous = s.steps.at(-1);
   return {
     removed: { step: ordinal, action: describeAction(last.action) },
@@ -372,21 +384,21 @@ export async function undo(b: Bench, sessionId: string) {
   };
 }
 
-export async function observe(b: Bench, sessionId: string) {
-  const s = b.session(sessionId);
+export async function observe(b: Project, sessionId: string) {
+  const s = session(b, sessionId);
   if (!s.tab) return { steps: 0, note: 'aucun pas : le pilote naît au premier pas' };
   const m = (await s.tab.observe()) as Record<string, unknown>;
   return s.kind === 'http' ? { ...m, steps: s.steps.length } : { url: m.url, aria: m.aria, pageHeight: m.pageHeight, steps: s.steps.length };
 }
 
-export async function closeSession(b: Bench, sessionId: string, reason: 'fermée' | 'proposée' | 'arrêt du banc' = 'fermée') {
-  const s = b.session(sessionId);
+export async function closeSession(b: Project, sessionId: string, reason: 'fermée' | 'proposée' | 'arrêt du banc' = 'fermée') {
+  const s = session(b, sessionId);
   b.sessions.delete(sessionId);
   b.live.end(s.live, { outcome: reason });
   await s.tab?.close();
   await recordingVersions(b.pool, s.captureId);
   await b.pool.query('update capture set finished_at = now() where id = $1', [s.captureId]);
-  await b.event('session-closed', { journey: s.journey, actor: s.agent, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason } });
-  await b.publishState();
+  await event(b, 'session-closed', { journey: s.journey, actor: s.agent, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason } });
+  await publishState(b);
   return { closed: sessionId };
 }

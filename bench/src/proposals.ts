@@ -6,17 +6,21 @@ import { all, one } from './db.ts';
 import { describeAction } from './driver.ts';
 import type { HttpAction } from './http.ts';
 import { activeReference, ajv, BenchError, validateJourney, type JourneyDefinition, capturedNames } from './common.ts';
-import type { Bench } from './engine.ts';
+import type { Project } from './project.ts';
+import { event } from './state.ts';
+import { closeSession, session } from './sessions.ts';
+import { httpOfStep, noRules, writtenIn } from './review.ts';
+export { awaitDecision, awaitProposal, capNote, decisionOf, maxWaitMs, writtenIn } from './review.ts';
 import { urlToSource } from './sources.ts';
 import { recordingVersions } from './sessions.ts';
 
 /** Propositions en attente sur un parcours, pour prévenir un second proposant. */
-export async function pendingOn(b: Bench, journey: string, except?: number) {
+export async function pendingOn(b: Project, journey: string, except?: number) {
   return all<{ proposal: number; kind: string; run: number | null; proposedBy: string; createdAt: Date }>(
     b.pool,
     `select id as proposal, kind, run_id as run, proposed_by as "proposedBy", created_at as "createdAt" from proposal
-      where journey_name = $1 and status = 'pending' and id <> $2 order by id`,
-    [journey, except ?? 0],
+      where journey_name = $1 and status = 'pending' and id <> $2 and project_id = $3 order by id`,
+    [journey, except ?? 0, b.id],
   );
 }
 
@@ -28,20 +32,20 @@ const pendingWarning = (journey: string, others: { proposal: number; proposedBy:
       }
     : {};
 
-export async function proposeReference(b: Bench, sessionId: string, agent: string, reason: string) {
-  const s = b.session(sessionId);
+export async function proposeReference(b: Project, sessionId: string, agent: string, reason: string) {
+  const s = session(b, sessionId);
   if (!reason?.trim()) throw new BenchError('Une raison est obligatoire.');
   if (!s.steps.length) throw new BenchError('La session ne contient aucun pas réussi.');
   const definition: JourneyDefinition = { name: s.journey, title: s.title, variables: s.variables, actions: s.steps.map((st) => st.action) };
   if (!validateJourney(definition)) throw new BenchError(`Parcours invalide : ${ajv.errorsText(validateJourney.errors)}`);
   const proposal = await one<{ id: number }>(
     b.pool,
-    `insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition) values ($1, 'reference', $2, $3, $4, $5) returning id`,
-    [s.journey, s.captureId, agent || s.agent, reason, definition],
+    `insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition, project_id) values ($1, 'reference', $2, $3, $4, $5, $6) returning id`,
+    [s.journey, s.captureId, agent || s.agent, reason, definition, b.id],
   );
-  await b.event('proposal', { proposal: proposal!.id, journey: s.journey, actor: agent || s.agent, detail: { kind: 'reference', steps: s.steps.length } });
+  await event(b, 'proposal', { proposal: proposal!.id, journey: s.journey, actor: agent || s.agent, detail: { kind: 'reference', steps: s.steps.length } });
   const versions = await recordingVersions(b.pool, s.captureId);
-  await b.closeSession(sessionId, 'proposée');
+  await closeSession(b, sessionId, 'proposée');
   return {
     proposal: proposal!.id,
     status: 'pending',
@@ -59,7 +63,7 @@ export const matchesPath = (file: string, p: string) => file.startsWith(p) || fi
  * Origine de chaque écart d'une exécution : fichiers désignés (fonctions modifiées exécutées) et, pour une requête,
  * le fichier servi à son adresse ; avec les changements qui ont touché ces fichiers depuis la version vue par la référence.
  */
-export async function originsOf(b: Bench, runId: number) {
+export async function originsOf(b: Project, runId: number) {
   const rows = await all<{ id: number; measure: string; reference: unknown; observed: unknown; changed_functions: any[] }>(
     b.pool,
     'select id, measure, reference, observed, changed_functions from deviation where run_id = $1 order by id',
@@ -91,8 +95,8 @@ export async function originsOf(b: Bench, runId: number) {
     const ids = await all<{ id: number }>(
       b.pool,
       `select id from code_change where files @> jsonb_build_array(jsonb_build_object('path', $1::text))
-          and ($2::timestamptz is null or detected_at > $2) and ($3::timestamptz is null or detected_at <= $3) order by id`,
-      [file, window?.since ?? null, window?.until ?? null],
+          and ($2::timestamptz is null or detected_at > $2) and ($3::timestamptz is null or detected_at <= $3) and project_id = $4 order by id`,
+      [file, window?.since ?? null, window?.until ?? null, b.id],
     );
     changes.set(file, ids.map((r) => r.id));
   }
@@ -136,13 +140,13 @@ export function assignExplanations(
 }
 
 export async function proposeReplacement(
-  b: Bench,
+  b: Project,
   input: { run: number; agent: string; reason: string; files?: string[]; explanations: { deviation?: number; deviations?: number[]; file?: string; explanation: string }[] },
 ) {
   if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
   if (!input.reason?.trim()) throw new BenchError('Une raison est obligatoire.');
-  const run = await one<{ id: number; journey_id: number; capture_id: number; outcome: string }>(b.pool, 'select * from run where id = $1', [input.run]);
-  if (!run) throw new BenchError(`Exécution inconnue : ${input.run}.`);
+  const run = await one<{ id: number; journey_id: number; capture_id: number; outcome: string; project_id: number }>(b.pool, 'select * from run where id = $1', [input.run]);
+  if (!run || (run.project_id !== undefined && run.project_id !== b.id)) throw new BenchError(`Exécution inconnue dans ${b.name} : ${input.run}.`);
   if (run.outcome === 'failed') throw new BenchError('Un pas de cette exécution n\'a pas pu être rejoué : réenregistrez le parcours en session.');
   if (run.outcome !== 'deviations') throw new BenchError('Cette exécution ne présente aucun écart : rien à remplacer.');
   const active = await activeReference(b.pool, run.journey_id);
@@ -182,11 +186,11 @@ export async function proposeReplacement(
   const journey = await one<{ name: string; definition: JourneyDefinition }>(b.pool, 'select name, definition from journey where id = $1', [run.journey_id]);
   const proposal = await one<{ id: number }>(
     b.pool,
-    `insert into proposal (journey_name, kind, capture_id, run_id, proposed_by, reason, explanations, definition)
-     values ($1, 'replacement', $2, $3, $4, $5, $6, $7) returning id`,
-    [journey!.name, run.capture_id, run.id, input.agent, input.reason, JSON.stringify([...explained].map(([deviation, e]) => ({ deviation, ...e }))), journey!.definition],
+    `insert into proposal (journey_name, kind, capture_id, run_id, proposed_by, reason, explanations, definition, project_id)
+     values ($1, 'replacement', $2, $3, $4, $5, $6, $7, $8) returning id`,
+    [journey!.name, run.capture_id, run.id, input.agent, input.reason, JSON.stringify([...explained].map(([deviation, e]) => ({ deviation, ...e }))), journey!.definition, b.id],
   );
-  await b.event('proposal', { proposal: proposal!.id, run: run.id, journey: journey!.name, actor: input.agent, detail: { kind: 'replacement', replaces: active?.id } });
+  await event(b, 'proposal', { proposal: proposal!.id, run: run.id, journey: journey!.name, actor: input.agent, detail: { kind: 'replacement', replaces: active?.id } });
   return {
     proposal: proposal!.id,
     status: 'pending',
@@ -198,241 +202,8 @@ export async function proposeReplacement(
   };
 }
 
-export async function decide(b: Bench, proposalId: number, decision: 'validated' | 'rejected', by: string, reason: string) {
-  if (!by?.trim()) throw new BenchError('Le nom de celui qui valide est obligatoire (--by).');
-  if (!reason?.trim()) throw new BenchError('Une raison est obligatoire (--reason).');
-  const proposal = await one<any>(b.pool, 'select * from proposal where id = $1', [proposalId]);
-  if (!proposal) throw new BenchError(`Proposition inconnue : ${proposalId}.`);
-  if (proposal.status !== 'pending') throw new BenchError(`La proposition ${proposalId} est déjà ${proposal.status === 'validated' ? 'validée' : 'refusée'}.`);
-  if (by.trim() === proposal.proposed_by.trim()) throw new BenchError('Aucun agent ne valide sa propre proposition : le nom de celui qui valide est celui du proposant.');
-  const client = await b.pool.connect();
-  try {
-    await client.query('begin');
-    const validation = (
-      await client.query('insert into validation (proposal_id, decision, validated_by, reason) values ($1, $2, $3, $4) returning id', [proposalId, decision, by, reason])
-    ).rows[0];
-    await client.query('update proposal set status = $2 where id = $1', [proposalId, decision]);
-    let referenceId: number | null = null;
-    if (decision === 'validated' && proposal.kind === 'replacement') {
-      const base = (
-        await client.query(
-          'select r.reference_id, (select id from reference a where a.journey_id = r.journey_id and a.replaced_at is null) as active from run r where r.id = $1',
-          [proposal.run_id],
-        )
-      ).rows[0];
-      if (base.reference_id !== base.active) {
-        throw new BenchError(
-          `L'exécution ${proposal.run_id} a été comparée à la référence ${base.reference_id}, qui n'est plus la référence active (${base.active}) : rejouez et proposez de nouveau.`,
-        );
-      }
-    }
-    if (decision === 'validated') {
-      const def = proposal.definition as JourneyDefinition;
-      const journey = (
-        await client.query(
-          `insert into journey (name, title, definition) values ($1, $2, $3)
-           on conflict (name) do update set title = excluded.title, definition = excluded.definition returning id`,
-          [def.name, def.title, def],
-        )
-      ).rows[0];
-      await client.query('update capture set journey_id = $2 where id = $1', [proposal.capture_id, journey.id]);
-      const previous = (await client.query('select id from reference where journey_id = $1 and replaced_at is null', [journey.id])).rows[0];
-      if (previous) await client.query('update reference set replaced_at = now() where id = $1', [previous.id]);
-      referenceId = (
-        await client.query(
-          `insert into reference (journey_id, capture_id, proposal_id, validation_id, selection_capture_id) values ($1, $2, $3, $4, $2) returning id`,
-          [journey.id, proposal.capture_id, proposalId, validation.id],
-        )
-      ).rows[0].id;
-      if (previous) await client.query('update reference set replaced_by = $2 where id = $1', [previous.id, referenceId]);
-    }
-    await client.query(
-      'insert into loop_event (kind, proposal_id, run_id, journey_name, actor, detail) values ($1, $2, $3, $4, $5, $6)',
-      [decision === 'validated' ? 'validation' : 'rejection', proposalId, proposal.run_id, proposal.journey_name, by, { reason, reference: referenceId }],
-    );
-    await client.query('commit');
-    return { proposal: proposalId, decision, by, reason, reference: referenceId };
-  } catch (error) {
-    await client.query('rollback');
-    throw error;
-  } finally {
-    client.release();
-  }
-}
-
-/** Retrait d'une proposition en attente par son proposant : aucune référence ne change. */
-export async function withdraw(b: Bench, proposalId: number, by: string) {
-  if (!by?.trim()) throw new BenchError('Le nom de qui retire la proposition est obligatoire.');
-  const proposal = await one<{ id: number; status: string; proposed_by: string; journey_name: string; run_id: number | null }>(b.pool, 'select * from proposal where id = $1', [proposalId]);
-  if (!proposal) throw new BenchError(`Proposition inconnue : ${proposalId}.`);
-  if (proposal.status !== 'pending') throw new BenchError(`La proposition ${proposalId} n'est plus en attente (${proposal.status}).`);
-  if (by.trim() !== proposal.proposed_by.trim()) throw new BenchError(`Seul son proposant, ${proposal.proposed_by}, retire la proposition ${proposalId}.`);
-  const row = await one<{ withdrawn_at: Date }>(
-    b.pool,
-    `update proposal set status = 'withdrawn', withdrawn_by = $2, withdrawn_at = now() where id = $1 and status = 'pending' returning withdrawn_at`,
-    [proposalId, by.trim()],
-  );
-  if (!row) throw new BenchError(`La proposition ${proposalId} n'est plus en attente.`);
-  await b.event('proposal-withdrawn', { proposal: proposalId, run: proposal.run_id ?? undefined, journey: proposal.journey_name, actor: by.trim() });
-  return { proposal: proposalId, status: 'withdrawn', by: by.trim(), at: row.withdrawn_at };
-}
-
-export async function proposalDetail(b: Bench, id: number) {
-  const proposal = await one<any>(b.pool, 'select * from proposal where id = $1', [id]);
-  if (!proposal) throw new BenchError(`Proposition inconnue : ${id}.`);
-  const capture = await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [proposal.capture_id]);
-  const variables = capture?.variables || {};
-  const rows = await all<any>(
-    b.pool,
-    'select ordinal, action, measures, breaches, duration_ms, trace_id from capture_step where capture_id = $1 and ordinal > 0 order by ordinal',
-    [proposal.capture_id],
-  );
-  const steps = rows.map((r) => {
-    const m = r.measures as Measures;
-    const ignored: { measure: string; value: string; asCompared: string; rules: string[] }[] = [];
-    const note = (measure: string, value: string) => {
-      const masked = mask(value, measure, writtenIn(value, r.action, variables) ? noRules : b.rules, variables);
-      const vars = Object.entries(variables).filter(([, v]) => v && value.includes(v)).map(([k]) => '${' + k + '}');
-      if (masked.rules.length || vars.length) ignored.push({ measure, value, asCompared: masked.masked, rules: [...vars, ...masked.rules] });
-    };
-    note('url', m.url);
-    m.aria.forEach((l) => note('aria', l));
-    m.text.forEach((l) => note('text', l));
-    m.network.forEach((n) => note('network', n.path));
-    bodyEntries(m.http?.body).forEach((e) => note('body', `${e.path}: ${e.value}`));
-    if (m.http) return { step: r.ordinal, action: describeAction(r.action), ...httpOfStep(m, r.action), invariants: r.breaches.length ? r.breaches : 'respectés', durationMs: r.duration_ms, traceId: r.trace_id, ignoredAtReplay: ignored };
-    return {
-      step: r.ordinal,
-      action: describeAction(r.action),
-      url: m.url,
-      aria: m.aria,
-      network: m.network.filter((n) => n.type !== 'stylesheet').map((n) => `${n.method} ${n.path} → ${n.failure || n.status} (${n.durationMs} ms)`),
-      console: m.console,
-      invariants: r.breaches.length ? r.breaches : 'respectés',
-      pageHeight: m.pageHeight,
-      durationMs: r.duration_ms,
-      traceId: r.trace_id,
-      ignoredAtReplay: ignored,
-    };
-  });
-  const explanations = new Map((proposal.explanations || []).map((e: any) => [Number(e.deviation), e.explanation]));
-  const deviations = proposal.run_id
-    ? (
-        await all<any>(b.pool, 'select id, ordinal as step, measure, class, kind, reference, observed, changed_functions from deviation where run_id = $1 order by id', [
-          proposal.run_id,
-        ])
-      ).map((d) => ({ ...d, before: d.reference, after: d.observed, explanation: explanations.get(d.id) ?? null }))
-    : [];
-  const validation = await one(b.pool, 'select decision, validated_by, reason, at from validation where proposal_id = $1', [id]);
-  return {
-    proposal: {
-      id: proposal.id,
-      journey: proposal.journey_name,
-      kind: proposal.kind,
-      status: proposal.status,
-      run: proposal.run_id,
-      proposedBy: proposal.proposed_by,
-      reason: proposal.reason,
-      createdAt: proposal.created_at,
-    },
-    variables,
-    deviations,
-    steps,
-    validation,
-  };
-}
-
-export async function pendingProposals(b: Bench) {
-  return all(
-    b.pool,
-    `select p.id, p.journey_name, p.kind, p.run_id, p.proposed_by, p.reason, p.created_at,
-            (select f.id from run r join reference f on f.id = r.reference_id where r.id = p.run_id and f.replaced_at is not null) as compared_reference_replaced
-       from proposal p where p.status = 'pending' order by p.id`,
-  );
-}
-
-/** Attente maximale d'un outil qui attend un événement ; au-delà, l'appelant rappelle. */
-export const maxWaitMs = 120000;
-const pollMs = 250;
-
-/** Attend, sans que l'appelant sonde, que `ready` rende une valeur ; rend undefined au délai. */
-export async function waitFor<T>(ready: () => Promise<T | undefined>, waitMs: number, interval = pollMs, max = maxWaitMs): Promise<T | undefined> {
-  const deadline = Date.now() + Math.min(Math.max(waitMs || 0, 0), max);
-  for (;;) {
-    const value = await ready();
-    if (value !== undefined) return value;
-    const left = deadline - Date.now();
-    if (left <= 0) return undefined;
-    await new Promise((r) => setTimeout(r, Math.min(interval, left)));
-  }
-}
-
-/** Première proposition en attente de numéro supérieur à `after`, attendue au plus `waitMs`. */
-/** Attente plafonnée : dite dans la réponse quand la durée demandée dépasse le plafond. */
-export const capNote = (waitMs: number, max: number) =>
-  waitMs > max ? { waitCappedMs: max, waitNote: `Attente demandée ${waitMs} ms, plafonnée à ${max} ms : rappelez pour attendre davantage.` } : {};
-
-export async function awaitProposal(b: Bench, after: number | undefined, waitMs: number, max = maxWaitMs) {
-  const t0 = Date.now();
-  const found = await waitFor(
-    () =>
-      one<any>(
-        b.pool,
-        `select id, journey_name as journey, kind, run_id as run, proposed_by as "proposedBy", reason, created_at as "createdAt",
-                (select count(*)::int from proposal q where q.status = 'pending') as "pendingNow"
-           from proposal where status = 'pending' and id > $1 order by id limit 1`,
-        [after ?? 0],
-      ),
-    waitMs,
-    pollMs,
-    max,
-  );
-  if (found) {
-    const { pendingNow, ...proposal } = found;
-    return { proposal, pendingNow, waitedMs: Date.now() - t0, ...capNote(waitMs, max), next: `proposal_wait {"after": ${proposal.id}} attend la suivante ; proposal_read {"proposal": ${proposal.id}} la montre.` };
-  }
-  return { proposal: null, waitedMs: Date.now() - t0, ...capNote(waitMs, max), note: `Aucune proposition en attente de numéro supérieur à ${after ?? 0} pendant l'attente ; rappelez avec le même after.` };
-}
-
-/** Attend la décision sur une proposition, au plus `waitMs` ; rend l'état atteint et la durée d'attente. */
-export async function awaitDecision(b: Bench, id: number, waitMs: number, max = maxWaitMs) {
-  const t0 = Date.now();
-  if (!(await one(b.pool, 'select 1 from proposal where id = $1', [id]))) throw new BenchError(`Proposition inconnue : ${id}.`);
-  const status = await waitFor(async () => {
-    const row = await one<{ status: string; replaced: boolean }>(
-      b.pool,
-      `select p.status, exists (select 1 from run r join reference f on f.id = r.reference_id where r.id = p.run_id and f.replaced_at is not null) as replaced
-         from proposal p where p.id = $1`,
-      [id],
-    );
-    return row && row.status !== 'pending' ? row.status : row?.replaced ? 'pending, référence comparée remplacée' : undefined;
-  }, waitMs, pollMs, max);
-  return { status: status ?? 'pending', waitedMs: Date.now() - t0, ...capNote(waitMs, max) };
-}
-
-/** Décision d'une proposition, attendue au plus `waitMs` : statut, validateur, raison, référence née de la validation. */
-export async function decisionOf(b: Bench, id: number, waitMs: number, max = maxWaitMs) {
-  const wait = await awaitDecision(b, id, waitMs, max);
-  const row = await one<any>(
-    b.pool,
-    `select p.journey_name as journey, v.validated_by as by, v.reason, v.at, (select r.id from reference r where r.proposal_id = p.id) as reference
-       from proposal p left join validation v on v.proposal_id = p.id where p.id = $1`,
-    [id],
-  );
-  return {
-    proposal: id,
-    journey: row.journey,
-    status: wait.status,
-    ...(row.by ? { by: row.by, reason: row.reason, at: row.at } : {}),
-    ...(row.reference ? { reference: row.reference } : {}),
-    waitedMs: wait.waitedMs,
-    ...(wait.waitCappedMs ? { waitCappedMs: wait.waitCappedMs } : {}),
-    view: `proposal_read {"proposal": ${id}} rend la vue complète.`,
-  };
-}
-
 /** Référence contre laquelle une proposition compare, référence active du parcours et, si elles diffèrent, le remplacement survenu depuis. */
-export async function comparedTo(b: Bench, proposal: { id: number; kind: string; status: string; journey_name: string; run_id: number | null; created_at: Date }) {
+export async function comparedTo(b: Project, proposal: { id: number; kind: string; status: string; journey_name: string; run_id: number | null; created_at: Date }) {
   const base = proposal.run_id
     ? await one<{ id: number }>(b.pool, 'select reference_id as id from run where id = $1', [proposal.run_id])
     : await one<{ id: number }>(
@@ -467,7 +238,7 @@ export async function comparedTo(b: Bench, proposal: { id: number; kind: string;
 }
 
 /** Versions des fichiers vues par une capture, par chemin, d'après sa couverture. */
-async function sourcesSeen(b: Bench, captureId: number) {
+async function sourcesSeen(b: Project, captureId: number) {
   const rows = await all<{ path: string; hash: string }>(
     b.pool,
     `select distinct key as path, value->>'hash' as hash from capture_step s, jsonb_each(s.coverage) where s.capture_id = $1 and jsonb_typeof(s.coverage) = 'object'`,
@@ -476,8 +247,8 @@ async function sourcesSeen(b: Bench, captureId: number) {
   return new Map(rows.map((r) => [r.path, r.hash]));
 }
 
-async function currentSources(b: Bench) {
-  return new Set((await all<{ path: string }>(b.pool, 'select path from source_head')).map((r) => r.path));
+async function currentSources(b: Project) {
+  return new Set((await all<{ path: string }>(b.pool, "select path from source_head where starts_with(path, $1 || '/')", [b.name])).map((r) => r.path));
 }
 
 /** Un fichier vu par la référence et pas par la proposition n'est retiré que s'il n'existe plus ; sinon il est non vu par cette exécution. */
@@ -506,30 +277,6 @@ export function compareSources(before: Map<string, string>, after: Map<string, s
 
 const networkLine = (n: { method: string; path: string; status: number; failure?: string; type?: string }) => `${n.method} ${n.path} → ${n.failure || n.status}${n.type === 'stylesheet' ? ' (feuille de style)' : ''}`;
 
-const noRules: Rules = { version: 0, volatile: [], budgets: {} as Rules['budgets'] };
-
-/** Valeur écrite telle quelle dans l'action du pas (le 0 de GET /api/books/0) : aucune règle volatile ne s'y applique. */
-export function writtenIn(value: string, action: unknown, variables: Variables): boolean {
-  let v = value.trim().replace(/^https?:\/\/[^/]+/, '');
-  for (const [k, x] of Object.entries(variables)) if (x) v = v.split(x).join('${' + k + '}');
-  return v.length > 1 && JSON.stringify(action).includes(JSON.stringify(v).slice(1, -1));
-}
-
-/** Échange d'un pas HTTP pour le validateur : requête envoyée (en-têtes, corps), statut, en-têtes retenus, corps, valeurs capturées. */
-function httpOfStep(m: Measures, action: HttpAction) {
-  const h = m.http!;
-  const { headers, json, form } = action.request;
-  return {
-    request: `${h.method} ${h.path}`,
-    ...(headers ? { requestHeaders: headers } : {}),
-    ...(json !== undefined ? { requestBody: json } : form ? { requestBody: form } : {}),
-    status: h.status,
-    headers: h.headers,
-    body: h.body,
-    ...(Object.keys(h.captured).length ? { captured: h.captured } : {}),
-  };
-}
-
 /** Ce qui change d'un pas au suivant : url, lignes de l'arbre ajoutées et retirées. */
 export function stepChanges(previous: Measures | undefined, current: Measures) {
   if (!previous) return { url: current.url, aria: current.aria };
@@ -550,7 +297,7 @@ export function stepChanges(previous: Measures | undefined, current: Measures) {
 }
 
 /** Vue courte d'une proposition pour le validateur ; `detail` rend la vue complète (proposalDetail). */
-export async function proposalView(b: Bench, id: number) {
+export async function proposalView(b: Project, id: number) {
   const proposal = await one<any>(b.pool, 'select * from proposal where id = $1', [id]);
   if (!proposal) throw new BenchError(`Proposition inconnue : ${id}.`);
   const capture = await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [proposal.capture_id]);
@@ -674,18 +421,19 @@ export async function proposalView(b: Bench, id: number) {
  * (dernier changement détecté avant son début), avec leur parcours, état, nombre d'écarts et si leurs explications sont
  * les mêmes que celles de cette proposition.
  */
-async function siblings(b: Bench, proposal: { id: number; run_id: number; explanations: any[] }) {
+async function siblings(b: Project, proposal: { id: number; run_id: number; explanations: any[] }) {
   const texts = (e: any[]) => JSON.stringify([...new Set((e || []).map((x: any) => x.explanation))].sort());
   const rows = await all<{ id: number; journey: string; status: string; run: number; explanations: any[]; deviations: number; version: number | null }>(
     b.pool,
-    `with v as (select (select max(c.id) from code_change c where c.detected_at <= r.started_at) as version from run r where r.id = $1)
+    `with v as (select (select max(c.id) from code_change c where c.detected_at <= r.started_at and c.project_id = r.project_id) as version from run r where r.id = $1)
      select p.id, p.journey_name as journey, p.status, p.run_id as run, p.explanations,
             (select count(*)::int from deviation d where d.run_id = p.run_id) as deviations, v.version
        from proposal p join run r on r.id = p.run_id, v
       where p.kind = 'replacement' and p.id <> $2
-        and (select max(c.id) from code_change c where c.detected_at <= r.started_at) is not distinct from v.version
+        and r.project_id = $3
+        and (select max(c.id) from code_change c where c.detected_at <= r.started_at and c.project_id = r.project_id) is not distinct from v.version
       order by p.id`,
-    [proposal.run_id, proposal.id],
+    [proposal.run_id, proposal.id, b.id],
   );
   const own = texts(proposal.explanations);
   return rows.map((r) => ({ proposal: r.id, journey: r.journey, status: r.status, run: r.run, deviationCount: r.deviations, codeVersion: r.version, sameExplanations: texts(r.explanations) === own }));

@@ -214,18 +214,6 @@ alter table feedback add constraint feedback_status_check check (
 comment on column reference.capture_id is 'Enregistrement validé : les pas auxquels chaque rejeu est comparé.';
 comment on column reference.selection_capture_id is 'Version vue par la référence : capture de son dernier passage propre, l''enregistrement validé puis chaque rejeu sans écart.';
 
-create or replace view reference_seen_source as
-select j.name as journey, r.id as reference, c.id as capture, c.origin, run.id as run, c.finished_at as seen_at,
-       f.key as path, f.value->>'hash' as hash, count(*)::int as steps
-  from reference r
-  join journey j on j.id = r.journey_id
-  join capture c on c.id = r.selection_capture_id
-  left join run on run.capture_id = c.id
-  join capture_step s on s.capture_id = c.id and s.ordinal > 0
-  cross join lateral jsonb_each(s.coverage) f
- where r.replaced_at is null
- group by j.name, r.id, c.id, c.origin, run.id, c.finished_at, f.key, f.value->>'hash';
-
 alter table capture_step add column if not exists display jsonb;
 comment on column capture_step.display is 'Affichage mesuré du pas : largeurs et durée de chacune, défauts par règle avec l''image de leur largeur (null : non mesuré).';
 create table if not exists display_image (
@@ -259,4 +247,68 @@ begin
 end $$;
 
 grant usage on schema public to bench_reader;
+grant select on all tables in schema public to bench_reader;
+
+create table if not exists project (
+  id serial primary key,
+  name text not null unique,
+  dir text,
+  registered_at timestamptz,
+  retired_at timestamptz,
+  created_at timestamptz not null default now()
+);
+comment on table project is 'Projet observé : dossier qui porte bench/contract.json. Inscrit : dir connu et retired_at nul.';
+
+do $$
+begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'journey' and column_name = 'project_id') then
+    if exists (select 1 from journey) or exists (select 1 from code_change) or exists (select 1 from capture) then
+      insert into project (name, created_at)
+      values ('sample-app', least((select min(created_at) from journey), (select min(detected_at) from code_change), (select min(started_at) from capture), now()))
+      on conflict (name) do nothing;
+    end if;
+    alter table journey add column project_id int references project (id);
+    alter table capture add column project_id int references project (id);
+    alter table run add column project_id int references project (id);
+    alter table reference add column project_id int references project (id);
+    alter table code_change add column project_id int references project (id);
+    alter table proposal add column project_id int references project (id);
+    alter table loop_event add column project_id int references project (id);
+    alter table feedback add column project_id int references project (id);
+    update journey set project_id = (select id from project where name = 'sample-app');
+    update capture set project_id = (select id from project where name = 'sample-app');
+    update run set project_id = (select id from project where name = 'sample-app');
+    update reference set project_id = (select id from project where name = 'sample-app');
+    update code_change set project_id = (select id from project where name = 'sample-app');
+    update proposal set project_id = (select id from project where name = 'sample-app');
+    update loop_event set project_id = (select id from project where name = 'sample-app')
+     where change_id is not null or run_id is not null or proposal_id is not null or journey_name is not null
+        or kind like 'app-%' or kind like 'contract-%' or kind like 'session-%' or kind like 'change-%';
+    update feedback f set project_id = (select id from project where name = 'sample-app')
+     where exists (select 1 from journey j where position(j.name in coalesce(f.about, '') || ' ' || f.text) > 0);
+  end if;
+end $$;
+
+create index if not exists journey_project on journey (project_id);
+create index if not exists run_project on run (project_id, id);
+create index if not exists code_change_project on code_change (project_id, id);
+create index if not exists proposal_project on proposal (project_id, id);
+
+alter table capture_step add column if not exists warnings jsonb not null default '[]';
+comment on column capture_step.warnings is 'Avertissements du pas : traces serveur reçues en nombre insuffisant, couverture serveur absente.';
+alter table bench_state add column if not exists projects jsonb not null default '[]';
+comment on column bench_state.projects is 'État de chaque projet inscrit : phase, rejeux en cours, sessions, instance joignable ou non.';
+
+create or replace view reference_seen_source as
+select j.name as journey, r.id as reference, c.id as capture, c.origin, run.id as run, c.finished_at as seen_at,
+       f.key as path, f.value->>'hash' as hash, count(*)::int as steps, j.project_id
+  from reference r
+  join journey j on j.id = r.journey_id
+  join capture c on c.id = r.selection_capture_id
+  left join run on run.capture_id = c.id
+  join capture_step s on s.capture_id = c.id and s.ordinal > 0
+  cross join lateral jsonb_each(s.coverage) f
+ where r.replaced_at is null
+ group by j.name, r.id, c.id, c.origin, run.id, c.finished_at, f.key, f.value->>'hash', j.project_id;
+
 grant select on all tables in schema public to bench_reader;

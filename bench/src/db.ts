@@ -23,7 +23,17 @@ export async function all<T = any>(pool: pg.Pool, sql: string, params: unknown[]
   return result.rows as T[];
 }
 
-export async function readOnlyQuery(pool: pg.Pool, sql: string, limit = 200): Promise<{ rows: unknown[]; truncated: boolean }> {
+export const queryLimit = { default: 200, max: 2000 };
+
+/** Requête en lecture seule : `limit` lignes à partir de `offset` ; `total` et `next` disent la coupe. */
+export async function readOnlyQuery(
+  pool: pg.Pool,
+  sql: string,
+  limit = queryLimit.default,
+  offset = 0,
+): Promise<{ rows: unknown[]; truncated: boolean; total: number; offset?: number; next?: { offset: number } }> {
+  if (!(limit >= 1 && limit <= queryLimit.max)) throw new Error(`limit : de 1 à ${queryLimit.max}.`);
+  if (!(offset >= 0)) throw new Error('offset : 0 ou plus.');
   const client = await pool.connect();
   try {
     await client.query('begin transaction read only');
@@ -33,7 +43,15 @@ export async function readOnlyQuery(pool: pg.Pool, sql: string, limit = 200): Pr
     if (Array.isArray(result)) {
       throw new Error(`Une seule requête est admise par appel ; ${result.length} requêtes séparées par un point-virgule ont été reçues.`);
     }
-    return { rows: result.rows.slice(0, limit), truncated: result.rows.length > limit };
+    const total = result.rows.length;
+    const end = offset + limit;
+    return {
+      rows: result.rows.slice(offset, end),
+      truncated: end < total || offset > 0,
+      total,
+      ...(offset ? { offset } : {}),
+      ...(end < total ? { next: { offset: end } } : {}),
+    };
   } catch (error: any) {
     await client.query('rollback').catch(() => {});
     if (error?.code === '42703' || error?.code === '42P01') {

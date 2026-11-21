@@ -32,6 +32,7 @@ export type LiveStep = {
 
 export type LiveExecution = {
   id: string;
+  project: string | null;
   kind: LiveKind;
   journey: string;
   by: string | null;
@@ -95,10 +96,11 @@ export class Live {
     return this.clients.size > 0;
   }
 
-  begin(input: { kind: LiveKind; journey: string; by?: string | null; change?: number | null; run?: number | null; total?: number | null }): string {
+  begin(input: { project?: string | null; kind: LiveKind; journey: string; by?: string | null; change?: number | null; run?: number | null; total?: number | null }): string {
     const id = `${Date.now().toString(36)}-${++this.seq}`;
     this.executions.push({
       id,
+      project: input.project ?? null,
       kind: input.kind,
       journey: input.journey,
       by: input.by ?? null,
@@ -259,10 +261,10 @@ export class Live {
   async seed(pool: pg.Pool) {
     const captures = (
       await pool.query(
-        `select c.id, c.journey_name, c.origin, c.agent, c.started_at, c.finished_at, r.id as run, r.trigger, r.requested_by, r.change_id, r.outcome, r.error,
+        `select c.id, c.project_id, p.name as project, c.journey_name, c.origin, c.agent, c.started_at, c.finished_at, r.id as run, r.trigger, r.requested_by, r.change_id, r.outcome, r.error,
                 exists (select 1 from proposal p where p.capture_id = c.id) as proposed,
                 (select count(*)::int from capture_step x where x.capture_id = r2.capture_id and x.ordinal > 0) as total
-           from capture c left join run r on r.capture_id = c.id left join reference r2 on r2.id = r.reference_id
+           from capture c left join project p on p.id = c.project_id left join run r on r.capture_id = c.id left join reference r2 on r2.id = r.reference_id
           where c.finished_at is not null and (c.origin = 'session' or r.id is not null)
           order by c.id desc limit 6`,
       )
@@ -282,10 +284,11 @@ export class Live {
       const spans = steps.length
         ? (await pool.query(`select * from span where source = 'server' and trace_id = any($1) order by start_ns limit 4000`, [steps.map((s) => s.trace_id)])).rows
         : [];
-      const common = steps.some((s) => s.measures) ? await plumbing(pool) : new Set<string>();
+      const common = steps.some((s) => s.measures) ? await plumbing(pool, c.project_id) : new Set<string>();
       const kind: LiveKind = c.origin === 'session' ? 'session' : c.trigger === 'change' ? 'change' : 'agent';
       this.executions.push({
         id: `${new Date(c.started_at).getTime().toString(36)}-c${c.id}`,
+        project: c.project ?? null,
         kind,
         journey: c.journey_name,
         by: kind === 'session' ? c.agent : c.requested_by,
