@@ -302,6 +302,13 @@ async function proposal() {
   }
   console.log(`\nPas ${p.kind === 'reference' ? 'enregistrés' : 'observés, futurs pas de référence'} :`);
   for (const s of detail.steps) {
+    if (s.status !== undefined) {
+      console.log(`\n  ${s.step}. ${s.action}  (${s.durationMs} ms, trace ${s.traceId})`);
+      printExchange(s);
+      console.log(`     invariants globaux : ${typeof s.invariants === 'string' ? s.invariants : JSON.stringify(s.invariants)}`);
+      for (const i of s.ignoredAtReplay) console.log(`     ignoré au rejeu : ${i.measure} « ${i.value.trim()} » comparé comme « ${i.asCompared.trim()} » (${i.rules.join(', ')})`);
+      continue;
+    }
     console.log(`\n  ${s.step}. ${s.action}  (${s.durationMs} ms, hauteur ${s.pageHeight}, trace ${s.traceId})`);
     console.log(`     ${s.url}`);
     for (const line of s.aria) console.log(`     ${line}`);
@@ -314,6 +321,18 @@ async function proposal() {
     }
   }
   if (detail.validation) console.log(`\nDécision : ${JSON.stringify(detail.validation)}`);
+}
+
+/** Pas HTTP d'une proposition : requête envoyée, puis statut, valeurs capturées et corps de la réponse. */
+function printExchange(s: any) {
+  const block = (value: unknown) => {
+    for (const line of JSON.stringify(value, null, 2).split('\n')) console.log(`       ${line}`);
+  };
+  console.log(`     requête ${s.request}`);
+  for (const [k, x] of Object.entries(s.requestHeaders ?? {})) console.log(`       ${k}: ${x}`);
+  if (s.requestBody !== undefined) block(s.requestBody);
+  console.log(`     réponse ${s.status}${s.captured ? `  capturé ${Object.entries(s.captured).map(([k, x]) => `${k} = ${x}`).join(', ')}` : ''}`);
+  if (s.body !== undefined && s.body !== '') block(s.body);
 }
 
 function printZone(d: any, indent: string) {
@@ -386,8 +405,7 @@ function printProposalView(v: any) {
   for (const s of v.steps) {
     console.log(`\n  ${s.step}. ${s.action}  (${s.durationMs} ms)${s.url ? `  ${s.url}` : ''}`);
     if (s.status !== undefined) {
-      console.log(`     ${s.status}${s.captured ? `  capturé ${Object.entries(s.captured).map(([k, x]) => `${k} = ${x}`).join(', ')}` : ''}`);
-      for (const line of JSON.stringify(s.body, null, 2).split('\n')) console.log(`     ${line}`);
+      printExchange(s);
       if (s.invariants) console.log(`     invariants globaux : ${JSON.stringify(s.invariants)}`);
       continue;
     }

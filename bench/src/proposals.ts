@@ -4,6 +4,7 @@ import type { Rules } from './config.ts';
 import { zoneGroups } from './response.ts';
 import { all, one } from './db.ts';
 import { describeAction } from './driver.ts';
+import type { HttpAction } from './http.ts';
 import { activeReference, ajv, BenchError, validateJourney, type JourneyDefinition, capturedNames } from './common.ts';
 import type { Bench } from './engine.ts';
 import { urlToSource } from './sources.ts';
@@ -299,7 +300,7 @@ export async function proposalDetail(b: Bench, id: number) {
     m.text.forEach((l) => note('text', l));
     m.network.forEach((n) => note('network', n.path));
     bodyEntries(m.http?.body).forEach((e) => note('body', `${e.path}: ${e.value}`));
-    if (m.http) return { step: r.ordinal, action: describeAction(r.action), ...httpOfStep(m), invariants: r.breaches.length ? r.breaches : 'respectés', durationMs: r.duration_ms, traceId: r.trace_id, ignoredAtReplay: ignored };
+    if (m.http) return { step: r.ordinal, action: describeAction(r.action), ...httpOfStep(m, r.action), invariants: r.breaches.length ? r.breaches : 'respectés', durationMs: r.duration_ms, traceId: r.trace_id, ignoredAtReplay: ignored };
     return {
       step: r.ordinal,
       action: describeAction(r.action),
@@ -505,10 +506,19 @@ export function compareSources(before: Map<string, string>, after: Map<string, s
 
 const networkLine = (n: { method: string; path: string; status: number; failure?: string; type?: string }) => `${n.method} ${n.path} → ${n.failure || n.status}${n.type === 'stylesheet' ? ' (feuille de style)' : ''}`;
 
-/** Échange d'un pas HTTP pour le validateur : statut, en-têtes retenus, corps, valeurs capturées. */
-function httpOfStep(m: Measures) {
+/** Échange d'un pas HTTP pour le validateur : requête envoyée (en-têtes, corps), statut, en-têtes retenus, corps, valeurs capturées. */
+function httpOfStep(m: Measures, action: HttpAction) {
   const h = m.http!;
-  return { request: `${h.method} ${h.path}`, status: h.status, headers: h.headers, body: h.body, ...(Object.keys(h.captured).length ? { captured: h.captured } : {}) };
+  const { headers, json, form } = action.request;
+  return {
+    request: `${h.method} ${h.path}`,
+    ...(headers ? { requestHeaders: headers } : {}),
+    ...(json !== undefined ? { requestBody: json } : form ? { requestBody: form } : {}),
+    status: h.status,
+    headers: h.headers,
+    body: h.body,
+    ...(Object.keys(h.captured).length ? { captured: h.captured } : {}),
+  };
 }
 
 /** Ce qui change d'un pas au suivant : url, lignes de l'arbre ajoutées et retirées. */
@@ -562,7 +572,7 @@ export async function proposalView(b: Bench, id: number) {
     m.text.forEach((l) => note('text', l));
     m.network.forEach((n) => note('network', n.path));
     bodyEntries(m.http?.body).forEach((e) => note('body', `${e.path}: ${e.value}`));
-    if (m.http) return { step: r.ordinal, action: describeAction(r.action), ...httpOfStep(m), ...(r.breaches.length ? { invariants: r.breaches } : {}), durationMs: r.duration_ms };
+    if (m.http) return { step: r.ordinal, action: describeAction(r.action), ...httpOfStep(m, r.action), ...(r.breaches.length ? { invariants: r.breaches } : {}), durationMs: r.duration_ms };
     return {
       step: r.ordinal,
       action: describeAction(r.action),
