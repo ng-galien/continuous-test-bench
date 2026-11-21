@@ -767,6 +767,22 @@ tr.click[data-source] td:first-child { color: var(--blue); }
 .lv-span.bad .lv-span-text { color: var(--red); }
 .lv-span-ms { text-align: right; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
 .lv-row .row-head[aria-current='true'] { box-shadow: inset 2px 0 0 var(--blue); }
+.lv-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.lv-tile {
+  position: relative; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); overflow: hidden; cursor: pointer; min-width: 0;
+}
+.lv-tile:hover { border-color: var(--line-strong); }
+.lv-tile[aria-current='true'] { border-color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue); }
+.lv-tile-frame {
+  position: relative; aspect-ratio: 2 / 1; background: var(--surface-2); border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: center; font-size: 12px;
+}
+.lv-tile-frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top left; }
+.lv-tile-text { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px 9px; min-width: 0; font-size: 12.5px; }
+.lv-tile-title { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
+.lv-tile-title .mono { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lv-tile-now { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @container content (max-width: 900px) {
   .lv-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'screen' 'traces' 'steps'; grid-template-rows: auto; }

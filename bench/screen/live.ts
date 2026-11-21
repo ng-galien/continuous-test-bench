@@ -269,6 +269,20 @@ export function createLive(h: LiveHelpers) {
     </div>`;
   }
 
+  /** Exécution en cours parmi plusieurs : parcours, pas courant, image ; un clic l'affiche en détail. */
+  function tile(e: Execution, isShown: boolean) {
+    const cur = current(e);
+    const http = e.steps.some((s) => s.http);
+    return `<div class="lv-tile" role="button" tabindex="0" data-live-pick="${esc(e.id)}" ${isShown ? 'aria-current="true"' : ''}>
+      <div class="lv-tile-frame">${http ? '<span class="faint">HTTP</span>' : `<img data-live-frame="${esc(e.id)}" alt="" hidden>`}</div>
+      <div class="lv-tile-text">
+        <span class="lv-tile-title"><span class="mono">${esc(e.journey)}</span><span class="num faint">${elapsed(e)}</span></span>
+        <span class="lv-tile-now">${cur ? `<span class="num">${cur.step}${e.total ? `/${e.total}` : ''}</span> ${esc(cur.action)}` : '<span class="faint">ouverture</span>'}</span>
+      </div>
+      ${progress(e)}
+    </div>`;
+  }
+
   /** Rubrique entière ; benchDown nomme l'état du banc quand il ne répond pas. */
   function html(benchDown: string | null) {
     const live = running();
@@ -287,11 +301,21 @@ export function createLive(h: LiveHelpers) {
     if (!state.heard) return `${head}<div class="loading">chargement</div>`;
     if (!e) return `${head}<div class="empty"><strong>Aucune exécution</strong></div>`;
     const recent = [...state.executions.values()].sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
-    return `${head}${card(e)}<h2>Exécutions récentes</h2><div class="list">${recent.map((x) => recentRow(x, x === e)).join('')}</div>`;
+    const together = live.length > 1 ? `<div class="lv-tiles">${[...live].sort((a, b) => a.startedAt.localeCompare(b.startedAt)).map((x) => tile(x, x === e)).join('')}</div>` : '';
+    return `${head}${together}${card(e)}<h2>Exécutions récentes</h2><div class="list">${recent.map((x) => recentRow(x, x === e)).join('')}</div>`;
   }
 
-  /** Pose l'image de l'exécution affichée sans refaire la rubrique. */
+  /** Pose les images des exécutions sans refaire la rubrique. */
   function paint() {
+    for (const tileImg of document.querySelectorAll<HTMLImageElement>('img[data-live-frame]')) {
+      const jpeg = state.frames.get(tileImg.dataset.liveFrame!);
+      if (!jpeg) continue;
+      if (tileImg.dataset.painted !== String(jpeg.length) + jpeg.slice(-16)) {
+        tileImg.src = `data:image/jpeg;base64,${jpeg}`;
+        tileImg.dataset.painted = String(jpeg.length) + jpeg.slice(-16);
+      }
+      tileImg.hidden = false;
+    }
     const img = document.getElementById('live-frame') as HTMLImageElement | null;
     if (!img) return;
     const e = shown();
