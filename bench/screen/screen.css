@@ -767,7 +767,7 @@ tr.click[data-source] td:first-child { color: var(--blue); }
 .lv-span.bad .lv-span-text { color: var(--red); }
 .lv-span-ms { text-align: right; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
 .lv-row .row-head[aria-current='true'] { box-shadow: inset 2px 0 0 var(--blue); }
-.lv-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.lv-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; margin-bottom: 12px; }
 .lv-tile {
   position: relative; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line);
   border-radius: var(--radius); overflow: hidden; cursor: pointer; min-width: 0;
@@ -782,6 +782,7 @@ tr.click[data-source] td:first-child { color: var(--blue); }
 .lv-tile-text { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px 9px; min-width: 0; font-size: 12.5px; }
 .lv-tile-title { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
 .lv-tile-title .mono { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lv-tile-title .num { white-space: nowrap; }
 .lv-tile-now { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @container content (max-width: 900px) {
