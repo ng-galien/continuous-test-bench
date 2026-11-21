@@ -72,3 +72,16 @@ test('un pas porteur d\'assertions est comparé par elles : l\'assertion non ten
   obs.http!.failed = [];
   assert.deepEqual(compareStep(ref, obs, rules, {}, {}, []).deviations, []);
 });
+
+test('un pas porteur d\'assertions garde la forme de sa réponse enregistrée : champ ajouté, élément ajouté sans count', () => {
+  const ref = step(200, { list: 'l', items: [{ id: 'a', title: 'Dune' }, { id: 'b', title: 'Fondation' }] });
+  const obs = step(200, { list: 'l', isbn: null, items: [{ id: 'c', title: 'Fondation', rank: 2 }, { id: 'd', title: 'Dune' }, { id: 'e', title: 'Hypérion' }] });
+  obs.http!.failed = [];
+  const pick = (checked: any) => compareStep(ref, obs, rules, {}, {}, [], checked).deviations.map((d) => [d.kind, d.reference, d.observed]);
+  assert.deepEqual(pick({ asserts: [] }), [
+    ['added', null, 'isbn: null'],
+    ['added', null, 'items[0].rank: 2'],
+    ['changed', 'items: 2 éléments', 'items: 3 éléments'],
+  ]);
+  assert.deepEqual(pick({ asserts: ['jsonpath "$.items" count == 2'], ignored: [{ query: 'jsonpath "$.isbn"' }, { query: "jsonpath \"$.items[?@.id=='c'].rank\"" }] }), []);
+});

@@ -299,6 +299,71 @@ const split = (vars: Variables, captured: string[]) => {
   return { generated, taken };
 };
 
+/** Assertions et valeurs ignorées d'un pas HTTP écrit en texte Hurl. */
+export type Checked = { asserts?: string[]; ignored?: { query: string }[] };
+
+/** Chemin d'une requête jsonpath, rangs et filtres confondus : $.items[?@.id==1].title → items[*].title. */
+export function generalPath(query: string): string | null {
+  const m = /^jsonpath\s+"((?:[^"\\]|\\.)*)"/.exec(query.trim());
+  if (!m) return null;
+  return m[1]
+    .replace(/\[\?(?:[^\[\]]|\[[^\]]*\])*\]/g, '[*]')
+    .replace(/\[(?:-?\d+|\*)\]/g, '[*]')
+    .replace(/\['([^']+)'\]/g, '.$1')
+    .replace(/^\$\.?/, '');
+}
+
+/**
+ * Forme de la réponse d'un pas écrit en texte Hurl, comparée à la réponse enregistrée : un champ absent de
+ * l'enregistrement est ajouté ; une liste dont le nombre d'éléments change sans assertion count ni isList sur elle aussi.
+ * Rangs confondus : une liste se compare sans ordre. Une valeur ignorée et ce qu'elle contient ne comptent pas.
+ */
+export function shapeDeviations(refBody: unknown, obsBody: unknown, checked: Checked = {}): Deviation[] {
+  if (!refBody || typeof refBody !== 'object' || !obsBody || typeof obsBody !== 'object') return [];
+  const ignored = (checked.ignored ?? []).map((i) => generalPath(i.query)).filter((p): p is string => p !== null);
+  const counted = new Set(
+    (checked.asserts ?? []).filter((a) => /\s(count\s|isList\b|isCollection\b)/.test(a)).map(generalPath).filter((p): p is string => p !== null),
+  );
+  const under = (p: string, roots: string[]) => roots.some((r) => r === '' || p === r || p.startsWith(r + '.') || p.startsWith(r + '['));
+  type Shape = { nodes: Map<string, { at: string; value: unknown }>; lengths: Map<string, { n: number; at: string }> };
+  const shapeOf = (body: unknown): Shape => {
+    const nodes = new Map<string, { at: string; value: unknown }>();
+    const lengths = new Map<string, { n: number; at: string }>();
+    const walk = (v: unknown, at: string, general: string) => {
+      if (Array.isArray(v)) {
+        const l = lengths.get(general);
+        lengths.set(general, { n: (l?.n ?? 0) + v.length, at: l?.at ?? at });
+        if (v.length && !nodes.has(`${general}[*]`)) nodes.set(`${general}[*]`, { at: `${at}[0]`, value: v[0] });
+        v.forEach((x, i) => walk(x, `${at}[${i}]`, `${general}[*]`));
+      } else if (v && typeof v === 'object') {
+        for (const [k, x] of Object.entries(v)) {
+          const g = general ? `${general}.${k}` : k;
+          const c = at ? `${at}.${k}` : k;
+          if (!nodes.has(g)) nodes.set(g, { at: c, value: x });
+          walk(x, c, g);
+        }
+      }
+    };
+    walk(body, '', '');
+    return { nodes, lengths };
+  };
+  const ref = shapeOf(refBody);
+  const obs = shapeOf(obsBody);
+  const out: Deviation[] = [];
+  for (const [g, node] of obs.nodes) {
+    if (ref.nodes.has(g) || under(g, ignored)) continue;
+    const parent = g.replace(/(\.[^.[\]]+|\[\*\])$/, '');
+    if (parent !== g && parent && !ref.nodes.has(parent) && !ref.lengths.has(parent)) continue;
+    out.push({ measure: 'body', class: 'strict', kind: 'added', reference: null, observed: `${node.at}: ${JSON.stringify(node.value)}` });
+  }
+  for (const [g, l] of obs.lengths) {
+    const r = ref.lengths.get(g);
+    if (!r || r.n === l.n || counted.has(g) || under(g, ignored)) continue;
+    out.push({ measure: 'body', class: 'strict', kind: 'changed', reference: `${g || '$'}: ${r.n} élément${r.n > 1 ? 's' : ''}`, observed: `${l.at || '$'}: ${l.n} élément${l.n > 1 ? 's' : ''}` });
+  }
+  return out;
+}
+
 /** Mesure d'une assertion : statut, en-têtes (header, cookie) ou corps. */
 const measureOfAssert = (text: string) => (/^status\b/.test(text) ? 'status' : /^(header|cookie)\b/.test(text) ? 'headers' : 'body');
 
@@ -306,7 +371,7 @@ const measureOfAssert = (text: string) => (/^status\b/.test(text) ? 'status' : /
  * Pas HTTP : statut, puis les assertions du pas quand il en porte ; sinon en-têtes retenus et corps entier, les
  * variables capturées masquées valeur par valeur.
  */
-function compareHttp(ref: Measures, obs: Measures, rules: Rules, refVars: Variables, obsVars: Variables, captured: string[], out: StepComparison) {
+function compareHttp(ref: Measures, obs: Measures, rules: Rules, refVars: Variables, obsVars: Variables, captured: string[], out: StepComparison, checked?: Checked) {
   const r = ref.http!;
   const o = obs.http;
   if (!o) {
@@ -316,6 +381,7 @@ function compareHttp(ref: Measures, obs: Measures, rules: Rules, refVars: Variab
   if (r.status !== o.status) out.deviations.push({ measure: 'status', class: 'strict', kind: 'changed', reference: r.status, observed: o.status });
   if (o.failed) {
     for (const f of o.failed) out.deviations.push({ measure: measureOfAssert(f.expected), class: 'strict', kind: 'changed', reference: f.expected, observed: f.actual });
+    out.deviations.push(...shapeDeviations(r.body, o.body, checked));
     budget('latencyMs', ref.durationMs, obs.durationMs, rules.budgets.latencyMs, out);
     return;
   }
@@ -327,10 +393,10 @@ function compareHttp(ref: Measures, obs: Measures, rules: Rules, refVars: Variab
   budget('latencyMs', ref.durationMs, obs.durationMs, rules.budgets.latencyMs, out);
 }
 
-export function compareStep(ref: Measures, obs: Measures, rules: Rules, refVars: Variables, obsVars: Variables, captured: string[] = []): StepComparison {
+export function compareStep(ref: Measures, obs: Measures, rules: Rules, refVars: Variables, obsVars: Variables, captured: string[] = [], checked?: Checked): StepComparison {
   const out: StepComparison = { deviations: [], volatileIgnored: [] };
   if (ref.http) {
-    compareHttp(ref, obs, rules, refVars, obsVars, captured, out);
+    compareHttp(ref, obs, rules, refVars, obsVars, captured, out, checked);
     return out;
   }
   compareLines('url', [ref.url], [obs.url], rules, refVars, obsVars, out);

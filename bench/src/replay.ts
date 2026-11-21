@@ -227,7 +227,7 @@ export async function replay(
       if (step.measures.http) Object.assign(values, step.measures.http.captured);
       const measured = display && tab.display ? await tab.display(display) : undefined;
       const defects = await saveDisplay(b.pool, capture!.id, ref.ordinal, measured);
-      const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured);
+      const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured, ref.action as HttpAction);
       for (const d of [...comparison.deviations, ...breaches]) deviations.push({ ...base, ...d });
       const stepDeviations = comparison.deviations.length + breaches.length;
       for (const d of defects) displayed.push({ step: ref.ordinal, action: base.action, ...d, changedFunctions });
@@ -519,7 +519,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
         break;
       }
       if (step.measures.http) Object.assign(values, step.measures.http.captured);
-      const comparison = compareStep(ref.measures, step.measures, b.rules, recordedVars, values, captured);
+      const comparison = compareStep(ref.measures, step.measures, b.rules, recordedVars, values, captured, ref.action as HttpAction);
       const found = [...comparison.deviations, ...checkInvariants(step.measures, b.invariants)];
       for (const d of found) deviations.push({ ...base, ...d });
       for (const v of comparison.volatileIgnored) for (const rule of v.rules) volatile[rule] = (volatile[rule] || 0) + 1;

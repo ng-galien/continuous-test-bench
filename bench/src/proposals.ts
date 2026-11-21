@@ -9,7 +9,7 @@ import { activeReference, ajv, BenchError, validateJourney, type JourneyDefiniti
 import type { Project } from './project.ts';
 import { event } from './state.ts';
 import { closeSession, secondPass, session } from './sessions.ts';
-import { HurlError, parseHurl, requestBlock } from './hurl.ts';
+import { HurlError, parseHurl, requestBlock, stripComment } from './hurl.ts';
 import { journeyText } from './thread.ts';
 import { httpOfStep, noRules, writtenIn } from './review.ts';
 export { awaitDecision, awaitProposal, capNote, decisionOf, maxWaitMs, writtenIn } from './review.ts';
@@ -57,10 +57,21 @@ async function applyText(b: Project, s: ReturnType<typeof session>, text: string
     const { line, ...rest } = e;
     return { ...recorded, alias: rest.alias, status: rest.status ?? recorded.status, asserts: rest.asserts ?? [], stated: rest.asserts ?? [], ...(rest.ignored ? { ignored: rest.ignored } : { ignored: undefined }) } as HttpAction;
   });
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  /** Ligne d'une assertion non tenue dans l'entrée du pas ; la ligne de la requête à défaut. */
+  const lineOf = (i: number, expected: string) => {
+    const start = entries[i].line!;
+    const end = entries[i + 1]?.line ?? lines.length + 1;
+    for (let k = start; k < end; k++) {
+      const t = stripComment(lines[k - 1].trim());
+      if (t && (expected === t || expected.startsWith(t + ' ('))) return k;
+    }
+    return start;
+  };
   const pass = await secondPass(b, s, actions);
   for (const [i, x] of pass.exchanges.entries()) {
     const unmet = [...(x.failed ?? []), ...(actions[i].status !== undefined && actions[i].status !== x.status ? [{ expected: `HTTP ${actions[i].status}`, actual: String(x.status) }] : [])];
-    if (unmet.length) throw refused(`ligne ${entries[i].line} (pas ${i + 1}) : ${unmet.map((f) => `attendu ${f.expected}, observé ${f.actual}`).join(' ; ')}.`);
+    if (unmet.length) throw refused(unmet.map((f) => `ligne ${lineOf(i, f.expected)} (pas ${i + 1}) : attendu ${f.expected}, observé ${f.actual}`).join(' ; ') + '.');
   }
   if (pass.stopped) throw refused(`passage de vérification arrêté, ${pass.stopped}.`);
   for (const [i, a] of actions.entries()) {
@@ -414,7 +425,7 @@ export async function proposalView(b: Project, id: number) {
         continue;
       }
       if (JSON.stringify(ref.action) !== JSON.stringify(obs.action)) found.push({ step, action, measure: 'action', class: 'strict', kind: 'changed', reference: describeAction(ref.action), observed: action, changedFunctions: [] });
-      for (const d of compareStep(ref.measures, obs.measures, b.rules, refVars, variables, capturedNames(refRows.map((r: any) => r.action))).deviations) found.push({ step, action, ...d, changedFunctions: [] });
+      for (const d of compareStep(ref.measures, obs.measures, b.rules, refVars, variables, capturedNames(refRows.map((r: any) => r.action)), obs.action).deviations) found.push({ step, action, ...d, changedFunctions: [] });
     }
     computedCount = found.length;
     deviations = byExplanation(found.map((d) => ({ ...d, explanation: undefined })), b.rules);
