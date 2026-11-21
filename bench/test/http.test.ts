@@ -56,3 +56,12 @@ test('statut et corps comparés ; clés dans tout ordre, valeur capturée et val
     ],
   );
 });
+
+test('une valeur capturée se masque seulement quand elle est la valeur entière', async () => {
+  const { mask, variablesIn } = await import('../src/compare.ts');
+  const none: Rules = { version: 1, volatile: [], budgets: rules.budgets };
+  assert.equal(mask('http://127.0.0.1:4461/api/carnets/c/notes', 'url', none, { note: '1' }, ['note']).masked, 'http://127.0.0.1:4461/api/carnets/c/notes');
+  assert.equal(mask('id: 1', 'body', none, { note: '1' }, ['note']).masked, 'id: ${note}');
+  assert.equal(mask('text: Note 1', 'body', none, { note: '1' }, ['note']).masked, 'text: Note 1');
+  assert.deepEqual(variablesIn('/carnets/carnet-ab12', 'url', { carnet: 'carnet-ab12' }), ['carnet']);
+});

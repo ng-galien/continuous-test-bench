@@ -1,5 +1,5 @@
 import { diffArrays } from 'diff';
-import { bodyEntries, compareStep, deviationKey, mask, type Measures, type Variables } from './compare.ts';
+import { bodyEntries, compareStep, deviationKey, mask, variablesIn, type Measures, type Variables } from './compare.ts';
 import type { Rules } from './config.ts';
 import { zoneGroups } from './response.ts';
 import { all, one } from './db.ts';
@@ -307,6 +307,7 @@ export async function proposalView(b: Project, id: number) {
     'select ordinal, action, measures, breaches, duration_ms from capture_step where capture_id = $1 and ordinal > 0 order by ordinal',
     [proposal.capture_id],
   );
+  const captured = capturedNames(rows.map((r) => r.action));
   const base = await comparedTo(b, proposal);
   const baseRef = base.reference ? await one<{ capture_id: number; selection_capture_id: number }>(b.pool, 'select capture_id, selection_capture_id from reference where id = $1', [base.reference]) : undefined;
 
@@ -314,8 +315,8 @@ export async function proposalView(b: Project, id: number) {
   const steps = rows.map((r, i) => {
     const m = r.measures as Measures;
     const note = (measure: string, value: string) => {
-      const masked = mask(value, measure, writtenIn(value, r.action, variables) ? noRules : b.rules, variables);
-      const vars = Object.entries(variables).filter(([, v]) => v && value.includes(v)).map(([k]) => '${' + k + '}');
+      const masked = mask(value, measure, writtenIn(value, r.action, variables, captured) ? noRules : b.rules, variables, captured);
+      const vars = variablesIn(value, measure, variables, captured).map((k) => '${' + k + '}');
       for (const rule of [...vars, ...masked.rules]) {
         const e = ignored.get(rule) ?? { rule, count: 0, steps: new Set<number>(), example: { measure, value: value.trim(), asCompared: masked.masked.trim() } };
         e.count++;

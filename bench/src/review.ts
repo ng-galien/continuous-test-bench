@@ -1,19 +1,22 @@
 import type pg from 'pg';
-import { mask, bodyEntries, type Measures, type Variables } from './compare.ts';
+import { mask, bodyEntries, variablesIn, type Measures, type Variables } from './compare.ts';
 import type { Rules } from './config.ts';
 import { all, one } from './db.ts';
 import { describeAction } from './driver.ts';
 import type { HttpAction } from './http.ts';
-import { BenchError, insertEvent, type JourneyDefinition } from './common.ts';
+import { BenchError, capturedNames, insertEvent, type JourneyDefinition } from './common.ts';
 
 /** Geste de l'autorité et ses lectures : propositions en attente, attente d'une proposition ou d'une décision, validation, retrait. */
 
 export const noRules: Rules = { version: 0, volatile: [], budgets: {} as Rules['budgets'] };
 
 /** Valeur écrite telle quelle dans l'action du pas (le 0 de GET /api/books/0) : aucune règle volatile ne s'y applique. */
-export function writtenIn(value: string, action: unknown, variables: Variables): boolean {
+export function writtenIn(value: string, action: unknown, variables: Variables, captured: string[] = []): boolean {
   let v = value.trim().replace(/^https?:\/\/[^/]+/, '');
-  for (const [k, x] of Object.entries(variables)) if (x) v = v.split(x).join('${' + k + '}');
+  for (const [k, x] of Object.entries(variables)) {
+    if (!x) continue;
+    v = captured.includes(k) ? v.replace(new RegExp(`(?<![0-9A-Za-z])${x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![0-9A-Za-z])`, 'g'), '${' + k + '}') : v.split(x).join('${' + k + '}');
+  }
   return v.length > 1 && JSON.stringify(action).includes(JSON.stringify(v).slice(1, -1));
 }
 
@@ -122,12 +125,13 @@ export async function proposalDetail(pool: pg.Pool, rules: Rules, id: number) {
     'select ordinal, action, measures, breaches, duration_ms, trace_id from capture_step where capture_id = $1 and ordinal > 0 order by ordinal',
     [proposal.capture_id],
   );
+  const captured = capturedNames(rows.map((r) => r.action));
   const steps = rows.map((r) => {
     const m = r.measures as Measures;
     const ignored: { measure: string; value: string; asCompared: string; rules: string[] }[] = [];
     const note = (measure: string, value: string) => {
-      const masked = mask(value, measure, writtenIn(value, r.action, variables) ? noRules : rules, variables);
-      const vars = Object.entries(variables).filter(([, v]) => v && value.includes(v)).map(([k]) => '${' + k + '}');
+      const masked = mask(value, measure, writtenIn(value, r.action, variables, captured) ? noRules : rules, variables, captured);
+      const vars = variablesIn(value, measure, variables, captured).map((k) => '${' + k + '}');
       if (masked.rules.length || vars.length) ignored.push({ measure, value, asCompared: masked.masked, rules: [...vars, ...masked.rules] });
     };
     note('url', m.url);

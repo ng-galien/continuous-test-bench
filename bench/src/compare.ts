@@ -39,9 +39,27 @@ export type StepComparison = { deviations: Deviation[]; volatileIgnored: Volatil
 
 export type Variables = Record<string, string>;
 
-export function mask(value: string, measure: string, rules: Rules, variables: Variables): { masked: string; rules: string[] } {
+/** Valeur d'une ligne : après « clé: » pour un corps ou un en-tête, la ligne entière ailleurs. */
+const wholeOf = (line: string, measure: string) => (measure === 'body' || measure === 'headers' ? line.slice(line.indexOf(': ') + 2) : line).trim();
+
+/**
+ * Variables présentes dans une valeur : une variable générée (préfixe et suffixe aléatoire) partout où elle apparaît,
+ * une variable capturée seulement quand elle est la valeur entière (« 1 » ne masque pas 127.0.0.1).
+ */
+export function variablesIn(value: string, measure: string, variables: Variables, captured: string[] = []): string[] {
+  const whole = wholeOf(value, measure);
+  return Object.entries(variables)
+    .filter(([name, v]) => v && (captured.includes(name) ? whole === v || whole === JSON.stringify(v) : value.includes(v)))
+    .map(([name]) => name);
+}
+
+export function mask(value: string, measure: string, rules: Rules, variables: Variables, captured: string[] = []): { masked: string; rules: string[] } {
   let masked = value;
-  for (const [name, v] of Object.entries(variables)) if (v) masked = masked.split(v).join('${' + name + '}');
+  for (const name of variablesIn(value, measure, variables, captured)) {
+    const v = variables[name];
+    const keyed = measure === 'body' || measure === 'headers';
+    masked = captured.includes(name) ? (keyed ? masked.slice(0, masked.indexOf(': ') + 2) : '') + '${' + name + '}' : masked.split(v).join('${' + name + '}');
+  }
   const applied: string[] = [];
   for (const rule of rules.volatile) {
     if (!rule.measures.includes(measure)) continue;
@@ -78,9 +96,10 @@ function compareLines(
   refVars: Variables,
   obsVars: Variables,
   out: StepComparison,
+  captured: string[] = [],
 ) {
-  const refMasked = ref.map((l) => mask(l, measure, rules, refVars));
-  const obsMasked = obs.map((l) => mask(l, measure, rules, obsVars));
+  const refMasked = ref.map((l) => mask(l, measure, rules, refVars, captured));
+  const obsMasked = obs.map((l) => mask(l, measure, rules, obsVars, captured));
   const parts = diffArrays(
     refMasked.map((m) => m.masked),
     obsMasked.map((m) => m.masked),
@@ -288,7 +307,7 @@ function compareHttp(ref: Measures, obs: Measures, rules: Rules, refVars: Variab
   const rv = split(refVars, captured);
   const ov = split(obsVars, captured);
   const headerLines = (h: Record<string, string>) => Object.entries(h).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}: ${v}`);
-  compareLines('headers', headerLines(r.headers), headerLines(o.headers), rules, refVars, obsVars, out);
+  compareLines('headers', headerLines(r.headers), headerLines(o.headers), rules, refVars, obsVars, out, captured);
   compareLines('body', bodyLines(r.body, rv.taken), bodyLines(o.body, ov.taken), rules, rv.generated, ov.generated, out);
   budget('latencyMs', ref.durationMs, obs.durationMs, rules.budgets.latencyMs, out);
 }
