@@ -230,12 +230,18 @@ L'agent corrige `text` s'il le faut et le passe à `session_propose` (`hurl`) : 
 ses assertions remplacent celles des pas, après un passage neuf qui les vérifie. Le texte rendu se rejoue avec l'outil
 `hurl` : `hurl --test --variable list=liste-1 --secret reading_password=… parcours.hurl`.
 
-Au rejeu, une assertion qui ne tient pas est un écart : pas, alias, assertion attendue, valeur observée, fonctions
+La vue d'une proposition HTTP (`proposal_read`, `ctb proposal`) rend ses pas par le seul texte Hurl, qui fait foi au
+rejeu. Au rejeu, une assertion qui ne tient pas est un écart : pas, alias, assertion attendue, valeur observée, fonctions
 désignées. `proposal_read` (`text`) et `ctb proposal` rendent toute référence HTTP en texte Hurl ; un pas enregistré
 avant le texte Hurl s'y écrit avec les assertions tirées de son enregistrement, et garde sa comparaison du corps entier.
 
 Secrets : `secrets` dans le contrat nomme un fichier JSON du projet, hors dépôt (`sample-app/bench/secrets.json`,
-`{"reading_password": "…"}`). Leur valeur ne s'écrit ni dans les pas, ni dans les mesures, ni dans les vues.
+`{"reading_password": "…"}`). Leur valeur ne s'écrit ni dans les pas, ni dans les mesures, ni dans les vues. Une capture
+née d'une requête qui porte un secret, ou employée dans un en-tête `Authorization`, se masque de même (`{{token}}`) :
+base, traces, réponses des outils, direct. Sa valeur ne vit qu'en mémoire du banc, le temps de la session ou du rejeu.
+
+Une valeur ignorée qui garde la même forme aux deux passages est signalée dans `notes`, avec l'assertion de forme à
+mettre à la place.
 
 `recorded` rend chaque pas HTTP : statut, en-têtes retenus, corps, `captured`, durée, trace, fonctions exécutées.
 
