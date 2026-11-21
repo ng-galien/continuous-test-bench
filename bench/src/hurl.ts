@@ -855,7 +855,6 @@ export function inferAsserts(first: Pass, second: Pass | null, options: { skip?:
     for (const [name, value] of Object.entries(first.vars)) {
       if (!value || value !== s1 || own.has(name)) continue;
       if (hasSecond && second && String(v2) !== second.vars[name]) continue;
-      if (!hasSecond && !generated.has(name) && s1.length < 2 && typeof v1 === 'number') continue;
       return name;
     }
     return null;

@@ -128,6 +128,13 @@ export function marksOf(action: HttpAction, body: unknown, vars: Record<string, 
     }
     for (const p of pathsOf(text, body, vars)) marks[p] = { kind: assertKind(text), text: predicateOf(text) };
   }
+  for (const text of action.asserts ?? []) {
+    const key = /^jsonpath\s+"(.*)\[\?@\.([A-Za-z_][A-Za-z0-9_]*)\s*==\s*'?\{\{([A-Za-z0-9_]+)\}\}'?\]/.exec(text);
+    if (!key) continue;
+    for (const p of pathsOf(`jsonpath "${key[1]}[?@.${key[2]}==${text.includes(`'{{${key[3]}}}'`) ? `'{{${key[3]}}}'` : `{{${key[3]}}}`}].${key[2]}"`, body, vars)) {
+      marks[p] = { kind: 'liée', text: `== {{${key[3]}}}` };
+    }
+  }
   for (const i of action.ignored ?? []) for (const p of pathsOf(i.query, body, vars)) marks[p] = { kind: 'ignorée', text: i.reason };
   return marks;
 }
