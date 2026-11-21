@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "consoleErrors": { "max": 0 },
+  "failedRequests": { "minStatus": 500 },
+  "requestsPerStep": { "max": 40 },
+  "latencyPerStepMs": { "max": 8000 }
+}

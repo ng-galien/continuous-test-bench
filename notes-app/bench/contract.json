@@ -1,0 +1,33 @@
+{
+  "name": "notes-app",
+  "baseUrl": "http://127.0.0.1:4461",
+  "health": "/health",
+  "start": {
+    "cwd": ".",
+    "command": ["node", "--watch", "--require", "./otel.js", "--inspect=127.0.0.1:9340", "server.js"],
+    "env": {
+      "APP_PORT": "4461",
+      "APP_DATABASE": "notes",
+      "PGHOST": "${PGHOST}",
+      "PGPORT": "${PGPORT}",
+      "PGUSER": "${PGUSER}",
+      "OTEL_SERVICE_NAME": "notes-app",
+      "OTEL_METRICS_EXPORTER": "none",
+      "OTEL_LOGS_EXPORTER": "none",
+      "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "${OTLP_TRACES_ENDPOINT}"
+    }
+  },
+  "database": "notes",
+  "traces": { "protocol": "otlp-http-json", "propagation": "w3c-traceparent" },
+  "coverage": {
+    "server": { "adapter": "v8-inspector", "address": "127.0.0.1:9340" },
+    "browser": { "adapter": "chromium-v8" }
+  },
+  "sources": [
+    { "dir": ".", "side": "server", "exclude": ["public", "bench", "package.json"] },
+    { "dir": "public", "side": "browser", "urlPrefix": "/static/" }
+  ],
+  "rules": "bench/rules.json",
+  "invariants": "bench/invariants.json",
+  "display": "bench/display.json"
+}

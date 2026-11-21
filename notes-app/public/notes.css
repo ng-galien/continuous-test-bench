@@ -1,0 +1,2 @@
+body { font: 16px/1.5 system-ui, sans-serif; margin: 24px; max-width: 40rem; }
+input, button { font: inherit; min-height: 44px; padding: 0 12px; }
