@@ -4,7 +4,7 @@
 type Span = { id: string; parent: string | null; name: string; detail: string; kind: number | null; status: number | null; startMs: number; durationMs: number };
 import type { HttpView, ThreadStep } from './thread.ts';
 import type { Defect } from './display.ts';
-import { kindGlyph } from './kind.ts';
+import { accountTag, baseName, kindGlyph } from './kind.ts';
 
 type Step = { step: number; action: string; startedAt: string; durationMs: number | null; state: string; error: string | null; place: string | null; deviations: number; spans: Span[]; http?: HttpView; display?: Defect[] };
 type Execution = {
@@ -198,7 +198,7 @@ export function createLive(h: LiveHelpers) {
   const trigger = (e: Execution) => `${TRIGGER[e.kind]}${e.kind === 'change' && e.change ? ` ${e.change}` : ''}`;
   const by = (e: Execution) => (e.by ? `<span class="faint" data-tip="${esc(e.by)}">${esc(h.agent(e.by))}</span>` : '');
   const key = (e: Execution) => (e.run ? String(e.run) : e.id);
-  const named = (e: Execution) => `${kindGlyph(kindOf(e))}<strong class="mono">${esc(e.journey)}</strong>`;
+  const named = (e: Execution) => `${kindGlyph(kindOf(e))}<strong class="mono">${esc(baseName(e.journey))}</strong>${accountTag(e.journey)}`;
   const proj = (e: Execution) => (scope.named && e.project ? `<span class="proj">${esc(e.project)}</span>` : '');
   const current = (e: Execution) => e.steps.at(-1) ?? null;
 
@@ -312,7 +312,7 @@ export function createLive(h: LiveHelpers) {
     return `<${tagName} class="lv-tile" ${attrs}>
       <div class="lv-tile-frame">${kind === 'browser' ? `<img data-live-frame="${esc(e.id)}" alt="" hidden><span class="lv-tile-kind">${kindGlyph(kind)}</span>` : httpFrame(e)}</div>
       <div class="lv-tile-text">
-        <span class="lv-tile-title" data-card="exec|${esc(e.id)}">${kindGlyph(kind)}<span class="mono">${esc(e.journey)}</span><span class="num faint">${elapsed(e)}</span></span>
+        <span class="lv-tile-title" data-card="exec|${esc(e.id)}">${kindGlyph(kind)}<span class="mono">${esc(baseName(e.journey))}</span>${accountTag(e.journey)}<span class="num faint">${elapsed(e)}</span></span>
         <span class="lv-tile-now">${proj(e)}${cur ? `<span class="num">${cur.step}${e.total ? `/${e.total}` : ''}</span> ${esc(cur.action)}` : '<span class="faint">ouverture</span>'}</span>
         ${e.by ? `<span class="lv-tile-by faint" data-tip="${esc(e.by)}">${esc(trigger(e))} · ${esc(h.agent(e.by))}</span>` : `<span class="lv-tile-by faint">${esc(trigger(e))}</span>`}
       </div>

@@ -754,8 +754,8 @@ export class Screen {
         res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'max-age=31536000, immutable' });
         return res.end(row.jpeg);
       }
-      const thread = url.pathname.match(/^\/api\/journey\/([a-z0-9-]+)\/thread$/);
-      if (req.method === 'GET' && thread) return json(res, 200, await this.journeyThread(thread[1]));
+      const thread = url.pathname.match(/^\/api\/journey\/([a-z0-9-]+(?:(?:@|%40)[a-z0-9-]+)?)\/thread$/);
+      if (req.method === 'GET' && thread) return json(res, 200, await this.journeyThread(decodeURIComponent(thread[1])));
       let m = url.pathname.match(/^\/api\/run\/(\d+)$/);
       if (req.method === 'GET' && m) return json(res, 200, await this.runDetail(Number(m[1])));
       if (req.method === 'POST' && url.pathname.startsWith('/api/')) {

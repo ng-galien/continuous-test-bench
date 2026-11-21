@@ -221,6 +221,8 @@ h3 { font-size: 14px; font-weight: 600; margin: 0; }
 .tag.green { background: var(--green-soft); color: var(--green); border-color: transparent; }
 .tag.red { background: var(--red-soft); color: var(--red); border-color: transparent; }
 .tag.blue { background: var(--blue-soft); color: var(--blue); border-color: transparent; }
+.tag.acct { gap: 3px; font-family: var(--mono, inherit); }
+.tag.acct .kd, .tag.acct .kd svg { width: 12px; height: 12px; vertical-align: 0; color: inherit; }
 
 /* Listes dépliables */
 .list { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
@@ -941,6 +943,7 @@ html[data-menu='gouttière'] .nav-projects .count { position: absolute; top: 0; 
 .jr.open > .jr-head { background: var(--surface-2); box-shadow: inset 2px 0 0 var(--blue); }
 .jr-name { display: flex; align-items: baseline; gap: 10px; min-width: 0; white-space: nowrap; }
 .jr-name .mono { font-size: 13px; font-weight: 500; }
+.jr-name .tag.acct { align-self: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .jr-title { color: var(--ink-3); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .jr-marks { display: flex; gap: 6px; justify-content: flex-end; }
 .jr-strip { flex-wrap: nowrap; justify-content: flex-end; }
@@ -962,6 +965,7 @@ html[data-menu='gouttière'] .nav-projects .count { position: absolute; top: 0; 
   .jr-last { grid-column: 3; grid-row: 1; }
   .jr-last .num { display: none; }
   .jr-body { padding: 4px 12px 12px; }
+  .jr-name { flex-wrap: wrap; row-gap: 4px; }
 }
 
 /* Boucle */
