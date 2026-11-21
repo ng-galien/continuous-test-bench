@@ -8,7 +8,7 @@ Gagner du temps et étendre la couverture en continu, sur une instance vivante c
 
 - L'application observée tourne en continu pendant que le code change. Elle n'est jamais remise à zéro : chaque parcours
   crée ses données dans son propre espace.
-- Un agent vérifie un parcours en pilotant le navigateur par le banc. Une fois validé, l'enregistrement devient la
+- Un agent vérifie un parcours en pilotant le navigateur par le banc, ou en lui envoyant des requêtes HTTP. Une fois validé, l'enregistrement devient la
   référence du parcours. Personne n'écrit ni ne réaligne de test pour ce parcours.
 - À chaque changement de code, le banc rejoue seulement les parcours qui traversent le code modifié. Il répond par une
   comparaison courte, pas par pas, qui désigne les fonctions modifiées exécutées dans le pas en écart, et il signale le
@@ -26,6 +26,9 @@ et sur le serveur. Aucune capture d'écran n'est prise ni conservée : l'image d
 | Invariant strict | nœud ou texte ajouté, manquant ou changé ; requête ajoutée, retirée ou de statut changé ; action impossible | signalé |
 | Budget | nombre de requêtes, durée du pas, hauteur de page | signalé au-delà de la tolérance déclarée |
 | Volatile | valeurs désignées par les règles (dates, identifiants) | valeur ignorée, présence de l'élément vérifiée |
+
+Un pas HTTP mesure le statut, les en-têtes retenus (`content-type`, `location`, ceux d'une capture), le corps et la
+durée. Le corps se compare valeur par valeur ; une règle volatile s'y applique par la mesure `body`.
 
 Les invariants globaux s'appliquent à chaque pas de chaque parcours, enregistrement compris : aucune erreur console ni
 erreur de page, aucune requête en échec (erreur réseau ou statut 500 et plus), budgets de requêtes et de latence par
@@ -50,8 +53,8 @@ node bench/bin/ctb.ts down
 
 Dans la suite, `ctb` désigne `node bench/bin/ctb.ts`.
 
-`ctb restart-bench` arrête le processus du banc et le relance avec le même environnement, puis attend son serveur MCP ;
-il relance aussi le serveur de l'écran, qui exécute ainsi le code courant ; une page ouverte s'y reconnecte seule. La
+`ctb restart-bench` arrête le serveur de l'écran puis le banc, relance le banc avec le même environnement, attend son
+serveur MCP, puis relance l'écran, qui exécute ainsi le code courant ; une page ouverte s'y reconnecte seule. La
 base et l'application restent en marche. Elle attend d'abord la fin des sessions d'enregistrement actives
 (une action depuis moins de 5 min, `CTB_SESSION_IDLE_MS`) en les nommant ; `--force` relance sans attendre. C'est la relance qui charge du code du banc modifié et applique le
 schéma de la base. Sans base en marche, elle renvoie à `ctb up`. Le contrat de l'application est relu sans relance
@@ -70,6 +73,10 @@ Il lit la base du banc et se met à jour en direct : état du banc et de l'insta
 ouvertes, fil des changements de code avec leurs rejeux, écarts, propositions et décisions, parcours et historique de
 leurs références, couverture par fichier et par fonction, activité des agents, retours d'expérience et délais de
 réponse. Il porte les gestes de l'humain : la validation et les retours d'expérience.
+
+Dans les rubriques Parcours et Direct, un parcours HTTP se lit en fil nommé : alias, méthode et chemin, statut, durée ;
+le détail d'un pas donne requête, réponse et ce que le serveur a exécuté (route, fonctions, SQL). La rubrique Parcours
+montre la dernière exécution close du parcours, sinon sa référence ou sa proposition.
 
 La rubrique Direct montre les exécutions en cours et récentes : rejeu après un changement, rejeu demandé, enregistrement
 d'une session, rejeu d'essai, avec le parcours, le demandeur, le pas en cours et son action, l'image de la page pilotée
@@ -145,6 +152,26 @@ le dernier pas enregistré ; la page et les données restent dans leur état.
 `{"reload": true}` recharge la page ; `{"revisit": 3}` revient à l'adresse du pas 3 de l'exécution, celle d'une page créée
 pendant le parcours comprise (la fiche d'un livre dont l'identifiant vient de la base) : au rejeu, c'est l'adresse du pas 3
 du rejeu.
+
+Un parcours HTTP s'enregistre par les mêmes outils, sans navigateur : le banc ouvre un client HTTP au premier pas
+qui est une requête. Un parcours ne mêle pas pas de navigateur et pas HTTP.
+
+```sh
+ctb mcp session_act - <<'JSON'
+{"session":"<id>","actions":[
+ {"alias":"Créer un livre","request":{"method":"POST","path":"/api/shelves/${shelf}/books","json":{"title":"Dune","author":"Frank Herbert"}},"capture":{"book":{"json":"$.id"}}},
+ {"alias":"Lire le livre","request":{"method":"GET","path":"/api/books/${book}"}}
+]}
+JSON
+```
+
+- `alias` : deux à quatre mots, 40 caractères au plus ; le banc refuse un pas sans alias ou à l'alias trop long.
+- `request` : `method`, `path` (variables `${nom}`), `headers`, corps `json` ou `form`.
+- `capture` : variable lue dans le corps (`{"json": "$.chemin"}`) ou dans un en-tête (`{"header": "Location"}`) ;
+  les pas suivants l'emploient par `${nom}`. Au rejeu, sa valeur se masque dans le corps quand elle est la valeur
+  entière.
+
+`recorded` rend chaque pas HTTP : statut, en-têtes retenus, corps, `captured`, durée, trace, fonctions exécutées.
 
 Avant de proposer, `rehearse` (`{"session": "<id>"}`, ou `{"proposal": <numéro>}` pour une proposition en attente)
 rejoue les pas enregistrés sans navigateur visible, avec des variables neuves, et les compare à l'enregistrement : issue,
