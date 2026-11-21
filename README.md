@@ -71,10 +71,25 @@ de chaque rejeu, les sessions ouvertes et l'heure de démarrage du banc.
 ### Écran de suivi
 
 `ctb up` sert l'écran de suivi sur `http://127.0.0.1:4472/` (`CTB_SCREEN_PORT`) ; `ctb screen` le sert au premier plan.
-Il lit la base du banc et se met à jour en direct : état du banc et de l'instance, rejeu en cours avec son pas, sessions
-ouvertes, fil des changements de code avec leurs rejeux, écarts, propositions et décisions, parcours et historique de
-leurs références, couverture par fichier et par fonction, activité des agents, retours d'expérience et délais de
-réponse. Il porte les gestes de l'humain : la validation et les retours d'expérience.
+Il lit la base du banc et se met à jour en direct. Il porte les gestes de l'humain : la validation et les retours
+d'expérience.
+
+- Menu latéral : les projets en tête (« Tous les projets », puis chaque projet avec le point de son instance et son
+  nombre de parcours en écart) ; Synthèse, Direct, Boucle, Parcours, Couverture, qui suivent le projet choisi ; le
+  groupe Banc, commun aux projets : Agents et Retours.
+- Synthèse, page d'arrivée : points ouverts, projets, rejeu en cours avec l'image de la page pilotée, derniers
+  changements, agents actifs ; chaque ligne mène au détail.
+- Boucle : nombre de changements, délais de réponse et leur graphique, puis le fil des changements avec leur bilan
+  (« 12 propres », « 4 en écart sur 10 »), les rejeux demandés et les propositions.
+- Parcours : une ligne par parcours, groupée par projet, ceux à surveiller en tête ; le détail à l'ouverture.
+- Propositions, sans entrée de menu : cartes des propositions en attente avec Valider et Refuser, puis les décisions ;
+  la Synthèse, Boucle et chaque parcours y mènent.
+- Bandeau d'une ligne : banc, instances, rejeu en cours et son pas, dernier changement.
+
+Un glyphe dit la sorte d'un parcours, navigateur ou HTTP, dans toutes les rubriques ; Parcours et Direct se filtrent
+par sorte. L'adresse porte le projet, la rubrique, l'objet ouvert et les filtres :
+`#/sample-app/parcours/tri-pagination`, `#/tous/boucle/changement-531`, `#/tous/direct/3019?sorte=http`. Le retour du
+navigateur revient à la vue quittée.
 
 Dans les rubriques Parcours et Direct, un parcours HTTP se lit en fil nommé : alias, méthode et chemin, statut, durée ;
 le détail d'un pas donne requête, réponse et ce que le serveur a exécuté (route, fonctions, SQL). La rubrique Parcours
@@ -275,7 +290,7 @@ cause lue dans le journal de l'application (`.run/app-<projet>.log`), et une ex�
 
 ### Validation
 
-La validation est un geste à part, absent des outils MCP. Elle se fait dans l'écran de suivi (rubrique Validations), ou
+La validation est un geste à part, absent des outils MCP. Elle se fait dans l'écran de suivi (page Propositions), ou
 en ligne de commande :
 
 ```sh
@@ -345,7 +360,7 @@ donne pas est refusé avec la liste des projets, sauf quand `session`, `run`, `d
 désigne le projet. `query` lit toute la base ; chaque table porte `project_id`. Un nom de parcours appartient à un
 seul projet. La commande prend `--project` (`display-check`, `display-rules`).
 
-L'écran porte un sélecteur de projet quand plusieurs sont inscrits ; « Tous les projets » nomme le projet de chaque
+Le menu de l'écran liste les projets quand plusieurs sont inscrits ; « Tous les projets » nomme le projet de chaque
 ligne et de chaque vignette. Le bandeau donne l'état de l'instance de chaque projet.
 
 Projets du dépôt : `sample-app` (port 4460, inspecteur 9339, base `app`) et `notes-app` (port 4461, inspecteur
