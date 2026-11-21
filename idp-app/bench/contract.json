@@ -1,0 +1,27 @@
+{
+  "name": "idp-app",
+  "baseUrl": "http://127.0.0.1:4462",
+  "health": "/health",
+  "start": {
+    "cwd": ".",
+    "command": ["node", "--watch", "--require", "./otel.js", "--inspect=127.0.0.1:9341", "server.js"],
+    "env": {
+      "APP_PORT": "4462",
+      "TOKEN_TTL": "300",
+      "OTEL_SERVICE_NAME": "idp-app",
+      "OTEL_METRICS_EXPORTER": "none",
+      "OTEL_LOGS_EXPORTER": "none",
+      "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "${OTLP_TRACES_ENDPOINT}"
+    }
+  },
+  "traces": { "protocol": "otlp-http-json", "propagation": "w3c-traceparent" },
+  "coverage": {
+    "server": { "adapter": "v8-inspector", "address": "127.0.0.1:9341" }
+  },
+  "sources": [
+    { "dir": ".", "side": "server", "exclude": ["bench", "package.json"] }
+  ],
+  "rules": "bench/rules.json",
+  "invariants": "bench/invariants.json",
+  "secrets": "bench/secrets.json"
+}
