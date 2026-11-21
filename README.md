@@ -224,7 +224,8 @@ par son nombre (`count`) ; une liste de valeurs par `includes`. « Contient un �
 
 Le banc relit chaque texte qu'il rend et en vérifie les assertions sur les réponses enregistrées : un défaut sort
 dans `notes` (`session_act`) ou `textCheck` (`proposal_read`), avec sa ligne. Une variable dans un filtre
-(`[?@.id=={{id}}]`, `[?@.id=='{{id}}']`) se remplace par sa valeur avant le JSONPath, comme dans Hurl.
+(`[?@.id=={{id}}]`, `[?@.id=='{{id}}']`) se remplace par sa valeur avant le JSONPath, comme dans Hurl. Des accolades doubles
+venues d'une réponse s'écrivent `\u{7b}{` dans une chaîne (`\u007b{` dans un corps JSON) : Hurl les lit comme du texte.
 
 Liaison automatique : une valeur écrite dans une requête (segment de chemin, paramètre, en-tête, champ d'identifiant
 du corps) égale à un identifiant ou un jeton rendu par un pas précédent de la session devient une capture de ce pas et
@@ -251,7 +252,8 @@ mettre à la place.
 
 Avant de proposer, `rehearse` (`{"session": "<id>"}`, ou `{"proposal": <numéro>}` pour une proposition en attente)
 rejoue les pas enregistrés sans navigateur visible, avec des variables neuves, et les compare à l'enregistrement : issue,
-écarts groupés, valeurs ignorées par règle. Rien n'est écrit en base : ni exécution, ni référence, ni écart.
+écarts groupés, valeurs ignorées par règle, fonctions modifiées exécutées sur les fichiers changés depuis
+l'enregistrement. Rien n'est écrit en base : ni exécution, ni référence, ni écart.
 
 Plusieurs pas en un appel : `actions` (une liste) à la place de `action`. L'enregistrement s'arrête au premier pas
 refusé, impossible ou retenu ; `stoppedAt` donne son rang dans la liste, l'action et la raison, `recorded` résume chaque
