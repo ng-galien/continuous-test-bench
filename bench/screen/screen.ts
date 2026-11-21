@@ -754,7 +754,7 @@ function viewBoucle(s: any) {
   const med = median(vals);
   const changes = loop.filter((x: any) => x.type === 'change');
   const devs = changes.slice(0, 20).filter((c: any) => c.runs.some((r: any) => r.outcome && r.outcome !== 'clean' && r.outcome !== 'interrupted')).length;
-  const figures = `<div class="figures">
+  const figures = `<div class="figures tight">
     <div class="figure"><div class="figure-value num">${s.changeCount ?? changes.length}</div><div class="figure-name">changements</div></div>
     <div class="figure"><div class="figure-value num">${vals.length ? dur(vals[vals.length - 1]) : '—'}</div><div class="figure-name">dernière réponse</div></div>
     <div class="figure"><div class="figure-value num">${med === null ? '—' : dur(med)}</div><div class="figure-name">réponse médiane</div></div>

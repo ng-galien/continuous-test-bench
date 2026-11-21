@@ -1075,3 +1075,11 @@ h2 .faint { font-weight: 400; font-size: 12.5px; }
 }
 .jr.open .jr-title { display: none; }
 .row, .jr, .proposal { scroll-margin-top: 48px; }
+.sy-cdevs .run-chip { min-width: 0; overflow: hidden; }
+.sy-cdevs .run-chip .mono { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.sy-cdevs > .faint { flex: none; }
+.figures.tight .figure { flex-basis: 92px; padding: 10px 12px; }
+.figures.tight .figure-name { line-height: 1.3; }
+@container content (max-width: 560px) {
+  .figures.tight .figure { flex-basis: 40%; }
+}
