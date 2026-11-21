@@ -162,3 +162,22 @@ test('une valeur ignorée de même forme aux deux passages se signale avec sa fo
   assert.equal(sameShape('jsonpath "$.addedAt"', { addedAt: '2026-11-21T10:00:00.000Z' }, {}, { addedAt: '2026-11-21T11:00:00.000Z' }, {}), 'isIsoDate');
   assert.equal(sameShape('jsonpath "$.addedAt"', { addedAt: '2026-11-21T10:00:00.000Z' }, {}, { addedAt: 1795258102882 }, {}), null);
 });
+
+test('le banc relit et vérifie tout texte qu\'il écrit : clés entière, texte, booléen, variable dans un filtre', async () => {
+  const { rereadText } = await import('../src/hurl.ts');
+  const first = {
+    body: { books: [{ id: 41, title: 'Dune', done: true, 'a b': 1 }, { id: 42, title: 'Fondation', done: false, 'a b': 2 }], tags: [{ name: 'classique', n: 1 }], note: 'ligne\r\nsuite' },
+    headers: { 'content-type': 'application/json' },
+    vars: { id: '41', other: '42' },
+  };
+  const second = { ...first, body: { ...first.body, books: [{ id: 51, title: 'Dune', done: true, 'a b': 1 }, { id: 52, title: 'Fondation', done: false, 'a b': 2 }] }, vars: { id: '51', other: '52' } };
+  const { asserts } = inferAsserts(first, second, {});
+  assert.ok(asserts.includes('jsonpath "$.books[?@.id=={{id}}].title" == "Dune"'), asserts.join('\n'));
+  const entry = { alias: 'Lire', request: { method: 'GET', path: '/api' }, status: 200, asserts: [...asserts, "jsonpath \"$.books[?@.id=='{{id}}' || @.id=={{id}}].done\" == true", 'jsonpath "$.books[?@.done==true]" exists'] };
+  const text = renderHurl([entry], base);
+  const response = (b: typeof first) => ({ status: 200, headers: Object.entries(b.headers) as [string, string][], setCookies: [], text: JSON.stringify(b.body), json: b.body });
+  assert.deepEqual(rereadText(text, base, [{ response: response(first), vars: first.vars }]), []);
+  assert.deepEqual(rereadText(text, base, [{ response: response(second), vars: second.vars }]), []);
+  const [again] = parseHurl(text, base);
+  assert.deepEqual(again.asserts, entry.asserts);
+});

@@ -10,7 +10,7 @@ import type { Project } from './project.ts';
 import { event } from './state.ts';
 import { closeSession, secondPass, session } from './sessions.ts';
 import { HurlError, parseHurl, requestBlock, stripComment } from './hurl.ts';
-import { journeyText } from './thread.ts';
+import { journeyText, textCheck } from './thread.ts';
 import { noRules, writtenIn } from './review.ts';
 import { hiddenValues, hideIn, loadSecrets, sensitiveNames } from './http.ts';
 export { awaitDecision, awaitProposal, capNote, decisionOf, maxWaitMs, writtenIn } from './review.ts';
@@ -457,7 +457,11 @@ export async function proposalView(b: Project, id: number) {
     ...(proposal.run_id ? { deviations: deviations.map((e) => (e.ids.length && e.ids.every((x: number) => foreignIds.has(x)) ? { foreign: true, ...e } : e)) } : baseRef ? { againstReference: { reference: base.reference, deviationCount: computedCount, deviations } } : {}),
     ignoredAtReplay: [...ignored.values()].map((e) => ({ rule: e.rule, count: e.count, steps: [...e.steps], example: e.example })),
     ...(rows.some((r) => (r.measures as Measures).http)
-      ? { text: journeyText(rows.map((r) => ({ action: r.action, measures: r.measures })), b.contract.baseUrl, variables, Object.keys(proposal.definition?.variables ?? {}), b.rules) }
+      ? (() => {
+          const text = journeyText(rows.map((r) => ({ action: r.action, measures: r.measures })), b.contract.baseUrl, variables, Object.keys(proposal.definition?.variables ?? {}), b.rules);
+          const flaws = textCheck(text, b.contract.baseUrl, rows, variables);
+          return { text, ...(flaws.length ? { textCheck: flaws } : {}) };
+        })()
       : {}),
     steps,
     validation,

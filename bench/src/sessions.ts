@@ -4,14 +4,14 @@ import type pg from 'pg';
 import { all, one } from './db.ts';
 import { describeAction, kindOf, openRunner, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
 import { hiddenValues, hideIn, HttpClient, hurlVocabulary, loadSecrets, sensitiveNames, type HttpAction } from './http.ts';
-import { checkedPath, HurlError, inferAsserts, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, sameShape, type HurlEntry } from './hurl.ts';
+import { checkedPath, HurlError, inferAsserts, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, rereadText, sameShape, type HurlEntry } from './hurl.ts';
 import { BenchError, generateValues, journeyByName, placeholders, saveStep, substitute, validateAction, type JourneyDefinition } from './common.ts';
 import type { HttpExchange } from './compare.ts';
 import { unreachableIn, waitReachable } from './replay.ts';
 import type { Project } from './project.ts';
 import { event, publishState } from './state.ts';
 import { placeOf } from './live.ts';
-import { httpStepView, plumbing, plumbingShare, serverFunctions } from './thread.ts';
+import { httpStepView, plumbing, plumbingShare, responseOf, serverFunctions } from './thread.ts';
 
 export { commonFunctions, plumbingShare } from './thread.ts';
 
@@ -556,6 +556,9 @@ async function inferSession(b: Project, s: Session) {
     await b.pool.query('update capture_step set action = $3 where capture_id = $1 and ordinal = $2', [s.captureId, i + 1, next]);
   }
   if (pass.stopped) notes.unshift(`second passage arrêté, ${pass.stopped} : les pas suivants n'ont aucune valeur de forme`);
+  const text = sessionText(b, s);
+  const flaws = rereadText(text, b.contract.baseUrl, s.steps.map((st, i) => ({ response: responseOf(st.measures.http), vars: firstVars[i] })));
+  if (flaws.length) notes.push(`texte rendu relu avec des défauts : ${flaws.join(' ; ')}`);
   return notes;
 }
 

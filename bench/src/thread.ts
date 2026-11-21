@@ -3,7 +3,7 @@ import type { Measures, Variables } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import type { HttpAction } from './http.ts';
-import { assertKind, captureText, fill, inferAsserts, jsonPathNodes, nodePath, parseAssert, parseQuery, parseQueryWithFilters, renderHurl } from './hurl.ts';
+import { assertKind, captureText, fill, inferAsserts, jsonPathNodes, nodePath, parseAssert, parseQuery, parseQueryWithFilters, renderHurl, rereadText, type Response } from './hurl.ts';
 
 /** Lecture d'un pas HTTP pour l'écran : la même forme sert au direct et à la rubrique Parcours. */
 
@@ -209,4 +209,15 @@ export function journeyText(
     return { ...action, status: http.status, asserts, ...(ignored.length ? { ignored } : {}) };
   });
   return renderHurl(entries, baseUrl);
+}
+
+/** Réponse enregistrée d'un pas, lue comme une réponse reçue : en-têtes retenus seulement. */
+export function responseOf(http: Measures['http']): Response {
+  const body = http?.body;
+  return { status: http?.status ?? 0, headers: Object.entries(http?.headers ?? {}), setCookies: [], text: typeof body === 'string' ? body : JSON.stringify(body ?? ''), json: body && typeof body === 'object' ? body : undefined };
+}
+
+/** Relecture du texte rendu d'un parcours sur ses réponses enregistrées ; défauts avec leur ligne. */
+export function textCheck(text: string, baseUrl: string, steps: { measures: Measures }[], variables: Variables): string[] {
+  return rereadText(text, baseUrl, steps.map((st) => ({ response: responseOf(st.measures.http), vars: variables })));
 }

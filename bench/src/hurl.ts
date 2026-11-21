@@ -289,7 +289,16 @@ export function parseQuoted(s: string, at: number, line: number): { value: strin
 }
 
 /** Valeur en chaîne de Hurl. */
-export const quote = (s: string) => '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\t/g, '\\t') + '"';
+export const quote = (s: string) =>
+  '"' +
+  s
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n')
+    .replace(/\t/g, '\\t')
+    .replace(/\r/g, '\\r')
+    .replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u{${c.charCodeAt(0).toString(16)}}`) +
+  '"';
 
 export type Query =
   | { kind: 'status' }
@@ -332,7 +341,7 @@ export function parseQuery(text: string, line: number): { query: Query; rest: st
       return { query: { kind: 'regex', arg: r.source }, rest: rest.slice(r.end) };
     }
     const q = parseQuoted(rest, 0, line);
-    if (word === 'jsonpath') parsePath(q.value, line);
+    if (word === 'jsonpath') parsePath(q.value.replace(/\{\{\s*[A-Za-z0-9_-]+\s*\}\}/g, '0'), line);
     if (word === 'regex') {
       try {
         new RegExp(q.value);
@@ -927,7 +936,8 @@ export function inferAsserts(first: Pass, second: Pass | null, options: { skip?:
     if (!a1.length || !a1.every((x) => x && typeof x === 'object' && !Array.isArray(x))) return null;
     const at = (x: unknown, k: string) => (x && typeof x === 'object' ? (x as Record<string, unknown>)[k] : undefined);
     const fields = Object.keys(a1[0] as object).filter(
-      (k) => a1.every((x) => ['string', 'number'].includes(typeof at(x, k)) && !/['\\"{}]/.test(String(at(x, k)))) && new Set(a1.map((x) => at(x, k))).size === a1.length,
+      (k) =>
+        /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && a1.every((x) => ['string', 'number'].includes(typeof at(x, k)) && !/['\\"{}]/.test(String(at(x, k)))) && new Set(a1.map((x) => at(x, k))).size === a1.length,
     );
     const nameOf = (v: unknown) => boundTo(v, undefined, false);
     for (const k of fields) {
@@ -972,7 +982,7 @@ export function inferAsserts(first: Pass, second: Pass | null, options: { skip?:
           const peer = a2 ? (key.peer(kv, a2) ?? null) : null;
           for (const [k, x1] of Object.entries(x as object)) {
             if (k === key.key) continue;
-            walk(`${base}.${/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ? k : `['${k}']`}`, x1, (peer as any)?.[k], hasSecond && peer !== null);
+            walk(`${base}${/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ? `.${k}` : `['${k.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}']`}`, x1, (peer as any)?.[k], hasSecond && peer !== null);
           }
         });
         return;
@@ -1059,4 +1069,47 @@ export function renderHurl(entries: HurlEntry[], baseUrl: string): string {
 /** Bloc de la requête d'une entrée, pour comparer un texte corrigé aux pas enregistrés. */
 export function requestBlock(e: HurlEntry, baseUrl: string): string {
   return renderHurl([{ alias: '', request: e.request, retry: e.retry, ...(e.capture ? { status: 0, capture: e.capture } : {}) }], baseUrl);
+}
+
+/** Ligne d'une assertion dans l'entrée `i` d'un texte ; la ligne de la requête à défaut. */
+export function assertLine(text: string, entries: HurlEntry[], i: number, expected: string): number {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const start = entries[i].line!;
+  const end = entries[i + 1]?.line ?? lines.length + 1;
+  for (let k = start; k < end; k++) {
+    const t = stripComment(lines[k - 1].trim());
+    if (t && (expected === t || expected.startsWith(t + ' ('))) return k;
+  }
+  return start;
+}
+
+/**
+ * Relecture d'un texte que le banc a écrit : lu comme un texte reçu, chaque assertion vérifiée sur la réponse
+ * enregistrée de son pas. Rend les défauts, avec leur ligne ; vide quand le texte se relit et tient.
+ */
+export function rereadText(text: string, baseUrl: string, steps: { response: Response; vars: Record<string, string> }[]): string[] {
+  let entries: HurlEntry[];
+  try {
+    entries = parseHurl(text, baseUrl);
+  } catch (e) {
+    return [(e as Error).message];
+  }
+  const out: string[] = [];
+  entries.forEach((e, i) => {
+    const step = steps[i];
+    if (!step) return;
+    if (e.status !== undefined && e.status !== step.response.status) out.push(`ligne ${e.line} : HTTP ${e.status}, enregistré ${step.response.status}`);
+    for (const a of e.asserts ?? []) {
+      if (/^cookie\s/.test(a) || (/^header\s/.test(a) && !step.response.headers.some(([k]) => k === /"(.*?)"/.exec(a)?.[1]?.toLowerCase()))) continue;
+      let c: CheckResult;
+      try {
+        c = check(a, step.response, step.vars);
+      } catch (err) {
+        out.push(`ligne ${assertLine(text, entries, i, a)} : ${(err as Error).message}`);
+        continue;
+      }
+      if (!c.ok) out.push(`ligne ${assertLine(text, entries, i, a)} : attendu ${c.expected}, enregistré ${c.actual}`);
+    }
+  });
+  return out;
 }
