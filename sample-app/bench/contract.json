@@ -30,5 +30,6 @@
   "rules": "bench/rules.json",
   "invariants": "bench/invariants.json",
   "display": "bench/display.json",
-  "secrets": "bench/secrets.json"
+  "secrets": "bench/secrets.json",
+  "accounts": "bench/accounts.json"
 }
