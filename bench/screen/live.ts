@@ -216,7 +216,7 @@ export function createLive(h: LiveHelpers) {
     return `<div class="lv-step ${now ? 'now' : ''}" role="button" tabindex="0" data-live-step="${esc(e.id)}|${s.step}" ${selected ? 'aria-current="true"' : ''}>
       <span class="step-n num">${s.step}</span>
       <span class="lv-step-action">${esc(s.action)}</span>
-      <span class="lv-step-side">${s.display?.length ? tag(plural(s.display.length, "défaut d'affichage", "défauts d'affichage"), 'red') : ''}<span class="faint">${esc(facts)}</span><span class="num faint">${s.durationMs === null ? '' : dur(s.durationMs)}</span><span class="dot ${STEP_DOT[s.state] || ''}" title="${esc(s.state)}"></span></span>
+      <span class="lv-step-side">${s.display?.length ? tag(plural(s.display.length, 'défaut', 'défauts'), 'red') : ''}<span class="faint">${esc(facts)}</span><span class="num faint">${s.durationMs === null ? '' : dur(s.durationMs)}</span><span class="dot ${STEP_DOT[s.state] || ''}" title="${esc(s.state)}"></span></span>
       ${s.place || s.error ? `<span class="lv-step-place">${s.place ? `<span class="mono">${esc(s.place)}</span>` : ''}${s.error ? `<span class="warn">${esc(s.error)}</span>` : ''}</span>` : ''}
     </div>`;
   }

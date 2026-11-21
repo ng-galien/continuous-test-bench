@@ -19,7 +19,8 @@ Gagner du temps et étendre la couverture en continu, sur une instance vivante c
 
 Chaque pas mesure la structure du DOM visible (arbre d'accessibilité), les textes, les requêtes réseau, les erreurs
 console et la hauteur de page. Il conserve aussi la trace de bout en bout et les fonctions exécutées dans le navigateur
-et sur le serveur. Aucune capture d'écran n'est prise ni conservée : l'image de la rubrique Direct n'est pas une mesure.
+et sur le serveur. L'image de la rubrique Direct n'est pas une mesure ; seule l'image d'une largeur en défaut d'affichage est
+conservée.
 
 | Classe | Mesures | Traitement d'un écart |
 | --- | --- | --- |
@@ -301,6 +302,25 @@ Le parcours `creation-livre` existe aussi en test Playwright classique, lancé c
 cd sample-app && npx playwright test e2e/creation-livre.spec.js
 ```
 
+## Affichage
+
+À chaque rejeu d'un parcours de navigateur, après les mesures du pas, le banc relève la page aux largeurs de la
+configuration d'affichage du projet (`display` du contrat, ici `sample-app/bench/display.json`, relue à chaque rejeu),
+puis la rend à sa largeur. Avec `thresholds`, il ajoute les deux largeurs qui encadrent chaque seuil `@media` des
+feuilles chargées. Une largeur sous `touchBelow` se mesure au doigt.
+
+Un défaut d'affichage se signale par règle, sans référence à valider : règle, largeur, élément, valeur mesurée, valeur
+attendue. Une exécution avec un défaut n'est pas propre. `change_response` et `replay` les portent dans `display` ;
+l'écran les montre sur le pas (rubriques Parcours et Direct) avec l'image de la page à la largeur fautive
+(table `display_image`). Une exception (`rule`, `selector`, `reason`) fait taire sa règle sur les éléments désignés.
+
+```sh
+ctb display-rules          # règles en vigueur, paramètres, valeurs de référence, exceptions (--json ; outil MCP display_rules)
+```
+
+Le moteur (`bench/src/display/`) n'importe que ses propres modules ; le pilote de navigateur lui fournit la page.
+Coût mesuré sur l'application de test : environ 85 ms par pas et par largeur ajoutée.
+
 ## Contrat d'une application observée
 
 Le banc ne connaît de l'application que ce que déclare son contrat (`sample-app/bench/contract.json`) :
@@ -313,7 +333,8 @@ Le banc ne connaît de l'application que ce que déclare son contrat (`sample-ap
 - son adaptateur de couverture : ici l'inspecteur V8 de Node pour le serveur et la couverture V8 de Chromium pour le
   navigateur ;
 - ses répertoires de sources et la correspondance entre adresses de scripts et fichiers ;
-- ses règles de classement et ses invariants.
+- ses règles de classement et ses invariants ;
+- sa configuration d'affichage.
 
 L'application n'importe rien du banc.
 
