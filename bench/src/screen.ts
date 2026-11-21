@@ -476,7 +476,7 @@ export class Screen {
       pending,
       decisions,
       agents: [...agents.values()].sort((a, b) => (a.last < b.last ? 1 : -1)),
-      timeline: events.filter((e) => Date.now() - new Date(e.at).getTime() < 7 * 24 * 3600 * 1000).map((e) => ({ at: e.at, agent: e.agent, kind: e.kind, project: e.project })),
+      timeline: events.filter((e) => Date.now() - new Date(e.at).getTime() < 7 * 24 * 3600 * 1000).map((e) => ({ at: e.at, agent: e.agent, kind: e.kind, project: e.project, journey: e.journey ?? null })),
       feedback,
       delays,
       coverage: await this.coverage(changeItems),
