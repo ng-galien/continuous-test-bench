@@ -50,6 +50,7 @@ const state: { [k: string]: any; open: Set<string>; runs: Map<number, any>; runs
   fbReasons: new Map<number, string>(),
   rendered: '',
   agentsAll: false,
+  revealPending: true,
 };
 
 const OUTCOME: Record<string, any> = {
@@ -1786,9 +1787,13 @@ function viewAgents(s: any) {
   const first = Math.min(...(s.timeline || []).map((e: any) => new Date(e.at).getTime()), now - 3600 * 1000);
   const from = range ? now - range * 3600 * 1000 : first - Math.max(60000, (now - first) * 0.02);
   const events = (s.timeline || []).filter((e: any) => new Date(e.at).getTime() >= from);
-  const lanes = [...new Set(agents.map((a: any) => a.agent))].filter((a) => events.some((e: any) => e.agent === a)) as string[];
+  const activeOf = (a: any) => a.open.length || now - new Date(a.last).getTime() < 3600 * 1000;
+  const active = agents.filter(activeOf);
+  const idle = agents.filter((a: any) => !activeOf(a));
+  const listed = state.agentsAll ? [...active, ...idle] : active;
+  const lanes = [...new Set(listed.map((a: any) => a.agent))].filter((a) => events.some((e: any) => e.agent === a)) as string[];
   const width = Math.max(320, (byId('main').clientWidth || 900) - 26);
-  const longest = Math.max(0, ...agents.map((a: any) => agentName(a.agent).length));
+  const longest = Math.max(0, ...listed.map((a: any) => agentName(a.agent).length));
   const labelW = width < 560 ? 0 : Math.min(Math.round(width * 0.42), Math.max(140, Math.ceil(longest * 6.4) + 16));
   const laneH = width < 560 ? 38 : 26;
   const top = 8;
@@ -1820,10 +1825,6 @@ function viewAgents(s: any) {
   const shape = (k: any, c: any) => (k === 'feedback' ? `border:1.5px solid ${c};background:var(--surface);border-radius:50%` : k === 'proposal' ? `background:${c};transform:rotate(45deg) scale(.8)` : k === 'replay-started' ? `background:${c};width:3px;height:12px` : k === 'action' ? `background:${c};width:2px;height:9px` : `background:${c}`);
   const legend = `<div class="legend">${Object.entries(EVENT).map(([k, [l, c]]) => `<span><i style="${shape(k, c)}"></i>${l}</span>`).join('')}</div>`;
   const chart = lanes.length ? `<div class="chart"><svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Activité des agents dans le temps">${svg}</svg>${legend}</div>` : empty('Aucune activité sur cette période', '');
-  const activeOf = (a: any) => a.open.length || now - new Date(a.last).getTime() < 3600 * 1000;
-  const active = agents.filter(activeOf);
-  const idle = agents.filter((a: any) => !activeOf(a));
-  const listed = state.agentsAll ? [...active, ...idle] : active;
   const fold = idle.length
     ? `<button type="button" class="btn sm fold-btn" data-agents-all aria-expanded="${state.agentsAll}"><svg viewBox="0 0 20 20" aria-hidden="true">${ICON[state.agentsAll ? 'foldOpen' : 'fold']}</svg><span>${plural(idle.length, 'agent inactif', 'agents inactifs')}</span></button>`
     : '';
@@ -1832,7 +1833,7 @@ function viewAgents(s: any) {
       ${listed.map((a: any) => `<tr class="${activeOf(a) ? '' : 'idle'}"><td class="mono lead title">${agentHtml(a.agent)}</td><td class="lead" data-label="projet">${(a.projects || []).map((p: string) => `<span class="proj">${esc(p)}</span>`).join(' ') || '<span class="faint">aucun</span>'}</td><td class="lead" data-label="session ouverte">${a.open.length ? a.open.map((o: any) => `${tag(o.journey, 'blue')} <span class="faint">${plural(o.steps, 'pas', 'pas')}, depuis ${time(o.startedAt)}</span>`).join('<br>') : '<span class="faint">aucune</span>'}</td><td class="n ${a.sessions ? '' : 'zero'}" data-label="sessions">${a.sessions}</td><td class="n ${a.actions ? '' : 'zero'}" data-label="actions">${a.actions}</td><td class="n ${a.proposals ? '' : 'zero'}" data-label="propositions">${a.proposals}</td><td class="n ${a.replays ? '' : 'zero'}" data-label="rejeux demandés">${a.replays}</td><td class="n ${a.decisions ? '' : 'zero'}" data-label="décisions">${a.decisions}</td><td class="n ${a.feedback ? '' : 'zero'}" data-label="retours">${a.feedback}</td><td class="time" data-label="dernière activité">${time(a.last)}</td></tr>`).join('')}
       </tbody></table></div>`
     : empty('Aucune activité d\'agent', '');
-  return `<div class="view-head"><h1>Agents</h1>${seg}</div>${chart}<h2>Par agent<span class="faint num">${plural(active.length, 'actif', 'actifs')}</span></h2>${active.length ? table : ''}${active.length || state.agentsAll ? '' : '<div class="faint" style="margin-bottom:8px">aucun agent actif</div>'}${!active.length && state.agentsAll ? table : ''}${fold ? `<div class="fold-row">${fold}</div>` : ''}`;
+  return `<div class="view-head"><h1>Agents</h1><span class="filters">${fold}${seg}</span></div>${chart}<h2>Par agent<span class="faint num">${plural(active.length, 'actif', 'actifs')}</span></h2>${listed.length ? table : '<div class="faint">aucun agent actif</div>'}`;
 }
 
 /* Retours */
@@ -2143,6 +2144,7 @@ function render() {
     }
   }
   window.scrollTo(0, scroll);
+  if (state.revealPending && state.snap && route().obj && revealObject(route())) state.revealPending = false;
 }
 
 let pageSeen: string | null = null;
@@ -2424,9 +2426,10 @@ window.addEventListener('hashchange', () => {
 function revealObject(r: Route) {
   const id = r.view === 'parcours' ? `parcours-${r.obj}` : r.view === 'boucle' ? r.obj : r.view === 'propositions' ? `proposal-${r.obj}` : '';
   const el = id ? document.getElementById(id) : null;
-  if (!el) return;
+  if (!el) return false;
   const top = el.getBoundingClientRect().top;
   if (top < 60 || top > window.innerHeight - 80) el.scrollIntoView({ block: 'start' });
+  return true;
 }
 let resizeTimer: ReturnType<typeof setTimeout> | undefined;
 window.addEventListener('resize', () => {

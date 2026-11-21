@@ -1073,3 +1073,5 @@ h2 .faint { font-weight: 400; font-size: 12.5px; }
   .view-head h1 { display: none; }
   .view-head:not(:has(> :not(h1))) { display: none; }
 }
+.jr.open .jr-title { display: none; }
+.row, .jr, .proposal { scroll-margin-top: 48px; }
