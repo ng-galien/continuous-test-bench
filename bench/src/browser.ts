@@ -6,7 +6,7 @@ import type { Runner, StepOptions, StepResult } from './driver.ts';
 import { insertSpans, type SpanRow } from './otlp.ts';
 import { urlToSource } from './sources.ts';
 import { hex, mapCoverage, waitForServerSpans } from './step-trace.ts';
-import { measureDisplay, type DisplayPlan, type DisplayResult, type DisplaySurface } from './display/sweep.ts';
+import { measureDisplay, type DisplayResult, type DisplaySurface } from './display/sweep.ts';
 import type { DisplayConfig } from './display/config.ts';
 
 /** Pilote de navigateur : Chromium par Playwright, seul module du banc qui l'importe. */
@@ -248,9 +248,9 @@ export class Tab implements Runner {
     else await page.keyboard.press(action.press.key);
   }
 
-  /** Mesure l'affichage de la page dans son état, selon le plan du rejeu. */
-  display(config: DisplayConfig, plan: DisplayPlan): Promise<DisplayResult> {
-    return measureDisplay(this.surface(), config, plan);
+  /** Mesure l'affichage de la page dans son état, à toutes les largeurs du projet. */
+  display(config: DisplayConfig): Promise<DisplayResult> {
+    return measureDisplay(this.surface(), config);
   }
 
   /** Page vue par le moteur d'affichage. */

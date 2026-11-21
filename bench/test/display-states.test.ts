@@ -2,7 +2,6 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Browsers, Tab } from '../src/browser.ts';
 import { parseDisplayConfig } from '../src/display/config.ts';
-import { newPlan } from '../src/display/sweep.ts';
 
 /** États qui changent l'affichage sans changer le HTML : chaque pas est mesuré, la page avant et après le geste. */
 
@@ -21,7 +20,7 @@ after(async () => {
 const page = (body: string, style = '') =>
   `<!doctype html><html lang="fr"><head><meta name="viewport" content="width=device-width"><style>body{margin:0;font:16px sans-serif} main{padding:0 16px} input{box-sizing:border-box;width:100%;min-height:44px} a{display:inline-block;min-height:44px;min-width:44px}${style}</style></head><body><main>${body}</main></body></html>`;
 
-const defects = async () => (await tab.display(config, newPlan(true))).findings.map((f) => `${f.rule} ${f.width} ${f.element}`);
+const defects = async () => (await tab.display(config)).findings.map((f) => `${f.rule} ${f.width} ${f.element}`);
 
 test('une règle de style insérée par un écouteur de saisie est mesurée au pas de la saisie', async () => {
   await tab.page.setContent(
@@ -68,6 +67,11 @@ test('un libellé déplacé sur un lien recouvre la commande', async () => {
     page('<nav><a href="#a">Ajouter un livre</a></nav><form><label for="q" style="display:block;position:relative;top:-44px;padding-left:200px">Rechercher</label><input id="q"></form>'),
   );
   assert.deepEqual(await defects(), ['covered-target 1100 main › nav › a', 'covered-target 390 main › nav › a']);
+});
+
+test('un libellé de lien de navigation lu au rendu, mot de 58 lettres, est mesuré à 390 px', async () => {
+  await tab.page.setContent(page(`<nav><a href="/a">Ajouter</a> <a href="/t">${'E'.repeat(58)}</a></nav>`));
+  assert.deepEqual(await defects(), ['off-screen 390 main › nav › a:2', 'horizontal-scroll 390 main › nav › a:2']);
 });
 
 test('une largeur au doigt est mesurée en écran tactile, puis la page retrouve son état', async () => {

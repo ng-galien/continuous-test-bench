@@ -1,6 +1,6 @@
 import { applies, planWidths, resolveRules, type DisplayConfig } from './config.ts';
 import type { Hit } from './rules.ts';
-import { collectSnapshot, pageFacts, readThresholds, settleLayout, type Box, type CollectOptions, type Snapshot } from './snapshot.ts';
+import { collectSnapshot, readThresholds, settleLayout, type Box, type CollectOptions, type Snapshot } from './snapshot.ts';
 
 /** Balayage des largeurs d'une page pilotée : relevé à chaque largeur, règles évaluées, image de chaque largeur en défaut. */
 
@@ -14,16 +14,6 @@ export type DisplaySurface = {
   /** Écran tactile (pointer: coarse, hover: none) ou retour à l'état d'origine. */
   touch(on: boolean): Promise<void>;
 };
-
-/**
- * Ce que le rejeu demande au moteur. full : toutes les largeurs. Sinon la largeur courante, et les largeurs ajoutées
- * quand touched (le pas ou un pas précédent exécute un fichier changé) ou quand la page charge une ressource de
- * changedResources. Chaque pas est mesuré : aucune empreinte de page ne voit tout ce qui change l'affichage (valeur et
- * focus des champs, survol, règles insérées par script, polices et images chargées tard).
- */
-export type DisplayPlan = { full: boolean; touched: boolean; changedResources: string[] };
-
-export const newPlan = (full: boolean, changedResources: string[] = []): DisplayPlan => ({ full, touched: false, changedResources });
 
 export type DisplayFinding = {
   rule: string;
@@ -46,10 +36,6 @@ export type DisplayResult = {
   findings: DisplayFinding[];
   images: DisplayImage[];
   durationMs: number;
-  /** all : toutes les largeurs ; current : largeur du parcours. */
-  scope: 'all' | 'current';
-  /** La page charge une ressource changée. */
-  touched: boolean;
   error?: string;
 };
 
@@ -90,18 +76,17 @@ export function findingsOf(snapshot: Snapshot, config: DisplayConfig, width: num
   return out;
 }
 
-/** Mesure la page aux largeurs que le plan retient puis la rend à sa largeur ; une largeur en défaut garde son image. */
-export async function measureDisplay(surface: DisplaySurface, config: DisplayConfig, plan: DisplayPlan = newPlan(true)): Promise<DisplayResult> {
+/**
+ * Mesure la page à toutes les largeurs du projet puis la rend à sa largeur ; une largeur en défaut garde son image.
+ * Chaque pas est mesuré : le banc ne sait pas désigner sûrement les pas où un changement agit.
+ */
+export async function measureDisplay(surface: DisplaySurface, config: DisplayConfig): Promise<DisplayResult> {
   const t0 = performance.now();
   const start = surface.viewport();
-  const result: DisplayResult = { widths: [], findings: [], images: [], durationMs: 0, scope: 'current', touched: false };
+  const result: DisplayResult = { widths: [], findings: [], images: [], durationMs: 0 };
   let resized = false;
   let touching = false;
   try {
-    const facts = await surface.evaluate(pageFacts, undefined);
-    result.touched = facts.resources.some((r) => plan.changedResources.includes(r));
-    const all = plan.full || plan.touched || result.touched;
-    result.scope = all ? 'all' : 'current';
     const options: CollectOptions = {
       keyAttribute: config.keyAttribute,
       exceptions: config.exceptions.map((x) => x.selector),
@@ -109,9 +94,9 @@ export async function measureDisplay(surface: DisplaySurface, config: DisplayCon
       headerSelector: String(config.rules['under-header']?.params?.selector ?? ''),
       design: config.design.map((d) => ({ selector: d.selector, property: d.property })),
     };
-    const thresholds = all && config.thresholds ? (await surface.evaluate(readThresholds, undefined)).map((t) => t.width) : [];
+    const thresholds = config.thresholds ? (await surface.evaluate(readThresholds, undefined)).map((t) => t.width) : [];
     const planned = planWidths(config, thresholds);
-    const order = all ? [...planned.filter((w) => w === start.width), ...planned.filter((w) => w !== start.width)] : planned.filter((w) => w === start.width);
+    const order = [...planned.filter((w) => w === start.width), ...planned.filter((w) => w !== start.width)];
     for (const width of order) {
       const w0 = performance.now();
       const touch = width < config.touchBelow;

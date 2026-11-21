@@ -155,12 +155,12 @@ export function buildServer(bench: Bench): McpServer {
       description:
         'Rejoue un parcours sur l\'instance vivante et le compare pas à pas à sa référence active. Réponse de la forme de change_response : écarts groupés par zone, ' +
         'fonctions modifiées désignées sur les fichiers changés depuis la version vue par la référence, causes ; detail: true rend tout. ' +
-        "Affichage : largeur du parcours à chaque pas, toutes les largeurs sur les pages touchées par ces fichiers ; display: \"full\" mesure toutes les largeurs à chaque pas (passage complet). " +
-        'Arguments : journey, agent, detail, display, facultatifs sauf journey.',
-      inputSchema: { journey: z.string(), agent: z.string().optional(), detail: z.boolean().optional(), display: z.enum(['full']).optional() },
+        "Affichage mesuré à chaque pas et à toutes les largeurs du projet. " +
+        'Arguments : journey, agent, detail, facultatifs sauf journey.',
+      inputSchema: { journey: z.string(), agent: z.string().optional(), detail: z.boolean().optional() },
     },
     guarded(async (a: any) => {
-      const { run, files } = await agentReplay(bench, a.journey, a.agent, a.display);
+      const { run, files } = await agentReplay(bench, a.journey, a.agent);
       return Object.assign(replayReply(run, files, a.detail === true, bench.rules), { [denseReply]: a.detail !== true });
     }),
   );

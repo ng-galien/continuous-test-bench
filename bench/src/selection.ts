@@ -372,11 +372,11 @@ export async function standingFiles(b: Bench, files: ChangedFile[]): Promise<Cha
  * Rejeu demandé par un agent : mêmes fichiers désignés qu'un rejeu après changement (fichiers changés depuis la version
  * vue par la référence, fichiers servis supprimés ou scripts changés encore en vigueur), mêmes désignations achevées.
  */
-export async function agentReplay(b: Bench, journey: string, by?: string, display?: 'full') {
+export async function agentReplay(b: Bench, journey: string, by?: string) {
   const since = await designation.sinceReference(b, journey, []);
   const standing = await standingFiles(b, since);
   const files = [...since, ...standing];
-  const run = await b.replay(journey, 'agent', { files, by, ...(display ? { display } : {}) });
+  const run = await b.replay(journey, 'agent', { files, by });
   await designation.settleRunDesignations(b, [{ deviations: run.deviations, files }]);
   return { run, files };
 }

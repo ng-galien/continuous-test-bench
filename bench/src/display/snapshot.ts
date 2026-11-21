@@ -431,14 +431,3 @@ export async function settleLayout(): Promise<void> {
     await Promise.race([Promise.all(pending.map((image) => image.decode().catch(() => undefined))), new Promise((done) => setTimeout(done, 1000))]);
   if (document.fonts.status !== 'loaded') await document.fonts.ready;
 }
-
-/** Ce que le moteur lit avant de mesurer : chemins des feuilles de style et scripts chargés. */
-export type PageFacts = { resources: string[] };
-
-/** Passée à l'évaluation dans la page. */
-export function pageFacts(): PageFacts {
-  const paths = [...document.querySelectorAll('link[rel~=stylesheet][href], script[src]')].map((element) =>
-    new URL(element.getAttribute('href') ?? element.getAttribute('src') ?? '', location.href).pathname,
-  );
-  return { resources: [...new Set(paths)] };
-}

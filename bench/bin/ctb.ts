@@ -490,7 +490,7 @@ async function screen() {
   console.log(`écran de suivi : ${url}`);
 }
 
-/** Passage complet : chaque parcours de navigateur nommé, ou tous, rejoué avec l'affichage mesuré à toutes les largeurs. */
+/** Passage complet : chaque parcours de navigateur nommé, ou tous, rejoué ; l'affichage est mesuré à chaque pas et à toutes les largeurs. */
 async function displayCheck() {
   const pool = connect('bench_reader', 1);
   let names: string[];
@@ -507,7 +507,7 @@ async function displayCheck() {
   try {
     for (const journey of names) {
       const t0 = Date.now();
-      const result: any = await client.callTool({ name: 'replay', arguments: { journey, agent: 'ctb display-check', display: 'full' } }, undefined, { timeout: 300000 });
+      const result: any = await client.callTool({ name: 'replay', arguments: { journey, agent: 'ctb display-check' } }, undefined, { timeout: 300000 });
       const body = JSON.parse(result.content?.[0]?.text ?? '{}');
       const run = body.runs?.[0] ?? {};
       const groups = (run.display ?? []).map((g: any) => `${g.rule} ${g.width} px × ${g.count}`).join(', ');
@@ -546,7 +546,7 @@ ctb follow-up <retour> (--fixed <commit> | --dismissed "<raison>" | --reopen) --
 ctb feedback-withdraw <retour> --by "<nom de son auteur>"   retire un retour d'essai et ses événements"
 ctb mcp [--list | <outil> '<arguments JSON>' [--time]]   sortie : le JSON seul ; durée sur la sortie d'erreur au terminal ou avec --time
 ctb mcp <outil> - <<'JSON' … JSON   arguments lus sur l'entrée standard (libellés avec apostrophe)
-ctb display-check [parcours…]   passage complet : affichage mesuré à toutes les largeurs sur chaque pas (tous les parcours de navigateur sans argument)
+ctb display-check [parcours…]   rejoue les parcours de navigateur nommés, ou tous, et résume leurs défauts d'affichage
 ctb display-rules [--json]  règles d'affichage en vigueur pour le projet, avec leurs valeurs et exceptions
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
 ctb sql "<requête en lecture seule>"`;

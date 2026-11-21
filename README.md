@@ -309,10 +309,7 @@ d'affichage du projet (`display` du contrat, ici `sample-app/bench/display.json`
 sa largeur. Avec `thresholds`, il ajoute les deux largeurs qui encadrent chaque seuil `@media` des feuilles chargées. Une
 largeur sous `touchBelow` se mesure en écran tactile émulé (`pointer: coarse`, `hover: none`).
 
-Après un changement, chaque pas est relevé à la largeur du parcours ; les autres largeurs le sont à partir du premier pas
-qui exécute ou charge un fichier changé, à chaque pas : la valeur et le focus des champs, le survol, une règle insérée
-par script, une police ou une image chargée tard changent l'affichage sans changer le HTML. Un parcours dont la dernière exécution portait un défaut d'affichage est relevé à toutes les largeurs. `rehearse` relève
-toutes les largeurs, sans image.
+Chaque pas de chaque parcours de navigateur rejoué est relevé à toutes les largeurs, `rehearse` compris (sans image).
 
 Un défaut d'affichage se signale par règle, sans référence à valider : règle, largeur, élément, valeur mesurée, valeur
 attendue. Une exécution avec un défaut n'est pas propre. `change_response` et `replay` les portent dans `display` ;
@@ -321,7 +318,7 @@ l'écran les montre sur le pas (rubriques Parcours et Direct) avec l'image de la
 
 ```sh
 ctb display-rules          # règles en vigueur, paramètres, valeurs de référence, exceptions (--json ; outil MCP display_rules)
-ctb display-check [parcours…]   # passage complet : toutes les largeurs à chaque pas (outil replay, display: "full")
+ctb display-check [parcours…]   # rejoue les parcours de navigateur et résume leurs défauts d'affichage
 ```
 
 Le moteur (`bench/src/display/`) n'importe que ses propres modules ; le pilote de navigateur lui fournit la page.

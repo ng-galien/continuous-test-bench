@@ -116,7 +116,7 @@ export async function saveDisplay(pool: pg.Pool, captureId: number, ordinal: num
   await pool.query('update capture_step set display = $3 where capture_id = $1 and ordinal = $2', [
     captureId,
     ordinal,
-    JSON.stringify({ scope: display.scope, widths: display.widths, durationMs: display.durationMs, ...(display.error ? { error: display.error } : {}), defects }),
+    JSON.stringify({ widths: display.widths, durationMs: display.durationMs, ...(display.error ? { error: display.error } : {}), defects }),
   ]);
   return defects;
 }
