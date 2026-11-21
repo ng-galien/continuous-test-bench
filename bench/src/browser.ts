@@ -1,16 +1,15 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import type { Browser, BrowserContext, CDPSession, Page, Request } from 'playwright';
-import type pg from 'pg';
-import { root, type Contract } from './config.ts';
+import { chromium, type Browser, type BrowserContext, type CDPSession, type Page, type Request } from 'playwright';
+import type { Contract } from './config.ts';
 import type { Measures, NetworkEntry } from './compare.ts';
-import { executedLines, type StepCoverage, type V8Script } from './coverage.ts';
-import type { ServerCoverage } from './inspector.ts';
+import type { V8Script } from './coverage.ts';
+import type { Runner, StepOptions, StepResult } from './driver.ts';
 import { insertSpans, type SpanRow } from './otlp.ts';
-import { hashOf, urlToSource } from './sources.ts';
+import { urlToSource } from './sources.ts';
+import { hex, mapCoverage, waitForServerSpans } from './step-trace.ts';
 
-export type Action =
+/** Pilote de navigateur : Chromium par Playwright, seul module du banc qui l'importe. */
+
+export type BrowserAction =
   | { goto: string }
   | { click: { role: string; name: string } }
   | { fill: { label: string; value: string } }
@@ -19,7 +18,7 @@ export type Action =
   | { reload: true }
   | { revisit: number };
 
-export const actionSchema = {
+export const browserActionSchema = {
   type: 'object',
   oneOf: [
     { required: ['goto'], properties: { goto: { type: 'string', pattern: '^/' } }, additionalProperties: false },
@@ -76,7 +75,7 @@ export const actionSchema = {
   ],
 } as const;
 
-export function describeAction(action: Action): string {
+export function describeBrowserAction(action: BrowserAction): string {
   if ('goto' in action) return `aller à ${action.goto}`;
   if ('click' in action) return `cliquer sur ${action.click.role} « ${action.click.name} »`;
   if ('fill' in action) return `remplir « ${action.fill.label} » avec « ${action.fill.value} »`;
@@ -86,19 +85,6 @@ export function describeAction(action: Action): string {
   return `appuyer sur ${action.press.key}${action.press.label ? ` dans « ${action.press.label} »` : ''}`;
 }
 
-export type StepResult = {
-  action: Action;
-  outcome: 'done' | 'failed';
-  error: string | null;
-  measures: Measures;
-  coverage: StepCoverage;
-  traceId: string;
-  startedAt: Date;
-  durationMs: number;
-  warnings: string[];
-};
-
-const hex = (bytes: number) => crypto.randomBytes(bytes).toString('hex');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const quietMs = Number(process.env.CTB_QUIET_MS || 60);
 const minWaitMs = Number(process.env.CTB_MIN_WAIT_MS || 40);
@@ -107,7 +93,28 @@ export const actionTimeoutAfterCauseMs = Number(process.env.CTB_ACTION_TIMEOUT_A
 
 type Tracked = { entry: NetworkEntry; started: number; request: Request };
 
-export class Tab {
+/** Navigateurs du banc : un sans fenêtre pour les rejeux, un visible pour les sessions ; lancés au premier usage. */
+export class Browsers {
+  private headless: Browser | undefined;
+  private headed: Browser | undefined;
+
+  async get(visible: boolean): Promise<Browser> {
+    if (visible) {
+      if (!this.headed || !this.headed.isConnected()) this.headed = await chromium.launch({ headless: process.env.CTB_HEADLESS_SESSIONS === '1' });
+      return this.headed;
+    }
+    if (!this.headless || !this.headless.isConnected()) this.headless = await chromium.launch({ headless: true });
+    return this.headless;
+  }
+
+  async close(): Promise<void> {
+    await this.headless?.close().catch(() => {});
+    await this.headed?.close().catch(() => {});
+  }
+}
+
+export class Tab implements Runner {
+  readonly kind = 'browser';
   context: BrowserContext;
   page: Page;
   cdp: CDPSession;
@@ -163,6 +170,15 @@ export class Tab {
     await this.context.close().catch(() => {});
   }
 
+  observe() {
+    return this.measure();
+  }
+
+  /** Recharge l'adresse donnée, ou une page vide ; rend l'adresse chargée. */
+  restore(url: string | null): Promise<string | null> {
+    return url ? this.page.goto(url, { timeout: 5000 }).then(() => url, () => null) : this.page.goto('about:blank').then(() => null, () => null);
+  }
+
   private onFrame: ((jpeg: string) => void) | null = null;
   private handleFrame = (frame: { data: string; sessionId: number }) => {
     void this.cdp.send('Page.screencastFrameAck', { sessionId: frame.sessionId }).catch(() => {});
@@ -214,7 +230,7 @@ export class Tab {
     return scripts;
   }
 
-  private async perform(action: Action, baseUrl: string, timeout: number, visited: string[]): Promise<void> {
+  private async perform(action: BrowserAction, baseUrl: string, timeout: number, visited: string[]): Promise<void> {
     const page = this.page;
     if ('goto' in action) await page.goto(baseUrl + action.goto, { timeout });
     else if ('reload' in action) await page.reload({ timeout });
@@ -241,19 +257,9 @@ export class Tab {
     return { url: page.url(), aria, text, pageHeight };
   }
 
-  async step(options: {
-    action: Action;
-    contract: Contract;
-    pool: pg.Pool;
-    server: ServerCoverage;
-    lock: <T>(fn: () => Promise<T>) => Promise<T>;
-    actionTimeoutMs?: number;
-    /** Adresse de chaque pas précédent de l'exécution, pour revisit. */
-    visited?: string[];
-    /** Reçoit l'identifiant de trace du pas avant l'action. */
-    onTrace?: (traceId: string) => void;
-  }): Promise<StepResult> {
-    const { action, contract, pool, server, lock, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace } = options;
+  async step(options: StepOptions): Promise<StepResult> {
+    const { action: anyAction, contract, pool, server, lock, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace } = options;
+    const action = anyAction as BrowserAction;
     return lock(async () => {
       const traceId = hex(16);
       onTrace?.(traceId);
@@ -292,7 +298,7 @@ export class Tab {
           parent_span_id: null,
           source: 'bench',
           service: 'continuous-test-bench',
-          name: describeAction(action),
+          name: describeBrowserAction(action),
           kind: 1,
           start_ns: String(startNs),
           end_ns: String(endNs),
@@ -321,50 +327,4 @@ export class Tab {
       return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
     });
   }
-}
-
-async function waitForServerSpans(pool: pg.Pool, traceId: string, expected: number): Promise<number> {
-  if (!expected) return 0;
-  const deadline = Date.now() + 2000;
-  let n = 0;
-  while (Date.now() < deadline) {
-    const { rows } = await pool.query("select count(*)::int as n from span where trace_id = $1 and source = 'server' and kind = 2", [traceId]);
-    n = rows[0].n;
-    if (n >= expected) return n;
-    await sleep(50);
-  }
-  return n;
-}
-
-const blobCache = new Set<string>();
-
-export async function storeBlob(pool: pg.Pool, relPath: string, content: string): Promise<string> {
-  const hash = hashOf(content);
-  if (!blobCache.has(hash)) {
-    await pool.query('insert into source_blob (hash, path, content) values ($1, $2, $3) on conflict do nothing', [hash, relPath, content]);
-    blobCache.add(hash);
-  }
-  return hash;
-}
-
-async function mapCoverage(pool: pg.Pool, contract: Contract, scripts: (V8Script & { source?: string })[]): Promise<StepCoverage> {
-  const coverage: StepCoverage = {};
-  for (const script of scripts) {
-    const source = urlToSource(contract, script.url);
-    if (!source) continue;
-    const file = path.join(root, source.path);
-    if (script.source === undefined && !fs.existsSync(file)) continue;
-    const content = script.source ?? fs.readFileSync(file, 'utf8');
-    const { lines, functions } = executedLines(content, script.functions);
-    if (!lines.length && !functions.length) continue;
-    const hash = await storeBlob(pool, source.path, content);
-    const previous = coverage[source.path];
-    if (previous && previous.hash === hash) {
-      previous.lines = [...new Set([...previous.lines, ...lines])].sort((a, b) => a - b);
-      previous.functions = [...previous.functions, ...functions.filter((f) => !previous.functions.some((p) => p.name === f.name && p.start === f.start))];
-    } else {
-      coverage[source.path] = { hash, side: source.side, lines, functions };
-    }
-  }
-  return coverage;
 }

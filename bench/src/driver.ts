@@ -1,0 +1,63 @@
+import type pg from 'pg';
+import type { Contract } from './config.ts';
+import type { Measures } from './compare.ts';
+import type { StepCoverage } from './coverage.ts';
+import type { ServerCoverage } from './inspector.ts';
+import type { FrameSource } from './live.ts';
+import { browserActionSchema, describeBrowserAction, Tab, type BrowserAction, type Browsers } from './browser.ts';
+import { describeHttpAction, httpActionSchema, HttpClient, type HttpAction } from './http.ts';
+
+/** Interface d'un pilote : le moteur exécute et mesure un pas sans connaître le navigateur ni le client HTTP. */
+
+export type Action = BrowserAction | HttpAction;
+export type DriverKind = 'browser' | 'http';
+
+export type StepResult = {
+  action: Action;
+  outcome: 'done' | 'failed';
+  error: string | null;
+  measures: Measures;
+  coverage: StepCoverage;
+  traceId: string;
+  startedAt: Date;
+  durationMs: number;
+  warnings: string[];
+};
+
+export type StepOptions = {
+  action: Action;
+  contract: Contract;
+  pool: pg.Pool;
+  server: ServerCoverage;
+  lock: <T>(fn: () => Promise<T>) => Promise<T>;
+  actionTimeoutMs?: number;
+  /** Adresse de chaque pas précédent de l'exécution, pour revisit. */
+  visited?: string[];
+  /** Reçoit l'identifiant de trace du pas avant l'action. */
+  onTrace?: (traceId: string) => void;
+};
+
+export interface Runner {
+  readonly kind: DriverKind;
+  step(options: StepOptions): Promise<StepResult>;
+  /** Images de la page pilotée ; null pour un pilote sans page. */
+  frames(): FrameSource | null;
+  observe(): Promise<unknown>;
+  /** Remet le pilote sur l'adresse d'un pas après un redémarrage de l'application ; rend l'adresse rechargée. */
+  restore(url: string | null): Promise<string | null>;
+  close(): Promise<void>;
+}
+
+export const actionSchema = { type: 'object', oneOf: [...browserActionSchema.oneOf, httpActionSchema] } as const;
+
+export const kindOf = (action: unknown): DriverKind => (action && typeof action === 'object' && 'request' in action ? 'http' : 'browser');
+
+export function describeAction(action: Action): string {
+  return kindOf(action) === 'http' ? describeHttpAction(action as HttpAction) : describeBrowserAction(action as BrowserAction);
+}
+
+/** Ouvre le pilote d'une sorte : un onglet de navigateur (visible pour une session) ou un client HTTP. */
+export async function openRunner(kind: DriverKind, browsers: Browsers, visible: boolean): Promise<Runner> {
+  if (kind === 'http') return new HttpClient();
+  return Tab.open(await browsers.get(visible));
+}

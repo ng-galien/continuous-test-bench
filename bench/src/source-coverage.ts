@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { describeAction, type Action } from './browser.ts';
+import { describeAction, type Action } from './driver.ts';
 import type { Contract } from './config.ts';
 import { all } from './db.ts';
 import { languageOf, type SourceProvider } from './source-provider.ts';

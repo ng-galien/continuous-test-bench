@@ -385,6 +385,12 @@ function printProposalView(v: any) {
   console.log(`\nPas ${p.kind === 'reference' ? 'enregistrés' : 'observés, futurs pas de référence'}, chacun par ce qui change depuis le précédent :`);
   for (const s of v.steps) {
     console.log(`\n  ${s.step}. ${s.action}  (${s.durationMs} ms)${s.url ? `  ${s.url}` : ''}`);
+    if (s.status !== undefined) {
+      console.log(`     ${s.status}${s.captured ? `  capturé ${Object.entries(s.captured).map(([k, x]) => `${k} = ${x}`).join(', ')}` : ''}`);
+      for (const line of JSON.stringify(s.body, null, 2).split('\n')) console.log(`     ${line}`);
+      if (s.invariants) console.log(`     invariants globaux : ${JSON.stringify(s.invariants)}`);
+      continue;
+    }
     if (Array.isArray(s.aria)) for (const line of s.aria) console.log(`     ${line}`);
     else if (s.aria === 'inchangé') console.log('     arbre inchangé');
     else {

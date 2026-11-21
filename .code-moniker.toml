@@ -78,10 +78,9 @@ rationale = "La commande parle au banc par le serveur MCP. Limite proposée : el
 
 [[refs.where]]
 id        = "playwright-dependency-stays-in-browser-driver"
-severity  = "warn"
 expr      = "$server_source AND NOT $browser_driver_source AND $imports => NOT $playwright_target"
 message   = "Playwright est importé hors du pilote de navigateur."
-rationale = "Un pilote HTTP et un pilote de commande arrivent à côté du pilote de navigateur ; le moteur ne doit connaître que l'interface d'un pilote. À promouvoir en erreur quand cette interface existe."
+rationale = "Le moteur ne connaît que l'interface d'un pilote (driver.ts) ; le pilote de navigateur (browser.ts) est seul à importer Playwright, le pilote HTTP (http.ts) n'en dépend pas."
 
 [[refs.where]]
 id        = "engine-dependency-avoids-assembly"

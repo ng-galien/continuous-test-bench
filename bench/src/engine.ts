@@ -1,6 +1,6 @@
-import type { Browser } from 'playwright';
 import type pg from 'pg';
 import { loadInvariants, loadRules, type Contract, type Invariants, type Rules } from './config.ts';
+import { Browsers } from './browser.ts';
 import { ServerCoverage } from './inspector.ts';
 import { BenchSourceProvider, type SourceProvider } from './source-provider.ts';
 import type { ChangedFile, JourneyDefinition } from './common.ts';
@@ -32,8 +32,10 @@ export class Bench {
   status: { phase: string; since: Date } = { phase: 'au repos', since: new Date() };
   startedAt = new Date();
 
+  // browser.ts
+  browsers = new Browsers();
+
   // replay.ts
-  headless: Browser | undefined;
   app: { reachable: boolean; since: Date } = { reachable: false, since: new Date() };
   lastDownAt = 0;
   downWaiters: (() => void)[] = [];
@@ -41,7 +43,6 @@ export class Bench {
   active = new Map<number, { journey: string; trigger: string; startedAt: Date; step: number; steps: number; by: string | null }>();
 
   // sessions.ts
-  headed: Browser | undefined;
   sessions = new Map<string, Session>();
 
   // selection.ts

@@ -4,7 +4,7 @@ import type pg from 'pg';
 import type { Contract } from './config.ts';
 import type { Deviation, Variables } from './compare.ts';
 import { one } from './db.ts';
-import { actionSchema, type Action, type StepResult } from './browser.ts';
+import { actionSchema, type Action, type StepResult } from './driver.ts';
 
 export type JourneyDefinition = {
   name: string;
@@ -32,6 +32,11 @@ const journeySchema = {
     actions: { type: 'array', minItems: 1, items: actionSchema },
   },
 };
+
+/** Variables capturées dans les réponses par les pas HTTP du parcours. */
+export function capturedNames(actions: unknown[]): string[] {
+  return [...new Set(actions.flatMap((a) => (a && typeof a === 'object' && 'capture' in a ? Object.keys((a as { capture: object }).capture ?? {}) : [])))];
+}
 
 export const ajv = new Ajv({ allErrors: true });
 export const validateAction = ajv.compile(actionSchema);

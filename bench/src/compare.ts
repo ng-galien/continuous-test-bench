@@ -11,6 +11,18 @@ export type Measures = {
   console: string[];
   pageHeight: number;
   durationMs: number;
+  /** Échange d'un pas HTTP : les mesures de page restent vides. */
+  http?: HttpExchange;
+};
+
+/** Requête envoyée et réponse reçue par un pas HTTP ; le corps est la valeur JSON lue, ou le texte. */
+export type HttpExchange = {
+  method: string;
+  path: string;
+  status: number;
+  headers: Record<string, string>;
+  body: unknown;
+  captured: Variables;
 };
 
 export type Deviation = {
@@ -230,8 +242,63 @@ function budget(measure: string, reference: number, observed: number, tolerance:
   }
 }
 
-export function compareStep(ref: Measures, obs: Measures, rules: Rules, refVars: Variables, obsVars: Variables): StepComparison {
+/** Corps aplati en lignes « chemin: valeur JSON », clés triées (la base range les clés à sa façon) ; chemin à la manière de JSONPath sans « $. ». */
+export function bodyEntries(body: unknown): { path: string; value: string }[] {
+  if (typeof body === 'string') return body.split('\n').filter((l) => l.trim()).map((l) => ({ path: '', value: l }));
+  const out: { path: string; value: string }[] = [];
+  const walk = (v: unknown, at: string) => {
+    if (Array.isArray(v)) {
+      if (!v.length) out.push({ path: at || '$', value: '[]' });
+      v.forEach((x, i) => walk(x, `${at}[${i}]`));
+    } else if (v && typeof v === 'object') {
+      const keys = Object.keys(v).sort();
+      if (!keys.length) out.push({ path: at || '$', value: '{}' });
+      for (const k of keys) walk((v as Record<string, unknown>)[k], at ? `${at}.${k}` : k);
+    } else out.push({ path: at || '$', value: JSON.stringify(v ?? null) });
+  };
+  if (body !== undefined && body !== null && body !== '') walk(body, '');
+  return out;
+}
+
+/** Une valeur capturée n'est masquée que lorsqu'elle est la valeur entière : « 57 » ne masque pas « 157 ». */
+function bodyLines(body: unknown, captured: Variables): string[] {
+  const names = Object.entries(captured);
+  return bodyEntries(body).map(({ path, value }) => {
+    const hit = names.find(([, v]) => value === JSON.stringify(v) || value === v);
+    return `${path ? `${path}: ` : ''}${hit ? '${' + hit[0] + '}' : value}`;
+  });
+}
+
+const split = (vars: Variables, captured: string[]) => {
+  const generated: Variables = {};
+  const taken: Variables = {};
+  for (const [k, v] of Object.entries(vars)) (captured.includes(k) ? taken : generated)[k] = v;
+  return { generated, taken };
+};
+
+/** Pas HTTP : statut, en-têtes retenus, corps ; les variables capturées sont masquées valeur par valeur. */
+function compareHttp(ref: Measures, obs: Measures, rules: Rules, refVars: Variables, obsVars: Variables, captured: string[], out: StepComparison) {
+  const r = ref.http!;
+  const o = obs.http;
+  if (!o) {
+    out.deviations.push({ measure: 'status', class: 'strict', kind: 'removed', reference: r.status, observed: null });
+    return;
+  }
+  if (r.status !== o.status) out.deviations.push({ measure: 'status', class: 'strict', kind: 'changed', reference: r.status, observed: o.status });
+  const rv = split(refVars, captured);
+  const ov = split(obsVars, captured);
+  const headerLines = (h: Record<string, string>) => Object.entries(h).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}: ${v}`);
+  compareLines('headers', headerLines(r.headers), headerLines(o.headers), rules, refVars, obsVars, out);
+  compareLines('body', bodyLines(r.body, rv.taken), bodyLines(o.body, ov.taken), rules, rv.generated, ov.generated, out);
+  budget('latencyMs', ref.durationMs, obs.durationMs, rules.budgets.latencyMs, out);
+}
+
+export function compareStep(ref: Measures, obs: Measures, rules: Rules, refVars: Variables, obsVars: Variables, captured: string[] = []): StepComparison {
   const out: StepComparison = { deviations: [], volatileIgnored: [] };
+  if (ref.http) {
+    compareHttp(ref, obs, rules, refVars, obsVars, captured, out);
+    return out;
+  }
   compareLines('url', [ref.url], [obs.url], rules, refVars, obsVars, out);
   compareLines('aria', ref.aria, obs.aria, rules, refVars, obsVars, out);
   compareLines('text', ref.text, obs.text, rules, refVars, obsVars, out);

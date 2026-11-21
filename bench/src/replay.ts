@@ -1,12 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { chromium, type Browser } from 'playwright';
 import { root, runDir } from './config.ts';
 import { checkInvariants, compareStep, type Deviation, type Measures, type Variables } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
-import { actionTimeoutAfterCauseMs, describeAction, Tab, type Action } from './browser.ts';
-import { activeReference, BenchError, generateValues, journeyByName, saveStep, sleep, substitute, type ChangedFile } from './common.ts';
+import { actionTimeoutAfterCauseMs } from './browser.ts';
+import { describeAction, kindOf, openRunner, type Action } from './driver.ts';
+import type { HttpAction } from './http.ts';
+import { activeReference, BenchError, capturedNames, generateValues, journeyByName, saveStep, sleep, substitute, type ChangedFile } from './common.ts';
+import { httpStepView, plumbing, serverFunctions } from './thread.ts';
 import * as designation from './designation.ts';
 import { groupDeviations, zoneGroups } from './response.ts';
 import type { Bench } from './engine.ts';
@@ -74,10 +76,7 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-async function headlessBrowser(b: Bench): Promise<Browser> {
-  if (!b.headless || !b.headless.isConnected()) b.headless = await chromium.launch({ headless: true });
-  return b.headless;
-}
+const httpOf = (action: Action) => (kindOf(action) === 'http' ? (action as HttpAction) : null);
 
 export async function replay(
   b: Bench,
@@ -113,13 +112,15 @@ export async function replay(
   await b.publishState();
   const live = b.live.begin({ kind: trigger, journey: journeyName, by: options.by, change: options.change?.id, run: run!.id, total: refSteps.length });
   let startError: string | null = null;
-  const opened = await headlessBrowser(b)
-    .then((browser) => Tab.open(browser))
-    .catch((e: Error) => {
-      startError = `navigateur impossible à démarrer : ${String(e.message || e).split('\n')[0]}`;
-      return null;
-    });
-  if (opened) b.live.attach(live, opened.frames());
+  const kind = kindOf(refSteps[0]?.action);
+  const captured = capturedNames(refSteps.map((r) => r.action));
+  const common = kind === 'http' ? await plumbing(b.pool) : new Set<string>();
+  const opened = await openRunner(kind, b.browsers, false).catch((e: Error) => {
+    startError = `navigateur impossible à démarrer : ${String(e.message || e).split('\n')[0]}`;
+    return null;
+  });
+  const frames = opened?.frames();
+  if (frames) b.live.attach(live, frames);
   const tab = opened!;
   const deadline = Date.now() + runTimeoutMs;
   let error: string | null = null;
@@ -153,7 +154,8 @@ export async function replay(
       }
       b.active.get(run!.id)!.step = ref.ordinal;
       void b.publishState();
-      b.live.stepStart(live, ref.ordinal, describeAction(ref.action));
+      const httpAction = httpOf(ref.action);
+      b.live.stepStart(live, ref.ordinal, describeAction(ref.action), httpAction ? httpStepView(httpAction, null) : undefined);
       const stepStart = Date.now();
       let down: () => void = () => {};
       const appDown = new Promise<'down'>((resolve) => {
@@ -220,10 +222,24 @@ export async function replay(
         b.live.stepEnd(live, ref.ordinal, { ...stepFacts, state: 'impossible', error: step.error, deviations: 1 });
         break;
       }
-      const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values);
+      if (step.measures.http) Object.assign(values, step.measures.http.captured);
+      const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured);
       for (const d of [...comparison.deviations, ...breaches]) deviations.push({ ...base, ...d });
       const stepDeviations = comparison.deviations.length + breaches.length;
-      b.live.stepEnd(live, ref.ordinal, { ...stepFacts, state: stepDeviations ? 'écarts' : 'fait', deviations: stepDeviations });
+      b.live.stepEnd(live, ref.ordinal, {
+        ...stepFacts,
+        state: stepDeviations ? 'écarts' : 'fait',
+        deviations: stepDeviations,
+        ...(httpAction
+          ? {
+              http: httpStepView(httpAction, step.measures, {
+                diffs: [...comparison.deviations, ...breaches],
+                ignored: comparison.volatileIgnored,
+                functions: serverFunctions(step.coverage, common, stepDeviations ? changedFunctions : [], options.change?.id ?? null),
+              }),
+            }
+          : {}),
+      });
       for (const v of comparison.volatileIgnored) volatile.push({ step: ref.ordinal, ...v });
       await b.pool.query('insert into run_step (run_id, ordinal, volatile_ignored) values ($1, $2, $3)', [
         run!.id,
@@ -257,7 +273,7 @@ export async function replay(
     d.id = row!.id;
   }
   await b.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1', [run!.id, outcome, error]);
-  await b.pool.query('update capture set finished_at = now() where id = $1', [capture!.id]);
+  await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, values]);
   if (outcome === 'clean') await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
   await b.event('replay-finished', { run: run!.id, change: options.change?.id, journey: journeyName, detail: { outcome, deviations: deviations.length, error } });
   return {
@@ -445,13 +461,13 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
   const values = generateValues(spec);
   const t0 = Date.now();
   const live = b.live.begin({ kind: 'rehearsal', journey, by, total: recorded.length });
-  const tab = await headlessBrowser(b)
-    .then((browser) => Tab.open(browser))
-    .catch((e: Error) => {
-      b.live.end(live, { outcome: 'error', error: e.message });
-      throw e;
-    });
-  b.live.attach(live, tab.frames());
+  const captured = capturedNames(recorded.map((r) => r.action));
+  const tab = await openRunner(kindOf(recorded[0].action), b.browsers, false).catch((e: Error) => {
+    b.live.end(live, { outcome: 'error', error: e.message });
+    throw e;
+  });
+  const frames = tab.frames();
+  if (frames) b.live.attach(live, frames);
   const deviations: any[] = [];
   const volatile: Record<string, number> = {};
   const visited: string[] = [];
@@ -459,7 +475,8 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
   let error: string | null = null;
   try {
     for (const ref of recorded) {
-      b.live.stepStart(live, ref.ordinal, describeAction(ref.action));
+      const httpAction = httpOf(ref.action);
+      b.live.stepStart(live, ref.ordinal, describeAction(ref.action), httpAction ? httpStepView(httpAction, null) : undefined);
       const step = await withTimeout(
         tab.step({
           action: substitute(ref.action, values),
@@ -489,11 +506,17 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
         b.live.stepEnd(live, ref.ordinal, { ...stepFacts, state: 'impossible', error: step.error, deviations: 1 });
         break;
       }
-      const comparison = compareStep(ref.measures, step.measures, b.rules, recordedVars, values);
+      if (step.measures.http) Object.assign(values, step.measures.http.captured);
+      const comparison = compareStep(ref.measures, step.measures, b.rules, recordedVars, values, captured);
       const found = [...comparison.deviations, ...checkInvariants(step.measures, b.invariants)];
       for (const d of found) deviations.push({ ...base, ...d });
       for (const v of comparison.volatileIgnored) for (const rule of v.rules) volatile[rule] = (volatile[rule] || 0) + 1;
-      b.live.stepEnd(live, ref.ordinal, { ...stepFacts, state: found.length ? 'écarts' : 'fait', deviations: found.length });
+      b.live.stepEnd(live, ref.ordinal, {
+        ...stepFacts,
+        state: found.length ? 'écarts' : 'fait',
+        deviations: found.length,
+        ...(httpAction ? { http: httpStepView(httpAction, step.measures, { diffs: found, ignored: comparison.volatileIgnored }) } : {}),
+      });
     }
   } catch (e) {
     outcome = 'error';

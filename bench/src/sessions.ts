@@ -1,13 +1,16 @@
 import crypto from 'node:crypto';
-import { chromium, type Browser } from 'playwright';
 import { checkInvariants, lineChanges, type Deviation, type Variables } from './compare.ts';
 import type pg from 'pg';
 import { all, one } from './db.ts';
-import { describeAction, Tab, type Action, type StepResult } from './browser.ts';
+import { describeAction, kindOf, openRunner, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
+import { httpActionProblem, httpVocabulary, type HttpAction } from './http.ts';
 import { BenchError, generateValues, journeyByName, placeholders, saveStep, substitute, validateAction, type JourneyDefinition } from './common.ts';
 import { unreachableIn, waitReachable } from './replay.ts';
 import type { Bench } from './engine.ts';
 import { placeOf } from './live.ts';
+import { httpStepView, plumbing, plumbingShare, serverFunctions } from './thread.ts';
+
+export { commonFunctions, plumbingShare } from './thread.ts';
 
 const restartWaitMs = Number(process.env.CTB_SESSION_RESTART_WAIT_MS || 15000);
 
@@ -17,10 +20,13 @@ export type Session = {
   journey: string;
   title: string;
   variables: Record<string, { kind: 'unique'; prefix: string }>;
+  /** Valeurs des variables : générées à l'ouverture, puis capturées par les pas HTTP. */
   values: Variables;
+  generated: Variables;
   captureId: number;
-  tab: Tab;
-  browser: Browser;
+  /** Pilote ouvert au premier pas, selon sa sorte : un parcours HTTP n'ouvre aucun navigateur. */
+  tab: Runner | null;
+  kind: DriverKind | null;
   steps: StepResult[];
   startedAt: Date;
   lastActionAt: Date | null;
@@ -35,7 +41,8 @@ export const actionVocabulary =
   'goto {"goto": "/shelves/${shelf}"} ; click {"click": {"role": "button", "name": "Enregistrer"}} ; ' +
   'fill {"fill": {"label": "Titre", "value": "Dune"}} (champ désigné par son étiquette) ; select {"select": {"label": "Étagère", "option": "Romans"}} ; ' +
   'press {"press": {"key": "Enter", "label": "Recherche"}} (label facultatif : touche sur la page sans champ) ; reload {"reload": true} (recharge la page) ; ' +
-  'revisit {"revisit": 3} (revient à l\'adresse du pas 3 de l\'exécution, page créée pendant le parcours comprise)';
+  'revisit {"revisit": 3} (revient à l\'adresse du pas 3 de l\'exécution, page créée pendant le parcours comprise) ; ' +
+  httpVocabulary;
 
 const actionKind = (action: unknown) => (action && typeof action === 'object' ? Object.keys(action as object)[0] ?? '' : '');
 
@@ -85,6 +92,24 @@ export function executedOfStep(coverage: StepResult['coverage'], plumbing: Set<s
 }
 
 export function summarizeStep(step: StepResult, breaches: Deviation[], previous?: StepResult, plumbing: Set<string> = new Set()) {
+  const http = step.measures.http;
+  if (http) {
+    return {
+      action: describeAction(step.action),
+      outcome: step.outcome,
+      error: step.error,
+      request: `${http.method} ${http.path}`,
+      status: http.status,
+      headers: http.headers,
+      body: http.body,
+      ...(Object.keys(http.captured).length ? { captured: http.captured } : {}),
+      durationMs: step.durationMs,
+      traceId: step.traceId,
+      breaches,
+      ...(step.warnings.length ? { warnings: step.warnings } : {}),
+      ...executedOfStep(step.coverage, plumbing),
+    };
+  }
   return {
     action: describeAction(step.action),
     outcome: step.outcome,
@@ -102,39 +127,6 @@ export function summarizeStep(step: StepResult, breaches: Deviation[], previous?
   };
 }
 
-let plumbingCache: { key: string; set: Set<string> } | undefined;
-export const plumbingShare = 0.6;
-
-/** Plomberie : fonctions serveur exécutées dans au moins 60 % des pas des références actives qui exécutent du code serveur. */
-export function commonFunctions(steps: StepResult['coverage'][], share = plumbingShare): Set<string> {
-  const counts = new Map<string, number>();
-  let total = 0;
-  for (const coverage of steps) {
-    const server = Object.entries(coverage).filter(([, c]) => c.side === 'server');
-    if (!server.length) continue;
-    total++;
-    for (const key of new Set(server.flatMap(([file, c]) => c.functions.map((f) => `${file}#${f.name}`)))) counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  if (total < 5) return new Set();
-  return new Set([...counts].filter(([, n]) => n / total >= share).map(([key]) => key));
-}
-
-async function plumbing(pool: pg.Pool): Promise<Set<string>> {
-  const key = (await one<{ key: string }>(pool, "select coalesce(string_agg(capture_id::text, ',' order by id), '') as key from reference where replaced_at is null"))!.key;
-  if (plumbingCache?.key === key) return plumbingCache.set;
-  const rows = await all<{ coverage: StepResult['coverage'] }>(
-    pool,
-    'select s.coverage from capture_step s join reference r on r.capture_id = s.capture_id and r.replaced_at is null where s.ordinal > 0',
-  );
-  plumbingCache = { key, set: commonFunctions(rows.map((r) => r.coverage)) };
-  return plumbingCache.set;
-}
-
-async function headedBrowser(b: Bench): Promise<Browser> {
-  if (!b.headed || !b.headed.isConnected()) b.headed = await chromium.launch({ headless: process.env.CTB_HEADLESS_SESSIONS === '1' });
-  return b.headed;
-}
-
 export async function openSession(b: Bench, input: { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables'] }) {
   if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
   if (!/^[a-z0-9][a-z0-9-]*$/.test(input.journey)) throw new BenchError('Nom de parcours invalide : minuscules, chiffres et tirets.');
@@ -143,8 +135,6 @@ export async function openSession(b: Bench, input: { journey: string; agent: str
   if (!title) throw new BenchError('Nouveau parcours : donnez un titre.');
   const variables = input.variables || existing?.definition.variables || {};
   const values = generateValues(variables);
-  const browser = await headedBrowser(b);
-  const tab = await Tab.open(browser);
   const capture = await one<{ id: number }>(
     b.pool,
     `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash) values ($1, $2, 'session', $3, $4, $5) returning id`,
@@ -152,8 +142,7 @@ export async function openSession(b: Bench, input: { journey: string; agent: str
   );
   const id = crypto.randomBytes(6).toString('hex');
   const live = b.live.begin({ kind: 'session', journey: input.journey, by: input.agent });
-  b.live.attach(live, tab.frames());
-  b.sessions.set(id, { id, agent: input.agent, journey: input.journey, title, variables, values, captureId: capture!.id, tab, browser, steps: [], startedAt: new Date(), lastActionAt: null, live });
+  b.sessions.set(id, { id, agent: input.agent, journey: input.journey, title, variables, values, generated: { ...values }, captureId: capture!.id, tab: null, kind: null, steps: [], startedAt: new Date(), lastActionAt: null, live });
   await b.event('session-opened', { journey: input.journey, actor: input.agent, detail: { session: id, capture: capture!.id } });
   await b.publishState();
   return {
@@ -173,6 +162,17 @@ export function session(b: Bench, id: string): Session {
 
 export async function act(b: Bench, sessionId: string, rawAction: unknown) {
   const s = b.session(sessionId);
+  const kind = kindOf(rawAction);
+  const problem = kind === 'http' ? httpActionProblem(rawAction) : null;
+  if (problem) {
+    s.refused = { action: JSON.stringify(rawAction), kind: actionKind(rawAction) };
+    throw new BenchError(`Pas refusé, non exécuté, aucun pas enregistré : ${problem}`);
+  }
+  if (s.kind && s.kind !== kind) {
+    throw new BenchError(
+      `Pas refusé : la session enregistre un parcours ${s.kind === 'http' ? 'HTTP' : 'de navigateur'} ; un parcours ne mêle pas pas de navigateur et pas HTTP.`,
+    );
+  }
   if (!validateAction(rawAction)) {
     s.refused = { action: JSON.stringify(rawAction), kind: actionKind(rawAction) };
     throw new BenchError(
@@ -190,14 +190,21 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
         'Renvoyez-la corrigée ; pour exécuter quand même cette action-ci, renvoyez-la telle quelle.',
     };
   }
-  const recorded = placeholders(rawAction as Action, s.values);
+  const recorded = placeholders(rawAction as Action, s.generated);
+  if (!s.tab) {
+    s.tab = await openRunner(kind, b.browsers, true);
+    s.kind = kind;
+    const frames = s.tab.frames();
+    if (frames) b.live.attach(s.live!, frames);
+  }
   if (!(await waitReachable(b, restartWaitMs))) {
     throw new BenchError(`Application injoignable (${b.contract.baseUrl}${b.contract.health}) depuis ${restartWaitMs / 1000} s : action non exécutée ; réessayez quand elle répond.`);
   }
   const stepStart = Date.now();
   const ordinal = s.steps.length + 1;
-  b.live.stepStart(s.live, ordinal, describeAction(recorded));
-  const step = await s.tab.step({
+  const httpAction = kind === 'http' ? (recorded as HttpAction) : null;
+  b.live.stepStart(s.live, ordinal, describeAction(recorded), httpAction ? httpStepView(httpAction, null) : undefined);
+  const step = await s.tab!.step({
     action: substitute(recorded, s.values),
     contract: b.contract,
     pool: b.pool,
@@ -219,12 +226,19 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
     durationMs: step.durationMs,
     place: placeOf(step.measures.url),
     deviations: breaches.length,
+    ...(httpAction
+      ? { http: httpStepView(httpAction, step.measures, { diffs: breaches, functions: serverFunctions(step.coverage, await plumbing(b.pool), [], null) }) }
+      : {}),
   });
   const previous = s.steps.at(-1);
   if (step.outcome === 'done') {
     s.steps.push(step);
     s.refused = null;
     await saveStep(b.pool, s.captureId, ordinal, step, breaches);
+    if (step.measures.http && Object.keys(step.measures.http.captured).length) {
+      Object.assign(s.values, step.measures.http.captured);
+      await b.pool.query('update capture set variables = $2 where id = $1', [s.captureId, s.values]);
+    }
   } else {
     s.refused = { action: describeAction(recorded), kind: actionKind(recorded) };
   }
@@ -247,7 +261,7 @@ export async function act(b: Bench, sessionId: string, rawAction: unknown) {
  */
 export async function actAll(b: Bench, sessionId: string, actions: unknown[]) {
   if (!Array.isArray(actions) || !actions.length) throw new BenchError('session_act : actions est une liste non vide d\'actions.');
-  const recorded: { step: number; action: string; url: string; durationMs: number; breaches?: number }[] = [];
+  const recorded: Record<string, unknown>[] = [];
   let last: any = null;
   for (let i = 0; i < actions.length; i++) {
     let result: any;
@@ -262,9 +276,13 @@ export async function actAll(b: Bench, sessionId: string, actions: unknown[]) {
       const reason = result.held ?? result.refused ?? result.error ?? result.note ?? 'pas non enregistré';
       return { recorded, steps: b.session(sessionId).steps.length, stoppedAt: { index: i + 1, action: actions[i], reason }, notRun: actions.length - i - 1, last };
     }
-    recorded.push({ step: result.step, action: result.action, url: result.url, durationMs: result.durationMs, ...(result.breaches?.length ? { breaches: result.breaches.length } : {}) });
+    if (result.status !== undefined) {
+      const { recorded: _r, codeVersion: _c, outcome: _o, error: _e, ...detail } = result;
+      recorded.push(detail);
+    } else recorded.push({ step: result.step, action: result.action, url: result.url, durationMs: result.durationMs, ...(result.breaches?.length ? { breaches: result.breaches.length } : {}) });
   }
-  return { recorded, steps: b.session(sessionId).steps.length, last };
+  const http = b.session(sessionId).kind === 'http';
+  return { recorded, steps: b.session(sessionId).steps.length, ...(http ? {} : { last }) };
 }
 
 type VersionGroup = { steps: string; codeVersion: number | null };
@@ -313,9 +331,7 @@ async function refuseDuringRestart(b: Bench, s: Session, step: StepResult, signa
   let restored: string | null = null;
   if (back) {
     const target = previous && !previous.startsWith('chrome-error://') ? previous : null;
-    restored = await b.lock(() =>
-      target ? s.tab.page.goto(target, { timeout: 5000 }).then(() => target, () => null) : s.tab.page.goto('about:blank').then(() => null, () => null),
-    );
+    restored = await b.lock(() => s.tab!.restore(target));
   }
   s.lastActionAt = new Date();
   await b.event('session-step-refused', { journey: s.journey, actor: s.agent, detail: { session: s.id, action: describeAction(step.action), signal } });
@@ -359,15 +375,16 @@ export async function undo(b: Bench, sessionId: string) {
 
 export async function observe(b: Bench, sessionId: string) {
   const s = b.session(sessionId);
-  const m = await s.tab.measure();
-  return { url: m.url, aria: m.aria, pageHeight: m.pageHeight, steps: s.steps.length };
+  if (!s.tab) return { steps: 0, note: 'aucun pas : le pilote naît au premier pas' };
+  const m = (await s.tab.observe()) as Record<string, unknown>;
+  return s.kind === 'http' ? { ...m, steps: s.steps.length } : { url: m.url, aria: m.aria, pageHeight: m.pageHeight, steps: s.steps.length };
 }
 
 export async function closeSession(b: Bench, sessionId: string, reason: 'fermée' | 'proposée' | 'arrêt du banc' = 'fermée') {
   const s = b.session(sessionId);
   b.sessions.delete(sessionId);
   b.live.end(s.live, { outcome: reason });
-  await s.tab.close();
+  await s.tab?.close();
   await recordingVersions(b.pool, s.captureId);
   await b.pool.query('update capture set finished_at = now() where id = $1', [s.captureId]);
   await b.event('session-closed', { journey: s.journey, actor: s.agent, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason } });

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { contractPath, loadContract, root, type Contract } from './config.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
-import { storeBlob } from './browser.ts';
+import { storeBlob } from './step-trace.ts';
 import { changedLines, expandSourcePaths, urlToSource, functionIndex, listSources, moduleLevelLines, sourceDirOf } from './sources.ts';
 import { isScript, servedPath, type ChangedFile } from './common.ts';
 import * as designation from './designation.ts';

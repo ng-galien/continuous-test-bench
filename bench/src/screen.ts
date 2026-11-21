@@ -3,7 +3,7 @@ import http from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
 import type pg from 'pg';
-import { describeAction } from './browser.ts';
+import { describeAction } from './driver.ts';
 import { deviationKey } from './compare.ts';
 import { loadContract, ports, root, runDir } from './config.ts';
 import { all, connect, one } from './db.ts';

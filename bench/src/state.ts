@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { root } from './config.ts';
 import { all, one } from './db.ts';
-import { storeBlob } from './browser.ts';
+import { storeBlob } from './step-trace.ts';
 import { hashOf, listSources, sourceDirOf } from './sources.ts';
 import type { Bench } from './engine.ts';
 
@@ -94,7 +94,6 @@ export async function shutdown(b: Bench): Promise<void> {
       .catch(() => {});
   }
   for (const id of [...b.sessions.keys()]) await b.closeSession(id, 'arrêt du banc').catch(() => {});
-  await b.headless?.close().catch(() => {});
-  await b.headed?.close().catch(() => {});
+  await b.browsers.close();
   b.server.close();
 }

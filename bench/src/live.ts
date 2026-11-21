@@ -1,7 +1,10 @@
 import type http from 'node:http';
 import type pg from 'pg';
-import { describeAction, type Action } from './browser.ts';
+import type { Measures } from './compare.ts';
+import { describeAction, kindOf, type Action } from './driver.ts';
+import type { HttpAction } from './http.ts';
 import type { SpanRow } from './otlp.ts';
+import { httpStepView, plumbing, serverFunctions, type HttpStepView } from './thread.ts';
 
 /** Sorte d'une exécution suivie en direct. */
 export type LiveKind = 'change' | 'agent' | 'session' | 'rehearsal';
@@ -20,6 +23,8 @@ export type LiveStep = {
   place: string | null;
   deviations: number;
   spans: LiveSpan[];
+  /** Pas HTTP : requête, réponse, écarts et fonctions du serveur. */
+  http?: HttpStepView;
 };
 
 export type LiveExecution = {
@@ -134,10 +139,10 @@ export class Live {
     if (source && this.watched) void source.stop().catch(() => {});
   }
 
-  stepStart(id: string | undefined, step: number, action: string) {
+  stepStart(id: string | undefined, step: number, action: string, http?: HttpStepView) {
     const e = this.find(id);
     if (!e) return;
-    const entry: LiveStep = { step, action, startedAt: new Date().toISOString(), durationMs: null, state: 'en cours', error: null, place: null, deviations: 0, spans: [] };
+    const entry: LiveStep = { step, action, startedAt: new Date().toISOString(), durationMs: null, state: 'en cours', error: null, place: null, deviations: 0, spans: [], ...(http ? { http } : {}) };
     const i = e.steps.findIndex((s) => s.step === step);
     if (i >= 0) e.steps[i] = entry;
     else e.steps.push(entry);
@@ -151,10 +156,15 @@ export class Live {
     if (this.traces.size > 2000) this.traces.delete(this.traces.keys().next().value!);
   }
 
-  stepEnd(id: string | undefined, step: number, result: { state: LiveStep['state']; durationMs?: number | null; error?: string | null; place?: string | null; deviations?: number }) {
+  stepEnd(
+    id: string | undefined,
+    step: number,
+    result: { state: LiveStep['state']; durationMs?: number | null; error?: string | null; place?: string | null; deviations?: number; http?: HttpStepView },
+  ) {
     const s = this.find(id)?.steps.find((x) => x.step === step);
     if (!s) return;
     Object.assign(s, { state: result.state, durationMs: result.durationMs ?? s.durationMs, error: result.error ?? null, place: result.place ?? s.place, deviations: result.deviations ?? 0 });
+    if (result.http) s.http = result.http;
     this.touch(id!);
   }
 
@@ -257,7 +267,10 @@ export class Live {
       const steps = (
         await pool.query(
           `select ordinal, action, outcome, error, started_at, duration_ms, trace_id, measures->>'url' as url,
-                  (select count(*)::int from deviation d where d.run_id = $2 and d.ordinal = s.ordinal) as deviations
+                  case when action ? 'request' then measures end as measures, case when action ? 'request' then coverage end as coverage,
+                  coalesce((select jsonb_agg(jsonb_build_object('measure', d.measure, 'kind', d.kind, 'reference', d.reference, 'observed', d.observed, 'functions', d.changed_functions))
+                              from deviation d where d.run_id = $2 and d.ordinal = s.ordinal), '[]') as found,
+                  (select r.volatile_ignored from run_step r where r.run_id = $2 and r.ordinal = s.ordinal) as ignored
              from capture_step s where capture_id = $1 and ordinal > 0 order by ordinal`,
           [c.id, c.run],
         )
@@ -265,6 +278,7 @@ export class Live {
       const spans = steps.length
         ? (await pool.query(`select * from span where source = 'server' and trace_id = any($1) order by start_ns limit 4000`, [steps.map((s) => s.trace_id)])).rows
         : [];
+      const common = steps.some((s) => s.measures) ? await plumbing(pool) : new Set<string>();
       const kind: LiveKind = c.origin === 'session' ? 'session' : c.trigger === 'change' ? 'change' : 'agent';
       this.executions.push({
         id: `${new Date(c.started_at).getTime().toString(36)}-c${c.id}`,
@@ -283,10 +297,19 @@ export class Live {
           action: describeAction(s.action as Action),
           startedAt: new Date(s.started_at).toISOString(),
           durationMs: s.duration_ms,
-          state: s.outcome === 'failed' ? 'impossible' : s.deviations ? 'écarts' : 'fait',
+          state: s.outcome === 'failed' ? 'impossible' : s.found.length ? 'écarts' : 'fait',
           error: s.error,
           place: s.url ? placeOf(s.url) : null,
-          deviations: s.deviations,
+          deviations: s.found.length,
+          ...(kindOf(s.action) === 'http'
+            ? {
+                http: httpStepView(s.action as HttpAction, s.measures as Measures, {
+                  diffs: s.found,
+                  ignored: s.ignored ?? [],
+                  functions: serverFunctions(s.coverage, common, s.found.flatMap((d: any) => d.functions ?? []), c.change_id),
+                }),
+              }
+            : {}),
           spans: spans
             .filter((x) => x.trace_id === s.trace_id)
             .slice(0, spansPerStep)
