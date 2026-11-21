@@ -385,7 +385,7 @@ async function proposal() {
   const p = detail.proposal;
   console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}${p.project ? ` (${p.project})` : ''}, état ${p.status}`);
   console.log(`Proposée par ${p.proposedBy} : ${p.reason}`);
-  console.log(`Variables de cette exécution : ${Object.entries(detail.variables).map(([k, v]) => `\${${k}} = ${v}`).join(', ') || 'aucune'}`);
+  console.log(`Variables de cette exécution : ${Object.entries(detail.variables).map(([k, v]) => shownVariable(k, v)).join(', ') || 'aucune'}`);
   if (detail.deviations.length) {
     console.log(`\nÉcarts de l'exécution ${p.run} par rapport à la référence active, avec l'explication du proposant :`);
     const groups: any[] = [];
@@ -460,6 +460,9 @@ function printZone(d: any, indent: string) {
   if (fns.length) console.log(`${indent}   fonctions modifiées exécutées : ${fns.join(' ; ')}`);
 }
 
+/** Variable d'une vue : sa valeur, ou « masquée » pour une valeur sensible. */
+const shownVariable = (k: string, v: unknown) => (v === `{{${k}}}` ? `\${${k}} masquée` : `\${${k}} = ${v}`);
+
 function printProposalView(v: any) {
   const p = v.proposal;
   console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}${p.project ? ` (${p.project})` : ''}, état ${p.status}`);
@@ -480,7 +483,7 @@ function printProposalView(v: any) {
   if (v.codeVersions) console.log(`ATTENTION : pas mesurés sur plusieurs versions du code : ${v.codeVersions.map((g: any) => `pas ${g.steps} sur la version ${g.codeVersion ?? 'initiale'}`).join(' ; ')}`);
   else console.log(`Version du code : tous les pas mesurés sur une seule version (${v.codeVersion === null || v.codeVersion === undefined ? 'initiale' : `changement ${v.codeVersion}`})`);
   if (v.otherPending?.length) console.log(`Autres propositions en attente sur ce parcours : ${v.otherPending.map((o: any) => `${o.proposal} par ${o.proposedBy}${o.run ? ` (exécution ${o.run})` : ''}`).join(', ')}`);
-  console.log(`Variables : ${Object.entries(v.variables).map(([k, x]) => `\${${k}} = ${x}`).join(', ') || 'aucune'}`);
+  console.log(`Variables : ${Object.entries(v.variables).map(([k, x]) => shownVariable(k, x)).join(', ') || 'aucune'}`);
   if (v.sources) {
     const s = v.sources;
     console.log(`Sources vues, référence comparée → proposition : ${s.unchanged} inchangées${s.changed.length ? ` ; changées : ${s.changed.join(', ')}` : ''}`);
