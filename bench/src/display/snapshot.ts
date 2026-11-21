@@ -381,19 +381,38 @@ export function readThresholds(): Threshold[] {
   return [...found.values()];
 }
 
-/** Laisse la mise en page se poser après un changement de largeur : deux images, puis jusqu'à un nombre d'éléments stable. */
+/**
+ * Laisse la mise en page se poser après un changement de largeur : deux images ; si des éléments sont apparus ou ont
+ * disparu, jusqu'à un nombre stable ; puis les animations finies et les polices. Passée à l'évaluation dans la page.
+ */
 export async function settleLayout(): Promise<void> {
   const frame = () => new Promise((done) => requestAnimationFrame(() => done(undefined)));
+  const count = () => document.getElementsByTagName('*').length;
+  const before = count();
   await frame();
   await frame();
-  let previous = document.querySelectorAll('*').length;
-  for (let attempt = 0; attempt < 8; attempt++) {
+  let previous = count();
+  for (let attempt = 0; previous !== before && attempt < 8; attempt++) {
     await new Promise((done) => setTimeout(done, 40));
-    const current = document.querySelectorAll('*').length;
+    const current = count();
     if (current === previous) break;
     previous = current;
   }
-  const finite = document.getAnimations().filter((animation) => Number.isFinite(Number(animation.effect?.getComputedTiming?.().endTime ?? Infinity)));
-  await Promise.race([Promise.all(finite.map((animation) => animation.finished.catch(() => undefined))), new Promise((done) => setTimeout(done, 1000))]);
-  await document.fonts.ready;
+  const finite = document.getAnimations().filter((animation) => animation.playState === 'running' && Number.isFinite(Number(animation.effect?.getComputedTiming?.().endTime ?? Infinity)));
+  if (finite.length) await Promise.race([Promise.all(finite.map((animation) => animation.finished.catch(() => undefined))), new Promise((done) => setTimeout(done, 1000))]);
+  if (document.fonts.status !== 'loaded') await document.fonts.ready;
+}
+
+/** Ce que le moteur lit avant de mesurer : empreinte du DOM et chemins des feuilles de style et scripts chargés. */
+export type PageFacts = { signature: string; resources: string[] };
+
+/** Passée à l'évaluation dans la page. */
+export function pageFacts(): PageFacts {
+  const html = document.documentElement.outerHTML;
+  let hash = 0;
+  for (let index = 0; index < html.length; index++) hash = (hash * 31 + html.charCodeAt(index)) | 0;
+  const paths = [...document.querySelectorAll('link[rel~=stylesheet][href], script[src]')].map((element) =>
+    new URL(element.getAttribute('href') ?? element.getAttribute('src') ?? '', location.href).pathname,
+  );
+  return { signature: `${html.length}:${(hash >>> 0).toString(36)}`, resources: [...new Set(paths)] };
 }

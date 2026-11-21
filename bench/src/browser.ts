@@ -6,7 +6,8 @@ import type { Runner, StepOptions, StepResult } from './driver.ts';
 import { insertSpans, type SpanRow } from './otlp.ts';
 import { urlToSource } from './sources.ts';
 import { hex, mapCoverage, waitForServerSpans } from './step-trace.ts';
-import { measureDisplay, type DisplaySurface } from './display/sweep.ts';
+import { measureDisplay, type DisplayPlan, type DisplayResult, type DisplaySurface } from './display/sweep.ts';
+import type { DisplayConfig } from './display/config.ts';
 
 /** Pilote de navigateur : Chromium par Playwright, seul module du banc qui l'importe. */
 
@@ -247,9 +248,15 @@ export class Tab implements Runner {
     else await page.keyboard.press(action.press.key);
   }
 
+  /** Mesure l'affichage de la page dans son état, selon le plan du rejeu. */
+  display(config: DisplayConfig, plan: DisplayPlan): Promise<DisplayResult> {
+    return measureDisplay(this.surface(), config, plan);
+  }
+
   /** Page vue par le moteur d'affichage. */
   surface(): DisplaySurface {
     const page = this.page;
+    const cdp = this.cdp;
     return {
       viewport: () => page.viewportSize() ?? { width: 1100, height: 800 },
       resize: (width, height) => page.setViewportSize({ width, height }),
@@ -259,6 +266,21 @@ export class Tab implements Runner {
         const height = Math.min(size.height, maxHeight);
         const jpeg = await page.screenshot({ type: 'jpeg', quality: 60, fullPage: true, clip: { x: 0, y: 0, width: size.width, height } });
         return { jpeg, width: size.width, height };
+      },
+      touch: async (on) => {
+        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: on, maxTouchPoints: on ? 5 : 1 });
+        if (on) {
+          const features = [
+            { name: 'pointer', value: 'coarse' },
+            { name: 'any-pointer', value: 'coarse' },
+            { name: 'hover', value: 'none' },
+            { name: 'any-hover', value: 'none' },
+          ];
+          await cdp.send('Emulation.setEmulatedMedia', { features });
+        } else {
+          await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+          await page.emulateMedia({});
+        }
       },
     };
   }
@@ -275,7 +297,7 @@ export class Tab implements Runner {
   }
 
   async step(options: StepOptions): Promise<StepResult> {
-    const { action: anyAction, contract, pool, server, lock, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace, display: displayConfig } = options;
+    const { action: anyAction, contract, pool, server, lock, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace } = options;
     const action = anyAction as BrowserAction;
     return lock(async () => {
       const traceId = hex(16);
@@ -341,9 +363,7 @@ export class Tab implements Runner {
       ];
       await insertSpans(pool, spans);
       if (!Object.values(coverage).some((c) => c.side === 'server') && expectedServer) warnings.push('couverture serveur absente : inspecteur non joint');
-      const display = displayConfig && !error ? await measureDisplay(this.surface(), displayConfig) : undefined;
-      if (display?.error) warnings.push(`affichage non mesuré : ${display.error}`);
-      return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings, ...(display ? { display } : {}) };
+      return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
     });
   }
 }

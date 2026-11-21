@@ -154,11 +154,13 @@ export function buildServer(bench: Bench): McpServer {
       title: 'Rejouer',
       description:
         'Rejoue un parcours sur l\'instance vivante et le compare pas à pas à sa référence active. Réponse de la forme de change_response : écarts groupés par zone, ' +
-        'fonctions modifiées désignées sur les fichiers changés depuis la version vue par la référence, causes ; detail: true rend tout. Arguments : journey, agent, detail, facultatifs sauf journey.',
-      inputSchema: { journey: z.string(), agent: z.string().optional(), detail: z.boolean().optional() },
+        'fonctions modifiées désignées sur les fichiers changés depuis la version vue par la référence, causes ; detail: true rend tout. ' +
+        "Affichage : largeur du parcours à chaque pas, toutes les largeurs sur les pages touchées par ces fichiers ; display: \"full\" mesure toutes les largeurs à chaque pas (passage complet). " +
+        'Arguments : journey, agent, detail, display, facultatifs sauf journey.',
+      inputSchema: { journey: z.string(), agent: z.string().optional(), detail: z.boolean().optional(), display: z.enum(['full']).optional() },
     },
     guarded(async (a: any) => {
-      const { run, files } = await agentReplay(bench, a.journey, a.agent);
+      const { run, files } = await agentReplay(bench, a.journey, a.agent, a.display);
       return Object.assign(replayReply(run, files, a.detail === true, bench.rules), { [denseReply]: a.detail !== true });
     }),
   );
@@ -169,7 +171,7 @@ export function buildServer(bench: Bench): McpServer {
       title: 'Rejeu d\'essai',
       description:
         'Rejoue sans navigateur visible les pas d\'un enregistrement non validé, session ouverte ou proposition en attente, avec des variables neuves, et les compare aux pas enregistrés : ' +
-        'issue (clean, deviations, failed, error), écarts groupés par zone, valeurs ignorées par règle. Aucune exécution, référence ni écart écrits en base. Sert à savoir, avant de proposer, que le parcours se rejoue. Arguments : session ou proposal.',
+        'issue (clean, deviations, failed, error), écarts groupés par zone, valeurs ignorées par règle, défauts d\'affichage à toutes les largeurs. Aucune exécution, référence ni écart écrits en base. Sert à savoir, avant de proposer, que le parcours se rejoue. Arguments : session ou proposal.',
       inputSchema: { session: z.string().optional(), proposal: z.number().int().optional() },
     },
     guarded((a: any) => rehearse(bench, a)),

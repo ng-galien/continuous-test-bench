@@ -7,11 +7,12 @@ import { all, one } from './db.ts';
 import { actionTimeoutAfterCauseMs } from './browser.ts';
 import { describeAction, kindOf, openRunner, type Action } from './driver.ts';
 import type { HttpAction } from './http.ts';
-import { activeReference, BenchError, capturedNames, generateValues, journeyByName, saveDisplay, saveStep, sleep, substitute, type ChangedFile, type RunDefect } from './common.ts';
+import { activeReference, BenchError, capturedNames, generateValues, journeyByName, saveDisplay, saveStep, servedPath, sleep, substitute, type ChangedFile, type RunDefect } from './common.ts';
 import type { DisplayConfig } from './display/config.ts';
+import { newPlan } from './display/sweep.ts';
 import { httpStepView, plumbing, serverFunctions } from './thread.ts';
 import * as designation from './designation.ts';
-import { groupDeviations, zoneGroups } from './response.ts';
+import { groupDefects, groupDeviations, zoneGroups } from './response.ts';
 import type { Bench } from './engine.ts';
 import { placeOf } from './live.ts';
 
@@ -83,7 +84,7 @@ export async function replay(
   b: Bench,
   journeyName: string,
   trigger: 'change' | 'agent',
-  options: { change?: { id: number; files: ChangedFile[] }; files?: ChangedFile[]; by?: string; shouldAbort?: () => string | null } = {},
+  options: { change?: { id: number; files: ChangedFile[] }; files?: ChangedFile[]; by?: string; shouldAbort?: () => string | null; display?: 'full' } = {},
 ) {
   const changedFiles = options.change?.files ?? options.files;
   const journey = await journeyByName(b.pool, journeyName);
@@ -126,6 +127,7 @@ export async function replay(
   } catch (e) {
     startError ??= (e as Error).message;
   }
+  const plan = newPlan(options.display === 'full' || (display !== null && (await lastRunHadDefects(b, journey.id))), (changedFiles ?? []).flatMap((f) => servedPath(b.contract, f.path) ?? []));
   const frames = opened?.frames();
   if (frames) b.live.attach(live, frames);
   const tab = opened!;
@@ -180,7 +182,6 @@ export async function replay(
             lock: b.lock,
             visited,
             onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
-            display,
             ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
           }),
           Math.min(remaining, stepTimeoutMs),
@@ -217,7 +218,6 @@ export async function replay(
       step.action = ref.action;
       const breaches = checkInvariants(step.measures, b.invariants);
       await saveStep(b.pool, capture!.id, ref.ordinal, step, breaches);
-      const defects = await saveDisplay(b.pool, capture!.id, ref.ordinal, step.display);
       visited.push(step.measures.url);
       executed.push(step.coverage);
       const inStep = changedFiles ? designation.changedFunctionsIn(b, step.coverage, changedFiles, step.measures.network, step.measures.console) : [];
@@ -233,6 +233,10 @@ export async function replay(
         break;
       }
       if (step.measures.http) Object.assign(values, step.measures.http.captured);
+      plan.touched ||= inStep.length > 0;
+      const measured = display && tab.display ? await b.lock(() => tab.display!(display!, plan)) : undefined;
+      plan.touched ||= Boolean(measured?.touched);
+      const defects = await saveDisplay(b.pool, capture!.id, ref.ordinal, measured);
       const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured);
       for (const d of [...comparison.deviations, ...breaches]) deviations.push({ ...base, ...d });
       const stepDeviations = comparison.deviations.length + breaches.length;
@@ -311,6 +315,17 @@ export async function replay(
     executed,
     notExecuted,
   };
+}
+
+/** La dernière exécution close du parcours porte un défaut d'affichage : le rejeu suivant mesure toutes les largeurs. */
+async function lastRunHadDefects(b: Bench, journeyId: number): Promise<boolean> {
+  const row = await one<{ found: boolean }>(
+    b.pool,
+    `select exists (select 1 from capture_step s where s.capture_id = (select capture_id from run where journey_id = $1 and finished_at is not null and outcome in ('clean', 'deviations', 'failed') order by id desc limit 1)
+       and jsonb_array_length(coalesce(s.display->'defects', '[]')) > 0) as found`,
+    [journeyId],
+  );
+  return Boolean(row?.found);
 }
 
 export async function monitorApp(b: Bench): Promise<void> {
@@ -483,6 +498,9 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
   });
   const frames = tab.frames();
   if (frames) b.live.attach(live, frames);
+  const display = tab.kind === 'browser' ? loadDisplay(b.contract) : null;
+  const plan = newPlan(true);
+  const displayed: RunDefect[] = [];
   const deviations: any[] = [];
   const volatile: Record<string, number> = {};
   const visited: string[] = [];
@@ -526,10 +544,14 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
       const found = [...comparison.deviations, ...checkInvariants(step.measures, b.invariants)];
       for (const d of found) deviations.push({ ...base, ...d });
       for (const v of comparison.volatileIgnored) for (const rule of v.rules) volatile[rule] = (volatile[rule] || 0) + 1;
+      const measured = display && tab.display ? await b.lock(() => tab.display!(display!, plan)) : undefined;
+      const defects = (measured?.findings ?? []).map(({ touch, ...f }) => ({ ...f, input: touch ? ('doigt' as const) : ('souris' as const) }));
+      for (const d of defects) displayed.push({ step: ref.ordinal, action: base.action, ...d, changedFunctions: [] });
       b.live.stepEnd(live, ref.ordinal, {
         ...stepFacts,
-        state: found.length ? 'écarts' : 'fait',
+        state: found.length || defects.length ? 'écarts' : 'fait',
         deviations: found.length,
+        display: defects,
         ...(httpAction
           ? { http: httpStepView(httpAction, step.measures, { diffs: found, ignored: comparison.volatileIgnored, functions: serverFunctions(step.coverage, common, [], null) }) }
           : {}),
@@ -540,10 +562,10 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
     error = (e as Error).message;
     throw e;
   } finally {
-    b.live.end(live, { outcome: outcome === 'clean' && deviations.length ? 'deviations' : outcome, error });
+    b.live.end(live, { outcome: outcome === 'clean' && (deviations.length || displayed.length) ? 'deviations' : outcome, error });
     await withTimeout(tab.close(), 3000).catch(() => {});
   }
-  if (outcome === 'clean' && deviations.length) outcome = 'deviations';
+  if (outcome === 'clean' && (deviations.length || displayed.length)) outcome = 'deviations';
   const groups = zoneGroups(groupDeviations(deviations, b.rules)).map(({ ids, traceIds, ...g }: any) => g);
   return {
     rehearsal: input.session !== undefined ? { session: input.session } : { proposal: input.proposal },
@@ -554,7 +576,8 @@ export async function rehearse(b: Bench, input: { session?: string; proposal?: n
     durationMs: Date.now() - t0,
     deviationCount: deviations.length,
     deviations: groups,
+    ...(displayed.length ? { displayCount: displayed.length, display: groupDefects(displayed) } : {}),
     ...(Object.keys(volatile).length ? { volatileIgnored: volatile } : {}),
-    note: 'Rejeu d\'essai comparé aux pas enregistrés : aucune exécution, référence ni écart écrits en base.',
+    note: 'Rejeu d\'essai comparé aux pas enregistrés : aucune exécution, référence ni écart écrits en base. display : défauts d\'affichage à toutes les largeurs, sans image.',
   };
 }

@@ -490,6 +490,34 @@ async function screen() {
   console.log(`écran de suivi : ${url}`);
 }
 
+/** Passage complet : chaque parcours de navigateur nommé, ou tous, rejoué avec l'affichage mesuré à toutes les largeurs. */
+async function displayCheck() {
+  const pool = connect('bench_reader', 1);
+  let names: string[];
+  try {
+    const { rows } = await readOnlyQuery(pool, "select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null join capture_step s on s.capture_id = r.capture_id and s.ordinal = 1 where not (s.action ? 'request') order by j.name", 500);
+    names = rows.map((r: any) => r.name).filter((n: string) => !rest.length || rest.includes(n));
+  } finally {
+    await pool.end();
+  }
+  const unknown = rest.filter((n) => !names.includes(n));
+  if (unknown.length) throw new UsageError(`Parcours de navigateur inconnu : ${unknown.join(', ')}.`);
+  const client = new Client({ name: 'ctb', version: '0.1.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${ports.mcp}/mcp`)));
+  try {
+    for (const journey of names) {
+      const t0 = Date.now();
+      const result: any = await client.callTool({ name: 'replay', arguments: { journey, agent: 'ctb display-check', display: 'full' } }, undefined, { timeout: 300000 });
+      const body = JSON.parse(result.content?.[0]?.text ?? '{}');
+      const run = body.runs?.[0] ?? {};
+      const groups = (run.display ?? []).map((g: any) => `${g.rule} ${g.width} px × ${g.count}`).join(', ');
+      console.log(`${journey.padEnd(22)} ${String(body.outcome ?? body.error).padEnd(11)} ${String(run.displayCount ?? 0).padStart(3)} défaut(s)  ${Date.now() - t0} ms${groups ? `  ${groups}` : ''}`);
+    }
+  } finally {
+    await client.close();
+  }
+}
+
 function displayRules() {
   const config = loadDisplay(loadContract());
   if (!config) return console.log("aucune configuration d'affichage dans le contrat");
@@ -518,6 +546,7 @@ ctb follow-up <retour> (--fixed <commit> | --dismissed "<raison>" | --reopen) --
 ctb feedback-withdraw <retour> --by "<nom de son auteur>"   retire un retour d'essai et ses événements"
 ctb mcp [--list | <outil> '<arguments JSON>' [--time]]   sortie : le JSON seul ; durée sur la sortie d'erreur au terminal ou avec --time
 ctb mcp <outil> - <<'JSON' … JSON   arguments lus sur l'entrée standard (libellés avec apostrophe)
+ctb display-check [parcours…]   passage complet : affichage mesuré à toutes les largeurs sur chaque pas (tous les parcours de navigateur sans argument)
 ctb display-rules [--json]  règles d'affichage en vigueur pour le projet, avec leurs valeurs et exceptions
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
 ctb sql "<requête en lecture seule>"`;
@@ -540,6 +569,7 @@ try {
   else if (command === 'query') await query();
   else if (command === 'screen') await screen();
   else if (command === 'display-rules') displayRules();
+  else if (command === 'display-check') await displayCheck();
   else console.log(usage);
 } catch (error) {
   console.error((error as Error).message);

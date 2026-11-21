@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { parseDisplayConfig, planWidths, rulesInForce } from '../src/display/config.ts';
 import { designMatches } from '../src/display/rules.ts';
 import type { Snapshot, SnapshotElement } from '../src/display/snapshot.ts';
-import { findingsOf } from '../src/display/sweep.ts';
+import { findingsOf, measureDisplay, newPlan, type DisplaySurface } from '../src/display/sweep.ts';
 import { groupDefects } from '../src/response.ts';
 
 const base = { version: 1, widths: [390, 1100], heights: { touch: 844, pointer: 800 }, touchBelow: 768 };
@@ -112,4 +112,45 @@ test('la réponse courte groupe les défauts par règle, largeur et valeur atten
   assert.equal(groups[0].count, 4);
   assert.equal(groups[0].more, 1);
   assert.deepEqual(groups[0].elements[0], { element: '#a', value: '80 × 30 px', steps: [1, 2] });
+});
+
+/** Page factice : relevé vide, journal des largeurs et de l'émulation tactile. */
+function fakeSurface(signature: string, resources: string[] = []) {
+  const log: string[] = [];
+  let width = 1100;
+  const surface: DisplaySurface = {
+    viewport: () => ({ width, height: 800 }),
+    resize: async (w) => {
+      width = w;
+      log.push(`largeur ${w}`);
+    },
+    evaluate: async (fn: any) => {
+      if (fn.name === 'pageFacts') return { signature, resources } as any;
+      if (fn.name === 'readThresholds') return [{ width: 768, query: '(max-width: 767px)', source: '/s.css' }] as any;
+      if (fn.name === 'collectSnapshot') {
+        log.push(`relevé ${width}`);
+        return snap([], width) as any;
+      }
+      return undefined as any;
+    },
+    screenshot: async () => ({ jpeg: new Uint8Array(), width, height: 800 }),
+    touch: async (on) => void log.push(on ? 'doigt' : 'souris'),
+  };
+  return { surface, log };
+}
+
+test('un pas que le changement ne touche pas est mesuré à la largeur du parcours seule', async () => {
+  const config = parseDisplayConfig({ ...base, thresholds: true });
+  const plan = newPlan(false, ['/static/style.css']);
+  const quiet = fakeSurface('a', ['/static/other.css']);
+  assert.equal((await measureDisplay(quiet.surface, config, plan)).scope, 'current');
+  assert.deepEqual(quiet.log, ['relevé 1100']);
+  const touched = fakeSurface('b', ['/static/style.css']);
+  const result = await measureDisplay(touched.surface, config, plan);
+  assert.equal(result.scope, 'all');
+  assert.equal(result.touched, true);
+  assert.deepEqual(touched.log, ['relevé 1100', 'doigt', 'largeur 390', 'relevé 390', 'largeur 767', 'relevé 767', 'souris', 'largeur 768', 'relevé 768', 'largeur 1100']);
+  const again = fakeSurface('b', ['/static/style.css']);
+  assert.equal((await measureDisplay(again.surface, config, plan)).scope, 'same');
+  assert.deepEqual(again.log, []);
 });
