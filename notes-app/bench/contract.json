@@ -8,6 +8,7 @@
     "env": {
       "APP_PORT": "4461",
       "APP_DATABASE": "notes",
+      "IDP_URL": "http://127.0.0.1:4462",
       "PGHOST": "${PGHOST}",
       "PGPORT": "${PGPORT}",
       "PGUSER": "${PGUSER}",
@@ -29,5 +30,7 @@
   ],
   "rules": "bench/rules.json",
   "invariants": "bench/invariants.json",
-  "display": "bench/display.json"
+  "display": "bench/display.json",
+  "secrets": "bench/secrets.json",
+  "accounts": "bench/accounts.json"
 }

@@ -1,10 +1,86 @@
 const http = require('node:http');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Pool } = require('pg');
 
 const port = Number(process.env.APP_PORT || 4461);
 const pool = new Pool({ database: process.env.APP_DATABASE || 'notes', max: 3 });
+
+const idp = (process.env.IDP_URL || 'http://127.0.0.1:4462').replace(/\/+$/, '');
+const secretsFile = path.join(__dirname, 'bench', 'secrets.json');
+
+function secrets() {
+  try {
+    return JSON.parse(fs.readFileSync(secretsFile, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+/** Clés publiques du fournisseur d'identité, par kid ; relues quand un jeton nomme une clé inconnue. */
+const keys = new Map();
+
+async function keyOf(kid) {
+  if (!keys.has(kid)) {
+    const res = await fetch(`${idp}/jwks`, { signal: AbortSignal.timeout(2000) });
+    for (const jwk of (await res.json()).keys || []) keys.set(jwk.kid, crypto.createPublicKey({ key: jwk, format: 'jwk' }));
+  }
+  return keys.get(kid) || null;
+}
+
+/** Jeton du fournisseur vérifié : signature Ed25519, émetteur, expiration ; null sinon. */
+async function verify(token) {
+  const [head, body, sig] = String(token || '').split('.');
+  if (!sig) return null;
+  try {
+    const header = JSON.parse(Buffer.from(head, 'base64url'));
+    const claims = JSON.parse(Buffer.from(body, 'base64url'));
+    const key = header.alg === 'EdDSA' ? await keyOf(header.kid) : null;
+    if (!key || !crypto.verify(null, Buffer.from(`${head}.${body}`), key, Buffer.from(sig, 'base64url'))) return null;
+    if (claims.iss !== idp || !(claims.exp > Date.now() / 1000)) return null;
+    return { user: claims.sub, role: claims.role };
+  } catch {
+    return null;
+  }
+}
+
+const cookieOf = (req, name) => (req.headers.cookie || '').split(/;\s*/).map((c) => c.split('=')).find(([k]) => k === name)?.[1];
+
+/** Titulaire d'une requête : jeton Bearer, clé X-Api-Key ou cookie de session ; null sans eux. */
+async function holder(req) {
+  const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization || '');
+  if (bearer) return verify(bearer[1]);
+  const apiKey = req.headers['x-api-key'];
+  if (apiKey) return apiKey === secrets().notes_api_key ? { user: 'cle', role: 'lecteur' } : null;
+  const session = cookieOf(req, 'notes_session');
+  return session ? verify(session) : null;
+}
+
+/** Connexion par le fournisseur d'identité, grant password du client notes ; rend la réponse du jeton ou null. */
+async function signIn(user, password) {
+  const auth = Buffer.from(`notes:${secrets().notes_client_secret || ''}`).toString('base64');
+  const res = await fetch(`${idp}/token`, {
+    method: 'POST',
+    headers: { authorization: `Basic ${auth}`, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'password', username: user, password, scope: 'notes' }).toString(),
+    signal: AbortSignal.timeout(2000),
+  });
+  return res.ok ? res.json() : null;
+}
+
+function shell(res, status, title, content) {
+  res.writeHead(status, { 'content-type': 'text/html; charset=utf-8' });
+  res.end(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title><link rel="stylesheet" href="/static/notes.css"></head><body><main>
+<h1>${escapeHtml(title)}</h1>
+${content}
+</main></body></html>`);
+}
+
+const signInForm = (error) =>
+  `${error ? `<p role="alert">${escapeHtml(error)}</p>` : ''}<form method="post"><p><label for="user">Identifiant</label> <input id="user" name="user" required></p>
+<p><label for="password">Mot de passe</label> <input id="password" name="password" type="password" required></p><button>Se connecter</button></form>`;
 
 const escapeHtml = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -45,6 +121,37 @@ async function route(req, res) {
   if (url.pathname === '/static/notes.css') {
     res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
     return res.end(fs.readFileSync(path.join(__dirname, 'public', 'notes.css')));
+  }
+  if (url.pathname === '/connexion') {
+    if (req.method === 'POST') {
+      const form = new URLSearchParams(await body(req));
+      const signed = await signIn(form.get('user') || '', form.get('password') || '').catch(() => null);
+      if (!signed) return shell(res, 401, 'Connexion', signInForm('Identifiant ou mot de passe refusé.'));
+      res.writeHead(303, { location: '/compte', 'set-cookie': `notes_session=${signed.access_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${signed.expires_in}` });
+      return res.end();
+    }
+    return shell(res, 200, 'Connexion', signInForm());
+  }
+  if (url.pathname === '/compte') {
+    const who = await holder(req);
+    if (!who) {
+      res.writeHead(303, { location: '/connexion' });
+      return res.end();
+    }
+    return shell(res, 200, 'Compte', `<dl><dt>Identifiant</dt><dd>${escapeHtml(who.user)}</dd><dt>Rôle</dt><dd>${escapeHtml(who.role)}</dd></dl>`);
+  }
+  if (url.pathname === '/api/moi' && req.method === 'GET') {
+    const who = await holder(req);
+    return who ? sendJson(res, 200, who) : sendJson(res, 401, { error: 'Connexion attendue.' });
+  }
+  if (parts[0] === 'api' && parts[1] === 'carnets' && parts[3] === 'notes' && parts.length === 5 && req.method === 'DELETE') {
+    const who = await holder(req);
+    if (!who) return sendJson(res, 401, { error: 'Connexion attendue.' });
+    if (who.role !== 'administrateur') return sendJson(res, 403, { error: 'Suppression réservée à l\'administrateur.' });
+    const removed = (await pool.query('delete from note where carnet = $1 and id = $2 returning id', [parts[2], Number(parts[4]) || 0])).rowCount;
+    if (!removed) return sendJson(res, 404, { error: 'Note introuvable.' });
+    res.writeHead(204);
+    return res.end();
   }
   if (parts[0] === 'carnets' && parts.length === 2) {
     if (req.method === 'GET') return page(res, parts[1]);
