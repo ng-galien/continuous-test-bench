@@ -269,6 +269,22 @@ export function initUi(p: Provider) {
     if (ev.key === 'Escape' && card && !card.hidden) hideCard();
   }, true);
 
+  /* Bande de carrés : un seul arrêt de tabulation, les flèches passent d'un carré à l'autre et la fiche suit. */
+  document.addEventListener('keydown', (ev) => {
+    const t = ev.target as HTMLElement;
+    const strip = t.closest?.<HTMLElement>('[data-strip]');
+    if (!strip || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
+    const cells = [...strip.querySelectorAll<HTMLElement>('[data-card]')];
+    const i = cells.indexOf(t);
+    if (i < 0) return;
+    ev.preventDefault();
+    const next = ev.key === 'Home' ? 0 : ev.key === 'End' ? cells.length - 1 : Math.max(0, Math.min(cells.length - 1, i + (ev.key === 'ArrowRight' ? 1 : -1)));
+    for (const c of cells) c.tabIndex = -1;
+    cells[next].tabIndex = 0;
+    cells[next].focus();
+    showCard(cells[next]);
+  });
+
   document.addEventListener('pointerover', (ev) => {
     if (ev.pointerType !== 'mouse') return;
     const el = (ev.target as HTMLElement).closest?.<HTMLElement>(ANCHOR);

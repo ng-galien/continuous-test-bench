@@ -294,6 +294,15 @@ export function createLive(h: LiveHelpers) {
     </div>`;
   }
 
+  /** Vignette d'un parcours HTTP : la dernière requête du fil, son statut et sa durée. */
+  function httpFrame(e: Execution) {
+    const last = [...e.steps].reverse().find((s) => s.http);
+    if (!last?.http) return `<span class="lv-tile-kind">${kindGlyph('http')}</span>`;
+    const x = last.http;
+    const bad = (x.status ?? 0) >= 500 || last.state === 'écarts' || last.state === 'impossible';
+    return `<div class="lv-tile-http"><span class="lv-th-alias">${esc(x.alias)}</span><span class="lv-th-req mono"><b>${esc(x.method)}</b> ${esc(x.path)}</span><span class="lv-th-status mono ${bad ? 'bad' : ''}">${x.status ?? '—'}<span class="faint">${last.durationMs === null ? '' : dur(last.durationMs)}</span></span></div>`;
+  }
+
   /** Exécution en cours : parcours, pas courant, image ; un clic l'affiche en détail, ou suit `href`. */
   function tile(e: Execution, isShown: boolean, href = '') {
     const cur = current(e);
@@ -301,7 +310,7 @@ export function createLive(h: LiveHelpers) {
     const attrs = href ? `href="${esc(href)}"` : `role="button" tabindex="0" data-live-pick="${esc(e.id)}" ${isShown ? 'aria-current="true"' : ''}`;
     const tagName = href ? 'a' : 'div';
     return `<${tagName} class="lv-tile" ${attrs}>
-      <div class="lv-tile-frame">${kind === 'browser' ? `<img data-live-frame="${esc(e.id)}" alt="" hidden>` : ''}<span class="lv-tile-kind">${kindGlyph(kind)}</span></div>
+      <div class="lv-tile-frame">${kind === 'browser' ? `<img data-live-frame="${esc(e.id)}" alt="" hidden><span class="lv-tile-kind">${kindGlyph(kind)}</span>` : httpFrame(e)}</div>
       <div class="lv-tile-text">
         <span class="lv-tile-title" data-card="exec|${esc(e.id)}">${kindGlyph(kind)}<span class="mono">${esc(e.journey)}</span><span class="num faint">${elapsed(e)}</span></span>
         <span class="lv-tile-now">${proj(e)}${cur ? `<span class="num">${cur.step}${e.total ? `/${e.total}` : ''}</span> ${esc(cur.action)}` : '<span class="faint">ouverture</span>'}</span>

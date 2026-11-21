@@ -5,6 +5,7 @@ import { defectsHtml, mergeSteps, type Defect } from './display.ts';
 import { kindGlyph, kindName, KINDS } from './kind.ts';
 import { choice, initUi, refreshCard, hideCard, type Card } from './ui.ts';
 import { ruleCard } from './display.ts';
+import { createSearch, type SearchItem } from './search.ts';
 
 const byId = (id: string) => document.getElementById(id) as HTMLElement;
 declare global {
@@ -166,8 +167,10 @@ function covHref(path: string, project: string | null = null) {
 }
 /** Chemin complet du fichier désigné par l'adresse de Couverture. */
 function covPath(r: { project: string; obj: string }) {
-  return r.project && r.obj && !r.obj.startsWith(r.project + '/') ? `${r.project}/${r.obj}` : r.obj;
+  const obj = r.obj.replace(/:\d+$/, '');
+  return r.project && obj && !obj.startsWith(r.project + '/') ? `${r.project}/${obj}` : obj;
 }
+const covLine = (r: { obj: string }) => Number(/:(\d+)$/.exec(r.obj)?.[1] || 0) || null;
 /** Carte d'une proposition, ou la liste des propositions : Boucle filtrée sur « Propositions ». */
 const propHref = (id: any = '', project: string | null = null) => href('boucle', id ? `carte-${id}` : '', project, 'type=propositions');
 
@@ -474,7 +477,7 @@ function renderBand() {
     .filter((p) => !chosen() || p.name === chosen())
     .map((p) => {
       const st = probeState(ls.probes.apps?.[p.name]) || 'inconnue';
-      return `<a class="bd-inst ${st === 'en marche' ? '' : 'bad'}" href="${esc(href('synthese', '', p.name))}" data-card="projet|${esc(p.name)}"><span class="dot ${dc(st === 'en marche')}"></span><span class="bd-inst-name mono">${esc(p.name)}</span><span class="bd-inst-init mono">${esc(initials(p.name))}</span>${st === 'en marche' ? '' : `<span class="bd-inst-state">${esc(FEMININE[st] || st)}</span>`}</a>`;
+      return `<a class="bd-inst ${st === 'en marche' ? '' : 'bad'}" tabindex="-1" href="${esc(href('synthese', '', p.name))}" data-card="projet|${esc(p.name)}"><span class="dot ${dc(st === 'en marche')}"></span><span class="bd-inst-name mono">${esc(p.name)}</span><span class="bd-inst-init mono">${esc(initials(p.name))}</span>${st === 'en marche' ? '' : `<span class="bd-inst-state">${esc(FEMININE[st] || st)}</span>`}</a>`;
     });
   if (apps.length) items.push(`<span class="bd-item bd-insts">${apps.join('')}</span>`);
 
@@ -701,7 +704,7 @@ function balance(runs: any[], rec?: { all: boolean; label: string }) {
 function cleanStrip(project: string, runs: any[]) {
   const clean = runs.filter((r) => r.outcome === 'clean' || r.outcome === null || r.outcome === 'interrupted');
   if (!clean.length) return '';
-  return `<span class="strip sm" aria-label="parcours propres">${clean.map((r) => `<i class="${r.outcome ?? 'running'}" data-card="run|${esc(project || '')}|${esc(r.journey)}|${r.run}"></i>`).join('')}</span>`;
+  return `<span class="strip sm" data-strip role="group" aria-label="parcours propres">${clean.map((r, i) => `<i class="${r.outcome ?? 'running'}" tabindex="${i ? -1 : 0}" data-card="run|${esc(project || '')}|${esc(r.journey)}|${r.run}"></i>`).join('')}</span>`;
 }
 
 const propTags = (props: any[]) => props.map((p: any) => `<a class="tag ${(PROPOSAL_STATUS[p.status] || [])[1] || ''}" href="${esc(propHref(String(p.proposal)))}">proposition ${p.proposal} ${(PROPOSAL_STATUS[p.status] || [p.status])[0]}</a>`).join('');
@@ -1011,11 +1014,11 @@ function threadSection(j: any) {
   const x = d.data;
   const src = x.source;
   const title =
-    src.kind === 'run' ? (src.trigger === 'change' && src.change ? `Rejeu après changement ${src.change}` : 'Rejeu demandé') : src.kind === 'reference' ? 'Référence' : 'Proposition';
+    src.kind === 'run' ? (src.trigger === 'change' && src.change ? `Changement ${src.change}` : 'Rejeu demandé') : src.kind === 'reference' ? 'Référence' : 'Proposition';
   const bad = x.steps.reduce((n: number, s: ThreadStep) => n + s.http.diffs.length, 0);
-  const head = `<div class="th-runhead"><span class="th-rt">${esc(title)}</span><span class="th-rm">${plural(x.steps.length, 'pas', 'pas')}</span><span class="th-rm num">${esc(dur(x.durationMs))}</span>${
+  const head = `<div class="block-title th-line"><span>${esc(title)}</span><span>${plural(x.steps.length, 'pas', 'pas')}</span><span class="num">${esc(dur(x.durationMs))}</span>${
     src.kind === 'run' ? (bad ? tag(plural(bad, 'écart', 'écarts'), 'red') : outcomeTag(src.outcome)) : ''
-  }${x.designated ? `<span class="th-rf">${esc(short(x.designated.file))}${x.designated.line ? ` · ligne ${x.designated.line}` : ''}</span>` : ''}</div>`;
+  }${x.designated ? `<span class="mono">${esc(short(x.designated.file))}${x.designated.line ? ` · ligne ${x.designated.line}` : ''}</span>` : ''}</div>`;
   return `${head}${src.error ? `<div class="warn">${esc(clean(src.error))}</div>` : ''}${thread.html(`journey-${j.name}`, x.steps)}`;
 }
 
@@ -1051,7 +1054,7 @@ const VOIR: Record<string, [string, (j: any) => boolean]> = {
 function journeyRow(j: any, scope: string | null) {
   const open = route().view === 'parcours' && route().obj === j.name;
   const hist = j.history.slice(-20);
-  const strip = `${hist.map((r: any) => `<i class="${r.outcome ?? 'running'} ${r.trigger === 'agent' ? 'agent' : ''}" data-card="run|${esc(j.project || '')}|${esc(j.name)}|${r.id}"></i>`).join('')}`;
+  const strip = `${hist.map((r: any, i: number) => `<i class="${r.outcome ?? 'running'} ${r.trigger === 'agent' ? 'agent' : ''}" tabindex="${i === hist.length - 1 ? 0 : -1}" data-card="run|${esc(j.project || '')}|${esc(j.name)}|${r.id}"></i>`).join('')}`;
   const marks = [];
   if (j.state !== 'référence') marks.push(tag(j.state, JSTATE[j.state]));
   if (j.pending.length) marks.push(tag(plural(j.pending.length, 'proposition', 'propositions'), 'blue'));
@@ -1064,14 +1067,14 @@ function journeyRow(j: any, scope: string | null) {
     body += `<div class="jr-facts">${j.title ? `<span class="muted">${esc(j.title)}</span>` : ''}${j.steps ? `<span><b class="num">${j.steps}</b> pas</span>` : ''}${totals.join('')}${j.lastRun ? `<span class="faint">dernière exécution ${j.lastRun.id}</span>` : ''}</div>`;
     if (j.pending.length) body += `<div class="block-title">Propositions en attente</div><div class="runs">${j.pending.map((id: number) => `<a class="tag blue" href="${esc(propHref(String(id), scope))}">proposition ${id}</a>`).join('')}</div>`;
     body += j.kind === 'http' ? threadSection(j) : displaySection(j);
-    body += `<div class="block-title">Historique des références</div>${j.references.length ? j.references.map((r: any) => `<div class="ref"><div>${tag(r.state, JSTATE[r.state])}</div><div><b>Référence ${r.id}</b> <span class="muted">du ${time(r.since)}${r.until ? ` au ${time(r.until)}, remplacée par la référence ${r.replacedBy}` : ''}</span><br><span class="muted">proposition ${r.proposal} (${esc(KINDP[r.kind])}) par ${agentHtml(r.proposedBy)}, validée par ${agentHtml(r.validatedBy)}</span></div><div class="why ${state.open.has(`reason-${r.id}`) ? '' : 'one-line'}" role="button" tabindex="0" aria-expanded="${state.open.has(`reason-${r.id}`)}" data-toggle="reason-${r.id}" data-tip="${state.open.has(`reason-${r.id}`) ? '' : esc(r.reason)}">${esc(r.reason)}</div></div>`).join('') : '<div class="faint">aucune référence validée</div>'}`;
+    body += `<div class="block-title">Historique des références</div>${j.references.length ? j.references.map((r: any) => `<div class="ref"><div>${r.state === 'référence' ? okMark('référence') : tag(r.state)}</div><div><b>Référence ${r.id}</b> <span class="muted">du ${time(r.since)}${r.until ? ` au ${time(r.until)}, remplacée par la référence ${r.replacedBy}` : ''}</span><br><span class="muted">proposition ${r.proposal} (${esc(KINDP[r.kind])}) par ${agentHtml(r.proposedBy)}, validée par ${agentHtml(r.validatedBy)}</span></div><div class="why ${state.open.has(`reason-${r.id}`) ? '' : 'one-line'}" role="button" tabindex="0" aria-expanded="${state.open.has(`reason-${r.id}`)}" data-toggle="reason-${r.id}" data-tip="${state.open.has(`reason-${r.id}`) ? '' : esc(r.reason)}">${esc(r.reason)}</div></div>`).join('') : '<div class="faint">aucune référence validée</div>'}`;
   }
   return `<div class="jr ${open ? 'open' : ''}" id="parcours-${esc(j.name)}">
     <a class="jr-head" href="${esc(href('parcours', open ? '' : j.name, scope, route().q.toString()))}" aria-expanded="${open}">
       <span class="jr-kind">${kindGlyph(j.kind)}</span>
       <span class="jr-name"><span class="mono" data-card="parcours|${esc(j.project || '')}|${esc(j.name)}">${esc(j.name)}</span>${j.title ? `<span class="jr-title">${esc(j.title)}</span>` : ''}</span>
       <span class="jr-marks">${marks.join('')}</span>
-      <span class="strip jr-strip" aria-label="20 dernières exécutions">${strip}</span>
+      <span class="strip jr-strip" data-strip role="group" aria-label="20 dernières exécutions">${strip}</span>
       <span class="jr-last">${last}</span>
     </a>
     ${open ? `<div class="jr-body">${body}</div>` : ''}
@@ -1133,7 +1136,7 @@ function viewSynthese(s: any) {
     const byKind = KINDS.filter((k) => own.some((j: any) => j.kind === k)).map((k) => `<span class="sy-kind">${kindGlyph(k)}<span class="num">${own.filter((j: any) => j.kind === k).length}</span></span>`).join('');
     const squares = [...own]
       .sort((a: any, b: any) => Number(watched(b)) - Number(watched(a)) || a.name.localeCompare(b.name))
-      .map((j: any) => `<a class="${j.lastRun?.outcome ?? (j.running ? 'running' : 'none')}" href="${esc(href('parcours', j.name, p.name))}" aria-label="${esc(j.name)}" data-card="parcours|${esc(p.name)}|${esc(j.name)}"></a>`)
+      .map((j: any, i: number) => `<a class="${j.lastRun?.outcome ?? (j.running ? 'running' : 'none')}" tabindex="${i ? -1 : 0}" href="${esc(href('parcours', j.name, p.name))}" aria-label="${esc(j.name)}" data-card="parcours|${esc(p.name)}|${esc(j.name)}"></a>`)
       .join('');
     const share = all?.coverage?.byProject?.[p.name]?.exercisedShare;
     const med = median((all?.delays || []).filter((d: any) => d.project === p.name && !d.interrupted).map((d: any) => d.delayMs));
@@ -1142,7 +1145,7 @@ function viewSynthese(s: any) {
       <span class="dot ${st === 'en marche' ? 'ok' : st ? 'bad' : 'hollow'}" data-tip="${esc(`instance ${FEMININE[st] || st || 'inconnue'}`)}"></span>
       <a class="sy-pname mono" href="${esc(href('synthese', '', p.name))}">${esc(p.name)}</a>
       <span class="sy-kinds">${byKind}</span>
-      <span class="sy-squares">${squares}</span>
+      <span class="sy-squares" data-strip role="group" aria-label="Parcours">${squares}</span>
       <span class="sy-fig" data-tip="part exercée"><span class="num">${share === undefined ? '—' : `${nf.format(share)} %`}</span><span class="faint">exercé</span></span>
       <span class="sy-fig" data-tip="réponse médiane"><span class="num">${med === null ? '—' : dur(med)}</span><span class="faint">médiane</span></span>
       ${lc ? `<a class="sy-fig" href="${esc(href('boucle', `changement-${lc.id}`, p.name))}"><span class="num">n° ${lc.id}</span><span class="faint num">${time(lc.at)}</span></a>` : '<span class="sy-fig faint">aucun changement</span>'}
@@ -2037,8 +2040,7 @@ function feedbackRow(f: any) {
         .join('')}</div>`
     : '';
   const key = `fb-${f.id}`;
-  const open = state.open.has(key);
-  const action = status === 'utile' ? '' : `<button type="button" class="btn fb-act" data-toggle="${key}" aria-expanded="${open}">Suite</button>`;
+  const open = state.open.has(key) || (route().view === 'retours' && route().obj === String(f.id));
   let form = '';
   if (open && status !== 'utile') {
     const reason = state.fbReasons.get(f.id) || '';
@@ -2055,9 +2057,9 @@ function feedbackRow(f: any) {
         }${err ? `<span class="form-error">${esc(err)}</span>` : ''}</div>
       </form>`;
   }
-  return `<div class="feedback" id="feedback-${f.id}"><div class="row-time">${time(f.at)}</div>
-    <div class="feedback-meta"><b class="num">Retour ${f.id}</b><span class="tag nature-${f.nature}">${esc(f.nature)}</span>${status === 'utile' ? '' : tag(label, color)}${settle}${projCol(f.project)}${agentHtml(f.agent)}${f.source === 'humain' ? tag('humain') : ''}${f.about ? `<span class="muted">${esc(f.about)}</span>` : ''}${f.delay_ms ? `<span class="faint num">${dur(f.delay_ms)}</span>` : ''}${action}</div>
-    <div class="feedback-text">${esc(f.text)}${historyHtml}</div>${form ? `<div class="fb-form-wrap">${form}</div>` : ''}</div>`;
+  return `<div class="feedback ${open ? 'open' : ''}" id="feedback-${f.id}"><div class="fb-head" role="button" tabindex="0" aria-expanded="${open}" data-go="${esc(href('retours', open ? '' : String(f.id)))}"><div class="row-time">${time(f.at)}</div>
+    <div class="feedback-meta"><b class="num">Retour ${f.id}</b><span class="tag nature-${f.nature}">${esc(f.nature)}</span>${status === 'utile' ? '' : tag(label, color)}${settle}${projCol(f.project)}${agentHtml(f.agent)}${f.source === 'humain' ? tag('humain') : ''}${f.about ? `<span class="muted">${esc(f.about)}</span>` : ''}${f.delay_ms ? `<span class="faint num">${dur(f.delay_ms)}</span>` : ''}</div>
+    <div class="feedback-text">${esc(f.text)}${historyHtml}</div></div>${form ? `<div class="fb-form-wrap">${form}</div>` : ''}</div>`;
 }
 
 function viewRetours(s: any) {
@@ -2216,6 +2218,103 @@ function viewDirect(s: any) {
   });
 }
 
+/* Recherche générale */
+
+const dotOf = (o: any) => `<span class="dot ${o === 'clean' ? 'ok' : deviant(o) ? 'bad' : o === null || o === undefined ? 'busy' : ''}"></span>`;
+const icon = (name: string) => `<svg class="sr-ico" viewBox="0 0 20 20" aria-hidden="true">${ICON[name]}</svg>`;
+const FILE_ICON = '<path d="M5 2.5h6.5L15 6v11.5H5z"/><path d="M11.5 2.5V6H15"/>';
+const FN_ICON = '<path d="M7.2 16.5c1.8 0 2.3-1.6 2.8-6s1-6.5 2.9-6.5"/><path d="M6.8 9h6.4"/>';
+const raw = (paths: string) => `<svg class="sr-ico" viewBox="0 0 20 20" aria-hidden="true">${paths}</svg>`;
+const projDetail = (p: any, all: boolean) => (all && projectsOf(state.snap).length > 1 && p ? `<span class="mono">${esc(p)}</span>` : '');
+
+function searchItems(all: boolean): SearchItem[] {
+  const snap = state.snap;
+  if (!snap || snap.error) return [];
+  const p = all ? '' : chosen();
+  const mine = (x: any) => !p || x.project === p;
+  const items: SearchItem[] = [];
+  const journeys = (snap.journeys || []).filter(mine);
+  for (const j of journeys)
+    items.push({ group: 'Parcours', glyph: kindGlyph(j.kind), title: j.name, detail: `${projDetail(j.project, all)}${j.lastRun ? `${dotOf(j.lastRun.outcome)}${esc(issueText(j.lastRun.outcome))}` : 'jamais rejoué'}`, href: href('parcours', j.name, p ? null : j.project || null), text: `${j.name} ${j.title || ''}` });
+  const seen = new Set<number>();
+  const runs: any[] = [];
+  for (const j of journeys) for (const h of [...j.history].reverse()) runs.push({ ...h, journey: j.name, project: j.project });
+  runs.sort((a, b) => b.id - a.id);
+  for (const r of runs) {
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    const c = changeOfRun(r.id);
+    const target = c ? href('boucle', `changement-${c.id}`, p ? null : c.project) : r.trigger === 'agent' ? href('boucle', `rejeu-${r.id}`, p ? null : r.project, 'type=rejeux') : href('parcours', r.journey, p ? null : r.project);
+    items.push({ group: 'Exécutions', glyph: dotOf(r.outcome), title: `Exécution ${r.id}`, detail: `${kindGlyph(journeyKind(r.project, r.journey))}<span class="mono">${esc(r.journey)}</span>${projDetail(r.project, all)}<span>${time(r.at)}</span>`, num: c ? `changement ${c.id}` : '', href: target, text: `${r.id} exécution ${r.journey}` });
+  }
+  for (const c of (snap.loop || []).filter((x: any) => x.type === 'change' && mine(x)))
+    items.push({ group: 'Changements', glyph: icon('change'), title: `Changement ${c.id}`, detail: `${projDetail(c.project, all)}<span class="mono">${esc(c.files.map((f: any) => inProject(c.project, f.path)).join(', '))}</span><span>${time(c.at)}</span>`, href: href('boucle', `changement-${c.id}`, p ? null : c.project), text: `${c.id} changement ${c.files.map((f: any) => f.path).join(' ')}` });
+  const tree = src.tree ? (all ? src.tree : scopedTree(src.tree)) : null;
+  if (tree) {
+    for (const f of tree.files) {
+      const proj = f.p.split('/')[0];
+      items.push({ group: 'Fichiers', glyph: raw(FILE_ICON), title: f.p.slice(f.p.lastIndexOf('/') + 1), detail: `<span class="mono">${esc(f.p.slice(0, f.p.lastIndexOf('/')))}</span>`, num: f.l ? `${sharePercent(f.e, f.l)} %` : '', href: covHref(f.p, p ? null : proj), text: f.p });
+    }
+    for (const fn of tree.functions || []) {
+      const f = tree.files[fn[0]];
+      if (!f) continue;
+      const proj = f.p.split('/')[0];
+      items.push({ group: 'Fonctions', glyph: raw(FN_ICON), title: String(fn[1]), detail: `<span class="mono">${esc(f.p.slice(f.p.lastIndexOf('/') + 1))}:${fn[2]}</span>`, num: fn[3] ? `${fn[4]} / ${fn[3]}` : '', href: `${covHref(f.p, p ? null : proj)}:${fn[2]}`, text: `${fn[1]} ${f.p}` });
+    }
+  }
+  for (const a of snap.agents || []) items.push({ group: 'Agents', glyph: icon('agents'), title: agentName(a.agent), detail: `<span>${time(a.last)}</span>`, href: href('agents'), text: a.agent });
+  for (const f of (snap.feedback || []).filter((x: any) => !p || !x.project || x.project === p))
+    items.push({ group: 'Retours', glyph: icon('retours'), title: `Retour ${f.id}`, detail: `<span>${esc(f.nature)}</span><span class="sr-clip">${esc(String(f.text).slice(0, 90))}</span>`, num: fbStatusOf(f), href: href('retours', String(f.id)), text: `${f.id} retour ${f.text} ${f.agent}` });
+  for (const v of views) items.push({ group: 'Rubriques', glyph: icon(v.id), title: v.name, href: href(v.id), text: v.name });
+  return items;
+}
+
+const RECENT = 'ctb.recent';
+function recentItems(): SearchItem[] {
+  try {
+    return JSON.parse(localStorage.getItem(RECENT) || '[]');
+  } catch {
+    return [];
+  }
+}
+/** Objet ouvert par l'adresse, retenu pour la recherche sans texte. */
+function remember(r: Route) {
+  let item: SearchItem | null = null;
+  const h = location.hash;
+  if (r.view === 'parcours') item = { group: 'Parcours', glyph: kindGlyph(journeyKind(r.project, r.obj)), title: r.obj, href: h, text: r.obj };
+  else if (r.view === 'boucle' && r.obj.startsWith('changement-')) item = { group: 'Changements', glyph: icon('change'), title: `Changement ${r.obj.slice(11)}`, href: h, text: r.obj };
+  else if (r.view === 'boucle' && r.obj.startsWith('rejeu-')) item = { group: 'Exécutions', glyph: icon('boucle'), title: `Exécution ${r.obj.slice(6)}`, href: h, text: r.obj };
+  else if (r.view === 'direct') item = { group: 'Exécutions', glyph: icon('direct'), title: `Exécution ${r.obj}`, href: h, text: r.obj };
+  else if (r.view === 'couverture') item = { group: 'Fichiers', glyph: raw(FILE_ICON), title: covPath(r).split('/').pop() || r.obj, detail: `<span class="mono">${esc(covPath(r))}</span>`, href: h, text: r.obj };
+  else if (r.view === 'retours') item = { group: 'Retours', glyph: icon('retours'), title: `Retour ${r.obj}`, href: h, text: r.obj };
+  if (!item) return;
+  const list = [item, ...recentItems().filter((x) => x.href !== item!.href)].slice(0, 8);
+  try {
+    localStorage.setItem(RECENT, JSON.stringify(list));
+  } catch {}
+}
+
+createSearch({
+  items: searchItems,
+  recent: recentItems,
+  project: () => (route().banc ? '' : chosen()),
+  prepare: async () => {
+    if (src.tree || !state.snap?.coverage?.key) return;
+    try {
+      const res = await fetch('/api/coverage/tree');
+      if (res.ok) {
+        src.tree = await res.json();
+        src.treeKey = state.snap.coverage.key;
+        getExplorer().setTree(scopedTree(src.tree));
+      }
+    } catch {}
+  },
+});
+{
+  const keys = document.getElementById('search-keys');
+  if (keys && /Mac|iPhone|iPad/.test(navigator.platform)) keys.textContent = '⌘K';
+}
+
 /* Fiches d'information : une seule forme, ancrée à l'objet (ui.ts) ; le contenu vient d'ici. */
 
 const TRIGGER: Record<string, string> = { change: 'changement', agent: 'demandé', session: 'enregistrement', rehearsal: 'essai' };
@@ -2227,6 +2326,32 @@ function journeyOf(project: string, name: string) {
 
 function changeOfRun(run: number) {
   return (state.snap?.loop || []).find((x: any) => x.type === 'change' && x.runs.some((r: any) => r.run === run));
+}
+
+/** Couverture d'un fichier lue pour une fiche de fonction, gardée tant que la couverture ne change pas. */
+const coverageFiles = new Map<string, any>();
+function coverageOf(path: string) {
+  const k = `${state.snap?.coverage?.key || ''}|${path}`;
+  if (coverageFiles.has(k)) return coverageFiles.get(k);
+  coverageFiles.set(k, null);
+  fetch(`/api/coverage/file?path=${encodeURIComponent(path)}`)
+    .then((r) => (r.ok ? r.json() : { current: { functions: [] } }))
+    .catch(() => ({ current: { functions: [] } }))
+    .then((d) => {
+      coverageFiles.set(k, d);
+      refreshCard();
+    });
+  return null;
+}
+
+/** Dernier parcours touché par un agent : session ouverte, rejeu demandé ou décision, le plus récent. */
+function lastJourneyOf(agent: string) {
+  const snap = state.snap;
+  const seen: { at: number; journey: string }[] = [];
+  for (const o of (snap?.bench?.sessions || []).filter((x: any) => x.agent === agent)) seen.push({ at: Date.now(), journey: o.journey });
+  for (const x of (snap?.loop || []).filter((x: any) => x.type === 'replay' && x.by === agent)) seen.push({ at: new Date(x.at).getTime(), journey: x.journey });
+  for (const d of (snap?.decisions || []).filter((x: any) => x.validated_by === agent || x.proposed_by === agent)) seen.push({ at: new Date(d.at).getTime(), journey: d.journey_name });
+  return seen.sort((a, b) => b.at - a.at)[0] ?? null;
 }
 
 function cardFor(kind: string, key: string): Card | null {
@@ -2252,6 +2377,7 @@ function cardFor(kind: string, key: string): Card | null {
         ['Sorte', `${esc(kindName(j.kind))}, ${plural(j.steps || 0, 'pas', 'pas')}`],
         ['Référence', ref ? `n° ${ref.id}, ${esc(agentName(ref.validatedBy))}, ${time(ref.since)}` : esc(j.state)],
         ['Exécutions', esc(totals)],
+        ['Dix dernières', j.history.length ? `<span class="strip sm">${j.history.slice(-10).map((r: any) => `<i class="${r.outcome ?? 'running'}"></i>`).join('')}</span>` : ''],
         ['Dernière', j.lastRun ? `n° ${j.lastRun.id}, ${time(j.lastRun.at)}` : ''],
       ],
       href: href('parcours', j.name, j.project && chosen() ? j.project : null),
@@ -2265,7 +2391,7 @@ function cardFor(kind: string, key: string): Card | null {
     const c = changeOfRun(id);
     const cr = c?.runs.find((r: any) => r.run === id);
     const d = state.runs.get(id);
-    if (!d && (h?.outcome || cr?.outcome) && (h?.outcome ?? cr?.outcome) !== 'clean') loadRun(id);
+    if (!d) loadRun(id);
     const outcome = h ? h.outcome : cr ? cr.outcome : d?.run?.outcome;
     const g = d && !d.error ? d.groups : [];
     return {
@@ -2275,6 +2401,9 @@ function cardFor(kind: string, key: string): Card | null {
       rows: [
         ['Exécution', `n° ${id}${h ? `, ${time(h.at)}` : ''}`],
         ['Déclencheur', c ? `changement ${c.id}` : h ? esc(TRIGGER[h.trigger] || h.trigger) : ''],
+        ['Agent', d?.run?.by ? esc(agentName(d.run.by)) : ''],
+        ['Pas', d?.run?.steps ? String(d.run.steps) : ''],
+        ['Durée', d?.run?.finishedAt ? esc(dur(new Date(d.run.finishedAt).getTime() - new Date(d.run.startedAt).getTime())) : d ? '' : '…'],
         ['Écarts', g.length ? `${plural(g.reduce((n: number, x: any) => n + x.ids.length, 0), 'écart', 'écarts')}, ${plural(g.length, 'groupe', 'groupes')}` : ''],
         ['Première', g.length ? esc(`${MEASURE[g[0].measure] || g[0].measure} ${KIND[g[0].kind] || g[0].kind}, pas ${g[0].steps[0]}`) : ''],
         ['Erreur', d?.run?.error ? esc(clean(d.run.error)) : cr?.error ? esc(clean(cr.error)) : ''],
@@ -2317,6 +2446,7 @@ function cardFor(kind: string, key: string): Card | null {
         ['Fonctions', c ? esc([...new Set(c.files.flatMap((f: any) => f.functions || []))].join(', ')) : ''],
         ['Délai', d || c?.responded ? esc(dur(d?.delayMs ?? c.delayMs)) : ''],
         ['Rejoués', d ? `${d.replayed}${d.interrupted ? ', interrompu' : ''}` : c ? String(c.runs.length) : ''],
+        ['En écart', c ? c.runs.filter((r: any) => runBad(r.outcome)).map((r: any) => `<span class="mono">${esc(r.journey)}</span>`).join(', ') : ''],
         ['Non rejoués', c?.notReplayed?.length ? esc(c.notReplayed.join(', ')) : ''],
         ['Non exercé', c?.uncovered?.length ? plural(c.uncovered.length, 'fonction', 'fonctions') : ''],
       ],
@@ -2326,12 +2456,13 @@ function cardFor(kind: string, key: string): Card | null {
   if (kind === 'fn') {
     const [file, fn, line] = parts;
     const by = (s.loop || []).filter((x: any) => x.type === 'change' && x.runs.some((r: any) => r.functions.some((f: any) => f.file === file && f.function === fn)));
-    const own = src.data && src.data.path === file ? (src.data.current?.functions || []).find((f: any) => f.name === fn) : null;
+    const data = src.data && src.data.path === file ? src.data : coverageOf(file);
+    const own = data ? (data.current?.functions || []).find((f: any) => f.name === fn) : null;
     return {
       title: fn,
       rows: [
         ['Fichier', `<span class="mono">${esc(short(file))}${line ? `:${esc(line)}` : ''}</span>`],
-        ['Exercée', own ? `${own.exercised} / ${own.lines} lignes` : ''],
+        ['Exercée', own ? `${own.exercised} / ${own.lines} lignes` : data ? 'non mesurée' : '…'],
         ['Parcours', own?.journeys?.length ? esc(own.journeys.join(', ')) : ''],
         ['Désignée', by.length ? by.slice(0, 4).map((x: any) => `changement ${x.id}`).join(', ') + (by.length > 4 ? ` +${by.length - 4}` : '') : ''],
       ],
@@ -2350,6 +2481,10 @@ function cardFor(kind: string, key: string): Card | null {
         ['Projets', esc((a.projects || []).join(', '))],
         ['Session', a.open.map((o: any) => `${esc(o.journey)}, ${plural(o.steps, 'pas', 'pas')}`).join(' ; ')],
         ['Activité', `${plural(a.proposals, 'proposition', 'propositions')}, ${plural(a.replays, 'rejeu', 'rejeux')}, ${plural(a.decisions, 'décision', 'décisions')}`],
+        ['Dernier parcours', (() => {
+          const l = lastJourneyOf(a.agent);
+          return l ? `<span class="mono">${esc(l.journey)}</span>` : '';
+        })()],
         ['Retours ouverts', open ? String(open) : ''],
         ['Dernière action', time(a.last)],
       ],
@@ -2711,7 +2846,8 @@ window.addEventListener('hashchange', () => {
     if (src.tree) getExplorer().setTree(scopedTree(src.tree));
   }
   if (r.view !== before.view) state.flash = null;
-  if (r.view === 'couverture' && r.obj && covPath(r) !== src.path) openSource(covPath(r), null, { scroll: false, fromExplorer: true });
+  if (r.view === 'couverture' && r.obj && (covPath(r) !== src.path || covLine(r))) openSource(covPath(r), covLine(r), { scroll: false, fromExplorer: true });
+  if (r.obj) remember(r);
   state.rendered = '';
   render();
   if (r.view !== before.view || r.project !== before.project) window.scrollTo(0, 0);
@@ -2720,7 +2856,7 @@ window.addEventListener('hashchange', () => {
 
 /** Objet ouvert par l'adresse, amené dans la vue : parcours, ligne de Boucle, carte de proposition. */
 function revealObject(r: Route) {
-  const id = r.view === 'parcours' ? `parcours-${r.obj}` : r.view === 'boucle' ? (r.obj.startsWith('carte-') ? `proposal-${r.obj.slice(6)}` : r.obj) : '';
+  const id = r.view === 'parcours' ? `parcours-${r.obj}` : r.view === 'retours' ? `feedback-${r.obj}` : r.view === 'boucle' ? (r.obj.startsWith('carte-') ? `proposal-${r.obj.slice(6)}` : r.obj) : '';
   const el = id ? document.getElementById(id) : null;
   if (!el) return false;
   const top = el.getBoundingClientRect().top;
