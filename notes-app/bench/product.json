@@ -1,0 +1,18 @@
+{
+  "name": "carnets",
+  "label": "Carnets",
+  "projects": ["notes-app", "idp-app"],
+  "units": [
+    { "name": "connexion", "label": "Connexion au compte", "ci": true },
+    { "name": "carnet", "label": "Tenue du carnet", "ci": true },
+    { "name": "droits", "label": "Droits de suppression", "ci": true }
+  ],
+  "projection": "notes-app/bench/ci",
+  "assignments": {
+    "idp-connexion": "connexion",
+    "notes-carnet": "carnet",
+    "notes-compte@navigateur": "carnet",
+    "notes-suppression@administrateur": "droits",
+    "notes-suppression@lecteur": "droits"
+  }
+}

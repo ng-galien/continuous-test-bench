@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "product": "carnets",
+  "units": [
+    {
+      "name": "connexion",
+      "label": "Connexion au compte",
+      "ci": true,
+      "journeys": [
+        {
+          "journey": "idp-connexion",
+          "project": "idp-app",
+          "file": "connexion/idp-connexion.hurl",
+          "sha256": "7593b1fbbb435888fbc070ae102a05ff4b2e4f78edc34e99f1e2630764bfd8f1",
+          "secrets": [
+            "alice_password",
+            "notes_client_secret"
+          ],
+          "variables": {}
+        }
+      ]
+    },
+    {
+      "name": "carnet",
+      "label": "Tenue du carnet",
+      "ci": true,
+      "journeys": [
+        {
+          "journey": "notes-carnet",
+          "project": "notes-app",
+          "file": "carnet/notes-carnet.hurl",
+          "sha256": "5acc4e069ddf5957c0f56776a876876bf8eef6d25f2c7af907c1e8fee287b311",
+          "secrets": [],
+          "variables": {
+            "carnet": {
+              "kind": "unique",
+              "prefix": "carnet"
+            }
+          }
+        },
+        {
+          "journey": "notes-compte@navigateur",
+          "project": "notes-app",
+          "reason": "parcours de navigateur"
+        }
+      ]
+    },
+    {
+      "name": "droits",
+      "label": "Droits de suppression",
+      "ci": true,
+      "journeys": [
+        {
+          "journey": "notes-suppression@administrateur",
+          "project": "notes-app",
+          "file": "droits/notes-suppression@administrateur.hurl",
+          "sha256": "d9ea6506a9f512b4210692ae7b552f55913960d30042e5834a89cc4603b77846",
+          "secrets": [
+            "alice_password",
+            "notes_client_secret"
+          ],
+          "variables": {
+            "carnet": {
+              "kind": "unique",
+              "prefix": "carnet"
+            }
+          }
+        },
+        {
+          "journey": "notes-suppression@lecteur",
+          "project": "notes-app",
+          "file": "droits/notes-suppression@lecteur.hurl",
+          "sha256": "6a3254c71d1f70e5fa6d3698ff257d49a4f77af1a88f1af0e30b6aad657e8bfa",
+          "secrets": [
+            "bruno_password",
+            "notes_client_secret"
+          ],
+          "variables": {
+            "carnet": {
+              "kind": "unique",
+              "prefix": "carnet"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

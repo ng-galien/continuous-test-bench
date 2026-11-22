@@ -5,6 +5,7 @@ import { all, one } from './db.ts';
 import { describeAction } from './driver.ts';
 import type { HttpAction } from './http.ts';
 import { BenchError, capturedNames, insertEvent, type JourneyDefinition } from './common.ts';
+import { proposalUnit, unitsOf } from './products.ts';
 
 /** Geste de l'autorité et ses lectures : propositions en attente, attente d'une proposition ou d'une décision, validation, retrait. */
 
@@ -38,13 +39,14 @@ export function httpOfStep(m: Measures, action: HttpAction) {
 export async function decide(pool: pg.Pool, proposalId: number, decision: 'validated' | 'rejected', by: string, reason: string) {
   if (!by?.trim()) throw new BenchError('Le nom de celui qui valide est obligatoire (--by).');
   if (!reason?.trim()) throw new BenchError('Une raison est obligatoire (--reason).');
-  const proposal = await one<any>(pool, 'select * from proposal where id = $1', [proposalId]);
-  if (!proposal) throw new BenchError(`Proposition inconnue : ${proposalId}.`);
-  if (proposal.status !== 'pending') throw new BenchError(`La proposition ${proposalId} est déjà ${proposal.status === 'validated' ? 'validée' : 'refusée'}.`);
-  if (by.trim() === proposal.proposed_by.trim()) throw new BenchError('Aucun agent ne valide sa propre proposition : le nom de celui qui valide est celui du proposant.');
   const client = await pool.connect();
   try {
     await client.query('begin');
+    await client.query('lock table product, product_project in share mode');
+    const { rows: [proposal] } = await client.query('select * from proposal where id = $1 for update', [proposalId]);
+    if (!proposal) throw new BenchError(`Proposition inconnue : ${proposalId}.`);
+    if (proposal.status !== 'pending') throw new BenchError(`La proposition ${proposalId} est déjà ${proposal.status === 'validated' ? 'validée' : 'refusée'}.`);
+    if (by.trim() === proposal.proposed_by.trim()) throw new BenchError('Aucun agent ne valide sa propre proposition : le nom de celui qui valide est celui du proposant.');
     const validation = (
       await client.query('insert into validation (proposal_id, decision, validated_by, reason) values ($1, $2, $3, $4) returning id', [proposalId, decision, by, reason])
     ).rows[0];
@@ -65,11 +67,14 @@ export async function decide(pool: pg.Pool, proposalId: number, decision: 'valid
     }
     if (decision === 'validated') {
       const def = proposal.definition as JourneyDefinition;
+      const units = await unitsOf(client, proposal.project_id);
+      const unit = await proposalUnit(client, proposal.project_id, def.name, units.find((u) => u.id === proposal.unit_id)?.name);
       const journey = (
         await client.query(
-          `insert into journey (name, title, definition, project_id, account) values ($1, $2, $3, $4, $5)
-           on conflict (name) do update set title = excluded.title, definition = excluded.definition, account = excluded.account where journey.project_id = excluded.project_id returning id`,
-          [def.name, def.title, def, proposal.project_id, def.account ?? null],
+          `insert into journey (name, title, definition, project_id, account, unit_id) values ($1, $2, $3, $4, $5, $6)
+           on conflict (name) do update set title = excluded.title, definition = excluded.definition, account = excluded.account, unit_id = excluded.unit_id
+           where journey.project_id = excluded.project_id and journey.unit_id = excluded.unit_id returning id`,
+          [def.name, def.title, def, proposal.project_id, def.account ?? null, unit.id],
         )
       ).rows[0];
       if (!journey) throw new BenchError(`Le nom de parcours ${def.name} est pris par un autre projet.`);
@@ -184,9 +189,9 @@ export async function proposalDetail(pool: pg.Pool, rules: Rules, id: number) {
 
 /** Propositions en attente, d'un projet ou de tous (project nul). */
 export async function pendingProposals(pool: pg.Pool, project: number | null = null) {
-  return all(
+  return all<{ unit_id: number } & Record<string, any>>(
     pool,
-    `select p.id, x.name as project, p.journey_name, p.kind, p.run_id, p.proposed_by, p.reason, p.created_at,
+    `select p.id, p.unit_id, x.name as project, p.journey_name, p.kind, p.run_id, p.proposed_by, p.reason, p.created_at,
             (select f.id from run r join reference f on f.id = r.reference_id where r.id = p.run_id and f.replaced_at is not null) as compared_reference_replaced
        from proposal p left join project x on x.id = p.project_id where p.status = 'pending' and ($1::int is null or p.project_id = $1) order by p.id`,
     [project],

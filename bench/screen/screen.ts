@@ -1085,24 +1085,46 @@ function journeyRow(j: any, scope: string | null) {
   </div>`;
 }
 
+type JourneyProduct = { name: string; label: string; projects: string[]; units: { id: number; label: string; ci: boolean }[] };
+
 function viewParcours(s: any) {
-  const items = s.journeys || [];
-  if (!items.length) return `<div class="view-head"><h1>Parcours</h1></div>${empty('Aucun parcours', '')}`;
+  const products: JourneyProduct[] = s.products || [];
   const q = route().q;
+  const requested = q.get('produit') ?? products.find((p) => p.projects.includes(chosen()))?.name ?? '';
+  const selected = products.find((p) => p.name === requested);
+  const selection = selected ? [selected] : products;
+  const selector = products.length ? choice({
+    id: 'journeys-product',
+    label: 'Choix du produit',
+    value: selected?.name ?? '',
+    options: [{ value: '', label: 'Tous les produits' }, ...products.map((p) => ({ value: p.name, label: p.label }))],
+    onPick: (value) => {
+      const next = route().q;
+      if (value) next.set('produit', value);
+      else next.delete('produit');
+      location.hash = href('parcours', '', '', next.toString());
+    },
+  }) : '';
+  const items = (s.journeys || []).filter((j: any) =>
+    selection.some((p) => p.projects.includes(j.project) && p.units.some((unit) => unit.id === j.unit)),
+  );
   const sorte = q.get('sorte') || '';
   const voir = VOIR[q.get('voir') || ''] ? q.get('voir')! : '';
   const counts: Record<string, number> = {};
   for (const j of items) counts[j.kind] = (counts[j.kind] || 0) + 1;
   const shown = items.filter((j: any) => (!sorte || j.kind === sorte) && (!voir || VOIR[voir][1](j)));
   const order = (a: any, b: any) => Number(watched(b)) - Number(watched(a)) || a.name.localeCompare(b.name);
-  const groups = allProjects() ? projectsOf(state.snap).map((p) => ({ name: p.name, list: shown.filter((j: any) => j.project === p.name) })) : [{ name: '', list: shown }];
-  const list = groups
-    .filter((g) => g.list.length)
-    .map((g) => `${g.name ? `<div class="jr-group"><a class="mono" href="${esc(href('parcours', '', g.name))}">${esc(g.name)}</a><span class="faint num">${g.list.length}</span></div>` : ''}${[...g.list].sort(order).map((j: any) => journeyRow(j, null)).join('')}`)
-    .join('');
+  const list = selection.map((product) => {
+    const units = product.units.map((unit) => {
+      const rows = shown.filter((j: any) => j.unit === unit.id).sort(order);
+      if (!rows.length && (sorte || voir)) return '';
+      return `<div class="jr-group"><strong>${esc(unit.label)}</strong><span class="faint num">${rows.length}</span></div>${rows.map((j: any) => journeyRow(j, null)).join('')}`;
+    }).join('');
+    return units ? `${selected ? '' : `<h2 class="jr-group">${esc(product.label)}</h2>`}${units}` : '';
+  }).join('');
   const chip = voir ? `<button type="button" class="tag filter-chip" data-voir="">${esc(VOIR[voir][0])}${svg('close')}</button>` : '';
   const legend = `<span class="legend"><span><i style="background:var(--green)"></i>propre</span><span><i style="background:var(--red)"></i>écart</span><span><i style="background:repeating-linear-gradient(135deg, var(--ink-2) 0 2px, transparent 2px 4px);box-shadow:inset 0 0 0 1px var(--ink-2)"></i>erreur</span><span><i style="background:var(--slate-mark);opacity:.55"></i>interrompu</span><span><i style="background:var(--blue)"></i>en cours</span><span><i style="background:var(--ink-3);height:7px"></i>demandé</span></span>`;
-  return `<div class="view-head"><h1>Parcours</h1>${legend}</div><div class="filters">${kindFilter(counts)}${chip}</div>${list ? `<div class="jr-list">${list}</div>` : empty('Aucun parcours', '')}`;
+  return `<div class="view-head"><h1>Parcours</h1>${legend}</div><div class="filters">${selector}${kindFilter(counts)}${chip}</div>${list ? `<div class="jr-list">${list}</div>` : empty('Aucun parcours', '')}`;
 }
 
 /* Synthèse */

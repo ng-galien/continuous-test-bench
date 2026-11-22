@@ -40,6 +40,8 @@ export type ContractFile = {
   display?: string;
   /** Fichier JSON des secrets du projet, hors dépôt : {"nom": "valeur"}, employés par {{nom}} dans un parcours HTTP. */
   secrets?: string;
+  /** Secrets requis au démarrage de la CI, hors des fichiers Hurl. */
+  ciSecrets?: string[];
   /** Fichier JSON des comptes du projet : {"nom": façon d'obtenir la session} ; valeurs secrètes écrites {{nom}}. */
   accounts?: string;
 };

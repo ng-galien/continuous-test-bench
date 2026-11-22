@@ -1,0 +1,46 @@
+name: Parcours HTTP
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  parcours:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - produit: bibliotheque
+            declaration: sample-app/bench/product.json
+          - produit: carnets
+            declaration: notes-app/bench/product.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Installer Hurl
+        run: |
+          version=8.0.1
+          curl -fsSL --retry 3 "https://github.com/Orange-OpenSource/hurl/releases/download/$version/hurl-$version-x86_64-unknown-linux-gnu.tar.gz" -o "$RUNNER_TEMP/hurl.tar.gz"
+          tar -xzf "$RUNNER_TEMP/hurl.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/hurl-$version-x86_64-unknown-linux-gnu/bin" >> "$GITHUB_PATH"
+      - name: Rejouer la baseline
+        run: node bench/bin/ci.ts "${{ matrix.declaration }}"
+        env:
+          CTB_SECRET_reading_password: ${{ secrets.CTB_READING_PASSWORD }}
+          CTB_SECRET_notes_client_secret: ${{ secrets.CTB_NOTES_CLIENT_SECRET }}
+          CTB_SECRET_alice_password: ${{ secrets.CTB_ALICE_PASSWORD }}
+          CTB_SECRET_bruno_password: ${{ secrets.CTB_BRUNO_PASSWORD }}
+          CTB_SECRET_signing_seed: ${{ secrets.CTB_SIGNING_SEED }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.produit }}-rapports
+          path: test-results/${{ matrix.produit }}/

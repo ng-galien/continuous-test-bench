@@ -1,0 +1,147 @@
+{
+  "version": 1,
+  "product": "bibliotheque",
+  "units": [
+    {
+      "name": "catalogue",
+      "label": "Catalogue de livres",
+      "ci": true,
+      "journeys": [
+        {
+          "journey": "api-catalogue",
+          "project": "sample-app",
+          "file": "catalogue/api-catalogue.hurl",
+          "sha256": "5cdeeed5d63c565383a4d7fa6ef5434ce5fc9775b74b28df0f161c8924e1a2e3",
+          "secrets": [],
+          "variables": {
+            "shelf": {
+              "kind": "unique",
+              "prefix": "etagere"
+            }
+          }
+        },
+        {
+          "journey": "creation-livre",
+          "project": "sample-app",
+          "reason": "parcours de navigateur"
+        },
+        {
+          "journey": "modification-livre",
+          "project": "sample-app",
+          "reason": "parcours de navigateur"
+        },
+        {
+          "journey": "suppression-livre",
+          "project": "sample-app",
+          "reason": "parcours de navigateur"
+        }
+      ]
+    },
+    {
+      "name": "etiquettes",
+      "label": "Étiquettes des livres",
+      "ci": true,
+      "journeys": [
+        {
+          "journey": "api-etiquettes",
+          "project": "sample-app",
+          "file": "etiquettes/api-etiquettes.hurl",
+          "sha256": "90a25d1fd35511a83f927734be26ccb3651813cf5090e648efaf697ae7102cfa",
+          "secrets": [],
+          "variables": {
+            "shelf": {
+              "kind": "unique",
+              "prefix": "etagere"
+            }
+          }
+        },
+        {
+          "journey": "etiquettes-etagere",
+          "project": "sample-app",
+          "reason": "parcours de navigateur"
+        },
+        {
+          "journey": "etiquettes-livre",
+          "project": "sample-app",
+          "reason": "parcours de navigateur"
+        }
+      ]
+    },
+    {
+      "name": "lecture",
+      "label": "Liste de lecture",
+      "ci": true,
+      "journeys": [
+        {
+          "journey": "api-lecture",
+          "project": "sample-app",
+          "file": "lecture/api-lecture.hurl",
+          "sha256": "6e3acaf3a349206bf09f9b399161a1b1618ae094e1581179423654b200d28e50",
+          "secrets": [
+            "reading_password"
+          ],
+          "variables": {
+            "list": {
+              "kind": "unique",
+              "prefix": "liste"
+            }
+          }
+        },
+        {
+          "journey": "lecture-compte@lecteur",
+          "project": "sample-app",
+          "file": "lecture/lecture-compte@lecteur.hurl",
+          "sha256": "59c40cd8ed62de01fcb53aafac7f2dc04b1a62e21a251179da4cccf6676ba757",
+          "secrets": [
+            "reading_password"
+          ],
+          "variables": {
+            "list": {
+              "kind": "unique",
+              "prefix": "liste"
+            }
+          }
+        },
+        {
+          "journey": "notes-lecture",
+          "project": "sample-app",
+          "reason": "parcours de navigateur"
+        }
+      ]
+    },
+    {
+      "name": "recherche",
+      "label": "Recherche et tri",
+      "ci": false,
+      "journeys": [
+        {
+          "journey": "recherche-auteur",
+          "project": "sample-app",
+          "reason": "unité banc seulement"
+        },
+        {
+          "journey": "recherche-titre",
+          "project": "sample-app",
+          "reason": "unité banc seulement"
+        },
+        {
+          "journey": "tri-pagination",
+          "project": "sample-app",
+          "reason": "unité banc seulement"
+        }
+      ]
+    },
+    {
+      "name": "prets",
+      "label": "Prêts de livres",
+      "ci": false,
+      "journeys": [
+        {
+          "journey": "pret-livre",
+          "project": "sample-app",
+          "reason": "unité banc seulement"
+        }
+      ]
+    }
+  ]
+}

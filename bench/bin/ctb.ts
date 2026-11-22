@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -10,6 +10,9 @@ import { clusterRunning, ensureDatabase, startCluster, stopCluster } from '../sr
 import { appRunName, loadDisplay, loadProject, pgEnv, ports, root, runDir, type Contract } from '../src/config.ts';
 import { rulesInForce, rulesText } from '../src/display/config.ts';
 import { all, connect, migrate, one, readOnlyQuery } from '../src/db.ts';
+import { baseline } from '../src/baseline.ts';
+import { loadProductSpec, projectionDir } from '../src/product-spec.ts';
+import { registerProduct, retireProduct } from '../src/products.ts';
 import * as feedbackRecords from '../src/feedback.ts';
 import * as review from '../src/review.ts';
 
@@ -324,6 +327,47 @@ async function withPool<T>(fn: (pool: ReturnType<typeof connect>) => Promise<T>)
   } finally {
     await pool.end();
   }
+}
+
+async function productCommand() {
+  const [verb, target, ...extra] = rest;
+  if (!target || extra.length || !['add', 'remove'].includes(verb)) {
+    throw new UsageError('Usage : ctb product add <fichier> | remove <nom>');
+  }
+  if (verb === 'remove') {
+    await withPool((db) => retireProduct(db, target));
+    console.log(`Produit retiré · ${target}`);
+    return;
+  }
+  const file = path.resolve(target);
+  const spec = loadProductSpec(file);
+  const repository = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: path.dirname(file), encoding: 'utf8' }).trim();
+  projectionDir(repository, spec.projection);
+  await withPool((db) => registerProduct(db, spec, repository));
+  console.log(`Produit inscrit · ${spec.name}`);
+}
+
+async function journeysCommand() {
+  const { values } = parseArgs({ args: rest, options: { product: { type: 'string' }, project: { type: 'string' }, json: { type: 'boolean' } } });
+  const { products } = await callTool('journeys', { product: values.product, project: values.project });
+  if (values.json) return print({ products });
+  if (!products.length) return console.log('Aucun produit inscrit');
+  for (const product of products) {
+    console.log(product.label);
+    for (const unit of product.units) {
+      console.log(`  ${unit.label}`);
+      for (const journey of unit.journeys) console.log(`    ${journey.name} · ${journey.project}`);
+      for (const proposal of unit.pendingProposals) console.log(`    ${proposal.journey_name} · proposition ${proposal.id}`);
+    }
+  }
+}
+
+async function baselineCommand() {
+  if (rest.length !== 1) throw new UsageError('Usage : ctb baseline <produit>');
+  const result = await withPool((db) => baseline(db, rest[0], callTool));
+  console.log(`Baseline créée · ${rest[0]}
+${result.references} références propres · ${result.projected} fichiers Hurl
+${result.projection}`);
 }
 
 function print(value: unknown) {
@@ -704,6 +748,9 @@ async function sql() {
 const usage = `ctb up | down | status
 ctb project add <dossier>   inscrit le projet du dossier (bench/contract.json) et lance son application
 ctb project remove <nom>    retire le projet ; son historique reste en base
+ctb product add <fichier> | remove <nom>
+ctb journeys [--product <nom>] [--project <nom>] [--json]
+ctb baseline <produit>
 ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend la fin des sessions d'enregistrement actives (action depuis moins de 5 min), sauf --force
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
 ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>]
@@ -740,6 +787,9 @@ try {
   else if (command === 'screen') await screen();
   else if (command === 'display-rules') await displayRules();
   else if (command === 'project') await project();
+  else if (command === 'product') await productCommand();
+  else if (command === 'journeys') await journeysCommand();
+  else if (command === 'baseline') await baselineCommand();
   else if (command === 'display-check') await displayCheck();
   else if (command === 'hurl') await hurlText();
   else console.log(usage);

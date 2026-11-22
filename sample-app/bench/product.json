@@ -1,0 +1,29 @@
+{
+  "name": "bibliotheque",
+  "label": "Bibliothèque",
+  "projects": ["sample-app"],
+  "units": [
+    { "name": "catalogue", "label": "Catalogue de livres", "ci": true },
+    { "name": "etiquettes", "label": "Étiquettes des livres", "ci": true },
+    { "name": "lecture", "label": "Liste de lecture", "ci": true },
+    { "name": "recherche", "label": "Recherche et tri", "ci": false },
+    { "name": "prets", "label": "Prêts de livres", "ci": false }
+  ],
+  "projection": "sample-app/bench/ci",
+  "assignments": {
+    "api-catalogue": "catalogue",
+    "api-etiquettes": "etiquettes",
+    "api-lecture": "lecture",
+    "creation-livre": "catalogue",
+    "etiquettes-etagere": "etiquettes",
+    "etiquettes-livre": "etiquettes",
+    "lecture-compte@lecteur": "lecture",
+    "modification-livre": "catalogue",
+    "notes-lecture": "lecture",
+    "pret-livre": "prets",
+    "recherche-auteur": "recherche",
+    "recherche-titre": "recherche",
+    "suppression-livre": "catalogue",
+    "tri-pagination": "recherche"
+  }
+}

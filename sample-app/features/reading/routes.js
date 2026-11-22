@@ -9,7 +9,7 @@ const lists = new Map();
 
 function password() {
   try {
-    return JSON.parse(fs.readFileSync(secretsFile, 'utf8')).reading_password || null;
+    return JSON.parse(process.env.CTB_SECRETS_JSON ?? fs.readFileSync(secretsFile, 'utf8')).reading_password || null;
   } catch {
     return null;
   }

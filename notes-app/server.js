@@ -12,7 +12,7 @@ const secretsFile = path.join(__dirname, 'bench', 'secrets.json');
 
 function secrets() {
   try {
-    return JSON.parse(fs.readFileSync(secretsFile, 'utf8'));
+    return JSON.parse(process.env.CTB_SECRETS_JSON ?? fs.readFileSync(secretsFile, 'utf8'));
   } catch {
     return {};
   }

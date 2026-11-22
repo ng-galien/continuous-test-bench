@@ -23,5 +23,6 @@
   ],
   "rules": "bench/rules.json",
   "invariants": "bench/invariants.json",
-  "secrets": "bench/secrets.json"
+  "secrets": "bench/secrets.json",
+  "ciSecrets": ["signing_seed"]
 }

@@ -315,3 +315,32 @@ grant select on all tables in schema public to bench_reader;
 
 alter table journey add column if not exists account text;
 comment on column journey.account is 'Compte sous lequel le parcours tourne (comptes du projet) ; nul sans compte. Le nom du parcours est alors parcours@compte.';
+
+create table if not exists product (
+  id serial primary key,
+  name text not null unique,
+  label text not null,
+  repository text not null,
+  projection text not null,
+  retired_at timestamptz,
+  unique (repository, projection)
+);
+
+create table if not exists product_project (
+  product_id int not null references product(id),
+  project_id int primary key references project(id)
+);
+
+create table if not exists product_unit (
+  id serial primary key,
+  product_id int not null references product(id),
+  name text not null,
+  label text not null,
+  ci boolean not null,
+  position int not null,
+  unique (product_id, name)
+);
+
+alter table journey add column if not exists unit_id int references product_unit(id);
+alter table proposal add column if not exists unit_id int references product_unit(id);
+grant select on product, product_project, product_unit to bench_reader;

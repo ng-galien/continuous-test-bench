@@ -9,6 +9,7 @@ import { rulesInForce } from './display/config.ts';
 import type { Bench } from './engine.ts';
 import { feedback, settleFeedback } from './feedback.ts';
 import * as proposals from './proposals.ts';
+import { products } from './products.ts';
 import { coverage, deviationDetail, listJourneys, query } from './readings.ts';
 import { awaitResponse, replayReply } from './response.ts';
 import { rehearse } from './replay.ts';
@@ -85,10 +86,31 @@ export function buildServer(bench: Bench): McpServer {
 
   register(
     'journeys',
-    { title: 'Parcours', description: 'Liste les parcours du projet, leur référence active, son validateur, son dernier passage propre (seen_by_reference : la version des sources vue par la référence), les propositions en attente, et l\'état du projet : phase, rejeux en cours, application joignable ou non ; projects : les projets inscrits.', inputSchema: {} },
+    { title: 'Parcours', description: 'Parcours et propositions par produit et unité fonctionnelle. Filtres : product, project.', inputSchema: { product: z.string().optional() } },
     guarded(async (a: any) => {
-      const p = bench.pick(a.project);
-      return { project: p.name, projects: [...bench.projects.keys()], journeys: await listJourneys(p), pendingProposals: await review.pendingProposals(p.pool, p.id), state: state(p) };
+      const registered = await products(bench.shared.reader);
+      if (a.product && !registered.some((p) => p.name === a.product)) {
+        throw new BenchError(`Produit inconnu : ${a.product} · Produits : ${registered.map((p) => p.name).join(', ')}`);
+      }
+      const project = a.project ? bench.pick(a.project) : null;
+      const selection = registered.filter((p) => (!a.product || p.name === a.product) && (!project || p.projects.some((x) => x.id === project.id)));
+      const groups = await Promise.all(selection.map(async (p) => {
+        const members = p.projects.flatMap((x) => {
+          const served = bench.projects.get(x.name);
+          return x.active && served && (!project || project.id === served.id) ? [served] : [];
+        });
+        const journeys = (await Promise.all(members.map(async (x) => (await listJourneys(x)).map((j) => ({ ...j, project: x.name }))))).flat();
+        const pending = (await Promise.all(members.map((x) => review.pendingProposals(x.pool, x.id)))).flat();
+        return {
+          name: p.name, label: p.label, projects: members.map((x) => ({ name: x.name, state: state(x) })),
+          units: p.units.map((u) => ({
+            name: u.name, label: u.label, ci: u.ci,
+            journeys: journeys.filter((j) => j.unit_id === u.id).map(({ unit_id, ...j }) => j),
+            pendingProposals: pending.filter((j) => j.unit_id === u.id).map(({ unit_id, ...j }) => j),
+          })),
+        };
+      }));
+      return { products: groups };
     }),
   );
 
@@ -163,10 +185,10 @@ export function buildServer(bench: Bench): McpServer {
       title: 'Proposer une référence',
       description:
         'Propose les pas enregistrés de la session comme référence du parcours, avec une raison, puis ferme la session. La validation se fait hors des outils des agents. ' +
-        'hurl : le texte rendu par session_act, corrigé ; mêmes requêtes, captures et options ; ses assertions et valeurs ignorées remplacent celles des pas une fois vérifiées par un passage neuf. Arguments : session, agent (votre nom), reason, hurl (facultatif).',
-      inputSchema: { session: z.string(), agent: z.string(), reason: z.string(), hurl: z.string().optional().describe('Texte Hurl corrigé du parcours HTTP') },
+        'hurl : le texte rendu par session_act, corrigé ; mêmes requêtes, captures et options ; ses assertions et valeurs ignorées remplacent celles des pas une fois vérifiées par un passage neuf. Arguments : session, agent (votre nom), reason, unit (unité fonctionnelle), hurl (facultatif).',
+      inputSchema: { session: z.string(), agent: z.string(), reason: z.string(), unit: z.string().optional().describe('Unité fonctionnelle requise'), hurl: z.string().optional().describe('Texte Hurl corrigé du parcours HTTP') },
     },
-    guarded((a: any) => proposals.proposeReference(bench.ofSession(a.session, a.project), a.session, a.agent, a.reason, a.hurl)),
+    guarded((a: any) => proposals.proposeReference(bench.ofSession(a.session, a.project), a.session, a.agent, a.reason, a.hurl, a.unit)),
   );
 
   register(

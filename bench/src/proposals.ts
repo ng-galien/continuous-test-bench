@@ -17,6 +17,7 @@ import { hiddenValues, hideIn, loadSecrets, sensitiveNames } from './http.ts';
 export { awaitDecision, awaitProposal, capNote, decisionOf, maxWaitMs, writtenIn } from './review.ts';
 import { urlToSource } from './sources.ts';
 import { recordingVersions } from './sessions.ts';
+import { proposalUnit } from './products.ts';
 
 /** Propositions en attente sur un parcours, pour prévenir un second proposant. */
 export async function pendingOn(b: Project, journey: string, except?: number) {
@@ -88,8 +89,9 @@ async function applyText(b: Project, s: ReturnType<typeof session>, text: string
   }
 }
 
-export async function proposeReference(b: Project, sessionId: string, agent: string, reason: string, text?: string) {
+export async function proposeReference(b: Project, sessionId: string, agent: string, reason: string, text?: string, unit?: string) {
   const s = session(b, sessionId);
+  const assigned = await proposalUnit(b.pool, b.id, s.journey, unit);
   if (!reason?.trim()) throw new BenchError('Une raison est obligatoire.');
   if (!s.steps.length) throw new BenchError('La session ne contient aucun pas réussi.');
   if (text !== undefined) await applyText(b, s, text);
@@ -97,8 +99,8 @@ export async function proposeReference(b: Project, sessionId: string, agent: str
   if (!validateJourney(definition)) throw new BenchError(`Parcours invalide : ${ajv.errorsText(validateJourney.errors)}`);
   const proposal = await one<{ id: number }>(
     b.pool,
-    `insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition, project_id) values ($1, 'reference', $2, $3, $4, $5, $6) returning id`,
-    [s.journey, s.captureId, agent || s.agent, reason, definition, b.id],
+    `insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition, project_id, unit_id) values ($1, 'reference', $2, $3, $4, $5, $6, $7) returning id`,
+    [s.journey, s.captureId, agent || s.agent, reason, definition, b.id, assigned.id],
   );
   await event(b, 'proposal', { proposal: proposal!.id, journey: s.journey, actor: agent || s.agent, detail: { kind: 'reference', steps: s.steps.length } });
   const versions = await recordingVersions(b.pool, s.captureId);
@@ -106,6 +108,7 @@ export async function proposeReference(b: Project, sessionId: string, agent: str
   return {
     proposal: proposal!.id,
     status: 'pending',
+    unit: assigned.name,
     ...(versions.mixed ? { codeVersions: versions.groups, warning: versions.note } : {}),
     ...pendingWarning(s.journey, await pendingOn(b, s.journey, proposal!.id)),
     steps: definition.actions.map(describeAction),
@@ -240,12 +243,12 @@ export async function proposeReplacement(
         'Une explication peut couvrir tous les écarts venant d\'un fichier ({"file": "…", "explanation": "…"}) ; avec files (vos fichiers), les écarts venant seulement des fichiers des autres sont montrés comme tels sans votre explication.',
     );
   }
-  const journey = await one<{ name: string; definition: JourneyDefinition }>(b.pool, 'select name, definition from journey where id = $1', [run.journey_id]);
+  const journey = await one<{ name: string; definition: JourneyDefinition; unit_id: number }>(b.pool, 'select name, definition, unit_id from journey where id = $1', [run.journey_id]);
   const proposal = await one<{ id: number }>(
     b.pool,
-    `insert into proposal (journey_name, kind, capture_id, run_id, proposed_by, reason, explanations, definition, project_id)
-     values ($1, 'replacement', $2, $3, $4, $5, $6, $7, $8) returning id`,
-    [journey!.name, run.capture_id, run.id, input.agent, input.reason, JSON.stringify([...explained].map(([deviation, e]) => ({ deviation, ...e }))), journey!.definition, b.id],
+    `insert into proposal (journey_name, kind, capture_id, run_id, proposed_by, reason, explanations, definition, project_id, unit_id)
+     values ($1, 'replacement', $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
+    [journey!.name, run.capture_id, run.id, input.agent, input.reason, JSON.stringify([...explained].map(([deviation, e]) => ({ deviation, ...e }))), journey!.definition, b.id, journey!.unit_id],
   );
   await event(b, 'proposal', { proposal: proposal!.id, run: run.id, journey: journey!.name, actor: input.agent, detail: { kind: 'replacement', replaces: active?.id } });
   return {

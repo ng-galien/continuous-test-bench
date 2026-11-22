@@ -64,8 +64,7 @@ schéma de la base. Sans base en marche, elle renvoie à `ctb up`. Le contrat de
 dès qu'il change : la surveillance suit ses répertoires de sources (événement `contract-reloaded` dans `loop_event`).
 
 `ctb status` vérifie que le banc et l'application répondent, et pas seulement que leurs processus existent. Il donne la
-phase du banc et les rejeux en cours. Son code de sortie vaut 2 quand un processus est présent sans répondre. L'outil MCP
-`journeys` et la table `bench_state` portent le même état (phase, rejeux en cours, application joignable ou non) ; la
+phase du banc et les rejeux en cours. Son code de sortie vaut 2 quand un processus est présent sans répondre. L'outil MCP `journeys` donne cet état par projet dans chaque produit. La base le conserve dans `bench_state` ; la
 table `loop_event` consigne les passages de l'application à injoignable et retour. `bench_state` porte aussi le pas courant
 de chaque rejeu, les sessions ouvertes et l'heure de démarrage du banc.
 
@@ -83,7 +82,7 @@ d'expérience.
 - Boucle : nombre de changements, délais de réponse et leur graphique, puis un fil filtré en Changements (bilan
   « 12 propres », « 4 en écart sur 10 », ou « repris au changement 532 » quand un rejeu propre a suivi), Rejeux
   demandés et Propositions : cartes en attente avec Valider et Refuser, puis les décisions.
-- Parcours : une ligne par parcours, groupée par projet, ceux à surveiller en tête ; le détail à l'ouverture.
+- Parcours : choix du produit, unités fonctionnelles, une ligne par parcours. Les écarts et propositions passent en tête dans leur unité.
 - Bandeau d'une ligne : banc, instances, rejeu en cours et son pas, dernier changement.
 
 Un glyphe dit la sorte d'un parcours, navigateur ou HTTP, dans toutes les rubriques ; une étiquette dit son compte
@@ -171,7 +170,7 @@ Enregistrer un parcours :
 ctb mcp session_open '{"journey":"creation-livre","agent":"dev","title":"Créer un livre","variables":{"shelf":{"kind":"unique","prefix":"etagere"}}}'
 ctb mcp session_act '{"session":"<id>","action":{"goto":"/shelves/${shelf}"}}'
 ctb mcp session_act '{"session":"<id>","action":{"click":{"role":"link","name":"Ajouter un livre"}}}'
-ctb mcp session_propose '{"session":"<id>","agent":"dev","reason":"Parcours vérifié : …"}'
+ctb mcp session_propose '{"session":"<id>","agent":"dev","unit":"catalogue","reason":"Parcours vérifié"}'
 ```
 
 La fenêtre du navigateur est visible pendant la session. Chaque action renvoie les mesures du pas, les écarts aux
@@ -467,9 +466,9 @@ Le banc tient un moteur par projet inscrit : contrat, couverture du serveur, sur
 changements. Base, navigateur, fil du direct et limite des rejeux simultanés sont communs. Un changement de code d'un
 projet ne rejoue que ses parcours. Un chemin enregistré commence par le nom du projet (`sample-app/features/…`).
 
-Chaque outil prend `project`. Avec un seul projet inscrit, il est facultatif ; avec plusieurs, un appel qui ne le
-donne pas est refusé avec la liste des projets, sauf quand `session`, `run`, `deviation`, `proposal` ou `change`
-désigne le projet. `query` lit toute la base ; chaque table porte `project_id`. Un nom de parcours appartient à un
+Les outils de travail sur un projet prennent `project`. Avec un seul projet inscrit, il est facultatif.
+`session`, `run`, `deviation`, `proposal` ou `change` identifient aussi le projet.
+`journeys` prend `product` et `project` comme filtres facultatifs. `query` lit toute la base ; chaque table porte `project_id`. Un nom de parcours appartient à un
 seul projet. La commande prend `--project` (`display-check`, `display-rules`).
 
 Le menu de l'écran liste les projets quand plusieurs sont inscrits ; « Tous les projets » nomme le projet de chaque
@@ -480,6 +479,42 @@ Projets du dépôt : `sample-app` (port 4460, inspecteur 9339, base `app`), `not
 base est facultative dans un contrat.
 
 `query` rend `limit` lignes (200 par défaut, 2000 au plus) à partir de `offset`, avec `total` et `next`.
+
+## Produits et unités
+
+Un produit regroupe des projets inscrits. La déclaration `bench/product.json` porte le nom du produit, ses projets, ses unités et le dossier généré, relatif au dépôt de la déclaration. Chaque unité porte un nom, un libellé et `ci`. Avec `false`, l'unité reste au banc. `assignments` rattache les parcours existants par nom, compte compris.
+
+```sh
+ctb product add sample-app/bench/product.json  # Bibliothèque
+ctb product add notes-app/bench/product.json   # Carnets : notes-app et idp-app
+ctb journeys --product carnets
+ctb product remove carnets
+```
+
+`session_propose` demande `unit`. Un remplacement reprend l'unité du parcours. Le retrait du produit conserve ses références et ses projets.
+
+### Baseline et CI
+
+```sh
+ctb baseline bibliotheque
+ctb baseline carnets
+```
+
+La baseline rejoue toutes les références du produit sur le code courant. En cas d'écart ou d'erreur, la commande nomme les parcours concernés. Si toutes les références sont propres, elle régénère le dossier `bench/ci/` déclaré. Le manifeste donne une empreinte à chaque fichier Hurl, et une raison aux parcours laissés au banc. Commitez la projection avec le code testé. Corrigez les parcours au banc.
+
+```sh
+node bench/bin/ci.ts sample-app/bench/product.json
+node bench/bin/ci.ts notes-app/bench/product.json
+```
+
+Prérequis CI : Node, PostgreSQL et Hurl 8. Libérez les ports des applications avant le lancement. Le script crée une base PostgreSQL temporaire, vérifie le manifeste et démarre les applications. Il prend les secrets dans l'environnement, sous `CTB_SECRET_<nom>`. Les sorties arrivent dans `test-results/<produit>/junit.xml` et `lcov.info`.
+
+| Produit | Variables d'environnement |
+| --- | --- |
+| Bibliothèque | `CTB_SECRET_reading_password` |
+| Carnets | `CTB_SECRET_notes_client_secret`, `CTB_SECRET_alice_password`, `CTB_SECRET_bruno_password`, `CTB_SECRET_signing_seed` |
+
+Carnets vérifie la clé publique du fournisseur d'identité. Fournissez la même graine de test au banc et à la CI.
 
 ## Contrat d'une application observée
 

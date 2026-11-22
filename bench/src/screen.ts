@@ -13,6 +13,7 @@ import { all, connect, one } from './db.ts';
 import { BenchError, withTimeout } from './common.ts';
 import { feedback, settleFeedback } from './feedback.ts';
 import { coverageMap } from './readings.ts';
+import { products } from './products.ts';
 import { decide, proposalDetail } from './review.ts';
 import { ownName } from './sources.ts';
 import { coverageTree, fileCoverage, type CoverageMapView } from './source-coverage.ts';
@@ -221,12 +222,17 @@ export class Screen {
         this.reader,
         `select (select coalesce(max(id), 0) from loop_event) as e, (select updated_at from bench_state where id = 1) as s,
                 (select coalesce(max(id), 0) || '/' || count(*) || '/' || coalesce(max(settled_at)::text, '') || '/' || count(*) filter (where status = 'ouvert') from feedback) as f, (select count(*) from capture_step) as c,
-                (select coalesce(string_agg(id || ':' || dir || ':' || coalesce(retired_at::text, ''), ',' order by id), '') from project) as p`,
+                (select coalesce(string_agg(id || ':' || dir || ':' || coalesce(retired_at::text, ''), ',' order by id), '') from project) as p,
+                (select md5(jsonb_build_array(
+                  (select jsonb_agg(to_jsonb(p) order by id) from product p),
+                  (select jsonb_agg(to_jsonb(u) order by id) from product_unit u),
+                  (select jsonb_agg(to_jsonb(x) order by project_id) from product_project x)
+                )::text)) as products`,
       );
       this.verifiedAt = new Date();
       this.readingSince = null;
       this.setBase('en marche');
-      return `${probes}|${row.e}|${row.s?.toISOString?.() ?? ''}|${row.f}|${row.c}|${row.p}`;
+      return `${probes}|${row.e}|${row.s?.toISOString?.() ?? ''}|${row.f}|${row.c}|${row.p}|${row.products}`;
     } catch (error) {
       this.readingSince = null;
       this.setBase(baseStateOf(error));
@@ -267,7 +273,8 @@ export class Screen {
 
   async snapshot() {
     await this.refreshProjects();
-    const [state, changes, proposals, journeys, references, runs, feedback, events, decisions, changeCounts] = await Promise.all([
+    const [activeProducts, state, changes, proposals, journeys, references, runs, feedback, events, decisions, changeCounts] = await Promise.all([
+      products(this.reader),
       one<any>(this.reader, 'select to_jsonb(b) as s from bench_state b where id = 1'),
       all<any>(
         this.reader,
@@ -276,11 +283,11 @@ export class Screen {
       ),
       all<any>(
         this.reader,
-        `select p.id, x.name as project, p.journey_name, p.kind, p.run_id, p.definition->'actions'->0 ? 'request' as http, p.proposed_by, p.reason, p.status, p.created_at, p.withdrawn_by, p.withdrawn_at,
+        `select p.id, p.unit_id, x.name as project, p.journey_name, p.kind, p.run_id, p.definition->'actions'->0 ? 'request' as http, p.proposed_by, p.reason, p.status, p.created_at, p.withdrawn_by, p.withdrawn_at,
                 v.decision, v.validated_by, v.reason as decision_reason, v.at as decided_at
            from proposal p left join project x on x.id = p.project_id left join validation v on v.proposal_id = p.id order by p.id`,
       ),
-      all<any>(this.reader, `select j.id, x.name as project, j.name, j.title, jsonb_array_length(j.definition->'actions') as steps, j.definition->'actions'->0 ? 'request' as http, j.created_at from journey j left join project x on x.id = j.project_id order by j.name`),
+      all<any>(this.reader, `select j.id, j.unit_id, x.name as project, j.name, j.title, jsonb_array_length(j.definition->'actions') as steps, j.definition->'actions'->0 ? 'request' as http, j.created_at from journey j left join project x on x.id = j.project_id order by j.name`),
       all<any>(
         this.reader,
         `select r.id, r.journey_id, r.created_at, r.replaced_at, r.replaced_by, r.proposal_id, p.kind, p.proposed_by, v.validated_by, v.reason
@@ -391,6 +398,7 @@ export class Screen {
         name: j.name,
         project: j.project,
         title: j.title,
+        unit: j.unit_id,
         kind: j.http ? 'http' : 'browser',
         steps: j.steps,
         state: active ? 'référence' : 'sans référence',
@@ -419,6 +427,7 @@ export class Screen {
         name: p.journey_name,
         project: p.project,
         title: '',
+        unit: p.unit_id,
         kind: p.http ? 'http' : 'browser',
         steps: null,
         state: 'candidat',
@@ -472,6 +481,12 @@ export class Screen {
       ),
       loop: loop.slice(0, 150),
       changeCounts: Object.fromEntries(changeCounts.map((c) => [c.project, c.n])),
+      products: activeProducts.map((p) => ({
+        name: p.name,
+        label: p.label,
+        projects: p.projects.filter((x) => x.active).map((x) => x.name),
+        units: p.units.map(({ id, name, label, ci }) => ({ id, name, label, ci })),
+      })),
       journeys: journeyItems,
       pending,
       decisions,
