@@ -7,7 +7,7 @@
     { "name": "carnet", "label": "Tenue du carnet", "ci": true },
     { "name": "droits", "label": "Droits de suppression", "ci": true }
   ],
-  "projection": "notes-app/bench/ci",
+  "projection": "bench/products/carnets/ci",
   "assignments": {
     "idp-connexion": "connexion",
     "notes-carnet": "carnet",

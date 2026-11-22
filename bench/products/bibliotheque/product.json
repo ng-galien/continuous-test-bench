@@ -9,7 +9,7 @@
     { "name": "recherche", "label": "Recherche et tri", "ci": false },
     { "name": "prets", "label": "Prêts de livres", "ci": false }
   ],
-  "projection": "sample-app/bench/ci",
+  "projection": "bench/products/bibliotheque/ci",
   "assignments": {
     "api-catalogue": "catalogue",
     "api-etiquettes": "etiquettes",

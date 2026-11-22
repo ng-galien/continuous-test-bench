@@ -46,7 +46,9 @@ Prérequis : Node 24 ou plus, et un serveur PostgreSQL installé (`initdb`, `pg_
 le `PATH`, indiquez son répertoire par `CTB_PG_BIN`.
 
 ```sh
-npm install
+git submodule update --init
+npm ci
+for app in sample-app notes-app idp-app; do npm ci --prefix "$app"; done
 node bench/bin/ctb.ts up             # base jetable, banc, applications des projets inscrits et écran de suivi en marche
 node bench/bin/ctb.ts project add sample-app   # inscrit le projet du dossier et lance son application
 node bench/bin/ctb.ts status
@@ -474,19 +476,21 @@ seul projet. La commande prend `--project` (`display-check`, `display-rules`).
 Le menu de l'écran liste les projets quand plusieurs sont inscrits ; « Tous les projets » nomme le projet de chaque
 ligne et de chaque vignette. Le bandeau donne l'état de l'instance de chaque projet.
 
-Projets du dépôt : `sample-app` (port 4460, inspecteur 9339, base `app`), `notes-app` (port 4461, inspecteur
+Projets d’exemple : `sample-app` (port 4460, inspecteur 9339, base `app`), `notes-app` (port 4461, inspecteur
 9340, base `notes`) et `idp-app`, fournisseur d'identité de test OAuth 2 (port 4462, inspecteur 9341, sans base). Une
 base est facultative dans un contrat.
+
+Chaque application d’exemple a son dépôt Git et son fichier de verrouillage npm. Le dépôt du banc épingle les trois commits par ses sous-modules. Faites les commits de code dans le dépôt de l’application, puis mettez à jour le sous-module correspondant dans le dépôt du banc. Pour un nouveau checkout, les trois dépôts doivent être accessibles aux adresses relatives de `.gitmodules`.
 
 `query` rend `limit` lignes (200 par défaut, 2000 au plus) à partir de `offset`, avec `total` et `next`.
 
 ## Produits et unités
 
-Un produit regroupe des projets inscrits. La déclaration `bench/product.json` porte le nom du produit, ses projets, ses unités et le dossier généré, relatif au dépôt de la déclaration. Chaque unité porte un nom, un libellé et `ci`. Avec `false`, l'unité reste au banc. `assignments` rattache les parcours existants par nom, compte compris.
+Un produit regroupe des projets inscrits. La déclaration `bench/products/<produit>/product.json` porte le nom du produit, ses projets, ses unités et le dossier généré, relatif au dépôt de la déclaration. Chaque unité porte un nom, un libellé et `ci`. Avec `false`, l'unité reste au banc. `assignments` rattache les parcours existants par nom, compte compris.
 
 ```sh
-ctb product add sample-app/bench/product.json  # Bibliothèque
-ctb product add notes-app/bench/product.json   # Carnets : notes-app et idp-app
+ctb product add bench/products/bibliotheque/product.json  # Bibliothèque
+ctb product add bench/products/carnets/product.json   # Carnets : notes-app et idp-app
 ctb journeys --product carnets
 ctb product remove carnets
 ```
@@ -500,11 +504,11 @@ ctb baseline bibliotheque
 ctb baseline carnets
 ```
 
-La baseline rejoue toutes les références du produit sur le code courant. En cas d'écart ou d'erreur, la commande nomme les parcours concernés. Si toutes les références sont propres, elle régénère le dossier `bench/ci/` déclaré. Le manifeste donne une empreinte à chaque fichier Hurl, et une raison aux parcours laissés au banc. Commitez la projection avec le code testé. Corrigez les parcours au banc.
+La baseline rejoue toutes les références du produit sur le code courant. En cas d'écart ou d'erreur, la commande nomme les parcours concernés. Si toutes les références sont propres, elle régénère le dossier de projection déclaré. Le manifeste donne une empreinte à chaque fichier Hurl, et une raison aux parcours laissés au banc. Commitez la projection avec le code testé. Corrigez les parcours au banc.
 
 ```sh
-node bench/bin/ci.ts sample-app/bench/product.json
-node bench/bin/ci.ts notes-app/bench/product.json
+node bench/bin/ci.ts bench/products/bibliotheque/product.json
+node bench/bin/ci.ts bench/products/carnets/product.json
 ```
 
 Prérequis CI : Node, PostgreSQL et Hurl 8. Libérez les ports des applications avant le lancement. Le script crée une base PostgreSQL temporaire, vérifie le manifeste et démarre les applications. Il prend les secrets dans l'environnement, sous `CTB_SECRET_<nom>`. Les sorties arrivent dans `test-results/<produit>/junit.xml` et `lcov.info`.

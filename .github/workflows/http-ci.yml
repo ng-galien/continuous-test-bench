@@ -15,16 +15,23 @@ jobs:
       matrix:
         include:
           - produit: bibliotheque
-            declaration: sample-app/bench/product.json
+            declaration: bench/products/bibliotheque/product.json
           - produit: carnets
-            declaration: notes-app/bench/product.json
+            declaration: bench/products/carnets/product.json
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Installer les applications
+        run: |
+          for app in sample-app notes-app idp-app; do
+            npm ci --prefix "$app"
+          done
       - name: Installer Hurl
         run: |
           version=8.0.1

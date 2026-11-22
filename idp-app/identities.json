@@ -1,9 +1,0 @@
-{
-  "users": {
-    "alice": { "role": "administrateur", "password": "alice_password" },
-    "bruno": { "role": "lecteur", "password": "bruno_password" }
-  },
-  "clients": {
-    "notes": { "secret": "notes_client_secret", "role": "service" }
-  }
-}

@@ -1,5 +1,0 @@
-#books .shelf-sort { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
-#books .shelf-sort:hover, #books .shelf-sort:focus-visible { text-decoration: underline; }
-#books .shelf-sens { margin-left: 0.3rem; font-size: 0.75rem; color: #2f5f9e; }
-#pages:not([hidden]) { display: flex; align-items: center; gap: 0.8rem; margin: 1rem 0; }
-#pages button:disabled { opacity: 0.45; cursor: default; }
