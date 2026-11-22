@@ -10,7 +10,6 @@ import { clusterRunning, ensureDatabase, startCluster, stopCluster } from '../sr
 import { appRunName, loadDisplay, loadProject, pgEnv, ports, root, runDir, type Contract } from '../src/config.ts';
 import { rulesInForce, rulesText } from '../src/display/config.ts';
 import { all, connect, migrate, one, readOnlyQuery } from '../src/db.ts';
-import { baseline } from '../src/baseline.ts';
 import { loadProductSpec, projectionDir } from '../src/product-spec.ts';
 import { registerProduct, retireProduct } from '../src/products.ts';
 import * as feedbackRecords from '../src/feedback.ts';
@@ -364,10 +363,12 @@ async function journeysCommand() {
 
 async function baselineCommand() {
   if (rest.length !== 1) throw new UsageError('Usage : ctb baseline <produit>');
-  const result = await withPool((db) => baseline(db, rest[0], callTool));
+  const result = await callTool('product_baseline', { product: rest[0] }, 1_800_000);
   console.log(`Baseline créée · ${rest[0]}
 ${result.references} références propres · ${result.projected} parcours projetés
 ${result.projection}`);
+  for (const version of result.versions) console.log(`${version.project} · ${version.fingerprint} · PID ${version.pid}`);
+  console.log(`Rejeux : ${result.runs.map((run: { run: number }) => run.run).join(', ')}`);
 }
 
 function print(value: unknown) {

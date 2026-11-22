@@ -2,6 +2,7 @@ import http from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import * as z from 'zod';
+import { baseline } from './baseline.ts';
 import { BenchError } from './common.ts';
 import { loadDisplay } from './config.ts';
 import { one, queryLimit } from './db.ts';
@@ -54,10 +55,10 @@ function strict<S extends z.ZodRawShape>(tool: string, shape: S) {
   }, { when: () => true });
 }
 
-function guarded<A>(fn: (args: A) => Promise<unknown>) {
-  return async (args: A) => {
+function guarded<A>(fn: (args: A, signal?: AbortSignal) => Promise<unknown>) {
+  return async (args: A, extra?: { signal?: AbortSignal }) => {
     try {
-      return reply(await fn(args));
+      return reply(await fn(args, extra?.signal));
     } catch (error) {
       const message = error instanceof BenchError ? error.message : `Erreur du banc : ${(error as Error).message}`;
       return { content: [{ type: 'text' as const, text: message }], isError: true };
@@ -80,7 +81,7 @@ export function buildServer(bench: Bench): McpServer {
 
   const project = z.string().optional().describe('Projet ; facultatif avec un seul projet inscrit');
   const register = (name: string, config: { title: string; description: string; inputSchema: z.ZodRawShape }, handler: (args: any) => Promise<unknown>) => {
-    const inputSchema = name === 'query' || name === 'feedback_follow_up' ? config.inputSchema : { ...config.inputSchema, project };
+    const inputSchema = ['query', 'feedback_follow_up', 'product_baseline'].includes(name) ? config.inputSchema : { ...config.inputSchema, project };
     return server.registerTool(name, { ...config, inputSchema: strict(name, inputSchema) }, handler as any);
   };
 
@@ -195,6 +196,16 @@ export function buildServer(bench: Bench): McpServer {
     'session_close',
     { title: 'Fermer une session', description: 'Ferme la session sans rien proposer. Arguments : session.', inputSchema: { session: z.string() } },
     guarded((a: any) => closeSession(bench.ofSession(a.session, a.project), a.session)),
+  );
+
+  register(
+    'product_baseline',
+    {
+      title: 'Créer une baseline',
+      description: 'Rejoue les références sur les versions attestées du produit puis remplace sa projection de tests CI si tous les rejeux sont propres.',
+      inputSchema: { product: z.string() },
+    },
+    guarded(async (a: { product: string }, signal) => baseline(bench.shared.pool, a.product, bench.projects, signal)),
   );
 
   register(

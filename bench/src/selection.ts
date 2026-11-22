@@ -44,6 +44,13 @@ export function noteSourceActivity(b: Project): void {
   b.activitySeq++;
 }
 
+export function guardSourceActivity(project: Project) {
+  const revision = project.activitySeq;
+  return () => project.activitySeq !== revision || project.shared.projects.get(project.name) !== project
+    ? `sources du projet ${project.name} modifiées pendant le traitement`
+    : null;
+}
+
 export function onSourcesChanged(b: Project, paths: string[], detectedAt: Date, origin: 'watch' | 'startup' = 'watch'): void {
   b.queuedPaths.push(...paths);
   b.queuedAt ||= detectedAt;
@@ -131,6 +138,7 @@ async function handleChange(
 
   const { selected: local, unlinked } = await select(b, files);
   const related = await relatedJourneys(b);
+  const ownerGuards = new Map(related.map(({ owner }) => [owner, guardSourceActivity(owner)]));
   const selected: RelatedJourney[] = [...local.map((s) => ({ ...s, owner: b })), ...related];
   const ownJourneys = await all<{ name: string }>(b.pool, 'select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null where j.project_id = $1 order by j.name', [b.id]);
   const journeys = [...ownJourneys.map((j) => j.name), ...related.map((s) => s.journey)];
@@ -177,7 +185,8 @@ async function handleChange(
         const standingForOwner = owner === b ? standing : await standingFiles(owner, current);
         const since = await designation.sinceReference(owner, journey, current);
         const runFiles = [...current, ...standingForOwner.filter((s) => !since.some((f) => f.path === s.path)), ...since];
-        const run = await replays.replay(owner, journey, 'change', { change: { id: changeId, files: runFiles }, shouldAbort: () => interruption ?? superseded() });
+        const shouldAbort = () => interruption ?? superseded() ?? ownerGuards.get(owner)?.() ?? null;
+        const run = await replays.replay(owner, journey, 'change', { change: { id: changeId, files: runFiles }, shouldAbort });
         done.set(journey, { run, files: runFiles, owner });
         if (run.outcome === 'interrupted') interruption ||= run.error ?? 'interrompu';
       } finally {
@@ -413,11 +422,11 @@ export async function standingFiles(b: Project, files: ChangedFile[]): Promise<C
  * Rejeu demandé par un agent : mêmes fichiers désignés qu'un rejeu après changement (fichiers changés depuis la version
  * vue par la référence, fichiers servis supprimés ou scripts changés encore en vigueur), mêmes désignations achevées.
  */
-export async function agentReplay(b: Project, journey: string, by?: string) {
+export async function agentReplay(b: Project, journey: string, by?: string, verification?: replays.ReplayVerification) {
   const since = await designation.sinceReference(b, journey, []);
   const standing = await standingFiles(b, since);
   const files = [...since, ...standing];
-  const run = await replays.replay(b, journey, 'agent', { files, by });
+  const run = await replays.replay(b, journey, 'agent', { ...verification, files, by });
   await designation.settleRunDesignations(b, [{ deviations: run.deviations, files }]);
   return { run, files };
 }
@@ -441,13 +450,17 @@ export function startWatching(b: Project, quietMs = 250): { close(): void } {
   let timer: NodeJS.Timeout | undefined;
   let watcher: fs.FSWatcher | undefined;
   const onEvent = (_event: string, filename: string | Buffer | null) => {
-    if (!filename) return;
+    if (!filename) {
+      noteSourceActivity(b);
+      return;
+    }
     const abs = path.join(b.contract.dir, String(filename));
     if (abs === b.contract.file) void reload();
     if (abs === b.contract.accounts) void checkAccounts();
     const rel = relOf(b.contract, abs);
-    if (!rel || !sourceDirOf(b.contract, rel)) return;
-    noteSourceActivity(b);
+    const watched = rel && sourceDirOf(b.contract, rel);
+    if (watched || [b.contract.file, b.contract.rules, b.contract.invariants, b.contract.display, b.contract.accounts].includes(abs)) noteSourceActivity(b);
+    if (!rel || !watched) return;
     pendingPaths.add(rel);
     firstEvent ||= new Date();
     clearTimeout(timer);

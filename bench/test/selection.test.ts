@@ -2,11 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { isScript, servedPath } from '../src/common.ts';
-import { chooseJourneys, journeyTouched, pageWideReach, replaceContract } from '../src/selection.ts';
+import { chooseJourneys, guardSourceActivity, journeyTouched, noteSourceActivity, pageWideReach, replaceContract } from '../src/selection.ts';
 import { withTimeout } from '../src/replay.ts';
 import { ServerCoverage } from '../src/inspector.ts';
 import { changedLines, moduleLevelLines } from '../src/sources.ts';
 import type { Contract } from '../src/config.ts';
+import type { Project } from '../src/project.ts';
 
 const contract = {
   sources: [
@@ -31,6 +32,20 @@ test('la sélection rapporte les lignes à la version vue par le parcours', () =
   assert.ok(!journeyTouched(coverage, { toHash: 'v2', newChanged: [] }, changedLines(seen, onlyA)));
   assert.ok(journeyTouched(coverage, { toHash: 'v1', newChanged: [6] }, null));
   assert.ok(!journeyTouched(coverage, { toHash: 'v1', newChanged: [2] }, null));
+});
+
+test('un changement du propriétaire du parcours invalide le rejeu indépendamment du déclencheur', () => {
+  const projects = new Map<string, Project>();
+  const idp = { name: 'idp-app', activitySeq: 1, shared: { projects } } as unknown as Project;
+  const notes = { name: 'notes-app', activitySeq: 2, shared: { projects } } as unknown as Project;
+  projects.set(idp.name, idp);
+  projects.set(notes.name, notes);
+  const trigger = guardSourceActivity(idp);
+  const owner = guardSourceActivity(notes);
+  assert.equal(trigger() ?? owner(), null);
+  noteSourceActivity(notes);
+  assert.equal(trigger(), null);
+  assert.match(owner() ?? '', /sources du projet notes-app modifiées/);
 });
 
 test('un délai limite rejette une promesse sans fin', async () => {

@@ -506,7 +506,9 @@ ctb baseline bibliotheque
 ctb baseline carnets
 ```
 
-La baseline rejoue toutes les références du produit sur le code courant. En cas d'écart ou d'erreur, la commande nomme les parcours concernés. Si toutes les références sont propres, elle régénère le dossier de projection déclaré. Le manifeste donne une empreinte à chaque test Hurl ou Playwright et une raison aux parcours laissés au banc. Les tests navigateur reprennent les gestes et les observations de la référence. Le banc conserve ses mesures d’affichage et de couverture par pas. Commitez la projection avec le code testé. Corrigez les parcours au banc.
+La baseline rejoue toutes les références du produit sur le code courant. Le banc compare les scripts chargés par l’inspecteur et les fichiers publics servis aux sources déclarées. Il suit chaque instance et les écritures de sources jusqu’à la publication. Une version incertaine, une interruption ou un rejeu non propre conserve la projection précédente. La commande rend les empreintes des versions et les numéros des rejeux.
+
+Le manifeste donne une empreinte à chaque test Hurl ou Playwright et une raison aux parcours laissés au banc. Les tests navigateur reprennent les gestes et les observations de la référence. Le banc conserve ses mesures d’affichage et de couverture par pas. Commitez la projection avec le code testé. Corrigez les parcours au banc.
 
 ```sh
 node bench/bin/ci.ts bench/products/bibliotheque/product.json

@@ -74,11 +74,17 @@ const stepTimeoutMs = Number(process.env.CTB_STEP_TIMEOUT_MS || 20000);
 
 const httpOf = (action: Action) => (kindOf(action) === 'http' ? (action as HttpAction) : null);
 
+export type ReplayVerification = {
+  shouldAbort?: () => string | null;
+  verify?: () => Promise<void>;
+  sourceState?: { project: string; fingerprint: string; pid: number; generation: number }[];
+};
+
 export async function replay(
   b: Project,
   journeyName: string,
   trigger: 'change' | 'agent',
-  options: { change?: { id: number; files: ChangedFile[] }; files?: ChangedFile[]; by?: string; shouldAbort?: () => string | null} = {},
+  options: ReplayVerification & { change?: { id: number; files: ChangedFile[] }; files?: ChangedFile[]; by?: string } = {},
 ) {
   const changedFiles = options.change?.files ?? options.files;
   const journey = await journeyByName(b.pool, journeyName, b.id);
@@ -107,11 +113,12 @@ export async function replay(
   b.active.set(run!.id, { journey: journeyName, trigger, startedAt: new Date(), step: 0, steps: refSteps.length, by: options.by ?? null });
   await publishState(b);
   const live = b.live.begin({ project: b.name, kind: trigger, journey: journeyName, by: options.by, change: options.change?.id, run: run!.id, total: refSteps.length });
+  const initialAbort = options.shouldAbort?.();
   let startError: string | null = null;
   const kind = kindOf(refSteps[0]?.action);
   const account = journey.definition.account ?? null;
   let accountState: AccountSession | null = null;
-  if (account) {
+  if (account && !initialAbort) {
     accountState = await accountSession(b, account, kind).catch((e: Error) => {
       startError = e.message;
       return null;
@@ -122,7 +129,7 @@ export async function replay(
   const sensitive = sensitiveNames(refSteps.map((r) => r.action), loadSecrets(b.contract));
   const hiddenNow = (extra: Variables = {}) => ({ ...hiddenValues(sensitive, { ...values, ...extra }), ...accountVars });
   const common = kind === 'http' ? await plumbing(b.pool, b.id) : new Set<string>();
-  const opened = startError
+  const opened = startError || initialAbort
     ? null
     : await openRunner(kind, b.browsers, false, accountState?.cookies).catch((e: Error) => {
         startError = `navigateur impossible à démarrer : ${String(e.message || e).split('\n')[0]}`;
@@ -148,14 +155,17 @@ export async function replay(
   const notExecuted: string[] = [];
   const visited: string[] = [];
   try {
-    if (startError) {
+    if (initialAbort) {
+      outcome = 'interrupted';
+      error = initialAbort;
+    } else if (startError) {
       outcome = 'error';
       error = startError;
     } else if (!b.app.reachable) {
       outcome = 'error';
       error = `application injoignable (${b.contract.baseUrl}${b.contract.health}) au début du rejeu`;
     }
-    for (const ref of outcome === 'error' ? [] : refSteps) {
+    for (const ref of outcome === 'clean' ? refSteps : []) {
       const abort = options.shouldAbort?.();
       if (abort) {
         outcome = 'interrupted';
@@ -278,10 +288,23 @@ export async function replay(
     error = (e as Error).message;
     throw e;
   } finally {
+    if (opened) await withTimeout(opened.close(), 3000).catch(() => {});
+    let interruption = options.shouldAbort?.();
+    if (!interruption && outcome === 'clean' && options.verify) {
+      try {
+        await options.verify();
+      } catch (error) {
+        interruption = (error as Error).message;
+      }
+      interruption ||= options.shouldAbort?.();
+    }
+    if (interruption && outcome !== 'interrupted') {
+      outcome = 'interrupted';
+      error = interruption;
+    }
     b.live.end(live, { outcome: outcome === 'clean' && (deviations.length || displayed.length) ? 'deviations' : outcome, error });
     b.active.delete(run!.id);
     if (trigger === 'agent' && !b.changeRunning) b.status = { phase: b.active.size ? b.status.phase : 'au repos', since: new Date() };
-    if (opened) await withTimeout(opened.close(), 3000).catch(() => {});
     await publishState(b);
   }
   if (outcome === 'interrupted' || outcome === 'error') {
@@ -302,9 +325,13 @@ export async function replay(
   await b.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1', [run!.id, outcome, error]);
   await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, hideIn(values, hiddenNow())]);
   if (outcome === 'clean') await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
-  await event(b, 'replay-finished', { run: run!.id, change: options.change?.id, journey: journeyName, detail: { outcome, deviations: deviations.length, error } });
+  await event(b, 'replay-finished', {
+    run: run!.id, change: options.change?.id, journey: journeyName,
+    detail: { outcome, deviations: deviations.length, error, ...(outcome === 'clean' && options.sourceState ? { sourceState: options.sourceState } : {}) },
+  });
   return {
     run: run!.id,
+    reference: reference.id,
     journey: journeyName,
     project: b.name,
     ...(account ? { account } : {}),
@@ -419,7 +446,7 @@ export async function errorRun(b: Project, journeyName: string, changeId: number
   );
   await event(b, 'replay-finished', { run: run!.id, change: changeId, journey: journeyName, detail: { outcome: 'error', error: message } });
   b.live.end(b.live.begin({ project: b.name, kind: 'change', journey: journeyName, change: changeId, run: run!.id }), { outcome: 'error', error: message });
-  return { run: run!.id, journey: journeyName, project: b.name, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], display: [] as RunDefect[], executed: [] as StepCoverage[], notExecuted: [] as string[] };
+  return { run: run!.id, reference: reference!.id, journey: journeyName, project: b.name, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], display: [] as RunDefect[], executed: [] as StepCoverage[], notExecuted: [] as string[] };
 }
 
 export async function waitForRestart(b: Project, superseded: () => string | null, logOffset = appLogSize(b)): Promise<void> {

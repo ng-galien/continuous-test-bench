@@ -11,6 +11,7 @@ export class ServerCoverage {
   private pending = new Map<number, Pending>();
   private connecting: Promise<void> | undefined;
   private sources = new Map<string, string>();
+  private scripts = new Map<string, string>();
   /** Scripts chargés par le processus observé : adresse et heure de l'analyse par V8. */
   parsed = new Map<string, number>();
   private suspendedUntil = 0;
@@ -45,13 +46,12 @@ export class ServerCoverage {
   }
 
   async ensure(): Promise<void> {
+    if (this.connecting) return this.connecting;
     if (this.connected) return;
     if (Date.now() < this.suspendedUntil) throw new Error('inspecteur suspendu pendant un redémarrage');
-    if (!this.connecting) {
-      this.connecting = this.open().finally(() => {
-        this.connecting = undefined;
-      });
-    }
+    this.connecting = this.open().finally(() => {
+      this.connecting = undefined;
+    });
     return this.connecting;
   }
 
@@ -70,6 +70,7 @@ export class ServerCoverage {
       const message = JSON.parse(String(event.data));
       if (message.method === 'Debugger.scriptParsed' && message.params?.url) {
         this.parsed.set(message.params.url, Date.now());
+        this.scripts.set(message.params.scriptId, message.params.url);
         return;
       }
       if (message.id && this.pending.has(message.id)) {
@@ -91,6 +92,7 @@ export class ServerCoverage {
     });
     this.socket = socket;
     this.sources.clear();
+    this.scripts.clear();
     this.parsed.clear();
     await this.send('Runtime.enable');
     await this.send('Debugger.enable');
@@ -101,6 +103,31 @@ export class ServerCoverage {
     this.generation++;
   }
 
+  private async scriptSource(id: string): Promise<string> {
+    const cached = this.sources.get(id);
+    if (cached !== undefined) return cached;
+    const result = await this.send('Debugger.getScriptSource', { scriptId: id });
+    if (typeof result.scriptSource !== 'string') throw new Error('source non lisible dans l’inspecteur');
+    this.sources.set(id, result.scriptSource);
+    return result.scriptSource;
+  }
+
+  async inspectSources(wanted: (url: string) => boolean) {
+    await this.ensure();
+    const generation = this.generation;
+    const scripts = await Promise.all(
+      [...this.scripts].filter(([, url]) => wanted(url)).map(async ([id, url]) => ({ url, source: await this.scriptSource(id) })),
+    );
+    const evaluated = await this.send('Runtime.evaluate', {
+      expression: '({ pid: process.pid, cwd: process.cwd() })',
+      returnByValue: true,
+    });
+    const process = evaluated?.result?.value;
+    if (!this.connected || this.generation !== generation || !Number.isInteger(process?.pid)
+      || process.pid !== this.pid || typeof process.cwd !== 'string') throw new Error('processus non attesté par l’inspecteur');
+    return { generation, pid: process.pid as number, cwd: process.cwd as string, scripts };
+  }
+
   async take(withSources: (url: string) => boolean = () => false): Promise<ScriptWithSource[]> {
     try {
       await this.ensure();
@@ -108,11 +135,7 @@ export class ServerCoverage {
       const scripts = result.result as ScriptWithSource[];
       for (const s of scripts) {
         if (!s.scriptId || !withSources(s.url)) continue;
-        if (!this.sources.has(s.scriptId)) {
-          const r = await this.send('Debugger.getScriptSource', { scriptId: s.scriptId });
-          this.sources.set(s.scriptId, r.scriptSource);
-        }
-        s.source = this.sources.get(s.scriptId);
+        s.source = await this.scriptSource(s.scriptId);
       }
       return scripts;
     } catch {

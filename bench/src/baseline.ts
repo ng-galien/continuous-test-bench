@@ -1,18 +1,19 @@
-import fs from 'node:fs';
 import type pg from 'pg';
-import { fileOf, loadProject, type Contract } from './config.ts';
+import type { Contract } from './config.ts';
 import { BenchError } from './common.ts';
 import { loadAccounts } from './accounts.ts';
 import { loadSecrets } from './http.ts';
 import { products, type Product } from './products.ts';
 import { projectionDir } from './product-spec.ts';
 import { browserRuntimeFile, replaceProjection, sha256, type ProjectionJourney, type ProjectionManifest, type ProjectedJourney } from './projection.ts';
-import { listSources } from './sources.ts';
 import { playwrightRuntime, projectBrowser } from './playwright-projection.ts';
+import { baselineSources } from './baseline-sources.ts';
+import type { Project } from './project.ts';
+import { proposalView } from './proposals.ts';
+import { agentReplay } from './selection.ts';
 
 type Reference = { name: string; project: string; unit_id: number; http: boolean; reference: number; proposal: number };
 type Operator = { text: string; secrets: string[]; variables: ProjectedJourney['variables'] };
-type Tool = (name: string, input: Record<string, unknown>) => Promise<any>;
 
 async function references(db: pg.PoolClient, product: Product): Promise<Reference[]> {
   const { rows } = await db.query<Reference>(`
@@ -24,14 +25,6 @@ async function references(db: pg.PoolClient, product: Product): Promise<Referenc
     where px.product_id = $1 order by p.name, j.name
   `, [product.id]);
   return rows;
-}
-
-function sourcesOf(contracts: Map<string, Contract>) {
-  return JSON.stringify([...contracts].map(([project, contract]) => {
-    const config = [contract.file, contract.rules, contract.invariants, contract.display, contract.accounts].filter((file): file is string => Boolean(file));
-    const sources = listSources(contract).map((file) => fileOf(contract, file));
-    return [project, [...config, ...sources].map((file) => sha256(fs.readFileSync(file)))];
-  }));
 }
 
 function checkSecrets(text: string, contracts: Map<string, Contract>) {
@@ -50,7 +43,7 @@ function projectJourney(ref: Reference, unit: Product['units'][number], operator
   return { journey: ref.name, project: ref.project, file, sha256: sha256(text), secrets: [...operator.secrets].sort(), variables: operator.variables };
 }
 
-export async function baseline(pool: pg.Pool, name: string, tool: Tool) {
+export async function baseline(pool: pg.Pool, name: string, activeProjects: ReadonlyMap<string, Project>, signal?: AbortSignal) {
   const db = await pool.connect();
   try {
     const { rows: [{ locked }] } = await db.query<{ locked: boolean }>(
@@ -63,17 +56,33 @@ export async function baseline(pool: pg.Pool, name: string, tool: Tool) {
       if (!product) throw new BenchError(`Produit inconnu : ${name} · Produits : ${registered.map((p) => p.name).join(', ')}`);
       const stopped = product.projects.filter((p) => !p.active || !p.dir);
       if (stopped.length) throw new BenchError(`Projets retirés : ${stopped.map((p) => p.name).join(', ')}.`);
-      const contracts = new Map(product.projects.map((p) => [p.name, loadProject(p.dir!)]));
+      const projects = new Map(product.projects.map((row) => {
+        const project = activeProjects.get(row.name);
+        if (!project || project.id !== row.id || project.contract.dir !== row.dir) {
+          throw new BenchError(`Version servie non attestable : ${row.name} n’est pas observé sur son dépôt inscrit.`);
+        }
+        return [row.name, project];
+      }));
+      const contracts = new Map([...projects].map(([key, project]) => [key, project.contract]));
       const dir = projectionDir(product.repository, product.projection);
       const current = await references(db, product);
       if (!current.length) throw new BenchError(`Aucune référence : ${name}.`);
       const badUnit = current.find((ref) => !product.units.some((unit) => unit.id === ref.unit_id));
       if (badUnit) throw new BenchError(`Unité requise : ${badUnit.name}.`);
-      const sources = sourcesOf(contracts);
+      const proof = await baselineSources([...projects.values()]);
+      const interrupted = () => signal?.aborted ? 'baseline annulée' : proof.changed();
       const failures: string[] = [];
+      const runs: { project: string; journey: string; run: number }[] = [];
       for (const ref of current) {
-        const replay = await tool('replay', { project: ref.project, journey: ref.name, agent: 'baseline' }).catch(() => null);
-        if (replay?.outcome !== 'clean') failures.push(`${ref.name} (${replay?.outcome ?? 'erreur'})`);
+        const { run } = await agentReplay(projects.get(ref.project)!, ref.name, 'baseline', {
+          shouldAbort: interrupted,
+          verify: proof.verify,
+          sourceState: proof.versions,
+        });
+        if (run.outcome === 'interrupted') throw new BenchError(`Baseline refusée · ${ref.name} : ${run.error}.`);
+        if (run.reference !== ref.reference) throw new BenchError(`Baseline refusée : référence changée · ${ref.name}.`);
+        if (run.outcome !== 'clean') failures.push(`${ref.name} (${run.outcome})`);
+        runs.push({ project: ref.project, journey: ref.name, run: run.run });
       }
       if (failures.length) throw new BenchError(`Baseline refusée : ${failures.join(', ')}.`);
 
@@ -94,7 +103,7 @@ export async function baseline(pool: pg.Pool, name: string, tool: Tool) {
               files.set(browserRuntimeFile, runtime);
             }
           } else {
-            const view = await tool('proposal_read', { proposal: ref.proposal });
+            const view = await proposalView(projects.get(ref.project)!, ref.proposal);
             const operator = view.operator as Operator | undefined;
             if (!operator?.text) throw new BenchError(`Projection refusée : ${ref.name}.`);
             const contract = contracts.get(ref.project)!;
@@ -110,11 +119,14 @@ export async function baseline(pool: pg.Pool, name: string, tool: Tool) {
         manifest.units.push({ name: unit.name, label: unit.label, ci: unit.ci, journeys });
       }
       const after = (await products(db)).find((p) => p.id === product.id);
-      if (JSON.stringify(product) !== JSON.stringify(after) || sources !== sourcesOf(contracts) || JSON.stringify(current) !== JSON.stringify(await references(db, product))) {
-        throw new BenchError('Baseline refusée : code, références ou produit modifiés pendant le rejeu.');
+      if (JSON.stringify(product) !== JSON.stringify(after) || JSON.stringify(current) !== JSON.stringify(await references(db, product))) {
+        throw new BenchError('Baseline refusée : références ou produit modifiés pendant le rejeu.');
       }
+      await proof.verify(true);
+      const interruption = interrupted();
+      if (interruption) throw new BenchError(`Baseline refusée : ${interruption}.`);
       replaceProjection(dir, manifest, files);
-      return { references: current.length, projected: files.size - Number(Boolean(manifest.browserRuntime)), projection: product.projection };
+      return { references: current.length, projected: files.size - Number(Boolean(manifest.browserRuntime)), projection: product.projection, versions: proof.versions, runs };
     } finally {
       await db.query("select pg_advisory_unlock(hashtext('ctb-baseline'), hashtext($1))", [name]);
     }
