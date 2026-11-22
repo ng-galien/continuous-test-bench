@@ -159,11 +159,11 @@ export function compactResponse(full: any) {
 export async function recordInterruptedResponse(b: Project, c: ChangeOutcome, interruption: string) {
   const { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs } = c;
   const body = {
-    change: { id: changeId, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
+    change: { id: changeId, project: b.name, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
     interrupted: interruption,
     replayed: [],
     notReplayed: journeys,
-    runs: runs.map((r) => ({ journey: r.journey, run: r.run, outcome: r.outcome, error: (r as any).error, deviations: [], volatileIgnored: [] })),
+    runs: runs.map((r) => ({ journey: r.journey, project: r.project, run: r.run, outcome: r.outcome, error: (r as any).error, deviations: [], volatileIgnored: [] })),
     uncovered: [],
     unlinked: [],
     note: 'Changement repris avec le suivant : la réponse au changement suivant porte aussi ces fichiers.',
@@ -182,13 +182,14 @@ export async function recordResponse(
 ) {
   const { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs } = c;
   const body = {
-    change: { id: changeId, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
+    change: { id: changeId, project: b.name, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
     ...(appDown ? { appDown } : {}),
     replayed: appDown && !appDown.during ? [] : runs.map((r) => r.journey),
     notReplayed: appDown && !appDown.during ? [] : journeys.filter((j) => !runs.some((r) => r.journey === j)),
     ...(c.notClean?.length ? { notCleanNotReplayed: c.notClean } : {}),
     runs: runs.map((r) => ({
       journey: r.journey,
+      project: r.project,
       ...accountField(r.journey),
       run: r.run,
       ...(c.why?.[r.journey] ? { why: c.why[r.journey] } : {}),
@@ -223,11 +224,15 @@ const accountField = (journey: string) => {
   return account ? { account } : {};
 };
 
-export function shapeRuns(bodyRuns: any[], rules?: Rules) {
-  const { causes, perRun } = designation.summarizeFromCauses(bodyRuns.map((r: any) => ({ journey: r.journey, groups: groupDeviations(r.deviations ?? [], rules) })));
+export function shapeRuns(bodyRuns: any[], rules?: Rules, rulesOf?: (project: string) => Rules | undefined) {
+  const { causes, perRun } = designation.summarizeFromCauses(bodyRuns.map((r: any) => ({
+    journey: r.journey,
+    groups: groupDeviations(r.deviations ?? [], (r.project ? rulesOf?.(r.project) : undefined) ?? rules),
+  })));
   const { inEveryGroup, groupsByRun } = designation.hoistCommonDesignations(perRun.map((r) => r.groups));
   const runs = bodyRuns.map((r: any, i: number) => ({
     journey: r.journey,
+    ...(r.project ? { project: r.project } : {}),
     ...accountField(r.journey),
     run: r.run,
     ...(r.why ? { why: r.why } : {}),
@@ -293,7 +298,7 @@ export async function awaitResponse(b: Project, after: number | undefined, timeo
     );
     if (row) {
       const body = row.body;
-      const { causes, inEveryGroup, runs } = shapeRuns(body.runs, b.rules);
+      const { causes, inEveryGroup, runs } = shapeRuns(body.runs, b.rules, (project) => b.shared.projects.get(project)?.rules);
       const later = await one<{ id: number; files: string[] }>(
         b.pool,
         `select c.id, array(select f->>'path' from jsonb_array_elements(c.files) f where f->>'path' = any($2)) as files from code_change c

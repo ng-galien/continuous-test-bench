@@ -8,6 +8,7 @@ import { hideSecrets, loadSecrets, requestBody, type HttpAction } from './http.t
 import { captureValue, check, HurlError, parseHurl, type Response } from './hurl.ts';
 import type { Project } from './project.ts';
 import { event } from './state.ts';
+import { hex } from './step-trace.ts';
 
 /**
  * Comptes d'un projet : le fichier que nomme `accounts` dans son contrat, {"nom": façon d'obtenir la session}. Le banc
@@ -156,14 +157,25 @@ const fetchError = (url: string, e: unknown) => {
   return `fournisseur injoignable (${url}) : ${code ?? ((e as Error).name === 'TimeoutError' ? 'délai dépassé' : (e as Error).message)}`;
 };
 
-async function oauthLogin(o: OAuth, secrets: Record<string, string>): Promise<{ token: string; expiresAt: number | null }> {
+type Connection = { traceId: string; origins: Set<string> };
+
+async function connectionFetch(connection: Connection, url: string | URL, init: RequestInit) {
+  connection.origins.add(new URL(url).origin);
+  const headers = new Headers(init.headers);
+  headers.set('traceparent', `00-${connection.traceId}-${hex(8)}-01`);
+  const res = await fetch(url, { ...init, headers });
+  if (res.url) connection.origins.add(new URL(res.url).origin);
+  return res;
+}
+
+async function oauthLogin(o: OAuth, secrets: Record<string, string>, connection: Connection): Promise<{ token: string; expiresAt: number | null }> {
   const v = (s: string | undefined) => (s === undefined ? undefined : fillSecrets(s, secrets));
   let endpoint = o.token;
   if (!endpoint) {
     const discovery = `${o.issuer!.replace(/\/+$/, '')}/.well-known/openid-configuration`;
     let doc: any;
     try {
-      const res = await fetch(discovery, { signal: AbortSignal.timeout(5000) });
+      const res = await connectionFetch(connection, discovery, { signal: AbortSignal.timeout(5000) });
       if (!res.ok) throw new Error(`découverte OpenID : HTTP ${res.status} (${discovery})`);
       doc = await res.json();
     } catch (e) {
@@ -185,7 +197,7 @@ async function oauthLogin(o: OAuth, secrets: Record<string, string>): Promise<{ 
   else form.set('client_id', o.client);
   let res: globalThis.Response;
   try {
-    res = await fetch(endpoint, { method: 'POST', headers, body: form.toString(), signal: AbortSignal.timeout(5000) });
+    res = await connectionFetch(connection, endpoint, { method: 'POST', headers, body: form.toString(), signal: AbortSignal.timeout(5000) });
   } catch (e) {
     throw new Error(fetchError(endpoint, e));
   }
@@ -218,7 +230,7 @@ function cookieOf(setCookie: string, url: URL): SessionCookie | null {
 }
 
 /** Suite de connexion en texte Hurl : jouée sans mesure ; la capture account_token donne le jeton, les cookies reçus la session. */
-async function hurlLogin(b: Project, file: string, secrets: Record<string, string>): Promise<{ token?: string; cookies: SessionCookie[]; onApp: boolean }> {
+async function hurlLogin(b: Project, file: string, secrets: Record<string, string>, connection: Connection): Promise<{ token?: string; cookies: SessionCookie[]; onApp: boolean }> {
   const entries = parseHurl(fs.readFileSync(path.join(b.contract.dir, file), 'utf8'), b.contract.baseUrl, true);
   const vars: Record<string, string> = { ...secrets };
   const jar = new Map<string, SessionCookie>();
@@ -242,7 +254,7 @@ async function hurlLogin(b: Project, file: string, secrets: Record<string, strin
     };
     let res: globalThis.Response;
     try {
-      res = await fetch(url, { method: r.method, headers, body: body === undefined || r.form ? body : fillIn(body), redirect: 'manual', signal: AbortSignal.timeout(5000) });
+      res = await connectionFetch(connection, url, { method: r.method, headers, body: body === undefined || r.form ? body : fillIn(body), redirect: 'manual', signal: AbortSignal.timeout(5000) });
     } catch (err) {
       throw new Error(`${e.alias} : ${fetchError(url.origin + url.pathname, err)}`);
     }
@@ -277,18 +289,18 @@ const cookieExpiry = (cookies: SessionCookie[]) => {
   return ends.length ? Math.min(...ends) : null;
 };
 
-async function obtain(b: Project, name: string, spec: Account): Promise<AccountSession> {
+async function obtain(b: Project, name: string, spec: Account, connection: Connection): Promise<AccountSession> {
   const secrets = loadSecrets(b.contract);
   const header = spec.header ?? 'Authorization';
   const base = { account: name, header, cookies: [] as SessionCookie[], pid: null as number | null, obtainedAt: Date.now() };
-  if (spec.oauth) return { ...base, method: 'oauth', ...(await oauthLogin(spec.oauth, secrets)) };
+  if (spec.oauth) return { ...base, method: 'oauth', ...(await oauthLogin(spec.oauth, secrets, connection)) };
   if (spec.token !== undefined) return { ...base, method: 'token', token: fillSecrets(spec.token, secrets), expiresAt: null };
   const owner = {};
   if (spec.hurl) {
     const onApp = parseHurl(fs.readFileSync(path.join(b.contract.dir, spec.hurl), 'utf8'), b.contract.baseUrl, true).some((e) => !/^https?:/.test(e.request.path));
     if (onApp) await b.server.hold(owner);
     try {
-      const s = await hurlLogin(b, spec.hurl, secrets);
+      const s = await hurlLogin(b, spec.hurl, secrets, connection);
       return { ...base, method: 'hurl', ...s, expiresAt: cookieExpiry(s.cookies), pid: s.onApp ? (b.server.pid ?? null) : null };
     } finally {
       if (onApp) await b.server.release(owner);
@@ -299,7 +311,8 @@ async function obtain(b: Project, name: string, spec: Account): Promise<AccountS
     const actions = JSON.parse(fillSecrets(JSON.stringify(spec.browser), Object.fromEntries(Object.entries(secrets).map(([k, v]) => [k, JSON.stringify(v).slice(1, -1)])))) as BrowserAction[];
     await b.server.hold(owner);
     try {
-      const { cookies, path: page, alerts } = await browserLogin(await b.browsers.get(false), b.contract.baseUrl, actions, shown);
+      const { cookies, path: page, alerts, origins } = await browserLogin(await b.browsers.get(false), b.contract.baseUrl, actions, shown, connection.traceId);
+      for (const origin of origins) connection.origins.add(origin);
       if (!cookies.length) throw new Error(`${alerts.length ? `${alerts.join(' ; ')} ` : ''}(connexion de navigateur sans cookie, page ${page})`);
       return { ...base, method: 'browser', cookies, expiresAt: cookieExpiry(cookies), pid: b.server.pid ?? null };
     } finally {
@@ -336,9 +349,12 @@ export async function accountSession(b: Project, name: string, kind: DriverKind 
     if (!current || current === kept) {
       const renewed = Boolean(kept && kept.key === key);
       const entry: { key: string; session: Promise<AccountSession> } = { key, session: Promise.resolve(null as unknown as AccountSession) };
-      entry.session = obtain(b, name, spec).then(
+      const connection: Connection = { traceId: hex(16), origins: new Set() };
+      entry.session = obtain(b, name, spec, connection).then(
         async (s) => {
-          await event(b, 'account-session', { detail: { account: name, method: s.method, renewed, expiresAt: s.expiresAt ? new Date(s.expiresAt) : null } }).catch(() => {});
+          const projectOrigins = new Set([...b.shared.projects.values()].map((project) => new URL(project.contract.baseUrl).origin));
+          const origins = [...connection.origins].filter((origin) => projectOrigins.has(origin));
+          await event(b, 'account-session', { detail: { account: name, method: s.method, renewed, expiresAt: s.expiresAt ? new Date(s.expiresAt) : null, traceId: connection.traceId, origins } }).catch(() => {});
           return s;
         },
         async (e: Error) => {

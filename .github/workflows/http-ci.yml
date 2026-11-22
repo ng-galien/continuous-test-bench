@@ -1,4 +1,4 @@
-name: Parcours HTTP
+name: Parcours en CI
 
 on:
   push:
@@ -32,6 +32,8 @@ jobs:
           for app in sample-app notes-app idp-app; do
             npm ci --prefix "$app"
           done
+      - name: Installer Chromium
+        run: npx playwright install --with-deps chromium
       - name: Installer Hurl
         run: |
           version=8.0.1

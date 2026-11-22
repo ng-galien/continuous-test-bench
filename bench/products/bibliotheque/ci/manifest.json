@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "product": "bibliotheque",
   "units": [
     {
@@ -23,17 +23,41 @@
         {
           "journey": "creation-livre",
           "project": "sample-app",
-          "reason": "parcours de navigateur"
+          "file": "catalogue/creation-livre.spec.ts",
+          "sha256": "a9ed8f6377c6137437ad56fc5cdfaad287675acdded8d99fc70918ca50c3915b",
+          "secrets": [],
+          "variables": {
+            "shelf": {
+              "kind": "unique",
+              "prefix": "etagere"
+            }
+          }
         },
         {
           "journey": "modification-livre",
           "project": "sample-app",
-          "reason": "parcours de navigateur"
+          "file": "catalogue/modification-livre.spec.ts",
+          "sha256": "65457b82d2c4f92eb259a591f8e1ffa8d67ad9895ffe382e24f6321b6b64b395",
+          "secrets": [],
+          "variables": {
+            "shelf": {
+              "kind": "unique",
+              "prefix": "etagere-modif"
+            }
+          }
         },
         {
           "journey": "suppression-livre",
           "project": "sample-app",
-          "reason": "parcours de navigateur"
+          "file": "catalogue/suppression-livre.spec.ts",
+          "sha256": "fba19c644dc0e170f65cdf3fdd22e93272f736568b26e2afe9b884b2b3170936",
+          "secrets": [],
+          "variables": {
+            "shelf": {
+              "kind": "unique",
+              "prefix": "etagere-suppr"
+            }
+          }
         }
       ]
     },
@@ -58,12 +82,28 @@
         {
           "journey": "etiquettes-etagere",
           "project": "sample-app",
-          "reason": "parcours de navigateur"
+          "file": "etiquettes/etiquettes-etagere.spec.ts",
+          "sha256": "512f7dd7c2bcaec81b22dfa06f346adc3dce76d2171f6dd96838d1ef8793db31",
+          "secrets": [],
+          "variables": {
+            "shelf": {
+              "kind": "unique",
+              "prefix": "etagere-etiq"
+            }
+          }
         },
         {
           "journey": "etiquettes-livre",
           "project": "sample-app",
-          "reason": "parcours de navigateur"
+          "file": "etiquettes/etiquettes-livre.spec.ts",
+          "sha256": "a35a9ad4f017ff3f81993a3b3c7973dc7d136a016c92811767749f62dbfc23ae",
+          "secrets": [],
+          "variables": {
+            "shelf": {
+              "kind": "unique",
+              "prefix": "etagere-etiq"
+            }
+          }
         }
       ]
     },
@@ -105,7 +145,15 @@
         {
           "journey": "notes-lecture",
           "project": "sample-app",
-          "reason": "parcours de navigateur"
+          "file": "lecture/notes-lecture.spec.ts",
+          "sha256": "904e3e492deb8ce45dae0bad499a7d820c00e9252b5da3ad2611d680277c2409",
+          "secrets": [],
+          "variables": {
+            "shelf": {
+              "kind": "unique",
+              "prefix": "etagere-notes"
+            }
+          }
         }
       ]
     },
@@ -143,5 +191,6 @@
         }
       ]
     }
-  ]
+  ],
+  "browserRuntime": "ec44a002ea2c8b64a4ede9f54082836abb8c0b3ae08b16260ed5c18567121194"
 }

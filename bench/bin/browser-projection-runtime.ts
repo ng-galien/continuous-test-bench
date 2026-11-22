@@ -1,0 +1,133 @@
+import crypto from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { test, type Browser, type Page, type Request } from '@playwright/test';
+
+type Measure = 'url' | 'aria' | 'text' | 'network';
+type Settings = {
+  variables: Record<string, { kind: 'unique'; prefix: string }>;
+  rules: { name: string; pattern: string; measures: string[] }[];
+};
+type Observation = {
+  url: string;
+  aria: string[];
+  text: string[];
+  network: string[];
+};
+
+export const browserOptions = {
+  viewport: { width: 1100, height: 800 },
+  locale: 'fr-FR',
+  actionTimeout: 5000,
+  navigationTimeout: 5000,
+  trace: 'off',
+  screenshot: 'off',
+  video: 'off',
+} as const;
+
+function compare(actual: unknown, expected: unknown, label: string) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(label);
+}
+
+export async function browserProjection(page: Page, browser: Browser, settings: Settings) {
+  const variables = Object.fromEntries(Object.entries(settings.variables).map(([name, spec]) => [name, spec.prefix + '-' + crypto.randomBytes(6).toString('hex')]));
+  const value = (text: string) => text.replace(/\$\{(\w+)\}|\{\{(\w+)\}\}/g, (_match, variable: string | undefined, secret: string | undefined) => {
+    const resolved = variable ? variables[variable] : process.env['CTB_SECRET_' + secret];
+    if (!resolved) throw new Error('Valeur requise · ' + (variable ?? secret));
+    return resolved;
+  });
+  const masked = (text: string, measure: Measure) => {
+    for (const [name, generated] of Object.entries(variables)) text = text.split(generated).join('$' + '{' + name + '}');
+    for (const rule of settings.rules) {
+      if (rule.measures.includes(measure)) text = text.replace(new RegExp(rule.pattern, 'g'), '⟨' + rule.name + '⟩');
+    }
+    return text;
+  };
+
+  const urls: string[] = [];
+  let requests = new Map<Request, { status?: number; done: boolean }>();
+  let errors = 0;
+  let activity = 0;
+  page.on('request', (request) => {
+    requests.set(request, { done: false });
+    activity = Date.now();
+  });
+  page.on('response', (response) => {
+    const entry = requests.get(response.request());
+    if (entry) entry.status = response.status();
+  });
+  const done = (request: Request) => {
+    const entry = requests.get(request);
+    if (entry) entry.done = true;
+    activity = Date.now();
+  };
+  page.on('requestfinished', done);
+  page.on('requestfailed', done);
+  page.on('pageerror', () => errors++);
+  page.on('console', (message) => {
+    if (message.type() === 'error' && !message.text().startsWith('Failed to load resource')) errors++;
+  });
+  // Comme l'interception de requêtes du banc, la route désactive le cache HTTP.
+  await page.route('**/*', (route) => route.continue());
+
+  async function login(perform: (page: Page) => Promise<void>) {
+    await test.step('Connexion du compte', async () => {
+      const context = await browser.newContext({ viewport: browserOptions.viewport, locale: browserOptions.locale });
+      try {
+        const signIn = await context.newPage();
+        signIn.setDefaultTimeout(browserOptions.actionTimeout);
+        signIn.setDefaultNavigationTimeout(browserOptions.navigationTimeout);
+        await perform(signIn);
+        const cookies = await context.cookies();
+        if (!cookies.length) throw new Error('Connexion refusée');
+        await page.context().addCookies(cookies);
+      } catch {
+        throw new Error('Connexion du compte en échec.');
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  async function step(ordinal: number, perform: () => Promise<unknown>, expected: Observation) {
+    await test.step('Pas ' + ordinal, async () => {
+      requests = new Map();
+      errors = 0;
+      activity = Date.now();
+      try {
+        await perform();
+        await page.waitForLoadState('load', { timeout: 5000 });
+      } catch {
+        throw new Error('Geste en échec.');
+      }
+      const deadline = Date.now() + 5000;
+      const endOfAction = Date.now();
+      while (Date.now() - Math.max(activity, endOfAction) < 60 || [...requests.values()].some((entry) => !entry.done)) {
+        if (Date.now() >= deadline) throw new Error('Réseau encore actif.');
+        await sleep(15);
+      }
+
+      try {
+        const body = page.locator('body');
+        const aria = (await body.ariaSnapshot({ timeout: 3000 })).split('\n').filter((line) => line.trim());
+        const text = (await body.innerText({ timeout: 3000 })).split('\n').map((line) => line.trim()).filter(Boolean);
+        const url = page.url();
+        const network = [...requests].map(([request, entry]) => {
+          if (entry.status === undefined) throw new Error('Requête sans réponse.');
+          const target = new URL(request.url());
+          return request.method() + ' ' + masked(target.pathname + target.search, 'network') + ' → ' + entry.status;
+        });
+        compare(masked(url, 'url'), expected.url, 'Adresse différente.');
+        compare(aria.map((line) => masked(line, 'aria')), expected.aria, 'Arbre d’accessibilité différent.');
+        compare(text.map((line) => masked(line, 'text')), expected.text, 'Texte affiché différent.');
+        compare(network.sort(), expected.network, 'Requêtes différentes.');
+        compare(errors, 0, 'Erreur de navigateur.');
+        urls.push(url);
+      } catch (error) {
+        // Aucun contenu de la page ni argument d'action dans un rapport d'échec.
+        const messages = new Set(['Requête sans réponse.', 'Adresse différente.', 'Arbre d’accessibilité différent.', 'Texte affiché différent.', 'Requêtes différentes.', 'Erreur de navigateur.']);
+        throw new Error(error instanceof Error && messages.has(error.message) ? error.message : 'Observation en échec.');
+      }
+    });
+  }
+  return { value, login, step, visited: (ordinal: number) => urls[ordinal - 1] };
+}

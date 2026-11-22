@@ -230,12 +230,15 @@ export type SessionCookie = { name: string; value: string; domain: string; path:
  * Connexion de navigateur d'un compte : les actions jouées une fois dans un contexte neuf, sans mesure ; rend les cookies
  * du contexte. Une action impossible lève une erreur qui nomme son rang et `shown`, sa description sans valeur secrète.
  */
-export async function browserLogin(browser: Browser, baseUrl: string, actions: BrowserAction[], shown: string[], timeoutMs = 5000): Promise<{ cookies: SessionCookie[]; path: string; alerts: string[] }> {
+export async function browserLogin(browser: Browser, baseUrl: string, actions: BrowserAction[], shown: string[], traceId: string, timeoutMs = 5000): Promise<{ cookies: SessionCookie[]; path: string; alerts: string[]; origins: Set<string> }> {
   const context = await browser.newContext({ viewport: { width: 1100, height: 800 }, locale: 'fr-FR' });
   try {
     const page = await context.newPage();
+    const origins = new Set<string>();
+    page.on('request', (request) => origins.add(new URL(request.url()).origin));
     for (const [i, action] of actions.entries()) {
       try {
+        await page.setExtraHTTPHeaders({ traceparent: `00-${traceId}-${hex(8)}-01` });
         await perform(page, action, baseUrl, timeoutMs, []);
         await page.waitForLoadState(i === actions.length - 1 ? 'networkidle' : 'load', { timeout: timeoutMs }).catch(() => {});
       } catch (e) {
@@ -244,7 +247,7 @@ export async function browserLogin(browser: Browser, baseUrl: string, actions: B
     }
     const cookies = (await context.cookies()).map((c) => ({ name: c.name, value: c.value, domain: c.domain, path: c.path, expires: c.expires, httpOnly: c.httpOnly, secure: c.secure, sameSite: c.sameSite }));
     const alerts = (await page.locator('[role="alert"]').allInnerTexts().catch(() => [])).map((t) => t.trim()).filter(Boolean);
-    return { cookies, path: new URL(page.url()).pathname, alerts };
+    return { cookies, path: new URL(page.url()).pathname, alerts, origins };
   } finally {
     await context.close().catch(() => {});
   }
@@ -304,7 +307,7 @@ export class Tab implements Runner {
       tab.lastActivity = Date.now();
       const url = new URL(request.url());
       tab.tracked.push({
-        entry: { method: request.method(), path: url.pathname + url.search, status: 0, type: request.resourceType(), durationMs: 0 },
+        entry: { method: request.method(), origin: url.origin, path: url.pathname + url.search, status: 0, type: request.resourceType(), durationMs: 0 },
         started: Date.now(),
         request,
       });

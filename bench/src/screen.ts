@@ -332,10 +332,12 @@ export class Screen {
     const changeItems = changes.map((c) => {
       const body = c.body;
       const respRuns = (body?.runs || []).map((r: any) => {
-        const groups = groupDeviations(r.deviations || [], this.rulesOf(c.project));
+        const project = r.project ?? runById.get(r.run)?.project ?? c.project;
+        const groups = groupDeviations(r.deviations || [], this.rulesOf(project));
         return {
           run: r.run,
           journey: r.journey,
+          project,
           outcome: r.outcome,
           error: r.error ?? null,
           deviations: (r.deviations || []).length,
@@ -347,7 +349,7 @@ export class Screen {
           proposals: (byRun.get(r.run) || []).map(slimProposal),
         };
       });
-      const liveRuns = body ? [] : runs.filter((r) => r.change_id === c.id).map((r) => ({ run: r.id, journey: r.journey, outcome: r.outcome, error: r.error, deviations: r.deviations, groups: 0, functions: [], proposals: [] }));
+      const liveRuns = body ? [] : runs.filter((r) => r.change_id === c.id).map((r) => ({ run: r.id, journey: r.journey, project: r.project, outcome: r.outcome, error: r.error, deviations: r.deviations, groups: 0, functions: [], proposals: [] }));
       return {
         type: 'change',
         id: c.id,

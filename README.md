@@ -465,8 +465,10 @@ ctb project remove <nom>    # retire le projet et arrête son application ; son 
 ```
 
 Le banc tient un moteur par projet inscrit : contrat, couverture du serveur, surveillance des sources, sessions,
-changements. Base, navigateur, fil du direct et limite des rejeux simultanés sont communs. Un changement de code d'un
-projet ne rejoue que ses parcours. Un chemin enregistré commence par le nom du projet (`sample-app/features/…`).
+changements. Base, navigateur, fil du direct et limite des rejeux simultanés sont communs. Le banc rejoue aussi les
+parcours d’un autre projet du produit quand leurs pas ou leur connexion traversent le projet modifié. Par exemple,
+un changement du fournisseur d’identité peut rejouer une connexion de Carnets. La réponse identifie les deux projets.
+Un chemin enregistré commence par le nom du projet (`sample-app/features/…`).
 
 Les outils de travail sur un projet prennent `project`. Avec un seul projet inscrit, il est facultatif.
 `session`, `run`, `deviation`, `proposal` ou `change` identifient aussi le projet.
@@ -504,14 +506,14 @@ ctb baseline bibliotheque
 ctb baseline carnets
 ```
 
-La baseline rejoue toutes les références du produit sur le code courant. En cas d'écart ou d'erreur, la commande nomme les parcours concernés. Si toutes les références sont propres, elle régénère le dossier de projection déclaré. Le manifeste donne une empreinte à chaque fichier Hurl, et une raison aux parcours laissés au banc. Commitez la projection avec le code testé. Corrigez les parcours au banc.
+La baseline rejoue toutes les références du produit sur le code courant. En cas d'écart ou d'erreur, la commande nomme les parcours concernés. Si toutes les références sont propres, elle régénère le dossier de projection déclaré. Le manifeste donne une empreinte à chaque test Hurl ou Playwright et une raison aux parcours laissés au banc. Les tests navigateur reprennent les gestes et les observations de la référence. Le banc conserve ses mesures d’affichage et de couverture par pas. Commitez la projection avec le code testé. Corrigez les parcours au banc.
 
 ```sh
 node bench/bin/ci.ts bench/products/bibliotheque/product.json
 node bench/bin/ci.ts bench/products/carnets/product.json
 ```
 
-Prérequis CI : Node, PostgreSQL et Hurl 8. Libérez les ports des applications avant le lancement. Le script crée une base PostgreSQL temporaire, vérifie le manifeste et démarre les applications. Il prend les secrets dans l'environnement, sous `CTB_SECRET_<nom>`. Les sorties arrivent dans `test-results/<produit>/junit.xml` et `lcov.info`.
+La CI requiert Node, PostgreSQL, Hurl 8 et Chromium (`npx playwright install chromium`). Libérez les ports des applications avant le lancement. Le script crée une base PostgreSQL temporaire, vérifie le manifeste et démarre les applications. Il prend les secrets dans l'environnement, sous `CTB_SECRET_<nom>`. Les sorties arrivent dans `test-results/<produit>/junit.xml` et `lcov.info`.
 
 | Produit | Variables d'environnement |
 | --- | --- |

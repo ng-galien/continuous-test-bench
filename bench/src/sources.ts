@@ -13,7 +13,7 @@ export const editorTemporary = (name: string) => /\.tmp(\.[^/]*)?$|~$|\.sw[a-p]$
 
 export function sourceDirOf(contract: Contract, relPath: string): SourceDir | undefined {
   const name = path.posix.basename(relPath);
-  if (name.startsWith('.') || editorTemporary(name)) return undefined;
+  if (relPath.split('/').some((part) => part.startsWith('.') || part === 'node_modules') || editorTemporary(name)) return undefined;
   const matches = contract.sources.filter((s) => {
     if (!relPath.startsWith(s.dir + '/')) return false;
     const rest = relPath.slice(s.dir.length + 1);

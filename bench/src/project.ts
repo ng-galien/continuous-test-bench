@@ -14,6 +14,7 @@ export interface Shared {
   reader: pg.Pool;
   browsers: Browsers;
   live: Live;
+  projects: ReadonlyMap<string, Project>;
   /** Rejeux simultanés après un changement, tous projets confondus (CTB_PARALLEL_REPLAYS). */
   slots: Slots;
   /** Écrit l'état du banc et de chaque projet dans bench_state. */

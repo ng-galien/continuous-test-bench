@@ -15,7 +15,8 @@ const projected = entry.extend({
 });
 const omitted = entry.extend({ reason: z.enum(['unité banc seulement', 'parcours de navigateur']) });
 const manifestSchema = z.object({
-  version: z.literal(1),
+  version: z.union([z.literal(1), z.literal(2)]),
+  browserRuntime: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   product: slug,
   units: z.array(z.object({
     name: slug, label: z.string(), ci: z.boolean(),
@@ -27,12 +28,24 @@ export type ProjectionManifest = z.infer<typeof manifestSchema>;
 export type ProjectedJourney = z.infer<typeof projected>;
 export type ProjectionJourney = ProjectionManifest['units'][number]['journeys'][number];
 export const manifestName = 'manifest.json';
+export const browserRuntimeFile = '_browser.ts';
 export const sha256 = (data: string | Buffer) => crypto.createHash('sha256').update(data).digest('hex');
 
 export function readManifest(dir: string): ProjectionManifest {
   const file = path.join(dir, manifestName);
   if (!fs.lstatSync(file).isFile()) throw new Error('Manifeste de baseline invalide.');
   return manifestSchema.parse(JSON.parse(fs.readFileSync(file, 'utf8')));
+}
+
+export const isBrowserProjection = (test: ProjectedJourney) => test.file.endsWith('.spec.ts');
+
+function verifyFile(dir: string, file: string, hash: string) {
+  const absolute = path.join(dir, file);
+  if (!fs.lstatSync(path.dirname(absolute), { throwIfNoEntry: false })?.isDirectory() ||
+      !fs.lstatSync(absolute, { throwIfNoEntry: false })?.isFile() ||
+      sha256(fs.readFileSync(absolute)) !== hash) {
+    throw new Error(`Empreinte incorrecte : ${file}.`);
+  }
 }
 
 export function verifiedProjection(dir: string, product: string): ProjectedJourney[] {
@@ -45,21 +58,28 @@ export function verifiedProjection(dir: string, product: string): ProjectedJourn
     for (const test of unit.journeys) {
       if (journeys.has(test.journey)) throw new Error(`Parcours en double : ${test.journey}.`);
       journeys.add(test.journey);
-      if (!('file' in test)) continue;
-      const file = `${unit.name}/${test.journey}.hurl`;
-      if (!unit.ci || test.file !== file) throw new Error(`Manifeste invalide : ${test.journey}.`);
-      const unitDir = path.join(dir, unit.name);
-      const absolute = path.join(dir, file);
-      if (!fs.lstatSync(unitDir, { throwIfNoEntry: false })?.isDirectory() || !fs.lstatSync(absolute, { throwIfNoEntry: false })?.isFile() ||
-          sha256(fs.readFileSync(absolute)) !== test.sha256) {
-        throw new Error(`Empreinte incorrecte : ${file}.`);
+      if (!('file' in test)) {
+        if (manifest.version === 2 && unit.ci) throw new Error(`Parcours non projeté : ${test.journey}.`);
+        continue;
       }
+      const browser = isBrowserProjection(test);
+      const ext = browser ? '.spec.ts' : '.hurl';
+      const file = `${unit.name}/${test.journey}${ext}`;
+      if (!unit.ci || test.file !== file || (browser && manifest.version !== 2)) throw new Error(`Manifeste invalide : ${test.journey}.`);
+      verifyFile(dir, file, test.sha256);
       files.add(file);
       tests.push(test);
     }
   }
+  if (tests.some(isBrowserProjection)) {
+    if (!manifest.browserRuntime) throw new Error('Exécution Playwright absente du manifeste.');
+    verifyFile(dir, browserRuntimeFile, manifest.browserRuntime);
+    files.add(browserRuntimeFile);
+  } else if (manifest.browserRuntime) {
+    throw new Error('Exécution Playwright sans parcours.');
+  }
   for (const file of fs.readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
-    if (file.endsWith('.hurl') && !files.has(file.split(path.sep).join('/'))) {
+    if (/\.(hurl|[cm]?[jt]s)$/i.test(file) && !files.has(file.split(path.sep).join('/'))) {
       throw new Error(`Fichier hors manifeste : ${file}.`);
     }
   }

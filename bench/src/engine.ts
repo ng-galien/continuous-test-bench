@@ -66,7 +66,7 @@ export class Bench {
   private failed = new Map<string, string>();
 
   constructor(pool: pg.Pool, reader: pg.Pool) {
-    this.shared = { pool, reader, browsers: new Browsers(), live: new Live(), slots: new Slots(parallelReplays), publish: () => this.publish() };
+    this.shared = { pool, reader, browsers: new Browsers(), live: new Live(), projects: this.projects, slots: new Slots(parallelReplays), publish: () => this.publish() };
   }
 
   /** Accorde les moteurs aux projets inscrits : démarre les nouveaux, arrête les retirés. */

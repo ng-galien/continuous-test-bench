@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "product": "carnets",
   "units": [
     {
@@ -41,7 +41,17 @@
         {
           "journey": "notes-compte@navigateur",
           "project": "notes-app",
-          "reason": "parcours de navigateur"
+          "file": "carnet/notes-compte@navigateur.spec.ts",
+          "sha256": "6c9db68a93c3925949afcb56fca74f3cd82d057dc1f802d753b7390f7baa5cc7",
+          "secrets": [
+            "alice_password"
+          ],
+          "variables": {
+            "carnet": {
+              "kind": "unique",
+              "prefix": "carnet"
+            }
+          }
         }
       ]
     },
@@ -84,5 +94,6 @@
         }
       ]
     }
-  ]
+  ],
+  "browserRuntime": "ec44a002ea2c8b64a4ede9f54082836abb8c0b3ae08b16260ed5c18567121194"
 }

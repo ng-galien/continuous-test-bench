@@ -306,6 +306,7 @@ export async function replay(
   return {
     run: run!.id,
     journey: journeyName,
+    project: b.name,
     ...(account ? { account } : {}),
     outcome,
     ...(error ? { error } : {}),
@@ -418,7 +419,7 @@ export async function errorRun(b: Project, journeyName: string, changeId: number
   );
   await event(b, 'replay-finished', { run: run!.id, change: changeId, journey: journeyName, detail: { outcome: 'error', error: message } });
   b.live.end(b.live.begin({ project: b.name, kind: 'change', journey: journeyName, change: changeId, run: run!.id }), { outcome: 'error', error: message });
-  return { run: run!.id, journey: journeyName, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], display: [] as RunDefect[], executed: [] as StepCoverage[], notExecuted: [] as string[] };
+  return { run: run!.id, journey: journeyName, project: b.name, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], display: [] as RunDefect[], executed: [] as StepCoverage[], notExecuted: [] as string[] };
 }
 
 export async function waitForRestart(b: Project, superseded: () => string | null, logOffset = appLogSize(b)): Promise<void> {

@@ -1,7 +1,7 @@
 import { diffArrays } from 'diff';
 import type { Invariants, Rules, Tolerance } from './config.ts';
 
-export type NetworkEntry = { method: string; path: string; status: number; type: string; durationMs: number; failure?: string };
+export type NetworkEntry = { method: string; path: string; origin?: string; status: number; type: string; durationMs: number; failure?: string };
 
 export type Measures = {
   url: string;

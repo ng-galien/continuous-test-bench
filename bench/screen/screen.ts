@@ -678,7 +678,8 @@ function recovery(c: any): { all: boolean; journeys: Set<string>; label: string 
   const bad = c.runs.filter((r: any) => runBad(r.outcome));
   const journeys = new Set<string>();
   for (const r of bad) {
-    const j = (state.snap?.journeys || []).find((x: any) => x.name === r.journey && (!c.project || x.project === c.project));
+    const project = r.project ?? c.project;
+    const j = (state.snap?.journeys || []).find((x: any) => x.name === r.journey && (!project || x.project === project));
     if (j?.lastRun && j.lastRun.outcome === 'clean' && j.lastRun.id > r.run) journeys.add(r.journey);
   }
   const all = bad.length > 0 && journeys.size === bad.length && !(c.appDown && !bad.length);
@@ -708,16 +709,18 @@ function balance(runs: any[], rec?: { all: boolean; label: string }) {
 function cleanStrip(project: string, runs: any[]) {
   const clean = runs.filter((r) => r.outcome === 'clean' || r.outcome === null || r.outcome === 'interrupted');
   if (!clean.length) return '';
-  return `<span class="strip sm" data-strip role="group" aria-label="parcours propres">${clean.map((r, i) => `<i class="${r.outcome ?? 'running'}" tabindex="${i ? -1 : 0}" data-card="run|${esc(project || '')}|${esc(r.journey)}|${r.run}"></i>`).join('')}</span>`;
+  return `<span class="strip sm" data-strip role="group" aria-label="parcours propres">${clean.map((r, i) => `<i class="${r.outcome ?? 'running'}" tabindex="${i ? -1 : 0}" data-card="run|${esc(r.project ?? project ?? '')}|${esc(r.journey)}|${r.run}"></i>`).join('')}</span>`;
 }
 
 const propTags = (props: any[]) => props.map((p: any) => `<a class="tag ${(PROPOSAL_STATUS[p.status] || [])[1] || ''}" href="${esc(propHref(String(p.proposal)))}">proposition ${p.proposal} ${(PROPOSAL_STATUS[p.status] || [p.status])[0]}</a>`).join('');
+
+const otherRunProject = (project: string | undefined, changed: string) => project && project !== changed ? `<span class="proj">${esc(project)}</span>` : '';
 
 /** Parcours d'un changement en écart, nommés : glyphe, nom, issue, groupes, propositions. */
 function deviantRuns(project: string, runs: any[], back = new Set<string>()) {
   return runs
     .filter((r) => runBad(r.outcome))
-    .map((r) => `<span class="run-chip" data-card="run|${esc(project || '')}|${esc(r.journey)}|${r.run}">${kindGlyph(journeyKind(project, r.journey))}<span class="mono">${esc(baseName(r.journey))}</span>${accountTag(r.journey)}${back.has(r.journey) ? tag(OUTCOME[r.outcome][0]) : outcomeTag(r.outcome)}${r.groups ? `<span class="faint nowrap">${plural(r.groups, 'groupe', 'groupes')}</span>` : ''}${propTags(r.proposals)}</span>`)
+    .map((r) => `<span class="run-chip" data-card="run|${esc(r.project ?? project ?? '')}|${esc(r.journey)}|${r.run}">${kindGlyph(journeyKind(r.project ?? project, r.journey))}<span class="mono">${esc(baseName(r.journey))}</span>${accountTag(r.journey)}${otherRunProject(r.project, project)}${back.has(r.journey) ? tag(OUTCOME[r.outcome][0]) : outcomeTag(r.outcome)}${r.groups ? `<span class="faint nowrap">${plural(r.groups, 'groupe', 'groupes')}</span>` : ''}${propTags(r.proposals)}</span>`)
     .join('');
 }
 
@@ -760,7 +763,7 @@ function changeRow(c: any) {
     if (c.responded) body += `<div class="block-title">Réponse</div><div>${time(c.responseAt)}, ${dur(c.delayMs)} après la détection${c.notReplayed.length ? `<span class="muted">, non rejoués : ${esc(c.notReplayed.join(', '))}</span>` : ''}</div>`;
     if (common) body += `<div class="block-title">Cause commune<span class="faint">${plural(c.runs.filter((r: any) => runBad(r.outcome)).length, 'rejeu', 'rejeux')}</span></div><div class="warn">${esc(clean(common))}</div>`;
     for (const r of c.runs.filter((r: any) => r.outcome !== 'clean' && !(common && r.error === common))) {
-      body += `<h3 style="margin-top:16px" class="run-chip">${kindGlyph(journeyKind(c.project, r.journey))}<span class="mono">${esc(baseName(r.journey))}</span>${accountTag(r.journey)}<span class="faint">exécution ${r.run}</span>${outcomeTag(r.outcome)}</h3>`;
+      body += `<h3 style="margin-top:16px" class="run-chip">${kindGlyph(journeyKind(r.project ?? c.project, r.journey))}<span class="mono">${esc(baseName(r.journey))}</span>${accountTag(r.journey)}${otherRunProject(r.project, c.project)}<span class="faint">exécution ${r.run}</span>${outcomeTag(r.outcome)}</h3>`;
       body += r.outcome === null ? '<div class="loading">rejeu en cours</div>' : runDetailHtml(r.run);
     }
     if (c.uncovered.length) body += `<div class="block-title">Code modifié non exercé</div><ul class="plain-list">${c.uncovered.map((u: any) => `<li class="blame">${fnLink(u)} <span class="faint">lignes ${esc(u.lines.join(', '))}</span></li>`).join('')}</ul>`;

@@ -75,13 +75,14 @@ test('une session vaut jusqu’à sa marge de renouvellement, et pour le process
 
 /** Fournisseur de jetons de test : compte les demandes ; `mode` refuse ou rend une durée donnée. */
 async function provider() {
-  const state = { calls: 0, mode: 'ok' as 'ok' | 'refuse', expiresIn: 300, auth: '' as string, body: '' };
+  const state = { calls: 0, mode: 'ok' as 'ok' | 'refuse', expiresIn: 300, auth: '' as string, body: '', trace: '' as string };
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const c of req) body += c;
     state.calls++;
     state.auth = req.headers.authorization ?? '';
     state.body = body;
+    state.trace = req.headersDistinct.traceparent?.[0] ?? '';
     res.setHeader('content-type', 'application/json');
     if (state.mode === 'refuse') return res.writeHead(400).end(JSON.stringify({ error: 'invalid_grant', error_description: 'Identifiant ou mot de passe refusé.' }));
     res.end(JSON.stringify({ access_token: `jeton-${state.calls}`, token_type: 'Bearer', expires_in: state.expiresIn }));
@@ -91,7 +92,7 @@ async function provider() {
   return { state, url, close: () => new Promise((r) => server.close(r)) };
 }
 
-function project(accounts: unknown, secrets: Record<string, string>): Project {
+function project(accounts: unknown, secrets: Record<string, string>, providerUrl?: string, details: unknown[] = []): Project {
   const accountsFile = path.join(dir, 'bench', 'accounts.json');
   const secretsFile = path.join(dir, 'bench', 'secrets.json');
   fs.writeFileSync(accountsFile, JSON.stringify(accounts));
@@ -100,19 +101,27 @@ function project(accounts: unknown, secrets: Record<string, string>): Project {
     contract: { dir, baseUrl: base, accounts: accountsFile, secrets: secretsFile },
     server: { pid: 1, hold: async () => {}, release: async () => [] },
     accountSessions: new Map(),
+    shared: { projects: new Map(providerUrl ? [['idp', { contract: { baseUrl: providerUrl } }]] : []) },
+    pool: { query: async (_sql: string, values: unknown[]) => { details.push(values[6]); } },
   } as unknown as Project;
 }
 
 test('le banc obtient la session OAuth 2, la garde, la renouvelle avant son expiration', async () => {
   const idp = await provider();
   try {
-    const b = project({ admin: { oauth: { token: idp.url, grant: 'password', client: 'notes', secret: '{{cs}}', user: 'alice', password: '{{pw}}' } } }, { cs: 'secret-client', pw: 'mot-de-passe' });
+    const details: unknown[] = [];
+    const b = project({ admin: { oauth: { token: idp.url, grant: 'password', client: 'notes', secret: '{{cs}}', user: 'alice', password: '{{pw}}' } } }, { cs: 'secret-client', pw: 'mot-de-passe' }, idp.url, details);
     const [one, two] = await Promise.all([accountSession(b, 'admin', 'http'), accountSession(b, 'admin', 'http')]);
     assert.equal(idp.state.calls, 1);
     assert.equal(one, two);
     assert.equal(one.token, 'jeton-1');
     assert.equal(idp.state.auth, `Basic ${Buffer.from('notes:secret-client').toString('base64')}`);
     assert.equal(new URLSearchParams(idp.state.body).get('grant_type'), 'password');
+    assert.match(idp.state.trace, /^00-[a-f0-9]{32}-[a-f0-9]{16}-01$/);
+    assert.deepEqual(details.map(({ traceId, origins }: any) => ({ traceId, origins })), [
+      { traceId: idp.state.trace.split('-')[1], origins: [new URL(idp.url).origin] },
+    ]);
+    assert.doesNotMatch(JSON.stringify(details), /secret-client|mot-de-passe|jeton-1/);
     assert.equal((await accountSession(b, 'admin', 'http')).token, 'jeton-1');
     one.obtainedAt = Date.now() - 270000;
     one.expiresAt = Date.now() + 30000;

@@ -366,7 +366,7 @@ async function baselineCommand() {
   if (rest.length !== 1) throw new UsageError('Usage : ctb baseline <produit>');
   const result = await withPool((db) => baseline(db, rest[0], callTool));
   console.log(`Baseline créée · ${rest[0]}
-${result.references} références propres · ${result.projected} fichiers Hurl
+${result.references} références propres · ${result.projected} parcours projetés
 ${result.projection}`);
 }
 

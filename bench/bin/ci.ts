@@ -3,6 +3,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -10,12 +11,12 @@ import { pgBin } from '../src/cluster.ts';
 import { fileOf, loadProject, root, type Contract } from '../src/config.ts';
 import { executedLines, type V8Script } from '../src/coverage.ts';
 import { loadProductSpec, projectionDir } from '../src/product-spec.ts';
-import { verifiedProjection, type ProjectedJourney } from '../src/projection.ts';
+import { isBrowserProjection, verifiedProjection, type ProjectedJourney } from '../src/projection.ts';
 import { listSources, significantLines, sourceDirOf, urlToSource } from '../src/sources.ts';
 
 type TestResult = { test: ProjectedJourney; ok: boolean; seconds: number };
 const taskEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-  !/^(CTB_SECRET_|HURL_|PG|NODE_V8_COVERAGE|CTB_SECRETS_JSON)/.test(key),
+  !/^(CTB_SECRET_|HURL_|PG|NODE_V8_COVERAGE|CTB_SECRETS_JSON|PWDEBUG)/.test(key),
 ));
 const quote = (word: string) => "'" + word.replaceAll("'", "'\\''") + "'";
 const xml = (text: string) => text.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char]!);
@@ -84,14 +85,27 @@ async function stopApp(app: { child: ChildProcess; done: Promise<number> }) {
   }
 }
 
-async function replayHurl(dir: string, test: ProjectedJourney, secrets: Record<string, string>): Promise<TestResult> {
+async function replay(dir: string, test: ProjectedJourney, secrets: Record<string, string>, playwrightConfig: string) {
   const env = { ...taskEnv };
-  for (const name of test.secrets) env[`HURL_SECRET_${name}`] = secrets[name];
-  for (const [name, spec] of Object.entries(test.variables)) {
-    env[`HURL_VARIABLE_${name}`] = `${spec.prefix}-${crypto.randomBytes(6).toString('hex')}`;
+  const browser = isBrowserProjection(test);
+  const file = path.join(dir, test.file);
+  let command: string;
+  let args: string[];
+  if (browser) {
+    for (const name of test.secrets) env[`CTB_SECRET_${name}`] = secrets[name];
+    const cli = createRequire(import.meta.url).resolve('@playwright/test/cli');
+    command = process.execPath;
+    args = [cli, 'test', '--config', playwrightConfig, '^' + file.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&') + '$'];
+  } else {
+    for (const name of test.secrets) env[`HURL_SECRET_${name}`] = secrets[name];
+    for (const [name, spec] of Object.entries(test.variables)) {
+      env[`HURL_VARIABLE_${name}`] = `${spec.prefix}-${crypto.randomBytes(6).toString('hex')}`;
+    }
+    command = 'hurl';
+    args = ['--test', '--max-time', '20', '--', file];
   }
   const start = performance.now();
-  const child = spawn('hurl', ['--test', '--max-time', '20', '--', path.join(dir, test.file)], { env, stdio: 'ignore' });
+  const child = spawn(command, args, { env, stdio: 'ignore' });
   const ok = await completed(child) === 0;
   console.log(`${ok ? 'Parcours propre' : 'Parcours en échec'} · ${test.journey}`);
   return { test, ok, seconds: (performance.now() - start) / 1000 };
@@ -99,7 +113,7 @@ async function replayHurl(dir: string, test: ProjectedJourney, secrets: Record<s
 
 function junit(product: string, results: TestResult[]) {
   const items = results.map(({ test, ok, seconds }) =>
-    `  <testcase classname="${xml(test.project)}" name="${xml(test.journey)}" time="${seconds.toFixed(3)}">${ok ? '' : '<failure message="Échec Hurl"/>'}</testcase>`,
+    `  <testcase classname="${xml(test.project)}" name="${xml(test.journey)}" time="${seconds.toFixed(3)}">${ok ? '' : `<failure message="Échec ${isBrowserProjection(test) ? 'Playwright' : 'Hurl'}"/>`}</testcase>`,
   );
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -153,7 +167,7 @@ async function run() {
     if (contract.name !== name) throw new Error(`Contrat de projet invalide · ${name}`);
     return contract;
   });
-  if (!tests.length) throw new Error(`Aucun parcours HTTP · ${product.name}`);
+  if (!tests.length) throw new Error(`Aucun parcours projeté · ${product.name}`);
   const secrets = Object.fromEntries(Object.entries(process.env).flatMap(([name, value]) =>
     name.startsWith('CTB_SECRET_') && value ? [[name.slice('CTB_SECRET_'.length), value]] : [],
   ));
@@ -161,7 +175,7 @@ async function run() {
   const missing = [...required].filter((name) => !secrets[name]);
   if (missing.length) throw new Error(`Secrets manquants · ${missing.join(', ')}`);
   try {
-    execFileSync('hurl', ['--version'], { stdio: 'ignore' });
+    if (tests.some((test) => !isBrowserProjection(test))) execFileSync('hurl', ['--version'], { stdio: 'ignore' });
   } catch {
     throw new Error('Hurl introuvable.');
   }
@@ -203,7 +217,16 @@ async function run() {
       apps.push({ child: app, done: completed(app) });
     }
     await Promise.all(contracts.map((contract, index) => waitHealthy(contract, apps[index].done)));
-    for (const test of tests) results.push(await replayHurl(dir, test, secrets));
+    const playwrightConfig = path.join(work, 'playwright.config.mjs');
+    if (tests.some(isBrowserProjection)) {
+      fs.writeFileSync(playwrightConfig, 'export default ' + JSON.stringify({
+        testDir: dir,
+        outputDir: path.join(work, 'playwright'),
+        workers: 1,
+        reporter: 'dot',
+      }));
+    }
+    for (const test of tests) results.push(await replay(dir, test, secrets, playwrightConfig));
     await stop();
     fs.mkdirSync(report, { recursive: true });
     fs.writeFileSync(path.join(report, 'junit.xml'), junit(product.name, results));

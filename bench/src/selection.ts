@@ -12,6 +12,7 @@ import * as response from './response.ts';
 import type { Project } from './project.ts';
 import { event, ofProject, setPhase } from './state.ts';
 import { loadAccounts } from './accounts.ts';
+import { relatedJourneys, type RelatedJourney } from './cross-project.ts';
 
 /** Rejeux simultanés après un changement (CTB_PARALLEL_REPLAYS). */
 export const parallelReplays = Math.max(1, Math.floor(Number(process.env.CTB_PARALLEL_REPLAYS || 4)));
@@ -128,10 +129,11 @@ async function handleChange(
   await event(b, 'code-change', { change: changeId, detail: { origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions })) } });
   const superseded = () => (b.activitySeq !== startSeq ? 'un nouvel enregistrement de fichier est arrivé pendant le traitement' : null);
 
-  const { selected, unlinked } = await select(b, files);
-  const journeys = (await all<{ name: string }>(b.pool, 'select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null where j.project_id = $1 order by j.name', [b.id])).map(
-    (j) => j.name,
-  );
+  const { selected: local, unlinked } = await select(b, files);
+  const related = await relatedJourneys(b);
+  const selected: RelatedJourney[] = [...local.map((s) => ({ ...s, owner: b })), ...related];
+  const ownJourneys = await all<{ name: string }>(b.pool, 'select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null where j.project_id = $1 order by j.name', [b.id]);
+  const journeys = [...ownJourneys.map((j) => j.name), ...related.map((s) => s.journey)];
   const logOffset = replays.appLogSize(b);
   if (files.some((f) => f.side === 'server' && isScript(f.path))) {
     setPhase(b, 'redémarrage de l\'application');
@@ -146,30 +148,42 @@ async function handleChange(
     appDown = { message: "l'application ne démarre plus ou ne répond plus après ce changement : aucun parcours n'a pu être vérifié", cause };
     b.appFailure = { ...appDown, at: new Date() };
     await event(b, 'app-start-failed', { change: changeId, detail: appDown });
-    for (const name of journeys) runs.push(await replays.errorRun(b, name, changeId, `application injoignable après le changement ${changeId}${cause ? ` : ${cause.split('\n').pop()}` : ''}`));
+    const message = `application injoignable (${b.name}) après le changement ${changeId}${cause ? ` : ${cause.split('\n').pop()}` : ''}`;
+    for (const { name } of ownJourneys) runs.push(await replays.errorRun(b, name, changeId, message));
+    for (const { owner, journey } of related) runs.push(await replays.errorRun(owner, journey, changeId, message));
   } else {
     b.appFailure = null;
   }
   const standing = await standingFiles(b, files);
-  const settled: { deviations: any[]; files: ChangedFile[] }[] = [];
-  const queue = interruption || appDown ? [] : selected.map((s) => s.journey);
-  const done = new Map<string, { run: (typeof runs)[number]; files: ChangedFile[] }>();
+  const queue = interruption || appDown ? [] : [...selected];
+  for (const { renewAccount, owner } of queue) {
+    if (renewAccount) owner.accountSessions.delete(renewAccount);
+  }
+  const done = new Map<string, { run: (typeof runs)[number]; files: ChangedFile[]; owner: Project }>();
   const running = new Set<string>();
   const worker = async () => {
     while (queue.length && !interruption) {
       const release = await b.shared.slots.take();
-      const name = queue.shift();
-      if (!name || interruption) {
+      const selected = queue.shift();
+      if (!selected || interruption) {
         release();
         break;
       }
-      running.add(name);
+      const { journey, owner } = selected;
+      running.add(journey);
       setPhase(b, `rejeu de ${[...running].join(', ')}`);
-      const since = await designation.sinceReference(b, name, files);
-      const runFiles = [...files, ...standing.filter((s) => !since.some((f) => f.path === s.path)), ...since];
-      const run = await replays.replay(b, name, 'change', { change: { id: changeId, files: runFiles }, shouldAbort: () => interruption ?? superseded() }).finally(() => (running.delete(name), release()));
-      done.set(name, { run, files: runFiles });
-      if (run.outcome === 'interrupted') interruption ||= run.error ?? 'interrompu';
+      try {
+        const current = owner === b ? files : [];
+        const standingForOwner = owner === b ? standing : await standingFiles(owner, current);
+        const since = await designation.sinceReference(owner, journey, current);
+        const runFiles = [...current, ...standingForOwner.filter((s) => !since.some((f) => f.path === s.path)), ...since];
+        const run = await replays.replay(owner, journey, 'change', { change: { id: changeId, files: runFiles }, shouldAbort: () => interruption ?? superseded() });
+        done.set(journey, { run, files: runFiles, owner });
+        if (run.outcome === 'interrupted') interruption ||= run.error ?? 'interrompu';
+      } finally {
+        running.delete(journey);
+        release();
+      }
     }
   };
   const failed = (await Promise.allSettled(Array.from({ length: Math.min(parallelReplays, queue.length) }, worker))).find((r) => r.status === 'rejected');
@@ -178,17 +192,17 @@ async function handleChange(
     const d = done.get(journey);
     if (!d) continue;
     runs.push(d.run);
-    settled.push({ deviations: d.run.deviations, files: d.files });
+    await designation.settleRunDesignations(d.owner, [{ deviations: d.run.deviations, files: d.files }]);
   }
   interruption ||= superseded();
-  if (!interruption && !appDown && runs.some((r) => r.outcome === 'error' && /^application injoignable/.test((r as any).error || ''))) {
-    appDown = await replays.stoppedDuringReplay(b, logOffset, runs);
+  const localRuns = runs.filter((r) => r.project === b.name);
+  if (!interruption && !appDown && localRuns.some((r) => r.outcome === 'error' && /^application injoignable/.test(r.error || ''))) {
+    appDown = await replays.stoppedDuringReplay(b, logOffset, localRuns);
     if (appDown) {
       b.appFailure = { ...appDown, at: new Date() };
       await event(b, 'app-stopped', { change: changeId, detail: appDown });
     }
   }
-  await designation.settleRunDesignations(b, settled);
   const readyAt = new Date();
   const delayMs = readyAt.getTime() - detectedAt.getTime();
   if (interruption) {

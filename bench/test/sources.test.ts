@@ -65,6 +65,9 @@ test('un dossier signalé par la surveillance donne ses fichiers sources, un dos
       'app/lib/http.js',
     ]);
     assert.deepEqual(expandSourcePaths(contract, ['app/removed.js'], [], base), ['app/removed.js']);
+    assert.equal(sourceDirOf(contract, 'app/.git/refs/heads/main'), undefined);
+    assert.equal(sourceDirOf(contract, 'app/node_modules/dep/index.js'), undefined);
+    assert.deepEqual(expandSourcePaths(contract, ['app/.git/HEAD', 'app/node_modules/dep/index.js'], [], base), []);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
