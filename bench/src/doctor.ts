@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +33,23 @@ function portFree(port: number): Promise<boolean> {
   });
 }
 
+/** Révision de Chromium et de son shell sans fenêtre qu'attend la bibliothèque du navigateur du banc, lue dans browsers.json de playwright-core. */
+function expectedChromium(): { version: string; revision: string; dirs: string[] } | null {
+  try {
+    const fromPlaywright = createRequire(createRequire(import.meta.url).resolve('playwright/package.json'));
+    const core = path.dirname(fromPlaywright.resolve('playwright-core/package.json'));
+    const version = JSON.parse(fs.readFileSync(path.join(core, 'package.json'), 'utf8')).version as string;
+    const browsers = JSON.parse(fs.readFileSync(path.join(core, 'browsers.json'), 'utf8')).browsers as { name: string; revision: string }[];
+    const revisionOf = (name: string) => browsers.find((b) => b.name === name)?.revision;
+    const headed = revisionOf('chromium');
+    const shell = revisionOf('chromium-headless-shell');
+    if (!headed || !shell) return null;
+    return { version, revision: headed, dirs: [`chromium-${headed}`, `chromium_headless_shell-${shell}`] };
+  } catch {
+    return null;
+  }
+}
+
 function pidAlive(name: string): boolean {
   try {
     process.kill(Number(fs.readFileSync(path.join(runDir, `${name}.pid`), 'utf8')), 0);
@@ -62,12 +80,18 @@ export async function doctor(): Promise<Check[]> {
     checks.push({ name: 'PostgreSQL', ok: false, required: true, detail: (error as Error).message });
   }
   const cache = playwrightCache();
-  const chromium = fs.existsSync(cache) ? fs.readdirSync(cache).filter((n) => n.startsWith('chromium')) : [];
+  const present = fs.existsSync(cache) ? fs.readdirSync(cache).filter((n) => n.startsWith('chromium')) : [];
+  const expected = expectedChromium();
+  const missing = expected ? expected.dirs.filter((d) => !present.includes(d)) : [];
   checks.push({
     name: 'navigateur Chromium de Playwright',
-    ok: chromium.length > 0,
+    ok: expected !== null && missing.length === 0,
     required: true,
-    detail: chromium.length ? `${cache} : ${chromium.join(', ')}` : `aucun dans ${cache} : npx playwright install chromium`,
+    detail: !expected
+      ? 'révision attendue illisible : playwright-core absent'
+      : missing.length
+        ? `révision ${expected.revision} attendue par playwright ${expected.version} : ${missing.join(', ')} absent${missing.length > 1 ? 's' : ''} de ${cache}${present.length ? ` (présents : ${present.join(', ')})` : ''} : npx playwright install chromium`
+        : `${cache} : ${expected.dirs.join(', ')}`,
   });
   const hurl = onPath('hurl');
   checks.push({ name: 'hurl (ctb hurl --run, CI des parcours HTTP)', ok: Boolean(hurl), required: false, detail: hurl ?? 'absent du PATH' });
