@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { chromium, type Browser, type BrowserContext, type CDPSession, type Page, type Request } from 'playwright';
+import type { Browser, BrowserContext, CDPSession, Page, Request } from 'playwright';
 import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, headlessSessions, type Contract } from './config.ts';
 import type { Measures, NetworkEntry } from './compare.ts';
 import type { V8Script } from './coverage.ts';
@@ -10,6 +10,9 @@ import { urlToSource } from './sources.ts';
 import { hex, mapCoverage, waitForServerSpans } from './step-trace.ts';
 import { measureDisplay, type DisplayResult, type DisplaySurface } from './display/sweep.ts';
 import type { DisplayConfig } from './display/config.ts';
+
+/** Playwright, chargé au premier lancement d'un navigateur : un module qui importe ce pilote se charge sans lui. */
+const chromiumOf = async () => (await import('playwright')).chromium;
 
 /** Pilote de navigateur : Chromium par Playwright, seul module du banc qui l'importe. */
 
@@ -261,10 +264,10 @@ export class Browsers {
 
   async get(visible: boolean): Promise<Browser> {
     if (visible) {
-      if (!this.headed || !this.headed.isConnected()) this.headed = await chromium.launch({ headless: headlessSessions() });
+      if (!this.headed || !this.headed.isConnected()) this.headed = await (await chromiumOf()).launch({ headless: headlessSessions() });
       return this.headed;
     }
-    if (!this.headless || !this.headless.isConnected()) this.headless = await chromium.launch({ headless: true });
+    if (!this.headless || !this.headless.isConnected()) this.headless = await (await chromiumOf()).launch({ headless: true });
     return this.headless;
   }
 
