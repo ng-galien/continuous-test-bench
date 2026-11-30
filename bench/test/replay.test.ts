@@ -1,0 +1,257 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+
+const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-replay-test-'));
+process.env.CTB_STATE_DIR = stateDir;
+delete process.env.CTB_RESTART_WAIT_MS;
+const { appLogOf } = await import('../src/config.ts');
+const { restartWaitMs, waitForRestart } = await import('../src/replay.ts');
+const { ServerCoverage } = await import('../src/inspector.ts');
+
+test.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+
+/** Application simulée : route de santé dont la réponse se règle, journal sous le dossier d'état du test. */
+async function fakeApp(name: string, server: any) {
+  let ok = false;
+  const app = http.createServer((_req, res) => {
+    res.statusCode = ok ? 200 : 503;
+    res.end();
+  });
+  await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
+  const port = (app.address() as { port: number }).port;
+  fs.mkdirSync(path.dirname(appLogOf(name)), { recursive: true });
+  fs.writeFileSync(appLogOf(name), '');
+  const b = { name, server, contract: { baseUrl: `http://127.0.0.1:${port}`, health: '/health' }, app: { reachable: true, since: new Date() } } as any;
+  return { b, up: () => (ok = true), close: () => app.close() };
+}
+
+const stubServer = (target: string | null, next: () => string | null) => ({
+  target,
+  suspended: 0,
+  resumed: 0,
+  suspend() {
+    this.suspended++;
+  },
+  resume() {
+    this.resumed++;
+  },
+  async targetId() {
+    return next();
+  },
+  async ensure() {},
+});
+
+test('le délai d\'attente du redémarrage vaut 60 s sans CTB_RESTART_WAIT_MS', () => {
+  assert.equal(restartWaitMs, 60000);
+});
+
+test('une application qui revient après le délai fixe d\'autrefois est attendue et rendue prête', async () => {
+  const { b, up, close } = await fakeApp('lente', stubServer('ancien', () => 'ancien'));
+  const t0 = Date.now();
+  setTimeout(up, 4000);
+  try {
+    assert.equal(await waitForRestart(b, () => null, 0, 10000), 'ready');
+    const waited = Date.now() - t0;
+    assert.ok(waited >= 4000 && waited < 6000, `attente ${waited} ms`);
+    assert.ok(b.server.resumed >= 1);
+  } finally {
+    close();
+  }
+});
+
+test('un nouveau processus qui répond rend la main sans attendre la fenêtre de redémarrage', async () => {
+  let calls = 0;
+  const { b, up, close } = await fakeApp('renouvelee', stubServer('ancien', () => (++calls > 2 ? 'nouveau' : 'ancien')));
+  up();
+  const t0 = Date.now();
+  try {
+    assert.equal(await waitForRestart(b, () => null, 0, 10000), 'ready');
+    assert.ok(Date.now() - t0 < 2000);
+  } finally {
+    close();
+  }
+});
+
+test('un démarrage en échec dans le journal est rendu sans attendre la fin du délai', async () => {
+  const { b, close } = await fakeApp('en-echec', stubServer('ancien', () => null));
+  setTimeout(() => fs.appendFileSync(appLogOf('en-echec'), "Error: boom\nFailed running 'server.js'\n"), 300);
+  const t0 = Date.now();
+  try {
+    assert.equal(await waitForRestart(b, () => null, 0, 10000), 'crashed');
+    assert.ok(Date.now() - t0 < 2000);
+  } finally {
+    close();
+  }
+});
+
+test('une application muette au bout du délai est rendue en timeout', async () => {
+  const { b, close } = await fakeApp('muette', stubServer('ancien', () => null));
+  try {
+    assert.equal(await waitForRestart(b, () => null, 0, 1200), 'timeout');
+  } finally {
+    close();
+  }
+});
+
+test('pendant l\'attente le banc ne se rejoint pas à l\'ancien processus, qui sort sans attendre le débogueur', async () => {
+  const child = spawn(process.execPath, ['--inspect=127.0.0.1:0', '-e', "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000)"], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let err = '';
+  const address = await new Promise<string>((resolve, reject) => {
+    child.stderr!.on('data', (d) => {
+      err += d;
+      const m = /ws:\/\/(127\.0\.0\.1:\d+)\//.exec(err);
+      if (m) resolve(m[1]);
+    });
+    setTimeout(() => reject(new Error('inspecteur non ouvert')), 5000);
+  });
+  const inspector = new ServerCoverage(address);
+  await inspector.ensure();
+  assert.ok(inspector.target);
+  const { b, up, close } = await fakeApp('detachee', inspector);
+  const exited = new Promise<string>((resolve) => child.on('exit', () => resolve('sorti')));
+  const waiting = waitForRestart(b, () => null, 0, 8000);
+  setTimeout(() => child.kill('SIGTERM'), 300);
+  try {
+    const state = await Promise.race([exited, new Promise<string>((r) => setTimeout(() => r('bloqué'), 2000))]);
+    assert.equal(state, 'sorti');
+    assert.doesNotMatch(err, /Waiting for the debugger to disconnect/);
+    up();
+    assert.equal(await waiting, 'ready');
+  } finally {
+    inspector.close();
+    child.kill('SIGKILL');
+    close();
+  }
+});
+
+/** Projet simulé pour un rejeu HTTP : base en mémoire qui consigne ses requêtes, application locale, inspecteur réglé. */
+async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp }) {
+  const { parseHurl } = await import('../src/hurl.ts');
+  const { HttpClient } = await import('../src/http.ts');
+  const app = http.createServer((_req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end('{"ok":true}');
+  });
+  await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${(app.address() as { port: number }).port}`;
+  const dir = fs.mkdtempSync(path.join(stateDir, 'app-'));
+  fs.mkdirSync(path.join(dir, 'srv'));
+  const source = 'function f() {\n  return 1;\n}\nf();\n';
+  const script = { scriptId: '1', url: `file://${dir}/srv/a.js`, source, functions: [{ functionName: '', isBlockCoverage: true, ranges: [{ startOffset: 0, endOffset: source.length, count: 1 }] }] };
+  const server = {
+    hold: async () => {},
+    release: async () => (options.coverage === 'server' ? [script] : Object.assign([], { missed: 'inspecteur non joint (fetch failed)' })),
+  };
+  const contract = { name: 'essai', dir, baseUrl: origin, health: '/health', sources: [{ dir: 'essai/srv', side: 'server' }] } as any;
+  const [entry] = parseHurl(`# Lire\nGET ${origin}/x\nHTTP 200\n`, origin);
+  const queries: { sql: string; params: unknown[] }[] = [];
+  let refMeasures: unknown = null;
+  const rows = (sql: string): unknown[] => {
+    if (/from journey where name/.test(sql)) return [{ id: 1, name: 'lire', definition: { variables: {} }, project_id: 1 }];
+    if (/from reference where journey_id/.test(sql)) return [{ id: 10, capture_id: 20, selection_capture_id: 20 }];
+    if (/select variables from capture/.test(sql)) return [{ variables: {} }];
+    if (/from capture_step where capture_id/.test(sql)) return [{ ordinal: 1, action: entry, measures: refMeasures, trace_id: 't' }];
+    if (/insert into capture \(/.test(sql)) return [{ id: 30 }];
+    if (/insert into run \(/.test(sql)) return [{ id: 40 }];
+    if (/string_agg/.test(sql)) return [{ key: '' }];
+    if (/select s\.coverage/.test(sql)) return [];
+    if (/from proposal where id/.test(sql)) return [{ journey_name: 'lire', capture_id: 20, status: 'pending', proposed_by: 'agent', definition: { variables: {} } }];
+    if (/from code_change c/.test(sql)) return [];
+    if (/insert into source_blob|storeBlob|source_blob/.test(sql)) return [{ hash: 'h' }];
+    return [{ n: 1 }];
+  };
+  const pool = {
+    query: async (sql: string, params: unknown[] = []) => {
+      queries.push({ sql, params });
+      if (options.failOn?.test(sql)) throw new Error('base indisponible pendant le pas');
+      return { rows: rows(sql) };
+    },
+  } as any;
+  const reference = await new HttpClient().step({ action: entry, contract, pool, server: server as any, variables: {} });
+  refMeasures = reference.measures;
+  queries.length = 0;
+  const noop = () => {};
+  const b = {
+    id: 1, name: 'essai', pool, contract, server, rulesHash: 'r',
+    rules: { version: 1, volatile: [{ name: 'duree', description: '', pattern: '\\d+', measures: ['latencyMs'] }], budgets: { requests: { ratio: 10, absolute: 10 }, latencyMs: { ratio: 1000, absolute: 100000 }, pageHeight: { ratio: 1, absolute: 1000 } } },
+    invariants: { version: 1, consoleErrors: { max: 0 }, failedRequests: { minStatus: 500 }, requestsPerStep: { max: 10 }, latencyPerStepMs: { max: 100000 } },
+    active: new Map(), downWaiters: [], lastDownAt: 0, app: { reachable: true, since: new Date() }, changeRunning: false, status: { phase: 'au repos', since: new Date() },
+    shared: { publish: async () => {} },
+    live: { begin: () => ({}), attach: noop, stepStart: noop, stepEnd: noop, trace: noop, end: noop },
+    accountSessions: new Map(),
+  } as any;
+  return { b, queries, close: () => app.close() };
+}
+
+test('un rejeu propre dont un pas n\'a pas sa couverture serveur garde la version vue par la référence et le dit', async () => {
+  const { replay } = await import('../src/replay.ts');
+  const { b, queries, close } = await replayBench({ coverage: 'missed' });
+  try {
+    const run = await replay(b, 'lire', 'agent');
+    assert.equal(run.outcome, 'clean', JSON.stringify(run.deviations));
+    assert.deepEqual(run.coverageMissing, [{ step: 1, action: 'Lire (GET /x)', reason: 'inspecteur non joint (fetch failed)' }]);
+    assert.ok(!queries.some((q) => /update reference set selection_capture_id/.test(q.sql)));
+  } finally {
+    close();
+  }
+});
+
+test('un rejeu propre couvert côté serveur met à jour la version vue par la référence', async () => {
+  const { replay } = await import('../src/replay.ts');
+  const { b, queries, close } = await replayBench({ coverage: 'server' });
+  try {
+    const run = await replay(b, 'lire', 'agent');
+    assert.equal(run.outcome, 'clean', JSON.stringify(run.deviations));
+    assert.deepEqual(run.coverageMissing, []);
+    assert.ok(queries.some((q) => /update reference set selection_capture_id/.test(q.sql)));
+  } finally {
+    close();
+  }
+});
+
+test('une exception pendant un rejeu close l\'exécution en erreur avec son message', async () => {
+  const { replay } = await import('../src/replay.ts');
+  const { b, queries, close } = await replayBench({ coverage: 'server', failOn: /insert into run_step/ });
+  try {
+    const run = await replay(b, 'lire', 'agent');
+    assert.equal(run.outcome, 'error');
+    assert.equal(run.error, 'base indisponible pendant le pas');
+    const closed = queries.find((q) => /update run set outcome/.test(q.sql));
+    assert.deepEqual(closed?.params, [40, 'error', 'base indisponible pendant le pas']);
+    assert.equal(b.active.size, 0);
+    assert.ok(!queries.some((q) => /update reference set selection_capture_id/.test(q.sql)));
+  } finally {
+    close();
+  }
+});
+
+test('une exception avant les pas close aussi l\'exécution en erreur avant de remonter', async () => {
+  const { replay } = await import('../src/replay.ts');
+  const { b, queries, close } = await replayBench({ coverage: 'server', failOn: /insert into loop_event/ });
+  try {
+    await assert.rejects(replay(b, 'lire', 'agent'), /base indisponible/);
+    const closed = queries.find((q) => /update run set outcome/.test(q.sql));
+    assert.match(closed?.sql ?? '', /finished_at is null/);
+    assert.deepEqual(closed?.params, [40, 'error', 'base indisponible pendant le pas']);
+  } finally {
+    close();
+  }
+});
+
+test('le rejeu d\'essai d\'un parcours HTTP ne mentionne aucun contrôle d\'affichage', async () => {
+  const { rehearse } = await import('../src/replay.ts');
+  const { b, close } = await replayBench({ coverage: 'server' });
+  try {
+    const result = await rehearse(b, { proposal: 5 });
+    assert.equal(result.outcome, 'clean');
+    assert.doesNotMatch(result.note, /display|affichage/);
+    assert.equal('display' in result, false);
+  } finally {
+    close();
+  }
+});

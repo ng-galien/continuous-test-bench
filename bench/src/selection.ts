@@ -143,22 +143,29 @@ async function handleChange(
   const ownJourneys = await all<{ name: string }>(b.pool, 'select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null where j.project_id = $1 order by j.name', [b.id]);
   const journeys = [...ownJourneys.map((j) => j.name), ...related.map((s) => s.journey)];
   const logOffset = replays.appLogSize(b);
+  let restart: replays.RestartOutcome | null = null;
   if (files.some((f) => f.side === 'server' && isScript(f.path))) {
     setPhase(b, 'redémarrage de l\'application');
-    await replays.waitForRestart(b, superseded, logOffset);
+    restart = await replays.waitForRestart(b, superseded, logOffset);
   }
   await b.pool.query('update code_change set ready_at = now() where id = $1', [changeId]);
   const runs: Awaited<ReturnType<typeof replays.replay>>[] = [];
   let interruption = superseded();
   let appDown: { message: string; cause: string | null; during?: string } | null = null;
-  if (!interruption && !(await replays.healthy(b))) {
-    const cause = replays.appLogFailure(b, logOffset) ?? replays.lastFailureFromLog(replays.appLogSince(b, 0), b.contract.dir, b.name) ?? b.appFailure?.cause ?? null;
-    appDown = { message: "l'application ne démarre plus ou ne répond plus après ce changement : aucun parcours n'a pu être vérifié", cause };
+  const down = interruption || restart === 'ready' ? null : restart === 'crashed' || restart === 'timeout' ? restart : (await replays.healthy(b)) ? null : 'unreachable';
+  if (down) {
+    const cause = replays.appLogFailure(b, logOffset) ?? (down === 'crashed' ? null : replays.lastFailureFromLog(replays.appLogSince(b, 0), b.contract.dir, b.name)) ?? b.appFailure?.cause ?? null;
+    const message = down === 'crashed'
+      ? "l'application ne démarre plus après ce changement (démarrage en échec dans son journal) : aucun parcours n'a pu être vérifié"
+      : down === 'timeout'
+        ? `l'application ne répond pas ${Math.round(replays.restartWaitMs / 1000)} s après ce changement (délai CTB_RESTART_WAIT_MS) : aucun parcours n'a pu être vérifié`
+        : "l'application ne répond plus après ce changement : aucun parcours n'a pu être vérifié";
+    appDown = { message, cause };
     b.appFailure = { ...appDown, at: new Date() };
     await event(b, 'app-start-failed', { change: changeId, detail: appDown });
-    const message = `application injoignable (${b.name}) après le changement ${changeId}${cause ? ` : ${cause.split('\n').pop()}` : ''}`;
-    for (const { name } of ownJourneys) runs.push(await replays.errorRun(b, name, changeId, message));
-    for (const { owner, journey } of related) runs.push(await replays.errorRun(owner, journey, changeId, message));
+    const runError = `application injoignable (${b.name}) après le changement ${changeId}${cause ? ` : ${cause.split('\n').pop()}` : ''}`;
+    for (const { name } of ownJourneys) runs.push(await replays.errorRun(b, name, changeId, runError));
+    for (const { owner, journey } of related) runs.push(await replays.errorRun(owner, journey, changeId, runError));
   } else {
     b.appFailure = null;
   }

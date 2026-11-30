@@ -70,6 +70,10 @@ export function appLogFailure(b: Pick<Project, 'name' | 'contract'>, offset: num
 }
 
 const runTimeoutMs = Number(process.env.CTB_RUN_TIMEOUT_MS || 60000);
+/** Attente d'une application qui redémarre après un changement serveur : nouveau processus et route de santé. */
+export const restartWaitMs = Number(process.env.CTB_RESTART_WAIT_MS || 60000);
+/** Début de l'avertissement d'un pas dont la couverture serveur n'a pas été prise. */
+const coverageMissingWarning = 'couverture serveur absente';
 const stepTimeoutMs = Number(process.env.CTB_STEP_TIMEOUT_MS || 20000);
 
 const httpOf = (action: Action) => (kindOf(action) === 'http' ? (action as HttpAction) : null);
@@ -108,252 +112,263 @@ export async function replay(
     `insert into run (journey_id, reference_id, capture_id, change_id, trigger, requested_by, project_id) values ($1, $2, $3, $4, $5, $6, $7) returning id`,
     [journey.id, reference.id, capture!.id, options.change?.id ?? null, trigger, options.by ?? null, b.id],
   );
-  await event(b, 'replay-started', { run: run!.id, change: options.change?.id, journey: journeyName, actor: options.by });
-  if (trigger === 'agent' && !b.changeRunning) setPhase(b, `rejeu de ${journeyName} demandé par ${options.by || 'un agent'}`);
-  b.active.set(run!.id, { journey: journeyName, trigger, startedAt: new Date(), step: 0, steps: refSteps.length, by: options.by ?? null });
-  await publishState(b);
-  const live = b.live.begin({ project: b.name, kind: trigger, journey: journeyName, by: options.by, change: options.change?.id, run: run!.id, total: refSteps.length });
-  const initialAbort = options.shouldAbort?.();
-  let startError: string | null = null;
-  const kind = kindOf(refSteps[0]?.action);
-  const account = journey.definition.account ?? null;
-  let accountState: AccountSession | null = null;
-  if (account && !initialAbort) {
-    accountState = await accountSession(b, account, kind).catch((e: Error) => {
-      startError = e.message;
-      return null;
-    });
-  }
-  const accountVars = accountVariables(accountState, b.contract.baseUrl);
-  const captured = capturedNames(refSteps.map((r) => r.action));
-  const sensitive = sensitiveNames(refSteps.map((r) => r.action), loadSecrets(b.contract));
-  const hiddenNow = (extra: Variables = {}) => ({ ...hiddenValues(sensitive, { ...values, ...extra }), ...accountVars });
-  const common = kind === 'http' ? await plumbing(b.pool, b.id) : new Set<string>();
-  const opened = startError || initialAbort
-    ? null
-    : await openRunner(kind, b.browsers, false, accountState?.cookies).catch((e: Error) => {
-        startError = `navigateur impossible à démarrer : ${String(e.message || e).split('\n')[0]}`;
-        return null;
-      });
-  let display: DisplayConfig | null = null;
   try {
-    display = kind === 'browser' ? loadDisplay(b.contract) : null;
-  } catch (e) {
-    startError ??= (e as Error).message;
-  }
-  const frames = opened?.frames();
-  if (frames) b.live.attach(live, frames);
-  const tab = opened!;
-  const deadline = Date.now() + runTimeoutMs;
-  let error: string | null = null;
-  const deviations: (Deviation & { id?: number; step: number; action: string; traceId: string; changedFunctions: unknown[] })[] = [];
-  const volatile: { step: number; measure: string; rules: string[]; reference: string; observed: string }[] = [];
-  const displayed: RunDefect[] = [];
-  const executed: StepCoverage[] = [];
-  let outcome: 'clean' | 'deviations' | 'failed' | 'interrupted' | 'error' = 'clean';
-  const earlierChanged: { file: string; function: string; lines: number[]; step: number }[] = [];
-  const notExecuted: string[] = [];
-  const visited: string[] = [];
-  try {
-    if (initialAbort) {
-      outcome = 'interrupted';
-      error = initialAbort;
-    } else if (startError) {
-      outcome = 'error';
-      error = startError;
-    } else if (!b.app.reachable) {
-      outcome = 'error';
-      error = `application injoignable (${b.contract.baseUrl}${b.contract.health}) au début du rejeu`;
-    }
-    for (const ref of outcome === 'clean' ? refSteps : []) {
-      const abort = options.shouldAbort?.();
-      if (abort) {
-        outcome = 'interrupted';
-        error = abort;
-        break;
-      }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        outcome = 'error';
-        error = `délai limite du rejeu dépassé (${runTimeoutMs} ms) avant le pas ${ref.ordinal}`;
-        break;
-      }
-      b.active.get(run!.id)!.step = ref.ordinal;
-      void publishState(b);
-      const httpAction = httpOf(ref.action);
-      b.live.stepStart(live, ref.ordinal, describeAction(ref.action), httpAction ? httpStepView(httpAction, null) : undefined);
-      const stepStart = Date.now();
-      let down: () => void = () => {};
-      const appDown = new Promise<'down'>((resolve) => {
-        down = () => resolve('down');
-        b.downWaiters.push(down);
-      });
-      const step = await Promise.race([
-        withTimeout(
-          tab.step({
-            action: substitute(ref.action, values),
-            contract: b.contract,
-            pool: b.pool,
-            server: b.server,
-            visited,
-            variables: { ...values, ...accountVars },
-            hidden: hiddenNow(),
-            onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
-            ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
-          }),
-          Math.min(remaining, stepTimeoutMs),
-        ),
-        appDown,
-      ]).catch((e: Error) => {
-        error = /^sans réponse après/.test(e.message)
-          ? remaining < stepTimeoutMs
-            ? `délai limite du rejeu dépassé (${runTimeoutMs} ms) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`
-            : `délai limite du pas dépassé (${stepTimeoutMs} ms) au pas ${ref.ordinal} (${describeAction(ref.action)})`
-          : `pas ${ref.ordinal} (${describeAction(ref.action)}) : ${e.message}`;
-        return null;
-      });
-      b.downWaiters = b.downWaiters.filter((w) => w !== down);
-      if (!step) {
-        outcome = 'error';
-        b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error });
-        break;
-      }
-      if (step === 'down' || !b.app.reachable || b.lastDownAt >= stepStart || unreachableIn(step.measures, step.error)) {
-        outcome = 'error';
-        error = `application injoignable (${b.contract.baseUrl}${b.contract.health}) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`;
-        b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error });
-        break;
-      }
-      const late = options.shouldAbort?.();
-      if (late) {
-        outcome = 'interrupted';
-        error = late;
-        b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error, durationMs: step.durationMs });
-        break;
-      }
-      const stepFacts = { durationMs: step.durationMs, place: placeOf(step.measures.url) };
-      step.action = ref.action;
-      const breaches = checkInvariants(step.measures, b.invariants);
-      const hidden = hiddenNow(step.measures.http?.captured);
-      await saveStep(b.pool, capture!.id, ref.ordinal, step, breaches, hidden);
-      visited.push(step.measures.url);
-      executed.push(step.coverage);
-      const inStep = changedFiles ? designation.changedFunctionsIn(b, step.coverage, changedFiles, step.measures.network, step.measures.console) : [];
-      for (const f of inStep) if (f.function === designation.notExecutedLabel && !notExecuted.includes(f.file)) notExecuted.push(f.file);
-      const earlier = earlierChanged.filter((e) => !inStep.some((f) => f.file === e.file && f.function === e.function));
-      const changedFunctions = [...inStep, ...earlier.map((e) => ({ ...e, inEarlierStep: e.step }))];
-      for (const f of inStep) if (!earlierChanged.some((e) => e.file === f.file && e.function === f.function)) earlierChanged.push({ ...f, step: ref.ordinal });
-      const base = { step: ref.ordinal, action: describeAction(ref.action), traceId: step.traceId, changedFunctions };
-      if (step.outcome === 'failed') {
-        deviations.push({ ...base, measure: 'action', class: 'strict', kind: 'impossible', reference: describeAction(ref.action), observed: step.error });
-        outcome = 'failed';
-        b.live.stepEnd(live, ref.ordinal, { ...stepFacts, state: 'impossible', error: step.error, deviations: 1 });
-        break;
-      }
-      if (step.measures.http) Object.assign(values, step.measures.http.captured);
-      const measured = display && tab.display ? await tab.display(display) : undefined;
-      const defects = await saveDisplay(b.pool, capture!.id, ref.ordinal, measured);
-      const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured, ref.action as HttpAction);
-      for (const d of hideIn([...comparison.deviations, ...breaches], hidden)) deviations.push({ ...base, ...d });
-      const stepDeviations = comparison.deviations.length + breaches.length;
-      for (const d of defects) displayed.push({ step: ref.ordinal, action: base.action, ...d, changedFunctions });
-      b.live.stepEnd(live, ref.ordinal, {
-        ...stepFacts,
-        state: stepDeviations || defects.length ? 'écarts' : 'fait',
-        deviations: stepDeviations,
-        display: defects,
-        ...(httpAction
-          ? {
-              http: hideIn(
-                httpStepView(httpAction, step.measures, {
-                  diffs: [...comparison.deviations, ...breaches],
-                  ignored: comparison.volatileIgnored,
-                  functions: serverFunctions(step.coverage, common, stepDeviations ? changedFunctions : [], options.change?.id ?? null),
-                  variables: values,
-                }),
-                hidden,
-              ),
-            }
-          : {}),
-      });
-      for (const v of hideIn(comparison.volatileIgnored, hidden)) volatile.push({ step: ref.ordinal, ...v });
-      await b.pool.query('insert into run_step (run_id, ordinal, volatile_ignored) values ($1, $2, $3)', [
-        run!.id,
-        ref.ordinal,
-        JSON.stringify(hideIn(comparison.volatileIgnored, hidden)),
-      ]);
-    }
-  } catch (e) {
-    outcome = 'error';
-    error = (e as Error).message;
-    throw e;
-  } finally {
-    if (opened) await withTimeout(opened.close(), 3000).catch(() => {});
-    let interruption = options.shouldAbort?.();
-    if (!interruption && outcome === 'clean' && options.verify) {
-      try {
-        await options.verify();
-      } catch (error) {
-        interruption = (error as Error).message;
-      }
-      interruption ||= options.shouldAbort?.();
-    }
-    if (interruption && outcome !== 'interrupted') {
-      outcome = 'interrupted';
-      error = interruption;
-    }
-    b.live.end(live, { outcome: outcome === 'clean' && (deviations.length || displayed.length) ? 'deviations' : outcome, error });
-    b.active.delete(run!.id);
-    if (trigger === 'agent' && !b.changeRunning) b.status = { phase: b.active.size ? b.status.phase : 'au repos', since: new Date() };
+    await event(b, 'replay-started', { run: run!.id, change: options.change?.id, journey: journeyName, actor: options.by });
+    if (trigger === 'agent' && !b.changeRunning) setPhase(b, `rejeu de ${journeyName} demandé par ${options.by || 'un agent'}`);
+    b.active.set(run!.id, { journey: journeyName, trigger, startedAt: new Date(), step: 0, steps: refSteps.length, by: options.by ?? null });
     await publishState(b);
+    const live = b.live.begin({ project: b.name, kind: trigger, journey: journeyName, by: options.by, change: options.change?.id, run: run!.id, total: refSteps.length });
+    const initialAbort = options.shouldAbort?.();
+    let startError: string | null = null;
+    const kind = kindOf(refSteps[0]?.action);
+    const account = journey.definition.account ?? null;
+    let accountState: AccountSession | null = null;
+    if (account && !initialAbort) {
+      accountState = await accountSession(b, account, kind).catch((e: Error) => {
+        startError = e.message;
+        return null;
+      });
+    }
+    const accountVars = accountVariables(accountState, b.contract.baseUrl);
+    const captured = capturedNames(refSteps.map((r) => r.action));
+    const sensitive = sensitiveNames(refSteps.map((r) => r.action), loadSecrets(b.contract));
+    const hiddenNow = (extra: Variables = {}) => ({ ...hiddenValues(sensitive, { ...values, ...extra }), ...accountVars });
+    const common = kind === 'http' ? await plumbing(b.pool, b.id) : new Set<string>();
+    const opened = startError || initialAbort
+      ? null
+      : await openRunner(kind, b.browsers, false, accountState?.cookies).catch((e: Error) => {
+          startError = `navigateur impossible à démarrer : ${String(e.message || e).split('\n')[0]}`;
+          return null;
+        });
+    let display: DisplayConfig | null = null;
+    try {
+      display = kind === 'browser' ? loadDisplay(b.contract) : null;
+    } catch (e) {
+      startError ??= (e as Error).message;
+    }
+    const frames = opened?.frames();
+    if (frames) b.live.attach(live, frames);
+    const tab = opened!;
+    const deadline = Date.now() + runTimeoutMs;
+    let error: string | null = null;
+    const deviations: (Deviation & { id?: number; step: number; action: string; traceId: string; changedFunctions: unknown[] })[] = [];
+    const volatile: { step: number; measure: string; rules: string[]; reference: string; observed: string }[] = [];
+    const displayed: RunDefect[] = [];
+    const executed: StepCoverage[] = [];
+    let outcome: 'clean' | 'deviations' | 'failed' | 'interrupted' | 'error' = 'clean';
+    const earlierChanged: { file: string; function: string; lines: number[]; step: number }[] = [];
+    const notExecuted: string[] = [];
+    const coverageMissing: { step: number; action: string; reason: string }[] = [];
+    const visited: string[] = [];
+    try {
+      if (initialAbort) {
+        outcome = 'interrupted';
+        error = initialAbort;
+      } else if (startError) {
+        outcome = 'error';
+        error = startError;
+      } else if (!b.app.reachable) {
+        outcome = 'error';
+        error = `application injoignable (${b.contract.baseUrl}${b.contract.health}) au début du rejeu`;
+      }
+      for (const ref of outcome === 'clean' ? refSteps : []) {
+        const abort = options.shouldAbort?.();
+        if (abort) {
+          outcome = 'interrupted';
+          error = abort;
+          break;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          outcome = 'error';
+          error = `délai limite du rejeu dépassé (${runTimeoutMs} ms) avant le pas ${ref.ordinal}`;
+          break;
+        }
+        b.active.get(run!.id)!.step = ref.ordinal;
+        void publishState(b);
+        const httpAction = httpOf(ref.action);
+        b.live.stepStart(live, ref.ordinal, describeAction(ref.action), httpAction ? httpStepView(httpAction, null) : undefined);
+        const stepStart = Date.now();
+        let down: () => void = () => {};
+        const appDown = new Promise<'down'>((resolve) => {
+          down = () => resolve('down');
+          b.downWaiters.push(down);
+        });
+        const step = await Promise.race([
+          withTimeout(
+            tab.step({
+              action: substitute(ref.action, values),
+              contract: b.contract,
+              pool: b.pool,
+              server: b.server,
+              visited,
+              variables: { ...values, ...accountVars },
+              hidden: hiddenNow(),
+              onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
+              ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
+            }),
+            Math.min(remaining, stepTimeoutMs),
+          ),
+          appDown,
+        ]).catch((e: Error) => {
+          error = /^sans réponse après/.test(e.message)
+            ? remaining < stepTimeoutMs
+              ? `délai limite du rejeu dépassé (${runTimeoutMs} ms) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`
+              : `délai limite du pas dépassé (${stepTimeoutMs} ms) au pas ${ref.ordinal} (${describeAction(ref.action)})`
+            : `pas ${ref.ordinal} (${describeAction(ref.action)}) : ${e.message}`;
+          return null;
+        });
+        b.downWaiters = b.downWaiters.filter((w) => w !== down);
+        if (!step) {
+          outcome = 'error';
+          b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error });
+          break;
+        }
+        if (step === 'down' || !b.app.reachable || b.lastDownAt >= stepStart || unreachableIn(step.measures, step.error)) {
+          outcome = 'error';
+          error = `application injoignable (${b.contract.baseUrl}${b.contract.health}) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`;
+          b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error });
+          break;
+        }
+        const late = options.shouldAbort?.();
+        if (late) {
+          outcome = 'interrupted';
+          error = late;
+          b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error, durationMs: step.durationMs });
+          break;
+        }
+        const stepFacts = { durationMs: step.durationMs, place: placeOf(step.measures.url) };
+        step.action = ref.action;
+        const breaches = checkInvariants(step.measures, b.invariants);
+        const hidden = hiddenNow(step.measures.http?.captured);
+        await saveStep(b.pool, capture!.id, ref.ordinal, step, breaches, hidden);
+        visited.push(step.measures.url);
+        executed.push(step.coverage);
+        const missing = step.warnings.find((w) => w.startsWith(coverageMissingWarning));
+        if (missing) coverageMissing.push({ step: ref.ordinal, action: describeAction(ref.action), reason: missing.slice(coverageMissingWarning.length).replace(/^\s*:\s*/, '') });
+        const inStep = changedFiles ? designation.changedFunctionsIn(b, step.coverage, changedFiles, step.measures.network, step.measures.console) : [];
+        for (const f of inStep) if (f.function === designation.notExecutedLabel && !notExecuted.includes(f.file)) notExecuted.push(f.file);
+        const earlier = earlierChanged.filter((e) => !inStep.some((f) => f.file === e.file && f.function === e.function));
+        const changedFunctions = [...inStep, ...earlier.map((e) => ({ ...e, inEarlierStep: e.step }))];
+        for (const f of inStep) if (!earlierChanged.some((e) => e.file === f.file && e.function === f.function)) earlierChanged.push({ ...f, step: ref.ordinal });
+        const base = { step: ref.ordinal, action: describeAction(ref.action), traceId: step.traceId, changedFunctions };
+        if (step.outcome === 'failed') {
+          deviations.push({ ...base, measure: 'action', class: 'strict', kind: 'impossible', reference: describeAction(ref.action), observed: step.error });
+          outcome = 'failed';
+          b.live.stepEnd(live, ref.ordinal, { ...stepFacts, state: 'impossible', error: step.error, deviations: 1 });
+          break;
+        }
+        if (step.measures.http) Object.assign(values, step.measures.http.captured);
+        const measured = display && tab.display ? await tab.display(display) : undefined;
+        const defects = await saveDisplay(b.pool, capture!.id, ref.ordinal, measured);
+        const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured, ref.action as HttpAction);
+        for (const d of hideIn([...comparison.deviations, ...breaches], hidden)) deviations.push({ ...base, ...d });
+        const stepDeviations = comparison.deviations.length + breaches.length;
+        for (const d of defects) displayed.push({ step: ref.ordinal, action: base.action, ...d, changedFunctions });
+        b.live.stepEnd(live, ref.ordinal, {
+          ...stepFacts,
+          state: stepDeviations || defects.length ? 'écarts' : 'fait',
+          deviations: stepDeviations,
+          display: defects,
+          ...(httpAction
+            ? {
+                http: hideIn(
+                  httpStepView(httpAction, step.measures, {
+                    diffs: [...comparison.deviations, ...breaches],
+                    ignored: comparison.volatileIgnored,
+                    functions: serverFunctions(step.coverage, common, stepDeviations ? changedFunctions : [], options.change?.id ?? null),
+                    variables: values,
+                  }),
+                  hidden,
+                ),
+              }
+            : {}),
+        });
+        for (const v of hideIn(comparison.volatileIgnored, hidden)) volatile.push({ step: ref.ordinal, ...v });
+        await b.pool.query('insert into run_step (run_id, ordinal, volatile_ignored) values ($1, $2, $3)', [
+          run!.id,
+          ref.ordinal,
+          JSON.stringify(hideIn(comparison.volatileIgnored, hidden)),
+        ]);
+      }
+    } catch (e) {
+      outcome = 'error';
+      error = (e as Error).message || String(e);
+    } finally {
+      if (opened) await withTimeout(opened.close(), 3000).catch(() => {});
+      let interruption = options.shouldAbort?.();
+      if (!interruption && outcome === 'clean' && options.verify) {
+        try {
+          await options.verify();
+        } catch (error) {
+          interruption = (error as Error).message;
+        }
+        interruption ||= options.shouldAbort?.();
+      }
+      if (interruption && outcome !== 'interrupted') {
+        outcome = 'interrupted';
+        error = interruption;
+      }
+      b.live.end(live, { outcome: outcome === 'clean' && (deviations.length || displayed.length) ? 'deviations' : outcome, error });
+      b.active.delete(run!.id);
+      if (trigger === 'agent' && !b.changeRunning) b.status = { phase: b.active.size ? b.status.phase : 'au repos', since: new Date() };
+      await publishState(b);
+    }
+    if (outcome === 'interrupted' || outcome === 'error') {
+      deviations.length = 0;
+      volatile.length = 0;
+      displayed.length = 0;
+    }
+    if (outcome === 'clean' && (deviations.length || displayed.length)) outcome = 'deviations';
+    for (const d of deviations) {
+      const row = await one<{ id: number }>(
+        b.pool,
+        `insert into deviation (run_id, ordinal, measure, class, kind, reference, observed, trace_id, changed_functions)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
+        [run!.id, d.step, d.measure, d.class, d.kind, JSON.stringify(d.reference), JSON.stringify(d.observed), d.traceId, JSON.stringify(d.changedFunctions)],
+      );
+      d.id = row!.id;
+    }
+    await b.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1', [run!.id, outcome, error]);
+    await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, hideIn(values, hiddenNow())]);
+    if (outcome === 'clean' && !coverageMissing.length) await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
+    await event(b, 'replay-finished', {
+      run: run!.id, change: options.change?.id, journey: journeyName,
+      detail: { outcome, deviations: deviations.length, error, ...(outcome === 'clean' && options.sourceState ? { sourceState: options.sourceState } : {}) },
+    });
+    return {
+      run: run!.id,
+      reference: reference.id,
+      journey: journeyName,
+      project: b.name,
+      ...(account ? { account } : {}),
+      outcome,
+      ...(error ? { error } : {}),
+      deviations: deviations.map((d) => ({
+        id: d.id,
+        step: d.step,
+        action: d.action,
+        measure: d.measure,
+        class: d.class,
+        kind: d.kind,
+        reference: d.reference,
+        observed: d.observed,
+        traceId: d.traceId,
+        changedFunctions: d.changedFunctions,
+      })),
+      volatileIgnored: volatile,
+      display: displayed,
+      executed,
+      notExecuted,
+      coverageMissing,
+    };
+  } catch (e) {
+    const message = (e as Error).message || String(e);
+    b.active.delete(run!.id);
+    await b.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1 and finished_at is null', [run!.id, 'error', message]).catch(() => {});
+    await b.pool.query('update capture set finished_at = now() where id = $1 and finished_at is null', [capture!.id]).catch(() => {});
+    throw e;
   }
-  if (outcome === 'interrupted' || outcome === 'error') {
-    deviations.length = 0;
-    volatile.length = 0;
-    displayed.length = 0;
-  }
-  if (outcome === 'clean' && (deviations.length || displayed.length)) outcome = 'deviations';
-  for (const d of deviations) {
-    const row = await one<{ id: number }>(
-      b.pool,
-      `insert into deviation (run_id, ordinal, measure, class, kind, reference, observed, trace_id, changed_functions)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
-      [run!.id, d.step, d.measure, d.class, d.kind, JSON.stringify(d.reference), JSON.stringify(d.observed), d.traceId, JSON.stringify(d.changedFunctions)],
-    );
-    d.id = row!.id;
-  }
-  await b.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1', [run!.id, outcome, error]);
-  await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, hideIn(values, hiddenNow())]);
-  if (outcome === 'clean') await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
-  await event(b, 'replay-finished', {
-    run: run!.id, change: options.change?.id, journey: journeyName,
-    detail: { outcome, deviations: deviations.length, error, ...(outcome === 'clean' && options.sourceState ? { sourceState: options.sourceState } : {}) },
-  });
-  return {
-    run: run!.id,
-    reference: reference.id,
-    journey: journeyName,
-    project: b.name,
-    ...(account ? { account } : {}),
-    outcome,
-    ...(error ? { error } : {}),
-    deviations: deviations.map((d) => ({
-      id: d.id,
-      step: d.step,
-      action: d.action,
-      measure: d.measure,
-      class: d.class,
-      kind: d.kind,
-      reference: d.reference,
-      observed: d.observed,
-      traceId: d.traceId,
-      changedFunctions: d.changedFunctions,
-    })),
-    volatileIgnored: volatile,
-    display: displayed,
-    executed,
-    notExecuted,
-  };
 }
 
 export async function monitorApp(b: Project): Promise<void> {
@@ -446,35 +461,44 @@ export async function errorRun(b: Project, journeyName: string, changeId: number
   );
   await event(b, 'replay-finished', { run: run!.id, change: changeId, journey: journeyName, detail: { outcome: 'error', error: message } });
   b.live.end(b.live.begin({ project: b.name, kind: 'change', journey: journeyName, change: changeId, run: run!.id }), { outcome: 'error', error: message });
-  return { run: run!.id, reference: reference!.id, journey: journeyName, project: b.name, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], display: [] as RunDefect[], executed: [] as StepCoverage[], notExecuted: [] as string[] };
+  return { run: run!.id, reference: reference!.id, journey: journeyName, project: b.name, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], display: [] as RunDefect[], executed: [] as StepCoverage[], notExecuted: [] as string[], coverageMissing: [] as { step: number; action: string; reason: string }[] };
 }
 
-export async function waitForRestart(b: Project, superseded: () => string | null, logOffset = appLogSize(b)): Promise<void> {
-  const before = b.server.pid;
-  b.server.suspend(300);
-  const deadline = Date.now() + 15000;
+export type RestartOutcome = 'ready' | 'crashed' | 'timeout' | 'superseded';
+
+/**
+ * Attend l'application après un changement serveur, jusqu'à `waitMs` : ready dès que la route de santé répond après le
+ * redémarrage, crashed dès que le journal montre un démarrage en échec. Le banc ne se joint pas à l'inspecteur pendant
+ * l'attente : il lit seulement l'identifiant de sa cible, ce qui laisse l'ancien processus sortir.
+ */
+export async function waitForRestart(b: Project, superseded: () => string | null, logOffset = appLogSize(b), waitMs = restartWaitMs): Promise<RestartOutcome> {
+  const before = b.server.target ?? null;
+  b.server.suspend(waitMs);
+  const deadline = Date.now() + waitMs;
   const restartWindow = Date.now() + 2500;
-  while (Date.now() < deadline && !superseded()) {
-    if (appLogCrashed(b, logOffset)) return;
-    await b.server.ensure().catch(() => {});
-    const restarted = b.server.connected && b.server.pid !== before;
-    if (restarted || (Date.now() > restartWindow && b.server.connected)) break;
-    if (b.server.connected) b.server.suspend(200);
-    await sleep(100);
-  }
-  while (Date.now() < deadline && !superseded()) {
-    if (appLogCrashed(b, logOffset)) return;
-    try {
-      const res = await fetch(b.contract.baseUrl + b.contract.health, { signal: AbortSignal.timeout(1000) });
-      if (res.ok) {
+  let renewed = false;
+  try {
+    while (Date.now() < deadline) {
+      if (superseded()) return 'superseded';
+      if (appLogCrashed(b, logOffset)) return 'crashed';
+      if (!renewed && before !== null) {
+        const id = await b.server.targetId();
+        renewed = id !== null && id !== before;
+      }
+      if ((renewed || Date.now() > restartWindow) && (await healthy(b))) {
+        b.server.resume();
+        await b.server.ensure().catch(() => {});
         if (!b.app.reachable) {
           b.app = { reachable: true, since: new Date() };
           await event(b, 'app-reachable', { detail: { url: b.contract.baseUrl + b.contract.health } });
         }
-        return;
+        return 'ready';
       }
-    } catch {}
-    await sleep(100);
+      await sleep(150);
+    }
+    return superseded() ? 'superseded' : appLogCrashed(b, logOffset) ? 'crashed' : 'timeout';
+  } finally {
+    b.server.resume();
   }
 }
 
@@ -621,6 +645,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
     deviations: groups,
     ...(displayed.length ? { displayCount: displayed.length, display: groupDefects(displayed) } : {}),
     ...(Object.keys(volatile).length ? { volatileIgnored: volatile } : {}),
-    note: 'Rejeu d\'essai comparé aux pas enregistrés : aucune exécution, référence ni écart écrits en base ; fonctions désignées sur les fichiers changés depuis l\'enregistrement. display : défauts d\'affichage à toutes les largeurs, sans image.',
+    note: 'Rejeu d\'essai comparé aux pas enregistrés : aucune exécution, référence ni écart écrits en base ; fonctions désignées sur les fichiers changés depuis l\'enregistrement.' +
+      (display ? ' display : défauts d\'affichage à toutes les largeurs, sans image.' : ''),
   };
 }
