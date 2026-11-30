@@ -50,7 +50,7 @@ validateReport(report): string[]   // erreurs ; vide pour un rapport valide
 Chaque ligne significative d'un script entre dans une des trois classes suivantes. Ce sont les classes de `coverage_read` et de l'écran.
 
 - `byStep` : la ligne a été exécutée par un pas d'une des captures. Une ligne vue sur une version antérieure compte à sa place dans la version courante si elle y est restée identique.
-- `startupOnly` : ligne de niveau module d'un script serveur que le processus observé a chargé à sa version courante, d'après `serverLoaded` dans `bench_state.projects`.
+- `startupOnly` : ligne de niveau module d'un script serveur que le processus observé a chargé à sa version courante, d'après `serverLoaded` dans `bench_state.projects`. Pour un projet lancé avec `--inspect-wait`, ce sont les lignes mesurées au démarrage (`serverLoaded.startup`), corps des fonctions d'amorçage compris ([configuration](configuration.md#mesure-du-démarrage)).
 - `notAttested` : aucune exécution n'est attestée, ni par un pas ni au démarrage. Cela comprend tout le côté navigateur non exécuté par un pas, ainsi que les scripts serveur jamais chargés ou chargés à une autre version. Le corps d'une fonction appelée au chargement d'un script serveur n'est pas mesuré tant que l'inspecteur se joint après le démarrage : il est notAttested même s'il a été exécuté.
 
 `exercised = byStep + startupOnly`. Ces deux comptes sont donnés par fichier, par fonction et au total, avec `exercisedShare` et `byStepShare` en pour cent à une décimale. Pour l'ensemble des captures des références actives, les chiffres sont ceux de `coverageMap`.
