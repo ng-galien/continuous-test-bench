@@ -1,0 +1,146 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import * as z from 'zod';
+import { readJson, schemaField, versionField, zodFaults, type Fault } from './versions.ts';
+
+/** Contrat d'un projet, bench/contract.json : chemins relatifs au dossier du projet. */
+
+export const contractFileName = 'bench/contract.json';
+
+const slug = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, { error: 'minuscules, chiffres et tirets' });
+export const secretName = z.string().regex(/^[a-zA-Z_][a-zA-Z0-9_]*$/, { error: 'nom de secret : lettres, chiffres et _' });
+const relPath = z.string().min(1);
+const strings = z.array(z.string().min(1));
+
+const source = z.strictObject({
+  dir: relPath,
+  side: z.enum(['server', 'browser']),
+  extensions: strings.optional(),
+  exclude: strings.optional(),
+  urlPrefix: z.string().optional(),
+});
+
+export const contractSchema = z
+  .strictObject({
+    $schema: schemaField,
+    version: versionField('contract', false),
+    name: slug,
+    baseUrl: z.string().regex(/^https?:\/\/[^/\s]+$/, { error: 'adresse http(s)://hôte:port sans chemin attendue' }),
+    health: z.string().regex(/^\/\S*$/, { error: 'chemin commençant par / attendu' }),
+    start: z.strictObject({
+      cwd: relPath,
+      command: z.array(z.string().min(1)).min(1),
+      env: z.record(z.string(), z.string()),
+    }),
+    database: slug.optional(),
+    traces: z.strictObject({ protocol: z.string().min(1), propagation: z.string().min(1) }),
+    coverage: z.strictObject({
+      server: z.strictObject({ adapter: z.string().min(1), address: z.string().regex(/^[^\s:]+:\d+$/, { error: 'hôte:port attendu' }) }).optional(),
+      browser: z.strictObject({ adapter: z.string().min(1) }).optional(),
+    }),
+    sources: z.array(source).min(1),
+    rules: relPath,
+    invariants: relPath,
+    display: relPath.optional(),
+    secrets: relPath.optional(),
+    ciSecrets: z.array(secretName).optional(),
+    accounts: relPath.optional(),
+  })
+  .meta({ title: "Contrat d'un projet du banc", description: 'bench/contract.json' });
+
+export type ContractSettings = z.infer<typeof contractSchema>;
+
+/** Noms que le banc fournit aux gabarits ${NOM} de start.env. */
+export const benchTemplateNames = ['PGHOST', 'PGPORT', 'PGUSER', 'CTB_PG_PORT', 'OTLP_TRACES_ENDPOINT'] as const;
+
+/** Port d'un projet, avec la clé du contrat qui le porte. */
+export type PortUse = { port: number; role: 'application' | 'inspecteur'; key: string };
+
+/** Chemin dans le dossier du projet ; null s'il en sort. */
+export function insideProject(dir: string, rel: string): string | null {
+  const norm = path.posix.normalize(rel.split(path.sep).join('/'));
+  if (norm.startsWith('..') || path.isAbsolute(norm)) return null;
+  return path.join(dir, norm);
+}
+
+const portOf = (url: string) => {
+  try {
+    const u = new URL(url);
+    return Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+  } catch {
+    return null;
+  }
+};
+
+/** Ports que déclare un contrat : baseUrl, APP_PORT, --inspect= et coverage.server.address ; fautes de concordance. */
+export function contractPorts(c: ContractSettings, file: string): { uses: PortUse[]; faults: Fault[] } {
+  const uses: PortUse[] = [];
+  const faults: Fault[] = [];
+  const app = portOf(c.baseUrl);
+  if (app !== null) uses.push({ port: app, role: 'application', key: 'baseUrl' });
+  const appPort = c.start.env.APP_PORT;
+  if (appPort !== undefined && !/\$\{/.test(appPort)) {
+    if (!/^\d+$/.test(appPort)) faults.push({ file, key: 'start.env.APP_PORT', message: 'numéro de port attendu' });
+    else if (Number(appPort) !== app) faults.push({ file, key: 'start.env.APP_PORT', message: `port ${appPort} différent du port de baseUrl ${app}` });
+  }
+  let inspect: number | null = null;
+  c.start.command.forEach((arg, i) => {
+    const m = /^--inspect(?:-brk)?=(?:[^:\s]+:)?(\d+)$/.exec(arg);
+    if (m) {
+      inspect = Number(m[1]);
+      uses.push({ port: inspect, role: 'inspecteur', key: `start.command[${i}]` });
+    }
+  });
+  const address = c.coverage.server?.address;
+  if (address) {
+    const port = Number(address.slice(address.lastIndexOf(':') + 1));
+    if (inspect === null) faults.push({ file, key: 'coverage.server.address', message: `port ${port} sans --inspect=${address} dans start.command` });
+    else if (port !== inspect) faults.push({ file, key: 'coverage.server.address', message: `port ${port} différent du port de --inspect ${inspect}` });
+  }
+  return { uses, faults };
+}
+
+export type ContractCheck = {
+  /** Contrat lu, quand son schéma passe. */
+  contract: ContractSettings | null;
+  /** Fichier tel qu'affiché : <projet>/bench/contract.json. */
+  file: string;
+  faults: Fault[];
+  ports: PortUse[];
+};
+
+/** Vérifie le contrat du dossier d'un projet : schéma, chemins dans le dossier, fichiers nommés présents, gabarits, ports. */
+export function checkContract(dir: string, shown = path.basename(dir)): ContractCheck {
+  const file = `${shown}/${contractFileName}`;
+  const read = readJson(path.join(dir, contractFileName), file, (p) => fs.readFileSync(p, 'utf8'));
+  if ('fault' in read) return { contract: null, file, faults: [read.fault], ports: [] };
+  const parsed = contractSchema.safeParse(read.raw);
+  if (!parsed.success) return { contract: null, file, faults: zodFaults(file, read.raw, parsed.error), ports: [] };
+  const c = parsed.data;
+  const faults: Fault[] = [];
+  const named = (key: string, rel: string, kind: 'dir' | 'file' | 'any') => {
+    const abs = insideProject(dir, rel);
+    if (!abs) return faults.push({ file, key, message: `chemin hors du dossier du projet : ${rel}` });
+    if (kind === 'any') return;
+    const stat = fs.statSync(abs, { throwIfNoEntry: false });
+    if (!stat) faults.push({ file, key, message: `${kind === 'dir' ? 'dossier' : 'fichier'} absent : ${rel}` });
+    else if (kind === 'dir' ? !stat.isDirectory() : !stat.isFile()) faults.push({ file, key, message: `${kind === 'dir' ? 'dossier' : 'fichier'} attendu : ${rel}` });
+  };
+  named('start.cwd', c.start.cwd, 'dir');
+  c.sources.forEach((s, i) => named(`sources[${i}].dir`, s.dir, 'dir'));
+  named('rules', c.rules, 'file');
+  named('invariants', c.invariants, 'file');
+  if (c.display) named('display', c.display, 'file');
+  if (c.accounts) named('accounts', c.accounts, 'file');
+  if (c.secrets) named('secrets', c.secrets, 'any');
+  for (const [k, v] of Object.entries(c.start.env)) {
+    for (const m of v.matchAll(/\$\{([^}]*)\}/g)) {
+      if (!(benchTemplateNames as readonly string[]).includes(m[1])) {
+        faults.push({ file, key: `start.env.${k}`, message: `gabarit \${${m[1]}} inconnu ; gabarits du banc : ${benchTemplateNames.join(', ')}` });
+      }
+    }
+  }
+  const ports = contractPorts(c, file);
+  faults.push(...ports.faults);
+  return { contract: c, file, faults, ports: ports.uses };
+}

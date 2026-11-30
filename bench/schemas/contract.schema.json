@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contract.schema.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "baseUrl": {
+      "type": "string",
+      "pattern": "^https?:\\/\\/[^/\\s]+$"
+    },
+    "health": {
+      "type": "string",
+      "pattern": "^\\/\\S*$"
+    },
+    "start": {
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "env": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "cwd",
+        "command",
+        "env"
+      ],
+      "additionalProperties": false
+    },
+    "database": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "traces": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "minLength": 1
+        },
+        "propagation": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "protocol",
+        "propagation"
+      ],
+      "additionalProperties": false
+    },
+    "coverage": {
+      "type": "object",
+      "properties": {
+        "server": {
+          "type": "object",
+          "properties": {
+            "adapter": {
+              "type": "string",
+              "minLength": 1
+            },
+            "address": {
+              "type": "string",
+              "pattern": "^[^\\s:]+:\\d+$"
+            }
+          },
+          "required": [
+            "adapter",
+            "address"
+          ],
+          "additionalProperties": false
+        },
+        "browser": {
+          "type": "object",
+          "properties": {
+            "adapter": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "adapter"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "sources": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "minLength": 1
+          },
+          "side": {
+            "type": "string",
+            "enum": [
+              "server",
+              "browser"
+            ]
+          },
+          "extensions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "exclude": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "urlPrefix": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dir",
+          "side"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "rules": {
+      "type": "string",
+      "minLength": 1
+    },
+    "invariants": {
+      "type": "string",
+      "minLength": 1
+    },
+    "display": {
+      "type": "string",
+      "minLength": 1
+    },
+    "secrets": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ciSecrets": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"
+      }
+    },
+    "accounts": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "name",
+    "baseUrl",
+    "health",
+    "start",
+    "traces",
+    "coverage",
+    "sources",
+    "rules",
+    "invariants"
+  ],
+  "additionalProperties": false,
+  "title": "Contrat d'un projet du banc",
+  "description": "bench/contract.json"
+}

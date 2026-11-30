@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "invariants.schema.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "consoleErrors": {
+      "type": "object",
+      "properties": {
+        "max": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "max"
+      ],
+      "additionalProperties": false
+    },
+    "failedRequests": {
+      "type": "object",
+      "properties": {
+        "minStatus": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        }
+      },
+      "required": [
+        "minStatus"
+      ],
+      "additionalProperties": false
+    },
+    "requestsPerStep": {
+      "type": "object",
+      "properties": {
+        "max": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "max"
+      ],
+      "additionalProperties": false
+    },
+    "latencyPerStepMs": {
+      "type": "object",
+      "properties": {
+        "max": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "max"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "version",
+    "consoleErrors",
+    "failedRequests",
+    "requestsPerStep",
+    "latencyPerStepMs"
+  ],
+  "additionalProperties": false,
+  "title": "Invariants d'un projet du banc",
+  "description": "seuils vérifiés à chaque pas"
+}

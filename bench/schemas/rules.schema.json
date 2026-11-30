@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "rules.schema.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "volatile": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          },
+          "description": {
+            "type": "string"
+          },
+          "pattern": {
+            "type": "string",
+            "minLength": 1
+          },
+          "measures": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": [
+          "name",
+          "pattern",
+          "measures"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "budgets": {
+      "type": "object",
+      "properties": {
+        "requests": {
+          "type": "object",
+          "properties": {
+            "ratio": {
+              "type": "number",
+              "minimum": 0
+            },
+            "absolute": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "ratio",
+            "absolute"
+          ],
+          "additionalProperties": false
+        },
+        "latencyMs": {
+          "type": "object",
+          "properties": {
+            "ratio": {
+              "type": "number",
+              "minimum": 0
+            },
+            "absolute": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "ratio",
+            "absolute"
+          ],
+          "additionalProperties": false
+        },
+        "pageHeight": {
+          "type": "object",
+          "properties": {
+            "ratio": {
+              "type": "number",
+              "minimum": 0
+            },
+            "absolute": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "ratio",
+            "absolute"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "requests",
+        "latencyMs",
+        "pageHeight"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "version",
+    "volatile",
+    "budgets"
+  ],
+  "additionalProperties": false,
+  "title": "Règles de comparaison d'un projet du banc",
+  "description": "valeurs volatiles et budgets"
+}

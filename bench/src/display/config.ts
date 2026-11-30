@@ -38,7 +38,7 @@ const text = (v: unknown, where: string) => (typeof v === 'string' && v.trim() ?
 /** Lit et vérifie la configuration ; une règle, un paramètre ou une clé inconnus sont refusés. */
 export function parseDisplayConfig(raw: unknown): DisplayConfig {
   if (!isObject(raw)) fail('objet attendu');
-  const known = ['version', 'widths', 'heights', 'touchBelow', 'thresholds', 'keyAttribute', 'rules', 'design', 'exceptions', 'description'];
+  const known = ['$schema', 'version', 'widths', 'heights', 'touchBelow', 'thresholds', 'keyAttribute', 'rules', 'design', 'exceptions', 'description'];
   for (const k of Object.keys(raw)) if (!known.includes(k)) fail(`clé inconnue ${k} ; clés admises : ${known.join(', ')}`);
   if (raw.version !== 1) fail('version 1 attendue');
   const widths = raw.widths;

@@ -1,0 +1,264 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "accounts.schema.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    }
+  },
+  "additionalProperties": {
+    "anyOf": [
+      {
+        "type": "object",
+        "properties": {
+          "oauth": {
+            "type": "object",
+            "properties": {
+              "token": {
+                "type": "string"
+              },
+              "issuer": {
+                "type": "string"
+              },
+              "grant": {
+                "type": "string",
+                "enum": [
+                  "client_credentials",
+                  "password"
+                ]
+              },
+              "client": {
+                "type": "string",
+                "minLength": 1
+              },
+              "secret": {
+                "type": "string"
+              },
+              "user": {
+                "type": "string"
+              },
+              "password": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "grant",
+              "client"
+            ],
+            "additionalProperties": false
+          },
+          "header": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"
+          }
+        },
+        "required": [
+          "oauth"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "minLength": 1
+          },
+          "header": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "hurl": {
+            "type": "string",
+            "pattern": "\\.hurl$"
+          },
+          "header": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"
+          }
+        },
+        "required": [
+          "hurl"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "browser": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "oneOf": [
+                {
+                  "required": [
+                    "goto"
+                  ],
+                  "properties": {
+                    "goto": {
+                      "type": "string",
+                      "pattern": "^/"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "required": [
+                    "click"
+                  ],
+                  "properties": {
+                    "click": {
+                      "type": "object",
+                      "required": [
+                        "role",
+                        "name"
+                      ],
+                      "properties": {
+                        "role": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "required": [
+                    "fill"
+                  ],
+                  "properties": {
+                    "fill": {
+                      "type": "object",
+                      "required": [
+                        "label",
+                        "value"
+                      ],
+                      "properties": {
+                        "label": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "required": [
+                    "select"
+                  ],
+                  "properties": {
+                    "select": {
+                      "type": "object",
+                      "required": [
+                        "label",
+                        "option"
+                      ],
+                      "properties": {
+                        "label": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "option": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "required": [
+                    "press"
+                  ],
+                  "properties": {
+                    "press": {
+                      "type": "object",
+                      "required": [
+                        "key"
+                      ],
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "label": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "required": [
+                    "reload"
+                  ],
+                  "properties": {
+                    "reload": {
+                      "const": true
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "required": [
+                    "revisit"
+                  ],
+                  "properties": {
+                    "revisit": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "browser"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    ]
+  },
+  "title": "Comptes d'un projet du banc",
+  "description": "{\"nom\": façon d'obtenir la session} ; valeurs secrètes écrites {{nom}}"
+}

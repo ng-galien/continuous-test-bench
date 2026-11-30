@@ -64,6 +64,11 @@ export function parseAccounts(raw: unknown, dir: string, file = 'comptes'): Acco
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('objet {"nom": façon} attendu.');
   const out: Accounts = {};
   for (const [name, spec] of Object.entries(raw as Record<string, unknown>)) {
+    if (name === '$schema' && typeof spec === 'string') continue;
+    if (name === 'version' && typeof spec === 'number') {
+      if (spec !== 1) fail(`version ${spec} non prise en charge ; version 1 attendue.`);
+      continue;
+    }
     const at = (m: string) => fail(`${name} : ${m}`);
     if (!accountName.test(name)) fail(`nom de compte invalide : ${name} (minuscules, chiffres, tirets).`);
     if (!spec || typeof spec !== 'object' || Array.isArray(spec)) at('objet attendu.');
