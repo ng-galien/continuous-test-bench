@@ -10,7 +10,12 @@ type ReportContext = { pool: pg.Pool; publicUrl: string; contractOf: (project: s
 runReport(ctx, runId: number): Promise<Report>          // une exécution close
 changeReport(ctx, changeId: number): Promise<Report>    // les exécutions closes d'un changement, ses fichiers, sa réponse
 productReport(ctx, product: string): Promise<Report>    // par unité, la dernière exécution close de chaque parcours, sinon sa référence active
+baselineReport(ctx, baselineId: number): Promise<Report> // les rejeux d'une baseline, sa demande, son issue, ses versions
 cumulatedCoverage(ctx, captureIds: number[]): Promise<ReportCoverage>
+projectCoverage(ctx, project) / productCoverage(ctx, product)   // captures de sélection des références actives
+
+render(report, format)              // json | junit | lcov | cobertura : {contentType, extension, body}
+dbReportContext(pool)               // contexte bâti depuis la base : contrats des projets inscrits, adresse de l'écran
 
 toJUnit(report): string
 toLcov(report): string
@@ -27,11 +32,12 @@ validateReport(report): string[]   // erreurs ; vide pour un rapport valide
 | Champ | Contenu |
 |---|---|
 | `format` | `"ctb-report/1"` |
-| `subject` | `{kind: "run", run, project, journey}`, `{kind: "change", change, project}` ou `{kind: "product", product, label}`. `{kind: "baseline", …}` est réservé : le format le prévoit, aucun rapport ne le produit encore. |
+| `subject` | `{kind: "run", run, project, journey}`, `{kind: "change", change, project}`, `{kind: "product", product, label}` ou `{kind: "baseline", baseline, product}`. |
 | `identity` | `bench` (nom et version du paquet) ; `generatedAt` ; `rules`, empreintes des règles de comparaison des captures (`project`, `algorithm`, `value`) ; `projects`, empreintes nommées par projet (`name`, `algorithm`, `value`). L'empreinte `sources` est le sha256 des lignes `chemin\tversion\n` des sources courantes du projet, triées par chemin. La liste est ouverte à d'autres noms. |
 | `summary` | `journeys` et le nombre de parcours par issue : `clean`, `deviations`, `failed`, `interrupted`, `error`, `notReplayed`. |
 | `change` | Seulement pour un changement : fichiers changés (fonctions, lignes) et réponse du banc quand elle existe. |
-| `journeys[]` | Projet, nom, titre, unité du produit, issue, exécution (`run`) ou `null`, référence, capture, durée, pas (action décrite, issue, durée, erreur, valeurs volatiles ignorées), écarts, `fromCause` et `link`. |
+| `baseline` | Seulement pour une baseline : `id`, `product`, `requestedBy`, `startedAt`, `finishedAt`, `outcome` (`accepted`, `refused`, `error`, `null` en cours), `reason`, `versions`. |
+| `journeys[]` | Projet, nom, titre, unité du produit, issue, exécution (`run`) ou `null`, référence, capture, durée, pas (action décrite, issue, durée, erreur, valeurs volatiles ignorées, `displayDefects`), écarts, `fromCause`, `display` (`defects`, `steps` : défauts d'affichage de l'exécution, absent sans défaut) et `link`. |
 | `journeys[].deviations[]` | Écarts identiques regroupés : `ids`, `steps`, `measure`, `class` (`strict`, `budget`, `invariant`), `kind`, `reference`, `observed`, `changedFunctions`, `summary` et `link`. |
 | `causes[]` | Causes communes à plusieurs écarts (fichier supprimé, script chargé sans s'exécuter) et parcours touchés. |
 | `coverage` | Couverture cumulée des captures du rapport (voir plus bas). |
@@ -54,6 +60,7 @@ Chaque ligne significative d'un script entre dans une des trois classes suivante
 - **JUnit XML** : une `testsuite` par unité du produit (par projet pour un parcours sans unité) et un `testcase` par parcours.
   - Chaque groupe d'écarts produit un `failure` : son `type` est la classe, son `message` le résumé du groupe.
   - Les écarts d'une cause commune produisent un `failure` de type `cause`.
+  - Les défauts d'affichage d'une exécution produisent un `failure` de type `display` : un parcours en écart par ses seuls défauts d'affichage ne paraît pas passé.
   - Une exécution en échec, en erreur ou interrompue produit un `error`.
   - Un parcours non rejoué produit un `skipped`.
   - L'adresse du parcours est dans `system-out`.
@@ -72,3 +79,12 @@ Chaque ligne significative d'un script entre dans une des trois classes suivante
 | Parcours | `<publicUrl>/#/<projet>/parcours/<parcours>` |
 | Écart | adresse de son exécution suivie de `?ecart=<id>` |
 | Fichier | `<publicUrl>/#/<projet>/couverture/<chemin sans le projet>` |
+
+## Lire un rapport
+
+Le même rapport se lit de trois façons, en lecture sur la base du banc :
+- par l'API : `GET /api/v1/runs/{id}/report`, `/changes/{id}/report`, `/baselines/{id}/report` et `/products/{name}/report`, avec `?format=json|junit|lcov|cobertura` ([api.md](api.md)) ;
+- par l'outil des agents `report`, avec un seul de `run`, `change`, `baseline` et `product`, et `format` ;
+- par la commande `node bench/bin/report.ts <run|change|baseline|product> <numéro ou nom> [--format …] [--out <fichier>]`, ou `ctb report`.
+
+Les adresses d'écran partent de `CTB_PUBLIC_URL`, sinon de l'écran à l'adresse d'écoute du banc.

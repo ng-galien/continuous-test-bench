@@ -22,7 +22,7 @@ Son état est `created`, `running` (dès son premier appel), `ended` (acte de fi
 
 **Appartenance des sessions.** Une session appartient à la mission qui l'a ouverte : tout autre appelant est refusé.
 
-**Sans jeton (mode déclaré)**, les 21 outils restent servis à l'identique. L'instruction du serveur le dit. Un nom d'agent tenu par une mission en cours est refusé.
+**Sans jeton (mode déclaré)**, les 22 outils restent servis à l'identique. L'instruction du serveur le dit. Un nom d'agent tenu par une mission en cours est refusé.
 
 | Rôle | Outils |
 | --- | --- |
@@ -31,7 +31,7 @@ Son état est `created`, `running` (dès son premier appel), `ended` (acte de fi
 | `responder` | `change_response`, `replay`, `propose_replacement`, sessions, `rehearse`, `proposal_read`, `proposal_withdraw`, lectures, `feedback` |
 | `maintainer` | `feedback_follow_up`, `product_baseline`, `change_response`, `proposal_read`, lectures, `feedback` |
 
-Les lectures sont `journeys`, `deviation_read`, `coverage_read`, `display_rules` et `query`. La consigne de chaque rôle se trouve dans `bench/agent/roles/<rôle>.md` ; `mission_brief` et l'instruction du serveur rendent ce même texte.
+Les lectures sont `journeys`, `deviation_read`, `coverage_read`, `display_rules`, `query` et `report` (rapport d'une exécution, d'un changement, d'une baseline ou d'un produit, le même que celui de l'API). La consigne de chaque rôle se trouve dans `bench/agent/roles/<rôle>.md` ; `mission_brief` et l'instruction du serveur rendent ce même texte.
 
 **Gardien.** Le banc passe toutes les 5 s :
 - il expire les missions échues ;
@@ -39,6 +39,13 @@ Les lectures sont `journeys`, `deviation_read`, `coverage_read`, `display_rules`
 - il ferme toute session sans action depuis `CTB_SESSION_CLOSE_IDLE_MS` (30 min par défaut, 0 désactive).
 
 L'agent qui rappelle une session fermée par le gardien en lit la raison. Avec `CTB_MISSION_REQUIRED=1`, un appel sans jeton est refusé.
+
+**Demandeur d'une baseline.** La baseline enregistre son demandeur :
+- sous jeton de mission, c'est le nom de la mission, prouvé par son jeton ;
+- par l'API (`POST /jobs/baseline`), c'est le libellé du jeton de l'API ;
+- par l'outil `product_baseline` hors mission, c'est la valeur de `by` quand elle est donnée, sinon `mcp (mode déclaré)`.
+
+Ces deux dernières valeurs désignent le canal, ou un nom déclaré, pas une identité prouvée.
 
 **Migration.** Les tables se trouvent dans `bench/sql/migrations/0030-mission.sql`.
 
@@ -53,6 +60,8 @@ node bench/bin/mission.ts show <id>              # état, durée, résultat, jou
 node bench/bin/mission.ts stop <id> --by <nom> [--reason "…"]
 node bench/bin/mission.ts kit <id> --out <dossier>   # nouveau jeton, l'ancien est révoqué
 ```
+
+Une autre solution fait de même par l'API, sous la portée `missions:manage` : `POST /missions`, `GET /missions`, `GET /missions/{id}`, `POST /missions/{id}/stop` et `POST /missions/{id}/kit` (voir [api.md](api.md)). La lecture n'y rend jamais le jeton ni le kit.
 
 `create` et `kit` rendent le kit de lancement, et c'est le seul moment où le jeton se montre. Avec `--out`, le kit s'écrit dans trois fichiers lisibles par leur seul propriétaire :
 - `.mcp.json` : la configuration MCP avec l'en-tête du jeton ;

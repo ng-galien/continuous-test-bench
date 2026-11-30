@@ -1,8 +1,16 @@
 # API d'intégration
 
-L'API sert l'état du banc en lecture, en JSON, sous `/api/v1`. C'est un processus à part qui lit la base du banc avec le rôle `bench_reader`.
+L'API sert l'état du banc, ses rapports et sa couverture en JSON sous `/api/v1`. Elle inscrit aussi des tâches de rejeu et de baseline, et gère les missions d'agents.
+
+C'est un processus à part. Il lit la base du banc avec le rôle `bench_reader`. Il n'y écrit que deux choses :
+- une ligne de la table `job` par tâche demandée ;
+- une mission et son jeton, par les fonctions de `bench/src/missions.ts`, qui en consignent aussi les événements dans le journal du banc.
+
+Il n'écrit dans aucune autre table. Le rejeu et la baseline sont exécutés par le processus du banc, qui prend les tâches inscrites.
 
 ## Lancer
+
+`ctb up` démarre l'API avec le banc. Seule :
 
 ```sh
 node bench/bin/api.ts
@@ -14,26 +22,39 @@ node bench/bin/api.ts
 | `CTB_API_PORT` | `4473` | Port d'écoute |
 | `CTB_API_PG_HOST`, `CTB_API_PG_PORT` | socket et port de la base du banc | Base lue |
 | `CTB_API_PG_USER` | `bench_reader` | Rôle de lecture |
+| `CTB_API_PG_WRITER_USER` | `bench` | Rôle d'écriture des tâches et des missions |
 | `CTB_API_POLL_MS` | `1000` | Relecture des événements pour le flux |
+| `CTB_PUBLIC_URL` | l'écran, `http://<listen>:<ports.screen>/` | Base des adresses d'écran dans les rapports |
 
 Hors de `127.0.0.1`, `::1` et `localhost`, le serveur refuse de démarrer tant qu'aucun jeton actif n'existe.
 
-La table des jetons est créée par la migration `bench/sql/migrations/0020-api.sql`. Sans elle, les routes protégées rendent `503 token_store_missing`.
+La table des jetons est créée par la migration `bench/sql/migrations/0020-api.sql`. Sans elle, les routes protégées rendent `503 token_store_missing`. La table des tâches et les portées `jobs:run` et `missions:manage` viennent de `0040-jobs.sql`.
 
 ## Jetons
 
 ```sh
-node bench/bin/api-token.ts create --label ci --scopes bench:read,events:read
+node bench/bin/api-token.ts create --label ci --scopes bench:read,jobs:run
+node bench/bin/api-token.ts create --label tableau          # lecture seule : bench:read, events:read
 node bench/bin/api-token.ts list
 node bench/bin/api-token.ts revoke <id>
 ```
 
 Le jeton s'affiche une seule fois, à sa création ; la base n'en garde que l'empreinte SHA-256. On l'envoie dans l'en-tête `Authorization: Bearer <jeton>`.
 
+Sans `--scopes`, un jeton reçoit `bench:read` et `events:read`, et rien d'autre. `jobs:run` et `missions:manage` se demandent en les nommant.
+
 | Portée | Ouvre |
 |---|---|
-| `bench:read` | produits, projets, parcours, références, exécutions, écarts, changements, propositions |
+| `bench:read` | produits, projets, parcours, références, exécutions, écarts, changements, propositions, rapports, couverture, baselines, lecture des tâches |
 | `events:read` | `/events`, `/events/stream` |
+| `jobs:run` | `POST /jobs/replay`, `POST /jobs/baseline` (une ligne `job`), lecture des tâches |
+| `missions:manage` | `/missions` : création, lecture, arrêt, kit |
+
+`jobs:run` n'inscrit qu'une tâche : le banc seul rejoue ou lance la baseline, avec ses règles (une baseline à la fois par produit, plafonds de rejeux). Le libellé du jeton est le demandeur de la tâche, du rejeu et de la baseline.
+
+`missions:manage` lance un agent avec les pouvoirs du rôle choisi : un mainteneur peut lancer une baseline par son outil `product_baseline` sans que le jeton porte `jobs:run` ; un proposant dépose des propositions. Cette portée se donne avec la même prudence que ces pouvoirs.
+
+La lecture des missions exige aussi `missions:manage`. Une mission dit quel agent agit, sur quel projet, avec quel objectif et quelles limites : c'est l'information de qui gère les agents, pas une ressource de test.
 
 `/health`, `/openapi.json`, `/schemas` et `/schemas/{name}` se lisent sans jeton.
 
@@ -54,16 +75,55 @@ Le jeton s'affiche une seule fois, à sa création ; la base n'en garde que l'em
 | `GET /deviations?run=`, `/deviations/{id}` | écarts ; détail avec pas de référence, pas observé et trace |
 | `GET /changes?project=`, `/changes/{id}` | changements de code ; détail avec la réponse du banc |
 | `GET /proposals?project=&journey=&state=`, `/proposals/{id}` | propositions et leur décision |
+| `GET /runs/{id}/report?format=` | rapport d'une exécution close |
+| `GET /changes/{id}/report?format=` | rapport d'un changement |
+| `GET /baselines/{id}/report?format=` | rapport d'une baseline |
+| `GET /products/{name}/report?format=` | rapport d'un produit |
+| `GET /projects/{project}/coverage`, `/products/{name}/coverage` | couverture des références actives |
+| `GET /products/{name}/baselines`, `/products/{name}/baselines/latest`, `/baselines/{id}` | baselines d'un produit : liste, dernière, fiche avec versions et rejeux |
+| `POST /jobs/replay` `{project, journey, account?}` | tâche de rejeu d'un parcours |
+| `POST /jobs/baseline` `{product}` | tâche de baseline d'un produit |
+| `GET /jobs?kind=&state=`, `/jobs/{id}` | tâches |
+| `POST /missions`, `GET /missions?state=&project=`, `GET /missions/{id}` | missions d'agents |
+| `POST /missions/{id}/stop` `{reason?}`, `POST /missions/{id}/kit` | arrêt, kit neuf |
 | `GET /events?after=&kind=&project=` | événements du banc |
 | `GET /events/stream?after=&kind=&project=` | flux `text/event-stream` |
 
+Exécutions, changements, produits, baselines et tâches portent `links.report`, l'adresse de leur rapport ; projets et produits portent `links.coverage`. Une exécution porte `displayDefectCount`, ses défauts d'affichage : une exécution en écart peut n'avoir que ceux-là, sans ligne d'écart.
+
 Un parcours se désigne par son projet et son nom. Toute ressource qui nomme un parcours le rend sous la forme `journey: {project, name}`. Le filtre `journey` s'emploie donc toujours avec `project`.
+
+## Rapports
+
+`format` vaut `json` (défaut : rapport `ctb-report/1`, schéma à `/schemas/ctb-report`), `junit` ou `cobertura` (`application/xml`), `lcov` (`text/plain`). Le contrat est décrit dans [rapports.md](rapports.md). Une exécution en cours rend `409 run_in_progress`.
+
+## Tâches
+
+```sh
+curl -X POST -H "Authorization: Bearer $JETON" -H 'Idempotency-Key: ci-1234' \
+  -d '{"project": "sample-app", "journey": "creation-livre"}' http://127.0.0.1:4473/api/v1/jobs/replay
+```
+
+- La réponse est `202`, avec la tâche (`state: queued`) et son adresse dans `Location`.
+- La même demande avec la même `Idempotency-Key` rend la même tâche, en `200`. La même clé avec une autre demande rend `409 idempotency_conflict`.
+- Une baseline du produit en attente ou en cours rend `409 baseline_running`, avec la tâche (`details.job`) ou la baseline (`details.baseline`).
+- La tâche passe à `running`, puis à `succeeded` ou à `failed` (`error` dit le refus du banc). Elle rend alors `run` ou `baseline`, et leurs adresses dans `links`.
+- Une tâche en cours quand le banc s'arrête est close en `failed`, « arrêt du banc pendant la tâche », au démarrage suivant.
+
+## Missions
+
+`POST /missions` prend `{role, objective, agent, project?, product?, unit?, limits?, expiresIn?}` (`expiresIn` : `30m`, `2h`…). Il rend `201` avec `{mission, kit}`. La mission est créée au nom du jeton (`createdBy`). `POST /missions/{id}/kit` rend un kit neuf et révoque l'ancien jeton. Le kit vise le serveur des outils à l'adresse d'écoute du banc.
+
+`GET /missions` et `GET /missions/{id}` ne rendent jamais le secret d'un jeton de mission ni un kit : seuls `POST /missions` et `POST /missions/{id}/kit` le rendent, une fois. `POST /missions/{id}/stop` arrête la mission au nom du jeton (`stoppedBy`). Le kit et les rôles sont décrits dans [missions.md](missions.md).
 
 ## États
 
 | Ressource | Codes |
 |---|---|
 | Exécution | `running`, `clean`, `deviations`, `failed`, `interrupted`, `error` |
+| Baseline | `running`, `accepted`, `refused`, `error` |
+| Tâche | `queued`, `running`, `succeeded`, `failed` |
+| Mission | `created`, `running`, `ended`, `stopped`, `expired` |
 | Proposition | `pending`, `validated`, `rejected`, `withdrawn` |
 | Phase d'un projet | `idle`, `change-detected`, `app-restarting`, `replaying`, `other` (`label` donne le libellé du banc) |
 | Instance d'un projet | `reachable`, `unreachable`, `unknown` |
@@ -73,7 +133,7 @@ Un parcours se désigne par son projet et son nom. Toute ressource qui nomme un 
 Chaque liste rend `{items, next}`. Pour lire la page suivante, on repasse `next` en `?cursor=`. `next` vaut `null` à la dernière page. `?limit=` va de 1 à 500 (50 par défaut).
 
 L'ordre est stable :
-- exécutions, changements, propositions et écarts : du plus récent au plus ancien ;
+- exécutions, changements, propositions, écarts, baselines, tâches et missions : du plus récent au plus ancien ;
 - écarts d'une exécution et événements : par identifiant croissant ;
 - produits, projets et parcours : par nom.
 
@@ -87,13 +147,15 @@ Toute erreur a la même forme :
 
 | Code | Statut |
 |---|---|
-| `invalid_parameter`, `invalid_cursor` | 400 |
+| `invalid_parameter`, `invalid_cursor`, `invalid_body` | 400 |
 | `unauthorized` | 401 |
 | `forbidden` | 403 |
 | `not_found` | 404 |
 | `method_not_allowed` | 405 |
+| `baseline_running`, `idempotency_conflict`, `run_in_progress`, `refused` (refus du banc, message en clair) | 409 |
+| `payload_too_large` | 413 |
 | `internal` | 500 |
-| `token_store_missing`, `database_unavailable` | 503 |
+| `token_store_missing`, `database_unavailable`, `writer_unavailable` | 503 |
 
 ## Événements et reprise
 
