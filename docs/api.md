@@ -23,8 +23,12 @@ node bench/bin/api.ts
 | `CTB_API_PG_HOST`, `CTB_API_PG_PORT` | socket et port de la base du banc | Base lue |
 | `CTB_API_PG_USER` | `bench_reader` | Rôle de lecture |
 | `CTB_API_PG_WRITER_USER` | `bench` | Rôle d'écriture des tâches et des missions |
+| `CTB_API_PG_ADMIN_USER` | `bench` | Rôle de gestion des jetons (`ctb api`) |
 | `CTB_API_POLL_MS` | `1000` | Relecture des événements pour le flux |
 | `CTB_PUBLIC_URL` | l'écran, `http://<listen>:<ports.screen>/` | Base des adresses d'écran dans les rapports |
+
+Chaque variable a sa clé dans la configuration du banc (`api.*`, `reports.publicUrl`), voir [exploitation](exploitation.md) ;
+`ctb config` affiche leur valeur et leur origine.
 
 Hors de `127.0.0.1`, `::1` et `localhost`, le serveur refuse de démarrer tant qu'aucun jeton actif n'existe.
 

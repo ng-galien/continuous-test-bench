@@ -27,6 +27,22 @@ OTLP 4471, écran 4472, API 4473, ou les ports de la configuration du banc).
 
 `traces.protocol`, `traces.propagation` et `coverage.browser.adapter` sont admis et sans effet.
 
+## Mesure du démarrage
+
+Avec `--inspect-wait=<adresse>` dans `start.command`, l'application attend un débogueur avant d'exécuter son premier code. Le
+banc s'y joint, lance la couverture précise, puis libère l'application. Ce qui s'exécute jusqu'à la première réponse de la
+route de santé est la couverture du démarrage : publiée dans `bench_state.projects[].serverLoaded.startup`, attribuée à aucun
+pas, et classée « au démarrage seulement » par `coverage_read`, l'écran et les rapports.
+
+- L'application reste figée tant que le banc ne s'y joint pas : banc arrêté, ou redémarrage par `--watch` pendant que le banc
+  est arrêté.
+- Les lignes de la route de santé, appelée par le banc, comptent avec le démarrage.
+- `ctb up` démarre le banc avant les applications ; `ctb project add` inscrit le projet avant de lancer son application.
+
+Avec `--inspect` ou `--inspect-brk`, le banc se joint à un processus déjà en marche : aucune mesure du démarrage, une ligne
+de niveau module d'un script chargé est classée au démarrage seulement, le corps d'une fonction d'amorçage est sans
+exécution attestée.
+
 ## Chargement et inscription
 
 Le banc vérifie le contrat d'un projet chaque fois qu'il le charge, et `ctb project add` avant de l'inscrire ; les règles et
