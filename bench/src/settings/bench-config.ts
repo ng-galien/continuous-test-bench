@@ -21,7 +21,9 @@ export type BenchConfig = {
   replay: { parallel: number; runTimeoutMs: number; stepTimeoutMs: number; restartWaitMs: number };
   sessions: { restartWaitMs: number; headless: boolean };
   browser: { quietMs: number; minWaitMs: number; actionTimeoutAfterCauseMs: number };
-  api: { listen: string; pollMs: number; database: { host: string; port: number; user: string; name: string } };
+  api: { listen: string; pollMs: number; database: { host: string; port: number; user: string; name: string; writerUser: string; adminUser: string } };
+  jobs: { pollMs: number; concurrency: number };
+  reports: { publicUrl: string };
 };
 
 /** Dossiers tirés du dossier d'état. */
@@ -68,7 +70,7 @@ export function isLoopback(address: string): boolean {
 /** Hôte d'une adresse dans une URL : entre crochets pour IPv6. */
 export const urlHost = (address: string) => (address.includes(':') ? `[${address}]` : address);
 
-type Kind = 'port' | 'ms' | 'ms0' | 'count' | 'count0' | 'connections' | 'listen' | 'host' | 'text' | 'dir' | 'bool';
+type Kind = 'port' | 'ms' | 'ms0' | 'ms50' | 'count' | 'count0' | 'connections' | 'listen' | 'host' | 'text' | 'dir' | 'bool';
 
 type Value = string | number | boolean | null;
 
@@ -107,6 +109,11 @@ const keys: KeySpec[] = [
   { key: 'api.database.port', env: 'CTB_API_PG_PORT', kind: 'port', def: null },
   { key: 'api.database.user', env: 'CTB_API_PG_USER', kind: 'text', def: 'bench_reader' },
   { key: 'api.database.name', env: 'CTB_API_PG_DATABASE', kind: 'text', def: 'bench' },
+  { key: 'api.database.writerUser', env: 'CTB_API_PG_WRITER_USER', kind: 'text', def: 'bench' },
+  { key: 'api.database.adminUser', env: 'CTB_API_PG_ADMIN_USER', kind: 'text', def: 'bench' },
+  { key: 'jobs.pollMs', env: 'CTB_JOB_POLL_MS', kind: 'ms50', def: 1000 },
+  { key: 'jobs.concurrency', env: 'CTB_JOB_CONCURRENCY', kind: 'count', def: 2 },
+  { key: 'reports.publicUrl', env: 'CTB_PUBLIC_URL', kind: 'text', def: null },
 ];
 
 /** Clés admises dans le fichier, avec la variable qui l'emporte sur chacune. */
@@ -118,6 +125,7 @@ const expectedOf: Record<Kind, string> = {
   port: 'entier de 1 à 65535',
   ms: 'entier positif de millisecondes',
   ms0: 'entier de millisecondes, 0 ou plus',
+  ms50: 'entier de 50 millisecondes ou plus',
   count: 'entier de 1 ou plus',
   count0: 'entier de 0 ou plus',
   connections: 'entier de 5 à 10000',
@@ -154,6 +162,7 @@ function check(spec: KeySpec, value: unknown, source: string, fromText: boolean)
   if (spec.kind === 'port' && !(num >= 1 && num <= 65535)) fail();
   if ((spec.kind === 'ms' || spec.kind === 'count') && !(num >= 1)) fail();
   if ((spec.kind === 'ms0' || spec.kind === 'count0') && !(num >= 0)) fail();
+  if (spec.kind === 'ms50' && !(num >= 50)) fail();
   if (spec.kind === 'connections' && !(num >= 5 && num <= 10000)) fail();
   return num;
 }
@@ -220,7 +229,7 @@ function nest(values: Record<string, Value>): BenchConfig {
   return out as BenchConfig;
 }
 
-/** Valeurs tirées d'une autre : la base de l'API est celle du banc. */
+/** Valeurs tirées d'une autre : la base de l'API est celle du banc, l'adresse publique est celle de l'écran. */
 function derive(values: Record<string, Value>, origins: Record<string, string>) {
   if (values['api.database.host'] === null) {
     values['api.database.host'] = pathsOf(values.stateDir as string).pg;
@@ -229,6 +238,10 @@ function derive(values: Record<string, Value>, origins: Record<string, string>) 
   if (values['api.database.port'] === null) {
     values['api.database.port'] = values['ports.pg'];
     origins['api.database.port'] = 'défaut (ports.pg)';
+  }
+  if (values['reports.publicUrl'] === null) {
+    values['reports.publicUrl'] = `http://${urlHost(values.listen as string)}:${values['ports.screen']}/`;
+    origins['reports.publicUrl'] = 'défaut (écran sur listen)';
   }
 }
 

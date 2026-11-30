@@ -3,8 +3,9 @@ import { parseArgs } from 'node:util';
 import pg from 'pg';
 import { defaultScopes, newTokenSecret, scopes, tokenHash } from '../src/api/auth.ts';
 import { apiSettings } from '../src/api/settings.ts';
+import { apiAdminUser } from '../src/config.ts';
 
-/** Jetons de l'API : create, list, revoke. Écrit dans la base du banc en rôle bench. */
+/** Jetons de l'API : create, list, revoke. Écrit dans la base du banc avec le rôle api.database.adminUser. */
 const usage = `Usage :
   node bench/bin/api-token.ts create --label <nom> [--scopes <portées séparées par des virgules>]
       portées : ${scopes.join(', ')} ; sans --scopes : ${defaultScopes.join(', ')} (lecture seule).
@@ -19,7 +20,7 @@ const { values, positionals } = parseArgs({
 const [command, arg] = positionals;
 
 const settings = apiSettings();
-const pool = new pg.Pool({ ...settings.database, user: process.env.CTB_API_PG_ADMIN_USER || 'bench', max: 1, connectionTimeoutMillis: 3000 });
+const pool = new pg.Pool({ ...settings.database, user: apiAdminUser(), max: 1, connectionTimeoutMillis: 3000 });
 
 function fail(message: string): never {
   console.error(message);

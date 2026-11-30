@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { coupleName } from './accounts.ts';
 import { baseline } from './baseline.ts';
 import { BenchError } from './common.ts';
+import { jobConcurrency, jobPollMs } from './config.ts';
 import type { Project } from './project.ts';
 import { agentReplay } from './selection.ts';
 
@@ -166,10 +167,8 @@ export async function failOrphanJobs(pool: Pick<pg.Pool, 'query'>): Promise<numb
   return rows.map((r) => r.id);
 }
 
-/** Intervalle de prise des tâches, en millisecondes (CTB_JOB_POLL_MS, 1000 par défaut). */
-export const jobPollMs = (env: NodeJS.ProcessEnv = process.env) => Math.max(50, Number(env.CTB_JOB_POLL_MS || 1000));
-/** Tâches exécutées en même temps (CTB_JOB_CONCURRENCY, 2 par défaut) ; une seule baseline à la fois. */
-export const jobConcurrency = (env: NodeJS.ProcessEnv = process.env) => Math.max(1, Math.floor(Number(env.CTB_JOB_CONCURRENCY || 2)));
+/** Intervalle de prise des tâches (jobs.pollMs) et tâches exécutées en même temps (jobs.concurrency) ; une seule baseline à la fois. */
+export { jobConcurrency, jobPollMs };
 
 export type JobBench = { shared: { pool: pg.Pool }; projects: ReadonlyMap<string, Project> };
 

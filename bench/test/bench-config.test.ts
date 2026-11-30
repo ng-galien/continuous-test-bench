@@ -124,7 +124,9 @@ test('réglages du moteur, des missions et de l\'API : valeurs d\'aujourd\'hui, 
   assert.equal(d.limits.maxAgentSessions, 8);
   assert.equal(d.limits.maxAgentReplays, 4);
   assert.equal(d.missions.required, false);
-  assert.deepEqual(d.api, { listen: '127.0.0.1', pollMs: 1000, database: { host: path.join(pkg, '.data', 'pg'), port: 5470, user: 'bench_reader', name: 'bench' } });
+  assert.deepEqual(d.api, { listen: '127.0.0.1', pollMs: 1000, database: { host: path.join(pkg, '.data', 'pg'), port: 5470, user: 'bench_reader', name: 'bench', writerUser: 'bench', adminUser: 'bench' } });
+  assert.deepEqual(d.jobs, { pollMs: 1000, concurrency: 2 });
+  assert.equal(d.reports.publicUrl, 'http://127.0.0.1:4472/');
 
   fs.writeFileSync(path.join(pkg, 'ctb.config.json'), JSON.stringify({ missions: { required: true }, api: { database: { user: 'lecteur' } }, limits: { sessionCloseIdleMs: 0 } }));
   const loaded = loadBenchConfig({
@@ -161,4 +163,20 @@ test('migrations : base plus récente que le banc, migration changée ou absente
   assert.throws(() => planMigrations([m(1), m(10)], [a(1), a(10), a(20)]), /schéma 20 ; ce banc connaît le schéma jusqu'à 10/);
   assert.throws(() => planMigrations([m(1), m(10)], [a(1, 'autre')]), /0001-x\.sql a changé/);
   assert.throws(() => planMigrations([m(1), m(10)], [a(1), a(5)]), /0005-x\.sql, appliquée à la base, manque/);
+});
+
+test('rôles de l\'API, tâches et adresse publique : variables d\'aujourd\'hui, origine, refus', () => {
+  const pkg = packageIn(scratch(), true);
+  const loaded = loadBenchConfig({
+    env: { CTB_API_PG_WRITER_USER: 'ecrivain', CTB_API_PG_ADMIN_USER: 'admin', CTB_JOB_POLL_MS: '300', CTB_JOB_CONCURRENCY: '3', CTB_PUBLIC_URL: 'https://banc.example/' },
+    packageDir: pkg,
+  });
+  assert.equal(loaded.config.api.database.writerUser, 'ecrivain');
+  assert.equal(loaded.config.api.database.adminUser, 'admin');
+  assert.deepEqual(loaded.config.jobs, { pollMs: 300, concurrency: 3 });
+  assert.equal(loaded.config.reports.publicUrl, 'https://banc.example/');
+  assert.equal(loaded.origins['jobs.pollMs'], 'variable CTB_JOB_POLL_MS');
+  assert.equal(loadBenchConfig({ env: { CTB_LISTEN: '::1', CTB_SCREEN_PORT: '4600' }, packageDir: pkg }).config.reports.publicUrl, 'http://[::1]:4600/');
+  assert.throws(() => loadBenchConfig({ env: { CTB_JOB_POLL_MS: '10' }, packageDir: pkg }), /jobs\.pollMs.*50 millisecondes/);
+  assert.throws(() => loadBenchConfig({ env: { CTB_JOB_CONCURRENCY: '0' }, packageDir: pkg }), /jobs\.concurrency/);
 });

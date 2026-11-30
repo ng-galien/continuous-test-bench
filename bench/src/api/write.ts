@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { listen, ports } from '../config.ts';
+import { apiWriterUser, listen, ports } from '../config.ts';
 import { ApiError } from './errors.ts';
 import { apiSettings } from './settings.ts';
 
@@ -8,13 +8,13 @@ import { apiSettings } from './settings.ts';
  * (la mission et son jeton, par bench/src/missions.ts, sous missions:manage) ; toute autre route lit en bench_reader.
  */
 
-/** Rôle de la base employé pour écrire (CTB_API_PG_WRITER_USER, bench par défaut). */
-export const apiWriterUser = (env: NodeJS.ProcessEnv = process.env) => env.CTB_API_PG_WRITER_USER || 'bench';
+/** Rôle de la base employé pour écrire : api.database.writerUser. */
+export { apiWriterUser };
 
 /** Pool en écriture : même base que la lecture, rôle d'écriture, deux connexions. */
-export function apiWriterPool(env: NodeJS.ProcessEnv = process.env): pg.Pool {
+export function apiWriterPool(): pg.Pool {
   const { database } = apiSettings();
-  const pool = new pg.Pool({ ...database, user: apiWriterUser(env), max: 2, connectionTimeoutMillis: 3000, statement_timeout: 15000 });
+  const pool = new pg.Pool({ ...database, user: apiWriterUser(), max: 2, connectionTimeoutMillis: 3000, statement_timeout: 15000 });
   pool.on('error', () => {});
   return pool;
 }

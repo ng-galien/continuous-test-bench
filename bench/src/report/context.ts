@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { BenchError } from '../common.ts';
-import { listen, loadProject, ports, type Contract } from '../config.ts';
+import { loadProject, reportPublicUrl, type Contract } from '../config.ts';
 import { baselineReport, changeReport, productReport, runReport } from './collect.ts';
 import type { ReportContext } from './coverage.ts';
 import type { Report } from './model.ts';
@@ -8,12 +8,8 @@ import type { Report } from './model.ts';
 /** Objet d'un rapport demandé. */
 export type ReportTarget = { kind: 'run'; id: number } | { kind: 'change'; id: number } | { kind: 'baseline'; id: number } | { kind: 'product'; name: string };
 
-/** Adresse publique de l'écran pour les liens des rapports (CTB_PUBLIC_URL, sinon l'écran sur l'adresse d'écoute du banc). */
-export function reportPublicUrl(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.CTB_PUBLIC_URL) return env.CTB_PUBLIC_URL;
-  const host = listen.includes(':') ? `[${listen}]` : listen;
-  return `http://${host}:${ports.screen}/`;
-}
+/** Adresse publique de l'écran pour les liens des rapports : reports.publicUrl, sinon l'écran sur l'adresse d'écoute du banc. */
+export { reportPublicUrl };
 
 export function reportContextOf(pool: pg.Pool, contractOf: (project: string) => Contract | undefined, publicUrl = reportPublicUrl()): ReportContext {
   return { pool, publicUrl, contractOf };

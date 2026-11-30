@@ -63,6 +63,11 @@ export const maxAgentSessions = () => c.limits.maxAgentSessions;
 export const maxAgentReplays = () => c.limits.maxAgentReplays;
 export const missionRequired = () => c.missions.required;
 export const apiListen = () => c.api.listen;
+export const apiWriterUser = () => c.api.database.writerUser;
+export const apiAdminUser = () => c.api.database.adminUser;
+export const jobPollMs = () => c.jobs.pollMs;
+export const jobConcurrency = () => c.jobs.concurrency;
+export const reportPublicUrl = () => c.reports.publicUrl;
 
 export type SourceDir = {
   dir: string;
