@@ -440,7 +440,11 @@ async function versionCommand() {
   const expected = expectedSchema(known);
   console.log(`continuous-test-bench ${version}`);
   console.log(`schéma attendu      ${expected} (${known.at(-1)?.name ?? 'aucune migration'})`);
-  if (!configFault && clusterRunning()) {
+  if (configFault) {
+    console.log('schéma de la base   non lu : configuration du banc fautive');
+    console.error(configFault.message);
+    process.exitCode = 1;
+  } else if (clusterRunning()) {
     const pool = connect('bench_reader', 1);
     try {
       const v = await schemaVersion(pool);
