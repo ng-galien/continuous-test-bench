@@ -45,9 +45,8 @@ npx ctb doctor
 Hors d'un checkout, le dossier d'état par défaut est `$XDG_STATE_HOME/continuous-test-bench`, sinon
 `~/.local/state/continuous-test-bench` ; `CTB_STATE_DIR` le change.
 
-Limite actuelle : installé depuis l'archive, `ctb` lit encore ses migrations et la page de l'écran sous `bench/` à la racine
-du paquet, qui n'en contient que `dist/`. `ctb help`, `ctb config` et `ctb doctor` répondent ; `ctb --version`,
-`ctb up` et `ctb screen` échouent tant que ces chemins ne sont pas lus depuis `dist/`.
+Installé depuis l'archive, `ctb` lit ses migrations dans `dist/sql/migrations`, ses schémas dans `dist/schemas` et ses
+commandes dans `dist/bin` : `ctb --version` et `ctb up` répondent. La page de l'écran se lit sous `dist/screen`.
 
 ## Image de conteneur
 
@@ -63,4 +62,4 @@ lance `ctb up` puis suit le journal du banc ; `docker compose stop` l'arrête pa
 
 Dans ce passage, le banc en conteneur n'est joignable que de l'intérieur du conteneur (`docker compose exec bench …`) :
 il écoute sur la boucle locale et la composition ne publie aucun port. L'accès depuis l'hôte attend la décision sur un banc
-joignable hors de la machine. La limite de l'archive ci-dessus vaut aussi pour l'image.
+joignable hors de la machine.

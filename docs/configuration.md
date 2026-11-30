@@ -21,17 +21,27 @@ Chemins relatifs au dossier du projet, sans en sortir. Les fichiers et dossiers 
 `rules`, `invariants`, `display`, `accounts`. Les gabarits `${NOM}` de `start.env` se limitent aux noms que fournit le banc :
 `PGHOST`, `PGPORT`, `PGUSER`, `CTB_PG_PORT`, `OTLP_TRACES_ENDPOINT`.
 
-Ports : le port de `baseUrl` est celui de `start.env.APP_PORT` quand il est donné ; le port de `--inspect=` dans `start.command`
-est celui de `coverage.server.address`. Un port n'est employé que par un projet et jamais par le banc (base 5470, MCP 4470,
-OTLP 4471, écran 4472, API 4473, ou leurs variables `CTB_*_PORT`).
+Ports : le port de `baseUrl` est celui de `start.env.APP_PORT` quand il est donné ; le port de `--inspect=`, `--inspect-brk=`
+ou `--inspect-wait=` dans `start.command` est celui de `coverage.server.address`. Un port n'est employé que par un projet et jamais par le banc (base 5470, MCP 4470,
+OTLP 4471, écran 4472, API 4473, ou les ports de la configuration du banc).
 
 `traces.protocol`, `traces.propagation` et `coverage.browser.adapter` sont admis et sans effet.
+
+## Chargement et inscription
+
+Le banc vérifie le contrat d'un projet chaque fois qu'il le charge, et `ctb project add` avant de l'inscrire ; les règles et
+les invariants sont vérifiés à leur lecture. Une faute arrête le chargement et nomme le fichier, la clé et la raison :
+`Contrat fautif : notes/bench/contract.json : health : chemin commençant par / attendu.` L'inscription refuse aussi un port
+déjà employé par un projet inscrit ou par le banc, port de l'API compris.
 
 ## Secrets
 
 Deux sources, par nom : le fichier JSON que nomme `secrets` (`{"nom": "valeur"}`, hors dépôt) et les variables
 d'environnement `CTB_SECRET_<nom>`. Un secret présent aux deux endroits prend la valeur de l'environnement. Un fichier nommé
 absent n'apporte aucun secret ; illisible, au JSON invalide ou à valeur non textuelle, il est une faute qui le nomme.
+
+Le moteur, `ctb hurl --run`, la CI (`bench/bin/ci.ts`) et le test projeté lisent les secrets de cette seule façon ; le
+test projeté reçoit de la CI les variables `CTB_SECRET_<nom>`.
 
 Secrets attendus : les `{{nom}}` du fichier des comptes et des fichiers `.hurl` qu'il nomme (hors captures, `account_token`
 et `account_cookie`), et `ciSecrets`. La vérification les liste attendus, présents (avec leur source) et manquants, sans
@@ -40,7 +50,7 @@ aucune valeur.
 ## Commandes
 
 ```
-node bench/bin/config-check.ts <dossier de projet>… [--product <product.json>] [--json]
+ctb config check <dossier de projet>… [--product <product.json>] [--json]
 ```
 
 Vérifie les projets donnés et une déclaration de produit, banc arrêté ou en marche : une ligne par fichier, `conforme`, ou
@@ -48,8 +58,17 @@ Vérifie les projets donnés et une déclaration de produit, banc arrêté ou en
 1 sur faute ; `--json` rend le même verdict en JSON.
 
 ```
-node bench/bin/project-init.ts <dossier> [--name <nom>] [--port <port>]
+ctb project init <dossier> [--name <nom>] [--port <port>]
 ```
 
 Écrit `bench/contract.json`, `bench/rules.json` et `bench/invariants.json` conformes, avec `$schema` ; un fichier déjà
 présent est gardé. Le nom vient du dossier, le port par défaut est 4460.
+
+Les deux commandes se lancent aussi directement : `node bench/bin/config-check.ts`, `node bench/bin/project-init.ts`.
+
+## API d'intégration
+
+`ctb up` démarre l'API sur `api.listen` (127.0.0.1 par défaut) et `ports.api` (4473) ; les clés et variables sont dans
+[exploitation](exploitation.md). Hors de la boucle locale, l'API refuse de démarrer tant qu'aucun jeton actif n'existe ;
+avec un jeton actif, elle écoute à l'adresse réglée et `ctb status` le signale. Cette règle est provisoire : un banc
+joignable hors de la machine attend la décision du propriétaire.
