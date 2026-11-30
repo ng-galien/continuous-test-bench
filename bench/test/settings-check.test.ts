@@ -2,14 +2,22 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { benchPorts, checkSettings, reportText } from '../src/settings/check.ts';
 import { initProject } from '../src/settings/init.ts';
 import { staleSchemas } from '../src/settings/schemas.ts';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-settings-'));
+const made: string[] = [];
+const tmp = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-settings-'));
+  made.push(dir);
+  return dir;
+};
+after(() => {
+  for (const dir of made) fs.rmSync(dir, { recursive: true, force: true });
+});
 const noEnv = {};
 
 function project(name: string, port = 4600) {

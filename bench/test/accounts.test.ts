@@ -10,6 +10,7 @@ import type { Project } from '../src/project.ts';
 
 const base = 'http://127.0.0.1:4461';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-comptes-'));
+test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 fs.mkdirSync(path.join(dir, 'bench'));
 fs.writeFileSync(path.join(dir, 'bench', 'connexion.hurl'), `# Ouvrir une session\nPOST ${base}/session\n{"password": "{{pw}}"}\nHTTP 201\n[Captures]\naccount_token: jsonpath "$.token"\n`);
 

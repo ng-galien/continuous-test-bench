@@ -124,9 +124,10 @@ test('attente bornée : la requête se rejoue jusqu\'à ce que ses assertions ti
   const fs = await import('node:fs');
   const os = await import('node:os');
   const path = await import('node:path');
-  const secrets = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-')), 'secrets.json');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-'));
+  const secrets = path.join(dir, 'secrets.json');
   fs.writeFileSync(secrets, JSON.stringify({ key: 'cle-secrete' }));
-  const contract = { baseUrl: origin, sources: [], secrets } as any;
+  const contract = { name: 'essai', dir, baseUrl: origin, sources: [], secrets } as any;
   const pool = { query: async () => ({ rows: [{ n: 9 }] }) } as any;
   const coverage = { hold: async () => {}, release: async () => [] } as any;
   const [login, poll] = parseHurl(`# Se connecter\nGET ${origin}/login\nAuthorization: Key {{key}}\n\n# Attendre la fin\nGET ${origin}/job\n[Options]\nretry: 5\nretry-interval: 10ms\nHTTP 200\n[Asserts]\njsonpath "$.state" == "done"\n`, origin);
@@ -145,6 +146,7 @@ test('attente bornée : la requête se rejoue jusqu\'à ce que ses assertions ti
     assert.deepEqual(c.measures.http!.failed, [{ ok: false, expected: 'jsonpath "$.state" == "done"', actual: '"pending"' }]);
   } finally {
     server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -239,9 +241,6 @@ test('le banc relit et vérifie tout texte qu\'il écrit : clés entière, texte
 });
 
 test('accolades doubles d\'une réponse écrites \\u{7b}, relues comme du texte ; liste de valeurs par contains', async () => {
-  const fs = await import('node:fs');
-  const os = await import('node:os');
-  const path = await import('node:path');
   const { rereadText } = await import('../src/hurl.ts');
   const app = 'http://127.0.0.1:4460';
   const [login, add] = parseHurl(
@@ -264,5 +263,4 @@ test('accolades doubles d\'une réponse écrites \\u{7b}, relues comme du texte 
   const response = (b: ReturnType<typeof pass>) => ({ status: 201, headers: Object.entries(b.headers) as [string, string][], setCookies: [], text: JSON.stringify(b.body), json: b.body });
   const login1 = { status: 201, headers: [] as [string, string][], setCookies: [], text: '{"token":"jeton"}', json: { token: 'jeton' } };
   assert.deepEqual(rereadText(text, app, [{ response: login1, vars: {} }, { response: response(second), vars: { ...second.vars, y: 'piège', b: 'piège', z: 'piège', t: 'piège' } }]), []);
-  fs.writeFileSync(path.join(os.tmpdir(), 'ctb-accolades.hurl'), text);
 });

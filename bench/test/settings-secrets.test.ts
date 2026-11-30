@@ -2,12 +2,18 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { hurlCaptures, readSecrets, secretNamesIn, secretsInventory } from '../src/settings/secrets.ts';
 import { SettingsError } from '../src/settings/versions.ts';
 
+const made: string[] = [];
+after(() => {
+  for (const dir of made) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 const project = (secrets?: string) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-secrets-'));
+  made.push(dir);
   fs.mkdirSync(path.join(dir, 'bench'));
   if (secrets !== undefined) fs.writeFileSync(path.join(dir, 'bench/secrets.json'), secrets);
   return { dir, secrets: 'bench/secrets.json', name: 'projet' };
