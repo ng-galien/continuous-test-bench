@@ -3,8 +3,11 @@
 ## Ce qu'est un état
 
 L'état d'un projet est l'ensemble exact de ses fichiers sources à un instant, commités ou non. Les fichiers sources sont
-ceux que le contrat du projet déclare (`sources` : dossiers, extensions, exclusions), pas ceux que Git suit. Un fichier
-hors des sources, comme une notice, ne change pas l'état.
+ceux que le contrat du projet déclare (`sources` : dossiers, extensions, exclusions), pas ceux que Git suit. Seul le
+contrat décide : un fichier qu'il exclut ou qui est hors de ses dossiers ne change pas l'état, un fichier qu'il couvre
+le change, quelle que soit sa nature. Dans sample-app, la source `.` exclut `e2e` : un test ajouté sous `e2e/` ne change
+pas l'état ; elle n'exclut pas `README.md` : modifier ce README change l'état. Les fichiers et dossiers cachés et
+`node_modules` ne sont jamais des sources.
 
 L'identité d'un état est l'empreinte de l'arbre Git formé par ces seuls fichiers, à leur chemin dans le dépôt du projet,
 avec leur mode (exécutable, lien symbolique) et leur contenu octet pour octet. L'algorithme est celui du dépôt (`sha1`
@@ -45,15 +48,18 @@ la base du banc.
 
 ## Sources que Git ne suit pas
 
-Un fichier source que Git ne suit pas ou ignore fait partie de l'état. Aucun commit ne peut alors livrer cet état. Le
-banc le dit avec les fichiers nommés : dans `ctb status`, dans la réponse au changement, dans le résultat de
-`ctb baseline` et de `product_baseline`, dans la fiche de baseline. La baseline n'est pas refusée pour autant.
+Un fichier source que Git ne suit pas ou ignore fait partie de l'état. Tant qu'il reste hors du suivi de Git, aucun
+commit ne livre cet état. Le banc le dit avec les fichiers nommés, au moment où il observe l'état : dans `ctb status`,
+dans la réponse au changement, dans le résultat de `ctb baseline` et de `product_baseline`, que la baseline soit
+acceptée ou refusée. La baseline n'est pas refusée pour autant.
 
-Le manifeste garde la liste de ces fichiers. La CI, qui reçoit un checkout sans eux, les nomme à part :
+Le manifeste garde la liste de ces fichiers. Une lecture faite plus tard (fiche de baseline, `ctb commit`, `ctb state`,
+CI) dit le constat d'alors et le suivi de Git d'aujourd'hui : fichiers suivis par Git maintenant, ou toujours hors de son
+suivi. La CI, qui reçoit un checkout sans eux, les nomme à part :
 
 ```
 Sources de sample-app différentes de l'état de la baseline 4 (état attesté f48109d48d16, reçu 222293f39b5d) :
-  absents, non suivis par Git à la baseline (aucun commit ne les livre) : public/locale.txt
+  absents, hors du suivi de Git à la baseline : public/locale.txt ; toujours hors du suivi de Git : public/locale.txt
   contenu différent : public/style.css
 ```
 
