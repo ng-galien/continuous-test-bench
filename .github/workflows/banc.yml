@@ -21,6 +21,8 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - name: Installer Chromium
+        run: npx playwright install --with-deps chromium
       - name: Installer code-moniker
         run: |
           curl --proto '=https' --tlsv1.2 -LsSf "https://github.com/ng-galien/code-moniker/releases/download/v$CODE_MONIKER_VERSION/code-moniker-installer.sh" | sh
