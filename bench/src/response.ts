@@ -198,6 +198,7 @@ export async function recordResponse(
       deviations: r.deviations,
       ...(r.display?.length ? { display: r.display } : {}),
       volatileIgnored: r.volatileIgnored.map((v) => ({ step: v.step, measure: v.measure, rules: v.rules, reference: v.reference, observed: v.observed })),
+      ...(r.coverageMissing?.length ? { coverageMissing: r.coverageMissing } : {}),
     })),
     uncovered,
     unlinked,
@@ -224,6 +225,13 @@ const accountField = (journey: string) => {
   return account ? { account } : {};
 };
 
+/** Phrase de la note quand une exécution a joué des pas sans couverture serveur. */
+export function coverageMissingNote(runs: { coverageMissing?: unknown[] }[]): string {
+  return runs.some((r) => r.coverageMissing?.length)
+    ? ' coverageMissing : pas joués sans couverture serveur (step, action, reason) ; la version vue par la référence n\'est pas mise à jour par ce rejeu.'
+    : '';
+}
+
 export function shapeRuns(bodyRuns: any[], rules?: Rules, rulesOf?: (project: string) => Rules | undefined) {
   const { causes, perRun } = designation.summarizeFromCauses(bodyRuns.map((r: any) => ({
     journey: r.journey,
@@ -243,6 +251,7 @@ export function shapeRuns(bodyRuns: any[], rules?: Rules, rulesOf?: (project: st
     deviations: groupsByRun[i],
     ...(r.display?.length ? { displayCount: r.display.length, display: r.display } : {}),
     volatileIgnored: r.volatileIgnored,
+    ...(r.coverageMissing?.length ? { coverageMissing: r.coverageMissing } : {}),
   }));
   return { causes, inEveryGroup, runs };
 }
@@ -267,7 +276,8 @@ export function replayReply(run: any, files: ChangedFile[], detail = false, rule
     runs,
     note:
       'Rejeu demandé : désignations sur les fichiers changés depuis la version vue par la référence (designatedFiles). Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id.' +
-      (causes.length ? ' causes : fichier supprimé ou script qui ne s\'exécute plus, dit une fois ; fromCause résume les écarts qui en découlent.' : ''),
+      (causes.length ? ' causes : fichier supprimé ou script qui ne s\'exécute plus, dit une fois ; fromCause résume les écarts qui en découlent.' : '') +
+      coverageMissingNote(runs),
   };
   if (detail) return full;
   const short = compactResponse(full);
@@ -320,7 +330,8 @@ export async function awaitResponse(b: Project, after: number | undefined, timeo
           (later ? ` supersededBy : le changement ${later.id}, plus récent, porte aussi ${later.files.join(', ')} ; sa réponse ({"change": ${later.id}}) donne l\'état le plus récent de ces fichiers.` : '') +
           (body.notCleanNotReplayed?.length ? ' notCleanNotReplayed : parcours non touchés par ce changement dont la dernière exécution n\'est pas propre ; leur état n\'est pas vérifié par cette réponse.' : '') +
           (causes.length ? ' causes : fichier supprimé ou script qui ne s\'exécute plus, dit une fois ; fromCause résume par exécution les écarts qui en découlent (ids pour deviation_read) au lieu de les lister.' : '') +
-          (inEveryGroup.length ? ' changedFunctionsInEveryGroup : désignations communes à tous les groupes, retirées de chaque groupe.' : ''),
+          (inEveryGroup.length ? ' changedFunctionsInEveryGroup : désignations communes à tous les groupes, retirées de chaque groupe.' : '') +
+          coverageMissingNote(runs),
       };
       if (detail) return full;
       const short = compactResponse(full);

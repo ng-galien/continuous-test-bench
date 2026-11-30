@@ -9,7 +9,7 @@ import { roleNames, type Mission } from '../src/missions.ts';
 const allTools = [
   'journeys', 'session_open', 'session_act', 'session_undo', 'session_observe', 'session_propose', 'session_close', 'product_baseline', 'replay', 'rehearse',
   'propose_replacement', 'change_response', 'deviation_read', 'proposal_read', 'proposal_withdraw', 'proposal_wait', 'coverage_read', 'display_rules', 'query',
-  'feedback', 'feedback_follow_up',
+  'feedback', 'feedback_follow_up', 'report',
 ];
 
 const mission = (over: Partial<Mission> = {}): Mission => ({
@@ -22,6 +22,15 @@ test('chaque rôle ne nomme que des outils du banc et reçoit les outils de miss
   for (const role of roleNames) {
     for (const tool of roles[role].tools) assert.ok(allTools.includes(tool), `${role} : ${tool}`);
     assert.ok(allowed(role, 'mission_brief') && allowed(role, 'mission_end'));
+  }
+});
+
+test('un agent de chaque rôle voit l outil report', async () => {
+  const { buildServer } = await import('../src/mcp.ts');
+  for (const role of roleNames) {
+    assert.ok(allowed(role, 'report'), role);
+    const server = buildServer({} as any, { mode: 'mission', mission: mission({ role }) });
+    assert.ok(Object.keys((server as any)._registeredTools).includes('report'), role);
   }
 });
 

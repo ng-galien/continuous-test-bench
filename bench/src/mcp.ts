@@ -25,6 +25,12 @@ import {
 } from './mission-tools.ts';
 import { allowed, missionInstructions } from './roles.ts';
 import { closedNote } from './sessions.ts';
+import { handleHealth, type HealthProbe } from './health.ts';
+import { render, reportFormats } from './report/render.ts';
+import { reportContextOf, reportOf, reportTarget } from './report/context.ts';
+
+/** Demandeur enregistré d'une baseline lancée par l'outil hors mission sans by : il désigne le canal, pas une identité prouvée. */
+export const declaredRequester = 'mcp (mode déclaré)';
 
 const action = z
   .record(z.string(), z.any())
@@ -110,7 +116,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
   };
   const register = (name: string, config: { title: string; description: string; inputSchema: z.ZodRawShape }, handler: (args: any, extra?: any) => Promise<unknown>) => {
     if (m && !allowed(m.role, name)) return;
-    const scoped = !['query', 'feedback_follow_up', 'product_baseline'].includes(name);
+    const scoped = !['query', 'feedback_follow_up', 'product_baseline', 'report'].includes(name);
     let inputSchema: z.ZodRawShape = scoped ? { ...config.inputSchema, project } : config.inputSchema;
     const proven: string[] = m ? Object.keys(inputSchema).filter((k) => k === 'agent' || k === 'by') : [];
     if (proven.length) inputSchema = Object.fromEntries(Object.entries(inputSchema).filter(([k]) => !proven.includes(k)));
@@ -245,10 +251,39 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     'product_baseline',
     {
       title: 'Créer une baseline',
-      description: 'Rejoue les références sur les versions attestées du produit puis remplace sa projection de tests CI si tous les rejeux sont propres.',
-      inputSchema: { product: z.string() },
+      description:
+        'Rejoue les références sur les versions attestées du produit puis remplace sa projection de tests CI si tous les rejeux sont propres. ' +
+        `Arguments : product, by (demandeur enregistré, facultatif ; sans by : « ${declaredRequester} »).`,
+      inputSchema: { product: z.string(), by: z.string().optional() },
     },
-    guarded(async (a: { product: string }, signal) => baseline(bench.shared.pool, a.product, bench.projects, signal)),
+    guarded(async (a: { product: string; by?: string }, signal) => baseline(bench.shared.pool, a.product, bench.projects, signal, a.by?.trim() || declaredRequester)),
+  );
+
+  register(
+    'report',
+    {
+      title: 'Rapport',
+      description:
+        'Rapport de test et de couverture ctb-report/1 d\'une exécution close (run), d\'un changement (change), d\'une baseline (baseline) ou d\'un produit (product), ' +
+        'le même que celui de l\'API et de la commande report. format : json (défaut), junit, lcov ou cobertura. Arguments : un seul de run, change, baseline, product ; format.',
+      inputSchema: {
+        run: z.number().int().optional(),
+        change: z.number().int().optional(),
+        baseline: z.number().int().optional(),
+        product: z.string().optional(),
+        format: z.enum(reportFormats).optional(),
+      },
+    },
+    async (a: any) => {
+      try {
+        const target = reportTarget(a);
+        const ctx = reportContextOf(bench.shared.reader, (name) => bench.projects.get(name)?.contract);
+        const rendered = render(await reportOf(ctx, target), a.format ?? 'json');
+        return { content: [{ type: 'text' as const, text: rendered.body }] };
+      } catch (error) {
+        return failure(error);
+      }
+    },
   );
 
   register(
@@ -478,9 +513,11 @@ function refuse(res: http.ServerResponse, body: unknown, message: string) {
   res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message }, id }));
 }
 
-export function startMcpHttp(bench: Bench, port: number): http.Server {
+/** Serveur HTTP des outils : écoute sur `host`, sert /health et /ready par `probe`, /live et /mcp. */
+export function startMcpHttp(bench: Bench, port: number, host = '127.0.0.1', probe?: HealthProbe): http.Server {
   const keeper = startKeeper(bench);
   const httpServer = http.createServer(async (req, res) => {
+    if (probe && handleHealth(req, res, probe)) return;
     if (req.method === 'GET' && req.url === '/live') return bench.shared.live.serve(req, res);
     if (!req.url?.startsWith('/mcp')) {
       res.writeHead(404);
@@ -515,6 +552,6 @@ export function startMcpHttp(bench: Bench, port: number): http.Server {
   });
   httpServer.on('close', () => keeper.stop());
   httpServer.requestTimeout = 0;
-  httpServer.listen(port, '127.0.0.1');
+  httpServer.listen(port, host);
   return httpServer;
 }
