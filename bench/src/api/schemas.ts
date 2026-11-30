@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { appStates, deviationClasses, phaseCodes, proposalKinds, proposalStates, runStates, runTriggers } from './codes.ts';
+import { appStates, baselineStates, deviationClasses, phaseCodes, proposalKinds, proposalStates, runStates, runTriggers } from './codes.ts';
 import { errorStatus } from './errors.ts';
 
 /** Schémas des ressources de l'API ; chacun est nommé dans le registre, qui donne le document OpenAPI et /schemas/{name}. */
@@ -12,6 +12,7 @@ function named<T extends z.ZodType>(id: string, description: string, schema: T):
 
 const date = z.iso.datetime();
 const id = z.number().int();
+const links = <K extends string>(...names: K[]) => z.object(Object.fromEntries(names.map((n) => [n, z.string()])) as Record<K, z.ZodString>);
 
 export const ErrorBody = named('error', 'Erreur de l\'API : code stable, message en français, détails éventuels.', z.object({
   error: z.object({
@@ -39,6 +40,7 @@ export const Product = named('product', 'Produit : dépôt, projection, projets 
   projection: z.string(),
   projects: z.array(z.object({ name: z.string(), registered: z.boolean() })),
   units: z.array(z.object({ name: z.string(), label: z.string(), ci: z.boolean(), position: z.number().int() })),
+  links: links('self', 'report', 'coverage', 'baselines', 'latestBaseline'),
 }));
 
 const Phase = z.object({ code: z.enum(phaseCodes), label: z.string(), since: date.nullable() });
@@ -59,6 +61,7 @@ export const Project = named('project', 'Projet observé par le banc et son éta
       updatedAt: date.nullable(),
     })
     .nullable(),
+  links: links('self', 'coverage'),
 }));
 
 const ActiveReference = z.object({
@@ -108,6 +111,9 @@ const RunFields = {
   startedAt: date,
   finishedAt: date.nullable(),
   deviationCount: z.number().int(),
+  /** Défauts d'affichage mesurés pendant l'exécution ; une exécution en écart peut n'avoir que ceux-là. */
+  displayDefectCount: z.number().int(),
+  links: links('self', 'report'),
 };
 
 export const Run = named('run', 'Exécution d\'un parcours comparée à sa référence.', z.object(RunFields));
@@ -182,6 +188,7 @@ const ChangeFields = {
   includes: z.array(z.unknown()),
   files: z.array(z.object({ path: z.string(), side: z.string().nullable(), functions: z.array(z.string()), lines: z.array(z.number().int()) })),
   responded: z.boolean(),
+  links: links('self', 'report'),
 };
 
 export const Change = named('change', 'Changement de code détecté par le banc.', z.object(ChangeFields));
@@ -197,6 +204,7 @@ const ResponseRun = z.object({
   volatileIgnored: z.unknown(),
   display: z.unknown().optional(),
   fromCause: z.unknown().optional(),
+  coverageMissing: z.array(z.object({ step: z.number().int(), action: z.string(), reason: z.string() })).optional(),
 });
 
 export const ChangeDetail = named('change-detail', 'Changement de code et la réponse du banc : parcours rejoués, écarts, code non exercé.', z.object({
@@ -240,6 +248,112 @@ export const Event = named('event', 'Événement du banc ; id croissant, repris 
   detail: z.record(z.string(), z.unknown()),
 }));
 
+const BaselineFields = {
+  id,
+  product: z.string(),
+  state: z.enum(baselineStates),
+  requestedBy: z.string().nullable(),
+  startedAt: date,
+  finishedAt: date.nullable(),
+  reason: z.string().nullable(),
+  runCount: z.number().int(),
+  links: links('self', 'report', 'product'),
+};
+
+export const Baseline = named('baseline', 'Baseline d\'un produit : demande, issue, nombre de rejeux.', z.object(BaselineFields));
+
+export const BaselineDetail = named('baseline-detail', 'Baseline, versions attestées par projet et rejeux.', z.object({
+  ...BaselineFields,
+  versions: z.array(z.unknown()),
+  runs: z.array(z.object({ journey: JourneyRef, run: id, state: z.enum(runStates), link: z.string() })),
+}));
+
+export const Coverage = named('coverage', 'Couverture cumulée des références actives d\'un projet ou d\'un produit, au format coverage de ctb-report/1.', z.object({
+  project: z.string().optional(),
+  product: z.string().optional(),
+  coverage: z.record(z.string(), z.unknown()),
+  links: z.record(z.string(), z.string()),
+}));
+
+export const Report = named('report', 'Rapport ctb-report/1 ; son schéma complet est servi par /schemas/ctb-report.', z.record(z.string(), z.unknown()));
+
+export const Job = named('job', 'Tâche de rejeu ou de baseline : inscrite par l\'API, exécutée par le banc.', z.object({
+  id,
+  kind: z.enum(['replay', 'baseline']),
+  state: z.enum(['queued', 'running', 'succeeded', 'failed']),
+  request: z.union([z.object({ project: z.string().nullable(), journey: z.string().nullable(), account: z.string().nullable() }), z.object({ product: z.string().nullable() })]),
+  requestedBy: z.string(),
+  createdAt: date,
+  startedAt: date.nullable(),
+  finishedAt: date.nullable(),
+  run: id.nullable(),
+  baseline: id.nullable(),
+  error: z.string().nullable(),
+  links: z.record(z.string(), z.string()),
+}));
+
+export const ReplayRequest = named('replay-request', 'Demande de rejeu : parcours désigné par son projet et son nom, compte facultatif.', z.object({
+  project: z.string(),
+  journey: z.string(),
+  account: z.string().optional(),
+}));
+
+export const BaselineRequest = named('baseline-request', 'Demande de baseline d\'un produit.', z.object({ product: z.string() }));
+
+const MissionFields = {
+  id,
+  role: z.enum(['proposer', 'validator', 'responder', 'maintainer']),
+  project: z.string().nullable(),
+  product: z.string().nullable(),
+  unit: z.string().nullable(),
+  objective: z.string(),
+  limits: z.array(z.string()),
+  agent: z.string(),
+  state: z.enum(['created', 'running', 'ended', 'stopped', 'expired']),
+  createdBy: z.string().nullable(),
+  createdAt: date,
+  startedAt: date.nullable(),
+  lastSeenAt: date.nullable(),
+  expiresAt: date.nullable(),
+  endedAt: date.nullable(),
+  durationMs: z.number(),
+  result: z.object({ outcome: z.enum(['done', 'blocked']), text: z.string() }).nullable(),
+  stoppedBy: z.string().nullable(),
+  links: links('self', 'stop', 'kit'),
+};
+
+export const Mission = named('mission', 'Mission d\'agent, sans jeton ni kit.', z.object(MissionFields));
+
+export const MissionDetail = named('mission-detail', 'Mission, ses comptes et son journal, sans jeton ni kit.', z.object({
+  ...MissionFields,
+  counts: z.object({ sessions: z.number().int(), proposals: z.number().int(), runs: z.number().int(), feedback: z.number().int() }),
+  journal: z.array(z.record(z.string(), z.unknown())),
+}));
+
+export const LaunchKit = named('launch-kit', 'Mission et son kit de lancement, rendus une seule fois : configuration MCP avec le jeton, variables, dossier, texte de démarrage.', z.object({
+  mission: z.object(MissionFields),
+  kit: z.object({
+    mission: id,
+    mcpConfig: z.record(z.string(), z.unknown()),
+    env: z.object({ CTB_MISSION: z.string(), CTB_MISSION_TOKEN: z.string(), CTB_MCP_URL: z.string() }),
+    workdir: z.string().nullable(),
+    startText: z.string(),
+  }),
+}));
+
+export const MissionRequest = named('mission-request', 'Demande de mission : rôle, objectif, nom d\'agent ; projet, produit, unité, limites et durée (« 2h ») facultatifs.', z.object({
+  role: z.enum(['proposer', 'validator', 'responder', 'maintainer']),
+  objective: z.string(),
+  agent: z.string(),
+  project: z.string().optional(),
+  product: z.string().optional(),
+  unit: z.string().optional(),
+  limits: z.array(z.string()).optional(),
+  expiresIn: z.string().optional(),
+}));
+
+export const StopRequest = named('stop-request', 'Arrêt d\'une mission : raison facultative.', z.object({ reason: z.string().optional() }));
+
 /** Page d'une liste : éléments et curseur suivant (null en fin de liste). */
 export function pageSchema<T extends z.ZodType>(item: T) {
   return z.object({ items: z.array(item), next: z.string().nullable() });
@@ -253,7 +367,10 @@ export function schemaNames(): string[] {
 }
 
 export function registeredSchemas(): z.ZodType[] {
-  return [ErrorBody, JourneyRef, Health, Product, Project, Journey, Reference, JourneyDetail, Run, RunDetail, Deviation, DeviationDetail, Change, ChangeDetail, Proposal, ProposalDetail, Event];
+  return [
+    ErrorBody, JourneyRef, Health, Product, Project, Journey, Reference, JourneyDetail, Run, RunDetail, Deviation, DeviationDetail, Change, ChangeDetail, Proposal,
+    ProposalDetail, Event, Baseline, BaselineDetail, Coverage, Report, Job, ReplayRequest, BaselineRequest, Mission, MissionDetail, LaunchKit, MissionRequest, StopRequest,
+  ];
 }
 
 /** Schémas JSON de tout le registre, les renvois entre eux pointant sous `prefix`. */

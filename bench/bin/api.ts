@@ -5,11 +5,13 @@ import { apiDb } from '../src/api/db.ts';
 import { routes } from '../src/api/routes.ts';
 import { apiServer } from '../src/api/server.ts';
 import { apiSettings, isLoopback } from '../src/api/settings.ts';
+import { apiWriterPool } from '../src/api/write.ts';
 
-/** Serveur de l'API d'intégration : processus à part qui lit la base du banc. */
+/** Serveur de l'API d'intégration : processus à part qui lit la base du banc et n'y écrit que tâches et missions. */
 const settings = apiSettings();
 const pool = new pg.Pool({ ...settings.database, max: 6, connectionTimeoutMillis: 3000, statement_timeout: 15000 });
 pool.on('error', () => {});
+const writer = apiWriterPool();
 const tokens = dbTokenStore(pool);
 
 if (!isLoopback(settings.host)) {
@@ -26,7 +28,7 @@ if (!isLoopback(settings.host)) {
   }
 }
 
-const server = apiServer(routes({ pollMs: settings.pollMs }), apiDb(pool), tokens, (line) => console.error(line));
+const server = apiServer(routes({ pollMs: settings.pollMs }), apiDb(pool, 60000, { writer }), tokens, (line) => console.error(line));
 server.on('error', (error) => {
   console.error(`API : écoute impossible sur ${settings.host}:${settings.port} (${error.message}).`);
   process.exit(1);
@@ -38,7 +40,7 @@ server.listen(settings.port, settings.host, () => {
 
 const stop = () => {
   server.closeAllConnections();
-  server.close(() => void pool.end().finally(() => process.exit(0)));
+  server.close(() => void Promise.allSettled([pool.end(), writer.end()]).finally(() => process.exit(0)));
 };
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);

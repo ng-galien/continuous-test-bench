@@ -1,6 +1,6 @@
 import type http from 'node:http';
 import type { z } from 'zod';
-import type { Scope } from './auth.ts';
+import type { Scope, Token } from './auth.ts';
 import { ApiError, invalidParameter } from './errors.ts';
 
 export const basePath = '/api/v1';
@@ -14,13 +14,39 @@ export type Context<Db> = {
   params: Record<string, string>;
   query: URLSearchParams;
   db: Db;
+  /** Jeton de la requête ; null sur une route libre. */
+  token: Token | null;
+  /** Corps JSON d'une requête POST ; undefined sans corps. */
+  body: unknown;
 };
 
-/** Route déclarée : méthode, motif sous /api/v1, portée exigée (null : lecture libre), schéma de réponse, gestionnaire. */
+/** Réponse au statut et aux en-têtes choisis, corps JSON. */
+export class Reply {
+  status: number;
+  body: unknown;
+  headers: Record<string, string>;
+  constructor(status: number, body: unknown, headers: Record<string, string> = {}) {
+    this.status = status;
+    this.body = body;
+    this.headers = headers;
+  }
+}
+
+/** Réponse en texte d'un type de contenu donné (XML, LCOV). */
+export class RawReply {
+  contentType: string;
+  text: string;
+  constructor(contentType: string, text: string) {
+    this.contentType = contentType;
+    this.text = text;
+  }
+}
+
+/** Route déclarée : méthode, motif sous /api/v1, portée exigée (null : lecture libre ; liste : l'une d'elles), schémas, gestionnaire. */
 export type Route<Db> = {
   method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   path: string;
-  scope: Scope | null;
+  scope: Scope | readonly Scope[] | null;
   summary: string;
   tag: string;
   query?: QueryParam[];
@@ -30,6 +56,14 @@ export type Route<Db> = {
   list?: boolean;
   /** Type du corps quand la réponse n'est pas JSON. */
   stream?: 'text/event-stream';
+  /** Schéma du corps JSON attendu par une route POST. */
+  body?: z.ZodType;
+  /** Statut d'une réponse réussie, 200 par défaut. */
+  status?: number;
+  /** Types de contenu possibles, quand la réponse n'est pas toujours JSON. */
+  produces?: string[];
+  /** En-têtes de requête documentés. */
+  headers?: { name: string; description: string }[];
   handle(ctx: Context<Db>): Promise<unknown>;
 };
 
@@ -97,3 +131,6 @@ export function journeyFilter(query: URLSearchParams): { project: string | null;
   if (journey && !project) throw invalidParameter('journey : un parcours se désigne par son projet et son nom ; donnez aussi project.');
   return { project, journey };
 }
+
+/** Adresse d'une ressource sous /api/v1. */
+export const link = (path: string) => basePath + path;

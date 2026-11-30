@@ -4,6 +4,7 @@ import { runState } from '../codes.ts';
 import { iso, isoOf, type ApiDb } from '../db.ts';
 import { notFound } from '../errors.ts';
 import { decodeCursor, pageOf } from '../pagination.ts';
+import { link } from '../router.ts';
 
 /** Changements de code et réponse du banc à chacun. */
 
@@ -27,6 +28,7 @@ function changeOut(c: any) {
       lines: (f.newChanged ?? f.lines ?? []).map(Number),
     })),
     responded: Boolean(c.responded),
+    links: { self: link(`/changes/${c.id}`), report: link(`/changes/${c.id}/report`) },
   };
 }
 
@@ -86,6 +88,7 @@ export async function readChange(db: ApiDb, id: number) {
         volatileIgnored: r.volatileIgnored ?? [],
         ...(r.display ? { display: r.display } : {}),
         ...(r.fromCause ? { fromCause: r.fromCause } : {}),
+        ...(r.coverageMissing ? { coverageMissing: r.coverageMissing } : {}),
       })),
       causes: causes ?? [],
       changedFunctionsInEveryGroup: inEveryGroup ?? [],

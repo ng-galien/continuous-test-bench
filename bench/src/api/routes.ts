@@ -8,6 +8,12 @@ import { listChanges, readChange } from './resources/changes.ts';
 import { listProducts, listProjects, readProduct, readProject } from './resources/catalog.ts';
 import { listProjectJourneys, readJourney, referencesOf } from './resources/journeys.ts';
 import { listProposals, readProposal } from './resources/proposals.ts';
+import { latestBaseline, listBaselines, readBaseline } from './resources/baselines.ts';
+import { getJob, jobKinds, jobStates, listJobs, postBaseline, postReplay } from './resources/jobs.ts';
+import { createMission, listMissions, readMission, renewKit, stopMission } from './resources/missions.ts';
+import { coverageOfProduct, coverageOfProject, formatOf, reportFor } from './resources/reports.ts';
+import { reportFormats, reportSchema } from '../report/index.ts';
+import type { Scope } from './auth.ts';
 import { listDeviations, listRuns, readDeviation, readRun } from './resources/runs.ts';
 import { enumFilter, intParam, journeyFilter, optionalInt, type Context, type Route } from './router.ts';
 import * as s from './schemas.ts';
@@ -19,6 +25,10 @@ export type RouteOptions = { pollMs: number };
 const page = (ctx: Context<ApiDb>) => ({ cursor: ctx.query.get('cursor'), limit: parseLimit(ctx.query.get('limit')) });
 
 const projectParam = { name: 'project', description: 'Nom du projet.' };
+const formatParam = { name: 'format', description: 'json (ctb-report/1, défaut), junit, lcov ou cobertura.', enum: reportFormats };
+const reportTypes = ['application/json', 'application/xml', 'text/plain'];
+const idempotency = [{ name: 'Idempotency-Key', description: 'Clé d\'idempotence : la même demande avec la même clé rend la même tâche.' }];
+const jobRead: readonly Scope[] = ['bench:read', 'jobs:run'];
 const journeyParam = { name: 'journey', description: 'Nom du parcours ; s\'emploie avec project.' };
 
 /** Routes de /api/v1 ; une route nouvelle s'ajoute à cette liste avec sa portée et son schéma. */
@@ -57,7 +67,7 @@ export function routes(options: RouteOptions): Route<ApiDb>[] {
       tag: 'service',
       summary: 'Noms des schémas de ressource.',
       async handle() {
-        return { items: s.schemaNames(), next: null };
+        return { items: [...s.schemaNames(), 'ctb-report'].sort(), next: null };
       },
     },
     {
@@ -67,6 +77,7 @@ export function routes(options: RouteOptions): Route<ApiDb>[] {
       tag: 'service',
       summary: 'Schéma JSON d\'une ressource.',
       async handle(ctx) {
+        if (ctx.params.name === 'ctb-report') return reportSchema;
         const all = s.jsonSchemas('/api/v1/schemas/');
         const found = all[ctx.params.name];
         if (!found) throw notFound(`Schéma inconnu : ${ctx.params.name}.`);
@@ -146,6 +157,81 @@ export function routes(options: RouteOptions): Route<ApiDb>[] {
     {
       method: 'GET', path: '/proposals/{id}', scope: 'bench:read', tag: 'proposals', summary: 'Une proposition, ses pas, ses écarts et sa décision.', response: s.ProposalDetail,
       handle: (ctx) => readProposal(ctx.db, intParam('id', ctx.params.id)),
+    },
+    {
+      method: 'GET', path: '/runs/{id}/report', scope: 'bench:read', tag: 'reports', summary: 'Rapport d\'une exécution close.', response: s.Report, query: [formatParam], produces: reportTypes,
+      handle: (ctx) => reportFor(ctx.db, { kind: 'run', id: intParam('id', ctx.params.id) }, formatOf(ctx.query.get('format'))),
+    },
+    {
+      method: 'GET', path: '/changes/{id}/report', scope: 'bench:read', tag: 'reports', summary: 'Rapport d\'un changement : ses exécutions closes, ses fichiers, sa réponse.', response: s.Report, query: [formatParam], produces: reportTypes,
+      handle: (ctx) => reportFor(ctx.db, { kind: 'change', id: intParam('id', ctx.params.id) }, formatOf(ctx.query.get('format'))),
+    },
+    {
+      method: 'GET', path: '/baselines/{id}/report', scope: 'bench:read', tag: 'reports', summary: 'Rapport d\'une baseline : ses rejeux, sa demande, son issue.', response: s.Report, query: [formatParam], produces: reportTypes,
+      handle: (ctx) => reportFor(ctx.db, { kind: 'baseline', id: intParam('id', ctx.params.id) }, formatOf(ctx.query.get('format'))),
+    },
+    {
+      method: 'GET', path: '/products/{name}/report', scope: 'bench:read', tag: 'reports', summary: 'Rapport d\'un produit : par unité, la dernière exécution close de chaque parcours.', response: s.Report, query: [formatParam], produces: reportTypes,
+      handle: (ctx) => reportFor(ctx.db, { kind: 'product', name: ctx.params.name }, formatOf(ctx.query.get('format'))),
+    },
+    {
+      method: 'GET', path: '/projects/{project}/coverage', scope: 'bench:read', tag: 'reports', summary: 'Couverture des références actives d\'un projet.', response: s.Coverage,
+      handle: (ctx) => coverageOfProject(ctx.db, ctx.params.project),
+    },
+    {
+      method: 'GET', path: '/products/{name}/coverage', scope: 'bench:read', tag: 'reports', summary: 'Couverture des références actives d\'un produit.', response: s.Coverage,
+      handle: (ctx) => coverageOfProduct(ctx.db, ctx.params.name),
+    },
+    {
+      method: 'GET', path: '/products/{name}/baselines', scope: 'bench:read', tag: 'baselines', summary: 'Baselines d\'un produit, la plus récente d\'abord.', response: s.Baseline, list: true,
+      handle: (ctx) => listBaselines(ctx.db, ctx.params.name, page(ctx).cursor, page(ctx).limit),
+    },
+    {
+      method: 'GET', path: '/products/{name}/baselines/latest', scope: 'bench:read', tag: 'baselines', summary: 'Dernière baseline d\'un produit.', response: s.BaselineDetail,
+      handle: (ctx) => latestBaseline(ctx.db, ctx.params.name),
+    },
+    {
+      method: 'GET', path: '/baselines/{id}', scope: 'bench:read', tag: 'baselines', summary: 'Une baseline, ses versions attestées et ses rejeux.', response: s.BaselineDetail,
+      handle: (ctx) => readBaseline(ctx.db, intParam('id', ctx.params.id)),
+    },
+    {
+      method: 'POST', path: '/jobs/replay', scope: 'jobs:run', tag: 'jobs', summary: 'Demande le rejeu d\'un parcours ; le banc l\'exécute.', body: s.ReplayRequest, response: s.Job, status: 202, headers: idempotency,
+      handle: (ctx) => postReplay(ctx),
+    },
+    {
+      method: 'POST', path: '/jobs/baseline', scope: 'jobs:run', tag: 'jobs', summary: 'Demande la baseline d\'un produit ; le banc l\'exécute.', body: s.BaselineRequest, response: s.Job, status: 202, headers: idempotency,
+      handle: (ctx) => postBaseline(ctx),
+    },
+    {
+      method: 'GET', path: '/jobs', scope: jobRead, tag: 'jobs', summary: 'Tâches, la plus récente d\'abord.', response: s.Job, list: true,
+      query: [{ name: 'kind', description: 'Sortes, séparées par des virgules.', enum: jobKinds }, { name: 'state', description: 'États, séparés par des virgules.', enum: jobStates }],
+      handle: (ctx) =>
+        listJobs(ctx.db, { kinds: enumFilter('kind', ctx.query.get('kind'), jobKinds), states: enumFilter('state', ctx.query.get('state'), jobStates) }, page(ctx).cursor, page(ctx).limit),
+    },
+    {
+      method: 'GET', path: '/jobs/{id}', scope: jobRead, tag: 'jobs', summary: 'Une tâche, son état et ce qu\'elle a produit.', response: s.Job,
+      handle: (ctx) => getJob(ctx.db, intParam('id', ctx.params.id)),
+    },
+    {
+      method: 'POST', path: '/missions', scope: 'missions:manage', tag: 'missions', summary: 'Crée une mission d\'agent ; rend sa fiche et son kit, une seule fois.', body: s.MissionRequest, response: s.LaunchKit, status: 201,
+      handle: (ctx) => createMission(ctx),
+    },
+    {
+      method: 'GET', path: '/missions', scope: 'missions:manage', tag: 'missions', summary: 'Missions, la plus récente d\'abord, sans jeton ni kit.', response: s.Mission, list: true,
+      query: [{ name: 'state', description: 'État de la mission.' }, projectParam],
+      handle: (ctx) => listMissions(ctx.db, { state: ctx.query.get('state') || null, project: ctx.query.get('project') || null }, page(ctx).cursor, page(ctx).limit),
+    },
+    {
+      method: 'GET', path: '/missions/{id}', scope: 'missions:manage', tag: 'missions', summary: 'Une mission, ses comptes et son journal, sans jeton ni kit.', response: s.MissionDetail,
+      handle: (ctx) => readMission(ctx.db, intParam('id', ctx.params.id)),
+    },
+    {
+      method: 'POST', path: '/missions/{id}/stop', scope: 'missions:manage', tag: 'missions', summary: 'Arrête une mission : jeton révoqué, sessions fermées par le banc.', body: s.StopRequest, response: s.MissionDetail,
+      handle: (ctx) => stopMission(ctx, intParam('id', ctx.params.id)),
+    },
+    {
+      method: 'POST', path: '/missions/{id}/kit', scope: 'missions:manage', tag: 'missions', summary: 'Renouvelle le jeton d\'une mission en cours ; rend le kit neuf, une seule fois.', response: s.LaunchKit,
+      handle: (ctx) => renewKit(ctx, intParam('id', ctx.params.id)),
     },
     {
       method: 'GET', path: '/events', scope: 'events:read', tag: 'events', summary: 'Événements du banc, par identifiant croissant.', response: s.Event, list: true,

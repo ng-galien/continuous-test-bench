@@ -36,3 +36,9 @@ export function appState(reachable: boolean | null | undefined): AppState {
 export const runTriggers = ['change', 'agent'] as const;
 export const deviationClasses = ['strict', 'budget', 'invariant'] as const;
 export const proposalKinds = ['reference', 'replacement'] as const;
+
+export const baselineStates = ['running', 'accepted', 'refused', 'error'] as const;
+export type BaselineState = (typeof baselineStates)[number];
+
+/** État d'une baseline : son issue, ou running tant qu'elle n'en a pas. */
+export const baselineState = (outcome: string | null | undefined): BaselineState => (outcome == null ? 'running' : (outcome as BaselineState));

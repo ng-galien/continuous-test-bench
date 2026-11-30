@@ -3,6 +3,7 @@ import { appState, phaseCode } from '../codes.ts';
 import { iso, isoOf, type ApiDb } from '../db.ts';
 import { notFound } from '../errors.ts';
 import { decodeCursor, pageOf, type Page } from '../pagination.ts';
+import { link } from '../router.ts';
 
 /** Produits et projets. */
 
@@ -13,6 +14,7 @@ type ProductOut = {
   projection: string;
   projects: { name: string; registered: boolean }[];
   units: { name: string; label: string; ci: boolean; position: number }[];
+  links: { self: string; report: string; coverage: string; baselines: string; latestBaseline: string };
 };
 
 function productOut(p: Awaited<ReturnType<typeof products>>[number]): ProductOut {
@@ -23,6 +25,13 @@ function productOut(p: Awaited<ReturnType<typeof products>>[number]): ProductOut
     projection: p.projection,
     projects: p.projects.map((x) => ({ name: x.name, registered: x.active })),
     units: p.units.map((u: any) => ({ name: u.name, label: u.label, ci: Boolean(u.ci), position: u.position })),
+    links: {
+      self: link(`/products/${encodeURIComponent(p.name)}`),
+      report: link(`/products/${encodeURIComponent(p.name)}/report`),
+      coverage: link(`/products/${encodeURIComponent(p.name)}/coverage`),
+      baselines: link(`/products/${encodeURIComponent(p.name)}/baselines`),
+      latestBaseline: link(`/products/${encodeURIComponent(p.name)}/baselines/latest`),
+    },
   };
 }
 
@@ -63,6 +72,7 @@ function projectOut(r: any) {
           updatedAt: iso(r.state_at),
         }
       : null,
+    links: { self: link(`/projects/${encodeURIComponent(r.name)}`), coverage: link(`/projects/${encodeURIComponent(r.name)}/coverage`) },
   };
 }
 

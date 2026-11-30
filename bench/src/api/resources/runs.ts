@@ -5,6 +5,7 @@ import { runState, runStates, type RunState } from '../codes.ts';
 import { iso, isoOf, type ApiDb } from '../db.ts';
 import { notFound } from '../errors.ts';
 import { decodeCursor, pageOf } from '../pagination.ts';
+import { link } from '../router.ts';
 import { proposalOut, proposalSelect } from './proposals.ts';
 
 /** Exécutions et écarts. */
@@ -12,7 +13,9 @@ import { proposalOut, proposalSelect } from './proposals.ts';
 const runSelect = `
   select r.id, r.trigger, r.requested_by, r.change_id, r.reference_id, r.capture_id, r.outcome, r.error, r.started_at, r.finished_at,
          j.name as journey, jp.name as journey_project, coalesce(x.name, jp.name) as project,
-         (select count(*) from deviation d where d.run_id = r.id)::int as deviation_count
+         (select count(*) from deviation d where d.run_id = r.id)::int as deviation_count,
+         (select coalesce(sum(jsonb_array_length(s.display->'defects')), 0) from capture_step s
+           where s.capture_id = r.capture_id and jsonb_typeof(s.display->'defects') = 'array')::int as display_defects
     from run r join journey j on j.id = r.journey_id
     left join project jp on jp.id = j.project_id
     left join project x on x.id = r.project_id`;
@@ -31,6 +34,8 @@ function runOut(r: any) {
     startedAt: isoOf(r.started_at),
     finishedAt: iso(r.finished_at),
     deviationCount: r.deviation_count,
+    displayDefectCount: r.display_defects ?? 0,
+    links: { self: link(`/runs/${r.id}`), report: link(`/runs/${r.id}/report`) },
   };
 }
 

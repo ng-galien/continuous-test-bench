@@ -41,17 +41,25 @@ export function openApiDocument(routes: Route<any>[], version: string) {
     ];
     const ok = route.stream
       ? { description: 'Flux d\'événements ; chaque message porte id, event: bench-event et data : un événement en JSON.', content: { [route.stream]: { schema: { type: 'string' } } } }
-      : { description: 'Réponse.', content: { 'application/json': { schema: refOf(route) } } };
+      : {
+          description: route.status === 202 ? 'Tâche inscrite ; son adresse est dans Location. La même clé d\'idempotence rend la même tâche avec le statut 200.' : 'Réponse.',
+          content: Object.fromEntries((route.produces ?? ['application/json']).map((type) => [type, { schema: type === 'application/json' ? refOf(route) : { type: 'string' } }])),
+        };
+    const scopeList = route.scope === null ? [] : typeof route.scope === 'string' ? [route.scope] : [...route.scope];
+    const bodyMeta = route.body ? registry.get(route.body) : undefined;
     paths[basePath + route.path] ??= {};
     paths[basePath + route.path][route.method.toLowerCase()] = {
       summary: route.summary,
       tags: [route.tag],
       operationId: `${route.method.toLowerCase()}${route.path.replace(/\{(\w+)\}/g, 'By-$1').replace(/[^a-zA-Z0-9]+(.)?/g, (_, c: string | undefined) => (c ? c.toUpperCase() : ''))}`,
-      ...(parameters.length ? { parameters } : {}),
-      security: route.scope ? [{ bearer: [route.scope] }] : [],
-      ...(route.scope ? { description: `Portée exigée : ${route.scope}.` } : {}),
+      ...(parameters.length || route.headers?.length
+        ? { parameters: [...parameters, ...(route.headers ?? []).map((h) => ({ name: h.name, in: 'header', required: false, description: h.description, schema: { type: 'string' } }))] }
+        : {}),
+      ...(bodyMeta ? { requestBody: { required: true, content: { 'application/json': { schema: { $ref: componentPrefix + bodyMeta.id } } } } } : {}),
+      security: scopeList.map((scope) => ({ bearer: [scope] })),
+      ...(scopeList.length ? { description: `Portée exigée : ${scopeList.join(' ou ')}.` } : {}),
       responses: {
-        200: ok,
+        [route.status ?? 200]: ok,
         default: { description: 'Erreur.', content: { 'application/json': { schema: { $ref: componentPrefix + 'error' } } } },
       },
     };
@@ -64,7 +72,7 @@ export function openApiDocument(routes: Route<any>[], version: string) {
       title: 'API du banc de test continu',
       version,
       description:
-        'Lecture de l\'état du banc. Erreurs : { error: { code, message, details? } }, codes ' +
+        'État du banc, rapports, couverture, tâches de rejeu et de baseline exécutées par le banc, missions d\'agents. Erreurs : { error: { code, message, details? } }, codes ' +
         Object.keys(errorStatus).join(', ') +
         '. Listes paginées par curseur. Portées : ' +
         scopes.join(', ') +

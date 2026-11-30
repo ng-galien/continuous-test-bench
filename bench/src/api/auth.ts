@@ -2,9 +2,15 @@ import crypto from 'node:crypto';
 import type pg from 'pg';
 import { ApiError } from './errors.ts';
 
-/** Portées d'un jeton ; une route en exige une. */
-export const scopes = ['bench:read', 'events:read'] as const;
+/**
+ * Portées d'un jeton ; une route en exige une, ou l'une de plusieurs. bench:read et events:read lisent ; jobs:run inscrit
+ * une tâche de rejeu ou de baseline ; missions:manage crée, lit et arrête les missions d'agents.
+ */
+export const scopes = ['bench:read', 'events:read', 'jobs:run', 'missions:manage'] as const;
 export type Scope = (typeof scopes)[number];
+
+/** Portées d'un jeton créé sans portée nommée : la lecture seule. */
+export const defaultScopes: readonly Scope[] = ['bench:read', 'events:read'];
 
 export type Token = { id: number; label: string; scopes: string[]; revokedAt: Date | null };
 
@@ -54,13 +60,16 @@ export function dbTokenStore(db: Pick<pg.Pool, 'query'>): TokenStore {
   };
 }
 
-/** Jeton porteur de la requête, contrôlé : présent, connu, non révoqué, et portant la portée exigée. */
-export async function authorize(store: TokenStore, header: string | undefined, scope: Scope): Promise<Token> {
+/** Jeton porteur de la requête, contrôlé : présent, connu, non révoqué, et portant la portée exigée (ou l'une d'elles). */
+export async function authorize(store: TokenStore, header: string | undefined, scope: Scope | readonly Scope[]): Promise<Token> {
+  const wanted: readonly Scope[] = typeof scope === 'string' ? [scope] : scope;
   const match = /^Bearer\s+(\S+)\s*$/i.exec(header ?? '');
   if (!match) throw new ApiError('unauthorized', 'Jeton d\'accès attendu : en-tête Authorization: Bearer <jeton>.');
   const token = await store.byHash(tokenHash(match[1]));
   if (!token) throw new ApiError('unauthorized', 'Jeton d\'accès inconnu.');
   if (token.revokedAt) throw new ApiError('unauthorized', 'Jeton d\'accès révoqué.');
-  if (!token.scopes.includes(scope)) throw new ApiError('forbidden', `Portée ${scope} absente de ce jeton.`, { required: scope, granted: token.scopes });
+  if (!wanted.some((w) => token.scopes.includes(w))) {
+    throw new ApiError('forbidden', `Portée ${wanted.join(' ou ')} absente de ce jeton.`, { required: wanted.length === 1 ? wanted[0] : wanted, granted: token.scopes });
+  }
   return token;
 }

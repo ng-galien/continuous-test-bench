@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import pg from 'pg';
-import { newTokenSecret, scopes, tokenHash } from '../src/api/auth.ts';
+import { defaultScopes, newTokenSecret, scopes, tokenHash } from '../src/api/auth.ts';
 import { apiSettings } from '../src/api/settings.ts';
 
 /** Jetons de l'API : create, list, revoke. Écrit dans la base du banc en rôle bench. */
 const usage = `Usage :
-  node bench/bin/api-token.ts create --label <nom> [--scopes ${scopes.join(',')}]
+  node bench/bin/api-token.ts create --label <nom> [--scopes <portées séparées par des virgules>]
+      portées : ${scopes.join(', ')} ; sans --scopes : ${defaultScopes.join(', ')} (lecture seule).
+      jobs:run déclenche rejeux et baselines ; missions:manage lance des agents avec les pouvoirs du rôle choisi.
   node bench/bin/api-token.ts list
   node bench/bin/api-token.ts revoke <id>`;
 
@@ -28,7 +30,7 @@ try {
   if (command === 'create') {
     const label = (values.label ?? '').trim();
     if (!label) fail(`--label est obligatoire.\n${usage}`);
-    const wanted = (values.scopes ?? scopes.join(',')).split(',').map((s) => s.trim()).filter(Boolean);
+    const wanted = (values.scopes ?? defaultScopes.join(',')).split(',').map((s) => s.trim()).filter(Boolean);
     const unknown = wanted.filter((s) => !(scopes as readonly string[]).includes(s));
     if (unknown.length || !wanted.length) fail(`Portées attendues parmi ${scopes.join(', ')} ; reçues : ${wanted.join(', ') || 'aucune'}.`);
     const secret = newTokenSecret();
@@ -54,6 +56,7 @@ try {
     fail(usage);
   }
 } catch (error) {
+  if ((error as { code?: string }).code === '23514') fail('Portée refusée par la base : appliquez bench/sql/migrations/0040-jobs.sql à la base du banc.');
   if ((error as { code?: string }).code === '42P01') fail('Table des jetons absente : appliquez bench/sql/migrations/0020-api.sql à la base du banc.');
   fail(`Base du banc : ${(error as Error).message}`);
 } finally {
