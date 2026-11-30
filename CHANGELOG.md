@@ -12,10 +12,31 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 - Version de Node fixée par `.nvmrc` ; suivi des mises à jour des dépendances npm et des actions.
 - Image de conteneur (`Dockerfile`) et composition (`compose.yaml`).
 - Notices d'installation et d'exploitation dans `docs/`.
+- Configuration du banc validée : fichier `ctb.config.json` ou `CTB_CONFIG`, variables `CTB_*`, dossier d'état réglable ; `ctb config` affiche chaque valeur et son origine. Tous les réglages du banc, du moteur, des missions, des tâches et de l'API y ont leur clé.
+- Migrations numérotées de la base (`bench/sql/migrations/`), inscrites dans `schema_migration` ; démarrage refusé sur une base plus récente ou une migration appliquée modifiée.
+- Routes `/health` et `/ready` du serveur des outils ; `ctb --version`, `ctb doctor` ; arrêt borné.
+- Schémas publiés du contrat, des règles, des invariants, de l'affichage, des comptes et du produit ; `ctb config check` et `ctb project init` ; secrets lus par une seule fonction.
+- Missions d'agents : rôle, objectif, limites, jeton ; outils par rôle, `mission_brief`, `mission_end`, kit de lancement ; `ctb mission`.
+- Plafonds des sessions et des rejeux d'agents, pour le banc et par mission.
+- API d'intégration `/api/v1`, démarrée par `ctb up` : lectures, flux d'événements avec reprise, rapports, couverture, baselines, tâches de rejeu et de baseline exécutées par le banc, missions ; jetons à portées, lecture seule par défaut ; `ctb api`.
+- Rapports `ctb-report/1` d'une exécution, d'un changement, d'une baseline et d'un produit, en JSON, JUnit, LCOV et Cobertura ; `ctb report` et l'outil `report`.
+- Baselines enregistrées et numérotées, avec demandeur, versions attestées et rejeux ; manifeste en version 3.
+- Couverture en trois classes : par un pas, au démarrage seulement, sans exécution attestée ; mesure du démarrage pour un projet lancé avec `--inspect-wait`.
+- Écran : trois classes de couverture, comptes d'un parcours sur toute son histoire, ligne Compte d'un parcours de navigateur et d'une proposition, adresse d'un écart.
+- Ligne Compte d'une proposition sous compte dans `ctb proposal` et `proposal_read`, adresse réduite, sans valeur secrète.
 
 ### Modifié
 
 - Le workflow des parcours des produits d'exemple s'appelle « Parcours des produits d'exemple » (`.github/workflows/parcours-produits-exemple.yml`).
+- Le serveur des outils, le récepteur de traces, l'écran et leurs clients emploient l'adresse `listen`, de boucle locale.
+- Un projet est validé à chaque chargement et à son inscription ; `ctb project add` refuse un port déjà employé, inscrit le projet avant de lancer son application et rend l'état d'avant si elle ne répond pas.
+- Masquage étendu aux captures et variables nommées ou employées comme des accréditations, aux cookies et aux valeurs de forme JWT.
+- Attente du redémarrage réglable (`replay.restartWaitMs`), sans se joindre à l'ancien processus ; une exception close l'exécution en erreur.
+- Un rejeu propre sans couverture serveur garde la version vue par la référence (`coverageMissing`) ; une baseline d'un projet qui déclare une couverture serveur est alors refusée.
+- `npm test` lance les fichiers nommés, un à la fois ; la suite entière passe par `npm run gate -- tests`.
+- `ctb product add` dit la règle d'un libellé d'unité refusé.
+- Le module des rapports se charge sans Playwright, chargé au premier lancement d'un navigateur.
+- Dans la liste des parcours de l'écran, le nom d'un parcours et son étiquette de compte tiennent sur une ligne.
 
 ## 0.1.0 — 2026-11-30
 
