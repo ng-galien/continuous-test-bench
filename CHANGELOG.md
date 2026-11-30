@@ -24,6 +24,7 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 - Couverture en trois classes : par un pas, au démarrage seulement, sans exécution attestée ; mesure du démarrage pour un projet lancé avec `--inspect-wait`.
 - Écran : trois classes de couverture, comptes d'un parcours sur toute son histoire, ligne Compte d'un parcours de navigateur et d'une proposition, adresse d'un écart.
 - Ligne Compte d'une proposition sous compte dans `ctb proposal` et `proposal_read`, adresse réduite, sans valeur secrète.
+- Couverture d'un projet et d'un produit par l'API en JSON, LCOV ou Cobertura (`?format=`).
 
 ### Modifié
 
@@ -37,6 +38,9 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 - `ctb product add` dit la règle d'un libellé d'unité refusé.
 - Le module des rapports se charge sans Playwright, chargé au premier lancement d'un navigateur.
 - Dans la liste des parcours de l'écran, le nom d'un parcours et son étiquette de compte tiennent sur une ligne.
+- `ctb doctor` vérifie la révision de Chromium qu'attend Playwright ; `ctb --version` dit une faute de configuration.
+- Les descriptions des outils des agents disent l'argument `project`.
+- Le workflow du code du banc installe Chromium avant les tests.
 
 ## 0.1.0 — 2026-11-30
 
