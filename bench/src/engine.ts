@@ -1,5 +1,7 @@
 import type pg from 'pg';
-import { loadInvariants, loadProject, loadRules } from './config.ts';
+import { loadInvariants, loadProject, loadRules, type Contract } from './config.ts';
+import { hashOf, urlToSource } from './sources.ts';
+import type { ServerLoaded } from './coverage.ts';
 import { Browsers } from './browser.ts';
 import { ServerCoverage } from './inspector.ts';
 import { BenchSourceProvider } from './source-provider.ts';
@@ -57,6 +59,20 @@ export function createProject(shared: Shared, row: ProjectRow): Project {
   };
 }
 
+type LoadedSource = { connected: boolean; generation: number; inspectSources(wanted: (url: string) => boolean): Promise<{ generation: number; pid: number; scripts: { url: string; source: string }[] }> };
+
+/** Scripts serveur que le processus observé a chargés, attestés par leur source dans l'inspecteur : chemin → empreinte. */
+export async function readServerLoaded(server: LoadedSource, contract: Contract): Promise<ServerLoaded> {
+  const wanted = (url: string) => urlToSource(contract, url)?.side === 'server';
+  const { generation, pid, scripts } = await server.inspectSources(wanted);
+  const out: Record<string, string> = {};
+  for (const s of scripts) {
+    const source = urlToSource(contract, s.url);
+    if (source?.side === 'server') out[source.path] = hashOf(s.source);
+  }
+  return { generation, pid, scripts: out };
+}
+
 /** Banc : les ressources communes et un moteur par projet inscrit. */
 export class Bench {
   shared: Shared;
@@ -64,6 +80,8 @@ export class Bench {
   startedAt = new Date();
   private watching = new Map<string, { close(): void }>();
   private failed = new Map<string, string>();
+  /** Scripts serveur chargés, par projet, et l'état de l'inspecteur (génération, scripts analysés) qui les a donnés. */
+  serverLoaded = new Map<string, { key: string; value: ServerLoaded | null; failedAt?: number }>();
 
   constructor(pool: pg.Pool, reader: pg.Pool) {
     this.shared = { pool, reader, browsers: new Browsers(), live: new Live(), projects: this.projects, slots: new Slots(parallelReplays), publish: () => this.publish() };
@@ -115,6 +133,7 @@ export class Bench {
     this.watching.get(name)?.close();
     this.watching.delete(name);
     this.projects.delete(name);
+    this.serverLoaded.delete(name);
     await shutdownProject(p);
     await insertEvent(this.shared.pool, p.id, 'project-stopped', {}).catch(() => {});
     await this.publish();
@@ -192,7 +211,9 @@ export class Bench {
           apps.length === 1 ? (apps[0].pid ?? null) : null,
           JSON.stringify(s.sessions),
           this.startedAt,
-          JSON.stringify(s.projects.map(({ activeRuns, sessions, ...p }) => ({ ...p, activeRuns: activeRuns.length, sessions: sessions.length }))),
+          JSON.stringify(
+            s.projects.map(({ activeRuns, sessions, ...p }) => ({ ...p, activeRuns: activeRuns.length, sessions: sessions.length, serverLoaded: this.serverLoaded.get(p.project)?.value ?? null })),
+          ),
         ],
       )
       .catch(() => {});
@@ -201,7 +222,28 @@ export class Bench {
   /** Surveillance d'une seconde : instance de chaque projet, puis inscriptions. */
   async monitor(): Promise<void> {
     await Promise.all([...this.projects.values()].map((p) => monitorApp(p).catch(() => {})));
+    if ((await Promise.all([...this.projects.values()].map((p) => this.refreshServerLoaded(p)))).some(Boolean)) await this.publish();
     await this.reconcile();
+  }
+
+  /** Relit les scripts serveur chargés quand l'inspecteur a changé de génération ou analysé d'autres scripts ; rend vrai si la valeur publiée change. */
+  async refreshServerLoaded(p: Pick<Project, 'name' | 'contract'> & { server: LoadedSource & { parsed: Map<string, number> } }): Promise<boolean> {
+    const known = this.serverLoaded.get(p.name);
+    if (!p.server.connected) {
+      if (!known?.value) return false;
+      this.serverLoaded.set(p.name, { key: '', value: null });
+      return true;
+    }
+    const key = `${p.server.generation}:${p.server.parsed.size}`;
+    if (known?.key === key || (known?.failedAt && Date.now() - known.failedAt < 5000)) return false;
+    try {
+      const value = await readServerLoaded(p.server, p.contract);
+      this.serverLoaded.set(p.name, { key, value });
+      return JSON.stringify(value) !== JSON.stringify(known?.value ?? null);
+    } catch {
+      this.serverLoaded.set(p.name, { key: '', value: known?.value ?? null, failedAt: Date.now() });
+      return false;
+    }
   }
 
   async shutdown(): Promise<void> {

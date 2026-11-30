@@ -11,3 +11,52 @@ test('la couverture d une exécution en attente de validation est dite avec sa p
   const out = await pendingCoverage(b, new Map([['sample-app/public/books/detail.js', 0]]));
   assert.deepEqual(out, [{ proposal: 33, journey: 'creation-livre', run: 600, files: [{ file: 'sample-app/public/books/detail.js', executedLines: 4, exercisedByReferences: 0 }] }]);
 });
+
+import { coverage, coverageMap } from '../src/readings.ts';
+import { hashOf } from '../src/sources.ts';
+
+const loadedSrc = ['const routes = [];', 'function a() {', '  return 1;', '}'].join('\n');
+const unloadedSrc = ['const x = 1;', 'function b() {', '  return 2;', '}'].join('\n');
+
+function reading(loaded: Record<string, string> | null) {
+  const files: Record<string, string> = { 'app/server/loaded.js': loadedSrc, 'app/server/unloaded.js': unloadedSrc };
+  const pool: any = {
+    query: async (sql: string) => {
+      if (sql.includes('bench_state')) return { rows: loaded ? [{ loaded: { generation: 1, pid: 7, scripts: loaded } }] : [] };
+      if (sql.includes('select j.name, s.coverage from journey'))
+        return { rows: [{ name: 'parcours', coverage: { 'app/server/loaded.js': { hash: hashOf(loadedSrc), side: 'server', lines: [3], functions: [{ name: 'a', start: 2, end: 4 }] } } }] };
+      return { rows: [] };
+    },
+  };
+  return {
+    id: 1,
+    pool,
+    contract: { name: 'app', dir: '/srv/app', baseUrl: 'http://127.0.0.1:3000', sources: [{ dir: 'app/server', side: 'server' }] } as any,
+    sources: {
+      list: async () => Object.entries(files).map(([path, c]) => ({ path, side: 'server' as const, version: hashOf(c), language: 'javascript' })),
+      read: async (path: string) => (files[path] ? { path, version: hashOf(files[path]), content: files[path] } : null),
+    },
+  };
+}
+
+test('un script serveur jamais chargé compte ses lignes comme non attestées, un script chargé compte son niveau module au démarrage', async () => {
+  const map = await coverageMap(reading({ 'app/server/loaded.js': hashOf(loadedSrc) }));
+  const by = Object.fromEntries(map.files.map((f) => [f.file, f]));
+  assert.deepEqual(
+    [by['app/server/loaded.js']].map(({ lines, exercised, byStep, startupOnly, notAttested }) => ({ lines, exercised, byStep, startupOnly, notAttested })),
+    [{ lines: 3, exercised: 2, byStep: 1, startupOnly: 1, notAttested: 1 }],
+  );
+  assert.deepEqual(
+    [by['app/server/unloaded.js']].map(({ lines, exercised, byStep, startupOnly, notAttested }) => ({ lines, exercised, byStep, startupOnly, notAttested })),
+    [{ lines: 3, exercised: 0, byStep: 0, startupOnly: 0, notAttested: 3 }],
+  );
+  assert.equal(map.exercisedShare, 33.3);
+});
+
+test('chargé à une autre version, le niveau module n est pas attesté ; coverage_read rend les trois classes au total', async () => {
+  const out = await coverage(reading({ 'app/server/loaded.js': 'ancienne' }));
+  assert.deepEqual([out.lines, out.byStep, out.startupOnly, out.notAttested, out.exercisedShare, out.byStepShare], [6, 1, 0, 5, 16.7, 16.7]);
+  assert.match(out.note, /notAttested/);
+  const none = await coverage(reading(null));
+  assert.equal(none.startupOnly, 0);
+});

@@ -61,9 +61,10 @@ export class BenchSourceProvider implements SourceProvider {
       .filter((f) => sourceDirOf(this.contract, f.path));
   }
 
+  /** Une version se lit par son empreinte seule : un contenu vu d'abord sous un autre chemin (renommé, identique) se retrouve. */
   async read(path: string, version?: string): Promise<SourceContent | null> {
     const row = version
-      ? await one<{ hash: string; content: string }>(this.pool, 'select hash, content from source_blob where hash = $1 and path = $2', [version, path])
+      ? await one<{ hash: string; content: string }>(this.pool, 'select hash, content from source_blob where hash = $1', [version])
       : await one<{ hash: string; content: string }>(
           this.pool,
           'select b.hash, b.content from source_head h join source_blob b on b.hash = h.hash where h.path = $1',

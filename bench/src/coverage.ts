@@ -1,3 +1,5 @@
+import { functionIndex, innermostFunction, significantLines } from './sources.ts';
+
 export type V8Range = { startOffset: number; endOffset: number; count: number };
 export type V8Function = { functionName: string; ranges: V8Range[]; isBlockCoverage?: boolean };
 export type V8Script = { scriptId?: string; url: string; functions: V8Function[] };
@@ -66,4 +68,45 @@ function dedupe(fns: { name: string; start: number; end: number }[]) {
   const seen = new Map<string, { name: string; start: number; end: number }>();
   for (const fn of fns) seen.set(`${fn.name}:${fn.start}:${fn.end}`, fn);
   return [...seen.values()].sort((a, b) => a.start - b.start);
+}
+
+/** Scripts serveur chargés par le processus observé, attestés par leur source dans l'inspecteur : chemin → empreinte. */
+export type ServerLoaded = { generation: number; pid: number | null; scripts: Record<string, string> };
+
+/**
+ * Classes des lignes significatives d'un script : exécutées par un pas (byStep) ; attestées au démarrage seulement
+ * (startupOnly : niveau module d'un script serveur chargé à cette version) ; non attestées (notAttested : ni l'un ni
+ * l'autre). Le corps d'une fonction appelée au chargement n'est pas mesuré tant que l'inspecteur se joint après le
+ * démarrage : il est notAttested.
+ */
+export type LineClasses = { lines: number[]; byStep: number[]; startupOnly: number[]; notAttested: number[] };
+
+/** Le processus observé a chargé ce script à cette version. */
+export function loadedAt(loaded: ServerLoaded | null | undefined, path: string, version: string | null | undefined): boolean {
+  return Boolean(version && loaded?.scripts?.[path] === version);
+}
+
+/** Classe les lignes significatives d'un contenu à partir des lignes exécutées par les pas. */
+export function classifyContent(content: string, side: 'server' | 'browser' | string, executed: Iterable<number>, loaded: boolean): LineClasses {
+  const lines = significantLines(content, content.split('\n').map((_, i) => i + 1));
+  const index = functionIndex(content);
+  const hit = new Set(executed);
+  const out: LineClasses = { lines, byStep: [], startupOnly: [], notAttested: [] };
+  for (const l of lines) {
+    if (hit.has(l)) out.byStep.push(l);
+    else if (side === 'server' && loaded && !innermostFunction(index, l)) out.startupOnly.push(l);
+    else out.notAttested.push(l);
+  }
+  return out;
+}
+
+/** Classe les lignes d'un fichier à sa version : couvertures des pas (seules comptent celles de cette version) et scripts chargés. */
+export function classifyLines(
+  file: { path: string; side: 'server' | 'browser'; version: string; content: string },
+  steps: StepCoverage[],
+  loaded: ServerLoaded | null | undefined,
+): LineClasses {
+  const executed = new Set<number>();
+  for (const s of steps) if (s[file.path]?.hash === file.version) s[file.path].lines.forEach((l) => executed.add(l));
+  return classifyContent(file.content, file.side, executed, loadedAt(loaded, file.path, file.version));
 }

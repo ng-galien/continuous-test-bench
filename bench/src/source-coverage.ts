@@ -3,7 +3,9 @@ import { describeAction, type Action } from './driver.ts';
 import type { Contract } from './config.ts';
 import { all } from './db.ts';
 import { languageOf, type SourceProvider } from './source-provider.ts';
-import { functionIndex, innermostFunction, significantLines, sourceDirOf } from './sources.ts';
+import { functionIndex, innermostFunction, sourceDirOf } from './sources.ts';
+import { classifyContent, loadedAt } from './coverage.ts';
+import { serverLoadedOf } from './readings.ts';
 
 export type LineHit = { journey: string; step: number; action: string };
 
@@ -12,30 +14,35 @@ type StepRow = { journey: string; ordinal: number; action: Action; cov: { hash: 
 const scriptExtensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts'];
 const isScript = (p: string) => scriptExtensions.some((e) => p.endsWith(e));
 
-function analyse(content: string, side: string, steps: StepRow[]) {
-  const all = content.split('\n').map((_, i) => i + 1);
-  const significant = significantLines(content, all);
+/**
+ * Lignes d'une version : hits, exécutées par un pas ; startup, niveau module d'un script serveur chargé à cette version
+ * par le processus observé ; missed, lignes non attestées (ni par un pas, ni au démarrage).
+ */
+function analyse(content: string, side: string, steps: StepRow[], loaded: boolean) {
   const index = functionIndex(content);
   const hits: Record<number, LineHit[]> = {};
   for (const s of steps) {
     for (const l of s.cov.lines) (hits[l] ||= []).push({ journey: s.journey, step: s.ordinal, action: describeAction(s.action) });
   }
-  const startup: number[] = [];
-  const missed: number[] = [];
-  for (const l of significant) {
-    if (hits[l]) continue;
-    if (side === 'server' && !innermostFunction(index, l)) startup.push(l);
-    else missed.push(l);
-  }
+  const classes = classifyContent(content, side, Object.keys(hits).map(Number), loaded);
+  const significant = classes.lines;
+  const startup = classes.startupOnly;
+  const missed = classes.notAttested;
   const owner = new Map(significant.map((l) => [l, innermostFunction(index, l)]));
   const functions = index.map((fn) => {
     const own = significant.filter((l) => owner.get(l) === fn);
     const journeys = [...new Set(own.flatMap((l) => (hits[l] || []).map((h) => h.journey)))].sort();
     return { name: fn.name, start: fn.start, end: fn.end, lines: own.length, exercised: own.filter((l) => hits[l]).length, journeys };
   });
-  const counted = significant.filter((l) => hits[l]).length;
-  // Même règle que la part exercée de la table des fichiers : lignes significatives, niveau module du serveur compté exercé.
-  const counts = { lines: significant.length, exercised: counted + startup.length, startup: startup.length, missed: missed.length };
+  // Même règle que la part exercée de la table des fichiers : exécutées par un pas, ou attestées au démarrage.
+  const counts = {
+    lines: significant.length,
+    exercised: classes.byStep.length + startup.length,
+    byStep: classes.byStep.length,
+    startup: startup.length,
+    missed: missed.length,
+    notAttested: missed.length,
+  };
   return { hits, startup, missed, functions, counts };
 }
 
@@ -137,8 +144,9 @@ export async function fileCoverage(
   const others = rows.filter((r) => r.cov?.hash && r.cov.hash !== head.version);
   const seenVersion = seenRows[0]?.hash ?? null;
   const seen = seenVersion ? await provider.read(path, seenVersion) : null;
-  const current = isScript(path) ? analyse(head.content, dir.side, onHead) : null;
-  const previous = seen && isScript(path) ? analyse(seen.content, dir.side, others.filter((r) => r.cov.hash === seenVersion)) : null;
+  const serverLoaded = dir.side === 'server' && isScript(path) ? await serverLoadedOf(pool, { name: contract.name }) : null;
+  const current = isScript(path) ? analyse(head.content, dir.side, onHead, loadedAt(serverLoaded, path, head.version)) : null;
+  const previous = seen && isScript(path) ? analyse(seen.content, dir.side, others.filter((r) => r.cov.hash === seenVersion), loadedAt(serverLoaded, path, seen.version)) : null;
   return {
     path,
     side: dir.side,
