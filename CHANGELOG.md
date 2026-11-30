@@ -25,8 +25,14 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 - Écran : trois classes de couverture, comptes d'un parcours sur toute son histoire, ligne Compte d'un parcours de navigateur et d'une proposition, adresse d'un écart.
 - Ligne Compte d'une proposition sous compte dans `ctb proposal` et `proposal_read`, adresse réduite, sans valeur secrète.
 - Couverture d'un projet et d'un produit par l'API en JSON, LCOV ou Cobertura (`?format=`).
+- État nommé des sources de chaque projet : empreinte de l'arbre Git de ses fichiers sources, commités ou non, gardé dans le dépôt du projet sous `refs/ctb/states/<projet>` sans toucher index, branches ni dossier de travail ; porté par chaque changement (avant, après), rejeu, référence, baseline et rapport (notice `docs/etats.md`, migration 0050).
+- Dépôt observé par projet (adresse distante, branche, commit, dossier propre) dans `ctb status`, la fiche de projet de l'API et le rapport ; sources non suivies par Git nommées, avec leur conséquence.
+- Lecture d'un commit : `ctb commit <projet | produit> <commit>`, `GET /projects/{projet}/commits/{commit}`, `GET /products/{produit}/commits/{commit}` ; états lus et comparés par `ctb state` et `GET /projects/{projet}/states/{état}`.
+- Changement de branche et retour à un commit dits comme tels dans la réponse au changement (`operation`).
 
 ### Modifié
+
+- Manifeste des tests générés en version 4 : état des sources de chaque projet de la baseline ; la CI dit avant de rejouer si les sources reçues sont cet état ou nomme les fichiers qui en diffèrent, sans changer son issue. Les versions 1 à 3 restent lues.
 
 - Le workflow des parcours des produits d'exemple s'appelle « Parcours des produits d'exemple » (`.github/workflows/parcours-produits-exemple.yml`).
 - Le serveur des outils, le récepteur de traces, l'écran et leurs clients emploient l'adresse `listen`, de boucle locale.

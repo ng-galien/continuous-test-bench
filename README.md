@@ -50,6 +50,7 @@ Les règles et les invariants sont des fichiers JSON déclaratifs de l'applicati
 | [Missions d'agents](docs/missions.md) | rôle, objectif, limites et jeton d'un agent |
 | [API d'intégration](docs/api.md) | lecture, rapports, tâches, missions, jetons et portées |
 | [Rapports](docs/rapports.md) | contrat `ctb-report/1`, couverture, JUnit, LCOV, Cobertura |
+| [États des sources](docs/etats.md) | état nommé d'un projet, sa garde dans le dépôt, sources non suivies par Git, lecture d'un commit |
 
 ## Mode d'emploi
 
@@ -572,8 +573,9 @@ ctb baseline carnets
 
 La baseline rejoue toutes les références du produit sur le code courant. `ctb baseline`, l'outil `product_baseline` et la
 tâche `POST /jobs/baseline` de l'API la lancent ; une seule tourne à la fois par produit. Chaque baseline est enregistrée
-et numérotée : demandeur, versions attestées, rejeux, issue `accepted`, `refused` ou `error` et sa raison ; le manifeste
-(version 3) porte son numéro. Pour un projet qui déclare `coverage.server`, un pas sans couverture serveur fait refuser
+et numérotée : demandeur, versions attestées, état des sources de chaque projet, rejeux, issue `accepted`, `refused` ou
+`error` et sa raison ; le manifeste (version 4) porte son numéro et l'état de chaque projet. Une source que Git ne suit
+pas est nommée dans le résultat : aucun commit ne livre alors l'état attesté. Pour un projet qui déclare `coverage.server`, un pas sans couverture serveur fait refuser
 la baseline, parcours et pas nommés. Le banc compare les scripts chargés par l’inspecteur et les fichiers publics servis aux sources déclarées. Il suit chaque instance et les écritures de sources jusqu’à la publication. Une version incertaine, une interruption ou un rejeu non propre conserve la projection précédente. La commande rend le numéro de la baseline et son issue, les empreintes des versions et les numéros des rejeux ; elle enregistre comme demandeur `ctb baseline (ligne de commande)`.
 
 Le manifeste donne une empreinte à chaque test Hurl ou Playwright et une raison aux parcours laissés au banc. Les tests navigateur reprennent les gestes et les observations de la référence. Le banc conserve ses mesures d’affichage et de couverture par pas. Commitez la projection avec le code testé. Corrigez les parcours au banc.
@@ -582,6 +584,9 @@ Le manifeste donne une empreinte à chaque test Hurl ou Playwright et une raison
 node bench/bin/ci.ts bench/products/bibliotheque/product.json
 node bench/bin/ci.ts bench/products/carnets/product.json
 ```
+
+Avant de rejouer, la CI dit si les sources reçues sont l'état attesté par la baseline, ou nomme les fichiers qui en
+diffèrent ; son issue ne dépend que des tests ([États des sources](docs/etats.md)).
 
 La CI requiert Node, PostgreSQL, Hurl 8 et Chromium (`npx playwright install chromium`). Libérez les ports des applications avant le lancement. Le script crée une base PostgreSQL temporaire, vérifie le manifeste et démarre les applications. Il prend les secrets dans l'environnement, sous `CTB_SECRET_<nom>`. Les sorties arrivent dans `test-results/<produit>/junit.xml` et `lcov.info` du dossier d'état. Un échec nomme le parcours, le pas et la mesure, sans valeur observée.
 
@@ -693,6 +698,11 @@ changement interrompu avant l'arrêt est repris.
 
 Le banc se détache de l'inspecteur dès que le processus observé se termine : sans cela, une application lancée avec
 `--inspect` attend la déconnexion du débogueur et ne redémarre pas.
+
+Chaque changement porte l'état des sources avant et après (`change.state`), un rejeu l'état de son départ. Un changement
+de branche ou un retour à un commit est dit comme tel (`operation`). `ctb commit <projet | produit> <commit>` dit ce
+que le banc sait de l'état que livre un commit, après regroupement ou réécriture comprise ([États des
+sources](docs/etats.md)).
 
 ## Sélection des parcours
 

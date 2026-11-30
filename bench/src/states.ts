@@ -146,6 +146,10 @@ export const diffSize = (d: StateDiff) => d.added.length + d.removed.length + d.
 export const untrackedNote = (files: string[]) =>
   `sources hors du suivi de Git : ${files.join(', ')} ; aucun commit ne livre cet état`;
 
+/** Même phrase pour un état enregistré : le constat date de l'observation de l'état. */
+export const untrackedSeenNote = (files: string[]) =>
+  `sources hors du suivi de Git quand l'état a été vu : ${files.join(', ')} ; aucun commit ne livrait alors cet état`;
+
 /**
  * Écart entre les sources reçues d'un projet et l'état attesté par une baseline : fichiers absents parce que Git ne les
  * suivait pas à la baseline, fichiers au contenu différent, ajoutés, retirés.
@@ -369,7 +373,7 @@ export async function commitReading(db: Query, project: ProjectRef, rev: string,
           nearest: {
             state: nearest.state,
             ...nearest.diff,
-            ...(nearest.untracked.length ? { untracked: nearest.untracked, note: untrackedNote(nearest.untracked) } : {}),
+            ...(nearest.untracked.length ? { untracked: nearest.untracked, note: untrackedSeenNote(nearest.untracked) } : {}),
           },
         }
       : {}),
@@ -418,7 +422,7 @@ export async function productCommitReading(db: Query, product: { name: string; r
 export async function stateReading(db: Query, project: { id: number; name: string }, state: string, against?: string) {
   const row = await stateRow(db, project.id, state);
   if (!row) return null;
-  const base = { project: project.name, state: row.state, algorithm: row.algorithm, prefix: row.prefix, firstSeenAt: row.first_seen_at, repositoryCommit: row.repository_commit, ...(row.untracked.length ? { untracked: row.untracked, note: untrackedNote(row.untracked) } : {}) };
+  const base = { project: project.name, state: row.state, algorithm: row.algorithm, prefix: row.prefix, firstSeenAt: row.first_seen_at, repositoryCommit: row.repository_commit, ...(row.untracked.length ? { untracked: row.untracked, note: untrackedSeenNote(row.untracked) } : {}) };
   if (!against) return { ...base, files: row.files.map((f) => ({ path: f.path, mode: f.mode, blob: f.blob })) };
   const other = await stateRow(db, project.id, against);
   if (!other) return { ...base, against: { state: against, found: false } };

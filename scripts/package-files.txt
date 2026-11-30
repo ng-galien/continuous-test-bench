@@ -35,6 +35,7 @@ dist/sql/migrations/0010-baseline.sql
 dist/sql/migrations/0020-api.sql
 dist/sql/migrations/0030-mission.sql
 dist/sql/migrations/0040-jobs.sql
+dist/sql/migrations/0050-source-state.sql
 dist/src/account-view.js
 dist/src/accounts.js
 dist/src/api/auth.js
@@ -53,6 +54,7 @@ dist/src/api/resources/missions.js
 dist/src/api/resources/proposals.js
 dist/src/api/resources/reports.js
 dist/src/api/resources/runs.js
+dist/src/api/resources/states.js
 dist/src/api/router.js
 dist/src/api/routes.js
 dist/src/api/schemas.js
@@ -111,6 +113,7 @@ dist/src/report/model.js
 dist/src/report/render.js
 dist/src/report/schema.js
 dist/src/report/xml.js
+dist/src/repository.js
 dist/src/response.js
 dist/src/review.js
 dist/src/roles.js
@@ -130,10 +133,12 @@ dist/src/source-coverage.js
 dist/src/source-provider.js
 dist/src/sources.js
 dist/src/state.js
+dist/src/states.js
 dist/src/step-trace.js
 dist/src/thread.js
 docs/api.md
 docs/configuration.md
+docs/etats.md
 docs/exploitation.md
 docs/installation.md
 docs/missions.md
