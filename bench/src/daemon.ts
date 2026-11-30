@@ -1,12 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { benchConfig, configFault, limits, ports, runDir, stateDir, version } from './config.ts';
+import { benchConfig, configFault, limits, listen, ports, runDir, stateDir, version } from './config.ts';
 import { connect, expectedSchema, listMigrations, migrate, schemaVersion } from './db.ts';
 import { Bench } from './engine.ts';
-import { mountHealth } from './health.ts';
+import type { HealthProbe } from './health.ts';
+import { startJobRunner } from './jobs.ts';
 import { startMcpHttp } from './mcp.ts';
 import { startOtlpReceiver } from './otlp.ts';
 import { flatConfig, servedHost } from './settings/bench-config.ts';
+
+const hostOf = (host: string) => (host.includes(':') ? `[${host}]` : host);
 
 if (configFault) {
   console.error(configFault.message);
@@ -23,10 +26,9 @@ await bench.shared.live.seed(pool).catch((error) => console.error(`exécutions r
 await bench.reconcile();
 
 const otlp = startOtlpReceiver(pool, ports.otlp, (rows) => bench.shared.live.spans(rows));
-const mcp = startMcpHttp(bench, ports.mcp);
 const startedAt = new Date().toISOString();
 let stopping = false;
-mountHealth(mcp, {
+const probe: HealthProbe = {
   info: () => ({ status: 'ok', version, schema, pid: process.pid, stateDir, startedAt }),
   ready: async () => {
     if (stopping) return { ready: false, reason: 'arrêt en cours' };
@@ -38,7 +40,8 @@ mountHealth(mcp, {
       return { ready: false, reason: `base sans réponse : ${(error as Error).message}`, expectedSchema: expected };
     }
   },
-});
+};
+const mcp = startMcpHttp(bench, ports.mcp, listen, probe);
 
 fs.mkdirSync(runDir, { recursive: true });
 fs.writeFileSync(
@@ -47,6 +50,7 @@ fs.writeFileSync(
 );
 
 await bench.publish();
+const jobs = startJobRunner(bench);
 let monitoring = false;
 const monitor = setInterval(() => {
   if (monitoring) return;
@@ -55,7 +59,7 @@ const monitor = setInterval(() => {
 }, 1000);
 
 console.log(
-  `banc ${version} prêt, schéma ${schema} : projets ${bench.names()} ; MCP http://${servedHost}:${ports.mcp}/mcp, OTLP http://${servedHost}:${ports.otlp}/v1/traces, santé http://${servedHost}:${ports.mcp}/health`,
+  `banc ${version} prêt, schéma ${schema} : projets ${bench.names()} ; MCP http://${hostOf(listen)}:${ports.mcp}/mcp, OTLP http://${servedHost}:${ports.otlp}/v1/traces, santé http://${hostOf(listen)}:${ports.mcp}/health`,
 );
 
 async function stop() {
@@ -67,9 +71,11 @@ async function stop() {
   }, limits.stopTimeoutMs);
   timer.unref();
   clearInterval(monitor);
+  const pending = jobs.stop();
   otlp.close();
   mcp.close();
   await bench.shutdown();
+  await pending;
   await pool.end();
   await reader.end();
   process.exit(0);
