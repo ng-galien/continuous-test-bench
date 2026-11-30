@@ -1,0 +1,95 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { agentCaps, checkSessionOpen, defaultAgentCaps, LimitError, replayHolders, reserveAgentReplay, sessionHolders } from '../src/limits.ts';
+import { capsOf } from '../src/missions.ts';
+
+/** Base simulée : la table mission existe et porte les missions données ; nom d'agent → mission en cours. */
+function fakePool(missions: { id: number; agent: string; limits: string[] }[]) {
+  return {
+    async query(sql: string, params: unknown[] = []) {
+      if (sql.includes('to_regclass')) return { rows: [{ ready: true }] };
+      if (sql.includes('where agent = $1')) return { rows: missions.filter((m) => m.agent === params[0]).map((m) => ({ id: m.id })) };
+      if (sql.includes('where m.id = $1')) return { rows: missions.filter((m) => m.id === params[0]) };
+      throw new Error(`requête inattendue : ${sql}`);
+    },
+  } as any;
+}
+
+const projectsWith = (...sessions: { agent: string; mission: number | null }[]) =>
+  new Map([['p', { sessions: new Map(sessions.map((s, i) => [String(i), s])) }]]);
+
+test('les limites chiffrées d\'une mission se lisent ; une forme fautive est refusée', () => {
+  assert.deepEqual(capsOf(['features/shelf seulement']), { sessions: null, replays: null });
+  assert.deepEqual(capsOf(['sessions: 2', 'Rejeux 1']), { sessions: 2, replays: 1 });
+  assert.deepEqual(capsOf(['sessions=0']), { sessions: 0, replays: null });
+  assert.throws(() => capsOf(['sessions: x']), /Limite illisible : « sessions: x »/);
+  assert.throws(() => capsOf(['rejeux: -1']), /Limite illisible/);
+});
+
+test('les plafonds du banc partent de 8 sessions et 4 rejeux et se règlent', () => {
+  assert.deepEqual(defaultAgentCaps, { sessions: 8, replays: 4 });
+  process.env.CTB_MAX_AGENT_SESSIONS = '3';
+  try {
+    assert.equal(agentCaps().sessions, 3);
+  } finally {
+    delete process.env.CTB_MAX_AGENT_SESSIONS;
+  }
+  assert.equal(agentCaps().sessions, 8);
+});
+
+test('une mission à « sessions: 1 » ne tient qu\'une session ; le refus dit le plafond et ses détenteurs', async () => {
+  const pool = fakePool([{ id: 7, agent: 'shelf-1', limits: ['sessions: 1'] }]);
+  const release = await checkSessionOpen({ pool, projects: projectsWith() }, 'shelf-1', 7);
+  release();
+  const projects = projectsWith({ agent: 'shelf-1', mission: 7 }, { agent: 'other', mission: null });
+  const refused = await checkSessionOpen({ pool, projects }, 'shelf-1', 7).catch((e) => e);
+  assert.ok(refused instanceof LimitError);
+  assert.equal(refused.kind, 'session');
+  assert.equal(refused.scope, 'mission');
+  assert.equal(refused.cap, 1);
+  assert.equal(refused.held, 1);
+  assert.deepEqual(refused.holders, [{ agent: 'shelf-1', mission: 7, count: 1 }]);
+  assert.match(refused.message, /Plafond de la mission 7 atteint \(limite « sessions: 1 »\) : 1 session ouverte pour un plafond de 1, 1 détenteur \(shelf-1 : 1\)/);
+  // Sans mission, seul le plafond du banc compte.
+  (await checkSessionOpen({ pool, projects }, 'other', null))();
+});
+
+test('le plafond du banc compte toutes les sessions d\'agents et les ouvertures en cours', async () => {
+  process.env.CTB_MAX_AGENT_SESSIONS = '2';
+  try {
+    const pool = fakePool([]);
+    const projects = projectsWith({ agent: 'a', mission: null });
+    const pending = await checkSessionOpen({ pool, projects }, 'b', null);
+    assert.equal(sessionHolders(projects).length, 2);
+    const refused = await checkSessionOpen({ pool, projects }, 'c', null).catch((e) => e);
+    assert.ok(refused instanceof LimitError);
+    assert.equal(refused.scope, 'bench');
+    assert.match(refused.message, /^Plafond du banc atteint : 2 sessions ouvertes pour un plafond de 2, 2 détenteurs \(a : 1, b : 1\)/);
+    pending();
+    (await checkSessionOpen({ pool, projects }, 'c', null))();
+  } finally {
+    delete process.env.CTB_MAX_AGENT_SESSIONS;
+  }
+});
+
+test('les rejeux d\'agents sont plafonnés par mission et pour le banc ; la place se libère à la fin', async () => {
+  process.env.CTB_MAX_AGENT_REPLAYS = '2';
+  try {
+    const pool = fakePool([{ id: 3, agent: 'val-1', limits: ['rejeux: 1'] }]);
+    const first = await reserveAgentReplay(pool, 'val-1');
+    assert.deepEqual(replayHolders(3), [{ agent: 'val-1', mission: 3, count: 1 }]);
+    const byMission = await reserveAgentReplay(pool, 'val-1').catch((e) => e);
+    assert.ok(byMission instanceof LimitError && byMission.scope === 'mission' && byMission.kind === 'replay');
+    assert.match(byMission.message, /1 rejeu en cours pour un plafond de 1, 1 détenteur \(val-1 : 1\)/);
+    const declared = await reserveAgentReplay(pool, 'libre');
+    const byBench = await reserveAgentReplay(pool, undefined).catch((e) => e);
+    assert.ok(byBench instanceof LimitError && byBench.scope === 'bench');
+    assert.match(byBench.message, /2 rejeux en cours pour un plafond de 2, 2 détenteurs \(libre : 1, val-1 \(mission 3\) : 1\)/);
+    first();
+    declared();
+    assert.deepEqual(replayHolders(), []);
+    (await reserveAgentReplay(pool, 'val-1'))();
+  } finally {
+    delete process.env.CTB_MAX_AGENT_REPLAYS;
+  }
+});

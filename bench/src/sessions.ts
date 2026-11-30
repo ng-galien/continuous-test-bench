@@ -11,6 +11,7 @@ import { unreachableIn, waitReachable } from './replay.ts';
 import type { Project } from './project.ts';
 import { event, publishState } from './state.ts';
 import { placeOf } from './live.ts';
+import { checkSessionOpen } from './limits.ts';
 import { httpStepView, plumbing, plumbingShare, responseOf, serverFunctions } from './thread.ts';
 import { accountOf, accountSession, accountVariableNames, accountVariables, coupleName, splitCouple, withAccount, type AccountSession } from './accounts.ts';
 import { accountOfText } from './hurl.ts';
@@ -159,8 +160,20 @@ async function sameJourney(b: Project, journey: string) {
   );
 }
 
-export async function openSession(b: Project, input: { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables']; account?: string; mission?: number | null }) {
+export type OpenSessionInput = { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables']; account?: string; mission?: number | null };
+
+/** Ouvre une session d'enregistrement, dans les plafonds de sessions du banc et de la mission. */
+export async function openSession(b: Project, input: OpenSessionInput) {
   if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
+  const release = await checkSessionOpen(b.shared, input.agent, input.mission ?? null);
+  try {
+    return await openWithinCaps(b, input);
+  } finally {
+    release();
+  }
+}
+
+async function openWithinCaps(b: Project, input: OpenSessionInput) {
   const named = splitCouple(input.journey);
   if (named.account && input.account && named.account !== input.account) throw new BenchError(`Compte en double : ${named.account} dans journey, ${input.account} dans account.`);
   const account = input.account ?? named.account;

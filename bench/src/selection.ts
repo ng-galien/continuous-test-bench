@@ -13,6 +13,7 @@ import type { Project } from './project.ts';
 import { event, ofProject, setPhase } from './state.ts';
 import { loadAccounts } from './accounts.ts';
 import { relatedJourneys, type RelatedJourney } from './cross-project.ts';
+import { reserveAgentReplay } from './limits.ts';
 
 /** Rejeux simultanés après un changement (CTB_PARALLEL_REPLAYS). */
 export const parallelReplays = Math.max(1, Math.floor(Number(process.env.CTB_PARALLEL_REPLAYS || 4)));
@@ -430,12 +431,18 @@ export async function standingFiles(b: Project, files: ChangedFile[]): Promise<C
  * vue par la référence, fichiers servis supprimés ou scripts changés encore en vigueur), mêmes désignations achevées.
  */
 export async function agentReplay(b: Project, journey: string, by?: string, verification?: replays.ReplayVerification) {
-  const since = await designation.sinceReference(b, journey, []);
-  const standing = await standingFiles(b, since);
-  const files = [...since, ...standing];
-  const run = await replays.replay(b, journey, 'agent', { ...verification, files, by });
-  await designation.settleRunDesignations(b, [{ deviations: run.deviations, files }]);
-  return { run, files };
+  // Un rejeu de baseline (attestation des sources demandée) n'est pas compté dans les plafonds des agents.
+  const release = verification?.sourceState ? () => {} : await reserveAgentReplay(b.pool, by);
+  try {
+    const since = await designation.sinceReference(b, journey, []);
+    const standing = await standingFiles(b, since);
+    const files = [...since, ...standing];
+    const run = await replays.replay(b, journey, 'agent', { ...verification, files, by });
+    await designation.settleRunDesignations(b, [{ deviations: run.deviations, files }]);
+    return { run, files };
+  } finally {
+    release();
+  }
 }
 
 /** Remplace le contrat en place, pour chaque module qui le tient ; faux quand il n'a pas changé. */

@@ -82,6 +82,25 @@ export function parseDuration(text: string): number {
 
 const agentPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
+/** Plafonds chiffrés d'une mission : sessions ouvertes et rejeux en cours à la fois ; null sans limite déclarée. */
+export type MissionCaps = { sessions: number | null; replays: number | null };
+
+const capNames: Record<string, keyof MissionCaps> = { sessions: 'sessions', session: 'sessions', rejeux: 'replays', rejeu: 'replays', replays: 'replays' };
+
+/** Lit les limites « sessions: N » et « rejeux: N » d'une mission ; les autres limites sont du texte libre. */
+export function capsOf(limits: readonly string[]): MissionCaps {
+  const caps: MissionCaps = { sessions: null, replays: null };
+  for (const limit of limits) {
+    const head = /^\s*([\p{L}]+)/u.exec(limit)?.[1]?.toLowerCase();
+    const key = head ? capNames[head] : undefined;
+    if (!key) continue;
+    const m = /^\s*[\p{L}]+\s*[:=]?\s*(\d+)\s*$/u.exec(limit);
+    if (!m) throw new BenchError(`Limite illisible : « ${limit} ». Forme admise : « sessions: 2 » ou « rejeux: 1 », un entier positif ou nul.`);
+    caps[key] = Number(m[1]);
+  }
+  return caps;
+}
+
 /** Vrai quand la migration des missions est appliquée à la base. */
 export async function missionsReady(pool: pg.Pool): Promise<boolean> {
   const row = await one<{ ready: boolean }>(pool, `select to_regclass('public.mission') is not null and to_regclass('public.mission_token') is not null as ready`);
@@ -113,6 +132,7 @@ export async function createMission(pool: pg.Pool, input: MissionInput): Promise
   if (!input.objective?.trim()) throw new BenchError('L\'objectif de la mission est obligatoire.');
   if (!agentPattern.test(input.agent ?? '')) throw new BenchError('Nom d\'agent invalide : lettres, chiffres, point, tiret et souligné, 64 caractères au plus.');
   const limits = (input.limits ?? []).map((l) => l.trim()).filter(Boolean);
+  capsOf(limits);
   let projectId: number | null = null;
   if (input.project) {
     const row = await one<{ id: number }>(pool, 'select id from project where name = $1 and retired_at is null', [input.project]);
