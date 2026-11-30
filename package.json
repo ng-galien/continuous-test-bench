@@ -23,7 +23,7 @@
     "gate": "node scripts/gate.ts",
     "gate:fast": "node scripts/gate.ts --fast",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test --test-concurrency=1 'bench/test/*.test.ts'"
+    "test": "node scripts/test.ts"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "5.1.0",

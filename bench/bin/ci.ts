@@ -8,15 +8,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pgBin } from '../src/cluster.ts';
-import { fileOf, loadProject, root, type Contract } from '../src/config.ts';
+import { fileOf, loadProject, reportsDir, root, type Contract } from '../src/config.ts';
 import { executedLines, type V8Script } from '../src/coverage.ts';
 import { loadProductSpec, projectionDir } from '../src/product-spec.ts';
 import { isBrowserProjection, verifiedProjection, type ProjectedJourney } from '../src/projection.ts';
+import { readSecrets, secretEnvPrefix } from '../src/settings/secrets.ts';
 import { listSources, significantLines, sourceDirOf, urlToSource } from '../src/sources.ts';
 
 type TestResult = { test: ProjectedJourney; ok: boolean; seconds: number; failure?: string };
 const taskEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-  !/^(CTB_SECRET_|HURL_|PG|NODE_V8_COVERAGE|CTB_SECRETS_JSON|PWDEBUG)/.test(key),
+  !key.startsWith(secretEnvPrefix) && !/^(HURL_|PG|NODE_V8_COVERAGE|CTB_SECRETS_JSON|PWDEBUG)/.test(key),
 ));
 const quote = (word: string) => "'" + word.replaceAll("'", "'\\''") + "'";
 const xml = (text: string) => text.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char]!);
@@ -148,7 +149,7 @@ async function replay(dir: string, test: ProjectedJourney, secrets: Record<strin
   let command: string;
   let args: string[];
   if (browser) {
-    for (const name of test.secrets) env[`CTB_SECRET_${name}`] = secrets[name];
+    for (const name of test.secrets) env[`${secretEnvPrefix}${name}`] = secrets[name];
     env.PLAYWRIGHT_JSON_OUTPUT_FILE = path.join(report, 'report.json');
     const cli = createRequire(import.meta.url).resolve('@playwright/test/cli');
     command = process.execPath;
@@ -222,7 +223,7 @@ async function run() {
   if (process.argv.length !== 3) throw new Error('Usage : node bench/bin/ci.ts <déclaration du produit>');
   const product = loadProductSpec(process.argv[2]);
   const dir = projectionDir(root, product.projection);
-  const report = path.join(root, 'test-results', product.name);
+  const report = path.join(reportsDir, product.name);
   for (const file of ['junit.xml', 'lcov.info']) fs.rmSync(path.join(report, file), { force: true });
   const tests = verifiedProjection(dir, product.name);
   if (tests.some((test) => !product.projects.includes(test.project))) throw new Error('Projet hors produit.');
@@ -232,9 +233,7 @@ async function run() {
     return contract;
   });
   if (!tests.length) throw new Error(`Aucun parcours projeté · ${product.name}`);
-  const secrets = Object.fromEntries(Object.entries(process.env).flatMap(([name, value]) =>
-    name.startsWith('CTB_SECRET_') && value ? [[name.slice('CTB_SECRET_'.length), value]] : [],
-  ));
+  const secrets: Record<string, string> = Object.assign({}, ...contracts.map((contract) => readSecrets(contract).values));
   const required = new Set([...tests.flatMap((test) => test.secrets), ...contracts.flatMap((contract) => contract.ciSecrets ?? [])]);
   const missing = [...required].filter((name) => !secrets[name]);
   if (missing.length) throw new Error(`Secrets manquants · ${missing.join(', ')}`);

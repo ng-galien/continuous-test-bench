@@ -26,7 +26,9 @@ import {
 } from '../src/config.ts';
 import { doctor } from '../src/doctor.ts';
 import { probeBench } from '../src/health.ts';
-import { describeConfig, flatConfig, servedHost } from '../src/settings/bench-config.ts';
+import { describeConfig, flatConfig, isLoopback, servedHost, urlHost } from '../src/settings/bench-config.ts';
+import { portCollisions } from '../src/settings/ports.ts';
+import { readSecrets } from '../src/settings/secrets.ts';
 import { rulesInForce, rulesText } from '../src/display/config.ts';
 import { all, connect, expectedSchema, listMigrations, migrate, one, readOnlyQuery, schemaVersion } from '../src/db.ts';
 import { loadProductSpec, projectionDir } from '../src/product-spec.ts';
@@ -45,6 +47,24 @@ const here = fileURLToPath(import.meta.url);
 const daemonFile = fileURLToPath(new URL(`../src/daemon${path.extname(here)}`, import.meta.url));
 const benchUrl = `http://${servedHost}:${ports.mcp}`;
 const screenUrl = `http://${servedHost}:${ports.screen}/`;
+const apiHost = benchConfig.config.api.listen;
+/** Adresse que visent les clients de l'API : la boucle locale quand elle écoute sur toutes les adresses. */
+const apiUrl = `http://${urlHost(apiHost === '0.0.0.0' || apiHost === '::' ? servedHost : apiHost)}:${ports.api}/api/v1`;
+const apiOffMachine = () => !isLoopback(apiHost) && apiHost !== 'localhost';
+const apiOffMachineNote = `écoute de l'API sur ${apiHost}, hors de la boucle locale : règle provisoire, un banc joignable hors de la machine attend la décision du propriétaire`;
+/** Fichier d'une commande livrée à côté de ctb, de même extension que ce module. */
+const binFile = (name: string) => fileURLToPath(new URL(`./${name}${path.extname(here)}`, import.meta.url));
+
+/** Passe les arguments à une commande livrée à côté de ctb et rend son code de sortie. */
+async function delegate(name: string, args: string[]) {
+  const file = binFile(name);
+  if (!fs.existsSync(file)) throw new Error(`Commande absente du banc : ${file}.`);
+  const child = spawn(process.execPath, [file, ...args], { stdio: 'inherit' });
+  process.exitCode = await new Promise<number>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (code, signal) => resolve(code ?? (signal ? 1 : 0)));
+  });
+}
 
 function alive(name: string): number | undefined {
   if (!fs.existsSync(pidFile(name))) return undefined;
@@ -77,7 +97,13 @@ async function waitFor(url: string, init: RequestInit | undefined, timeoutMs: nu
   return false;
 }
 
-const serviceEnv = () => ({ ...pgEnv(), CTB_PG_PORT: String(ports.pg), OTLP_TRACES_ENDPOINT: `http://${servedHost}:${ports.otlp}/v1/traces` });
+const serviceEnv = () => ({ ...pgEnv(), CTB_PG_PORT: String(ports.pg), OTLP_TRACES_ENDPOINT: `http://${urlHost(listen)}:${ports.otlp}/v1/traces` });
+
+/** Lance l'API d'intégration (processus api) et attend sa route de santé. */
+async function startApi(env: Record<string, string>) {
+  if (!alive('api')) launch('api', process.execPath, [binFile('api')], root, env);
+  if (!(await waitFor(`${apiUrl}/health`, undefined, limits.startTimeoutMs))) throw new Error(`l'API ne répond pas : voir ${logOf('api')}`);
+}
 
 /** Attend que le banc soit prêt (GET /ready), ou qu'un banc sans route de santé réponde. */
 async function waitBench(timeoutMs: number): Promise<boolean> {
@@ -172,6 +198,7 @@ async function up() {
   const env = serviceEnv();
   if (!alive('bench')) await launchBench(env);
   else if (!(await waitBench(limits.startTimeoutMs))) throw new Error(`le banc n'est pas prêt : voir ${logOf('bench')}`);
+  await startApi(env);
   const projects = await registered();
   for (const p of projects) {
     if (!p.contract) console.error(`${p.name} : ${p.error}`);
@@ -183,22 +210,26 @@ async function up() {
   for (const p of projects) if (p.contract) console.log(`  ${p.name.padEnd(16)} ${p.contract.baseUrl}`);
   if (!projects.length) console.log('  aucun projet : ctb project add <dossier>');
   console.log(`  serveur MCP      ${benchUrl}/mcp`);
+  console.log(`  API              ${apiUrl}`);
+  if (apiOffMachine()) console.log(`  ${apiOffMachineNote}`);
   console.log(`  écran de suivi   ${screenUrl}`);
   console.log(`  journaux         ${runDir}`);
-  if (listen !== servedHost) console.log(`  écoute           ${listen} configurée ; les serveurs écoutent encore sur ${servedHost}`);
+  if (listen !== servedHost) console.log(`  écoute           ${listen} configurée : le récepteur OTLP y écoute ; le serveur MCP et l'écran écoutent encore sur ${servedHost}`);
 }
 
 async function down() {
   await stopProcess('screen');
   for (const p of await registered()) await stopProcess(appRunName(p.name));
+  await stopProcess('api');
   await stopProcess('bench');
   stopCluster();
-  console.log('écran de suivi, applications, banc et base arrêtés');
+  console.log('écran de suivi, applications, API, banc et base arrêtés');
 }
 
 /** ctb project add <dossier> | remove <nom> */
 async function project() {
   const [verb, target] = rest;
+  if (verb === 'init') return delegate('project-init', rest.slice(1));
   if (!clusterRunning()) throw new UsageError('la base est arrêtée : ctb up démarre tout');
   if (verb === 'add' && target) {
     const contract = loadProject(target);
@@ -211,9 +242,9 @@ async function project() {
         [contract.name, contract.dir],
       );
       if (same) throw new UsageError(`${contract.dir} est déjà inscrit sous le nom ${same.name}.`);
-      for (const other of await registered()) {
-        if (other.name !== contract.name && other.contract?.baseUrl === contract.baseUrl) throw new UsageError(`${contract.baseUrl} est l'adresse du projet ${other.name}.`);
-      }
+      const others = (await registered()).filter((o) => o.name !== contract.name && o.contract).map((o) => o.dir);
+      const clash = portCollisions([...others, contract.dir]).filter((f) => f.file === `${path.basename(contract.dir)}/bench/contract.json`);
+      if (clash.length) throw new UsageError(`Ports en collision : ${clash.map((f) => `${f.file} : ${f.key} : ${f.message}`).join(' ; ')}.`);
       const current = await one<{ dir: string | null; retired_at: Date | null }>(pool, 'select dir, retired_at from project where name = $1', [contract.name]);
       if (current?.dir && !current.retired_at && current.dir !== contract.dir) throw new UsageError(`Le projet ${contract.name} est inscrit depuis ${current.dir} : ctb project remove ${contract.name} d'abord.`);
       await startApp(contract);
@@ -247,7 +278,7 @@ async function project() {
     }
     return;
   }
-  throw new UsageError('Usage : ctb project add <dossier> | ctb project remove <nom>');
+  throw new UsageError('Usage : ctb project add <dossier> | ctb project remove <nom> | ctb project init <dossier> [--name <nom>] [--port <port>]');
 }
 
 /** Sessions d'enregistrement actives (action depuis moins de sessionIdleMs, ou ouvertes depuis moins longtemps). */
@@ -332,6 +363,11 @@ async function status() {
     console.log(`${p.name.padEnd(12)} ${say(appUp, appResponds, p.contract.health)}, ${p.contract.baseUrl}`);
     if (appUp && !appResponds) process.exitCode = 2;
   }
+  const apiUp = Boolean(alive('api'));
+  const apiResponds = apiUp && (await responds(`${apiUrl}/health`));
+  console.log(`api          ${say(apiUp, apiResponds, 'GET /api/v1/health')}, ${apiUrl}`);
+  if (apiOffMachine()) console.log(`             ${apiOffMachineNote}`);
+  if (apiUp && !apiResponds) process.exitCode = 2;
   const screenUp = Boolean(alive('screen'));
   const screenResponds = screenUp && (await responds(screenUrl));
   console.log(`écran        ${say(screenUp, screenResponds, 'la page')}${screenResponds ? `, ${screenUrl}` : ''}`);
@@ -376,8 +412,9 @@ async function versionCommand() {
   } else console.log('schéma de la base   base arrêtée');
 }
 
-/** ctb config : chaque clé, sa valeur et son origine. */
-function configCommand() {
+/** ctb config : chaque clé, sa valeur et son origine ; ctb config check … vérifie des projets. */
+async function configCommand() {
+  if (rest[0] === 'check') return delegate('config-check', rest.slice(1));
   if (configFault) {
     console.error(configFault.message);
     process.exitCode = 78;
@@ -385,7 +422,8 @@ function configCommand() {
   }
   console.log(`fichier : ${benchConfig.file ?? 'aucun'}`);
   for (const line of describeConfig(benchConfig)) console.log(line);
-  if (listen !== servedHost) console.log(`écoute ${listen} configurée ; les serveurs écoutent encore sur ${servedHost}`);
+  if (listen !== servedHost) console.log(`écoute ${listen} configurée : le récepteur OTLP y écoute ; le serveur MCP et l'écran écoutent encore sur ${servedHost}`);
+  if (apiOffMachine()) console.log(apiOffMachineNote);
 }
 
 /** ctb doctor : prérequis présents et absents. */
@@ -817,9 +855,9 @@ async function hurlText() {
   }
   p = (await registered()).find((r) => r.name === view.proposal.project && r.contract) as Registered & { contract: Contract };
   if (!p) throw new UsageError(`Projet non inscrit : ${view.proposal.project}.`);
-  const values_ = p.contract.secrets && fs.existsSync(p.contract.secrets) ? JSON.parse(fs.readFileSync(p.contract.secrets, 'utf8')) : {};
+  const values_ = readSecrets(p.contract).values;
   const missing = (secrets as string[]).filter((n) => !(n in values_));
-  if (missing.length) throw new UsageError(`Secrets absents du fichier du projet : ${missing.join(', ')}.`);
+  if (missing.length) throw new UsageError(`Secrets absents du fichier du projet et de CTB_SECRET_<nom> : ${missing.join(', ')}.`);
   const bad = (secrets as string[]).filter((n) => /[\r\n]/.test(String(values_[n])));
   if (bad.length) throw new UsageError(`Secret sur plusieurs lignes, hors du format de hurl : ${bad.join(', ')}.`);
   const args = ['--test', ...Object.entries(variables as Record<string, { prefix: string }>).flatMap(([v, spec]) => ['--variable', `${v}=${spec.prefix}-${crypto.randomBytes(4).toString('hex')}`]), ...(secrets.length ? ['--secrets-file', '/dev/fd/3'] : [])];
@@ -850,10 +888,15 @@ async function sql() {
   }
 }
 
-const usage = `ctb up | down | status
+const usage = `ctb up | down | status   base, banc, API, applications et écran
 ctb --version | config | doctor   version du banc et du schéma ; configuration effective et origine de chaque valeur ; prérequis
+ctb config check <dossier de projet>… [--product <fichier>] [--json]   vérifie les fichiers de projets et d'un produit
 ctb project add <dossier>   inscrit le projet du dossier (bench/contract.json) et lance son application
 ctb project remove <nom>    retire le projet ; son historique reste en base
+ctb project init <dossier> [--name <nom>] [--port <port>]   écrit un contrat, des règles et des invariants conformes
+ctb mission create | list | show | stop | kit …   missions d'agents (ctb mission pour l'aide)
+ctb api create --label <nom> [--scopes …] | list | revoke <id>   jetons de l'API d'intégration
+ctb report …                rapports d'exécution (ctb report pour l'aide)
 ctb product add <fichier> | remove <nom>
 ctb journeys [--product <nom>] [--project <nom>] [--json]
 ctb baseline <produit>
@@ -876,9 +919,12 @@ ctb sql "<requête en lecture seule>"`;
 
 const withoutConfig = new Set(['--version', 'version', 'config', 'doctor', undefined, 'help', '--help']);
 try {
-  if (configFault && !withoutConfig.has(command)) throw new UsageError(configFault.message);
+  if (configFault && !withoutConfig.has(command) && !(command === 'project' && rest[0] === 'init')) throw new UsageError(configFault.message);
   if (command === '--version' || command === 'version') await versionCommand();
-  else if (command === 'config') configCommand();
+  else if (command === 'config') await configCommand();
+  else if (command === 'mission') await delegate('mission', rest);
+  else if (command === 'api') await delegate('api-token', rest);
+  else if (command === 'report') await delegate('report', rest);
   else if (command === 'doctor') await doctorCommand();
   else if (command === 'up') await up();
   else if (command === 'down') await down();

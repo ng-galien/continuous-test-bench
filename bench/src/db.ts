@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
-import { packageDir, pgDir, ports } from './config.ts';
+import { fileURLToPath } from 'node:url';
+import { pgDir, ports } from './config.ts';
 
 export function connect(user = 'bench', max = 8): pg.Pool {
   const pool = new pg.Pool({ host: pgDir, port: ports.pg, user, database: 'bench', max, connectionTimeoutMillis: 3000, statement_timeout: 15000 });
@@ -10,8 +11,8 @@ export function connect(user = 'bench', max = 8): pg.Pool {
   return pool;
 }
 
-/** Dossier des migrations du schéma, dans le paquet du banc. */
-export const migrationsDir = path.join(packageDir, 'bench', 'sql', 'migrations');
+/** Dossier des migrations du schéma, à côté du code : bench/sql/migrations, ou dist/sql/migrations dans le paquet. */
+export const migrationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'sql', 'migrations');
 
 export type Migration = { version: number; name: string; file: string; checksum: string };
 export type AppliedMigration = { version: number; name: string; checksum: string };
