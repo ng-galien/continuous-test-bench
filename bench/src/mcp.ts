@@ -120,7 +120,14 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     let inputSchema: z.ZodRawShape = scoped ? { ...config.inputSchema, project } : config.inputSchema;
     const proven: string[] = m ? Object.keys(inputSchema).filter((k) => k === 'agent' || k === 'by') : [];
     if (proven.length) inputSchema = Object.fromEntries(Object.entries(inputSchema).filter(([k]) => !proven.includes(k)));
-    const description = proven.length ? `${config.description} Votre nom d'agent vient de votre mission (${m!.agent}).` : config.description;
+    let description = config.description;
+    if (scoped) {
+      const projectNote = m?.project
+        ? `project : le projet de votre mission (${m.project}), facultatif.`
+        : 'project : le projet, facultatif avec un seul projet inscrit ou quand session, run, deviation, proposal ou change le désigne.';
+      description = `${description.replace(/ Aucun argument\.$/, '')} ${projectNote}`;
+    }
+    if (proven.length) description = `${description} Votre nom d'agent vient de votre mission (${m!.agent}).`;
     const run = async (args: any, extra?: any) => {
       try {
         args = await prepare(args, proven, scoped && 'project' in inputSchema);

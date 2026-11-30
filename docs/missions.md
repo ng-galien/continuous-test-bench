@@ -20,6 +20,8 @@ Son état est `created`, `running` (dès son premier appel), `ended` (acte de fi
 - `project` prend celui de la mission, et un autre est refusé ;
 - les sessions, propositions, rejeux, retours et événements produits portent `mission_id`.
 
+**Projet.** Tous les outils prennent `project`, sauf `query`, `report`, `product_baseline` et `feedback_follow_up` : `coverage_read`, `display_rules`, `replay`, `session_open` et les autres le disent dans leur description. Sans mission, `project` est facultatif avec un seul projet inscrit, ou quand `session`, `run`, `deviation`, `proposal` ou `change` désigne le projet ; avec plusieurs projets, un outil qui ne peut pas le déduire répond « Plusieurs projets inscrits : donnez project, parmi … ». Sous mission, il vaut le projet de la mission.
+
 **Appartenance des sessions.** Une session appartient à la mission qui l'a ouverte : tout autre appelant est refusé.
 
 **Sans jeton (mode déclaré)**, les 22 outils restent servis à l'identique. L'instruction du serveur le dit. Un nom d'agent tenu par une mission en cours est refusé.
