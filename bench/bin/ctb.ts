@@ -665,6 +665,14 @@ async function stateCommand() {
   }
 }
 
+/** Versions attestées par une baseline, acceptée ou refusée : empreinte, processus, état et sources non suivies par Git. */
+function versionLines(versions: { project: string; fingerprint: string; pid: number; state?: string; untracked?: string[] }[]): string[] {
+  return versions.flatMap((v) => [
+    `${v.project} · ${v.fingerprint} · PID ${v.pid}`,
+    ...(v.state ? [`  état ${v.state}${v.untracked?.length ? ` · ${states.untrackedNote(v.untracked)}` : ''}`] : []),
+  ]);
+}
+
 /** Demandeur enregistré d'une baseline lancée par la commande. */
 const baselineRequester = 'ctb baseline (ligne de commande)';
 const baselineOutcomes: Record<string, string> = { accepted: 'acceptée', refused: 'refusée', error: 'en erreur' };
@@ -687,16 +695,14 @@ async function baselineCommand() {
       ),
     ).catch(() => undefined);
     if (!row) throw error;
-    throw new UsageError(`Baseline ${row.id} ${baselineOutcomes[row.outcome ?? ''] ?? 'sans issue'} · ${product} : ${(error as Error).message}`);
+    const versions = await withPool((pool) => one<{ versions: any[] }>(pool, 'select versions from baseline where id = $1', [row.id])).catch(() => undefined);
+    const lines = versionLines(versions?.versions ?? []);
+    throw new UsageError([`Baseline ${row.id} ${baselineOutcomes[row.outcome ?? ''] ?? 'sans issue'} · ${product} : ${(error as Error).message}`, ...lines].join('\n'));
   }
   console.log(`Baseline ${result.baseline} acceptée · ${product}
 ${result.references} références propres · ${result.projected} parcours projetés
 ${result.projection}`);
-  for (const version of result.versions) {
-    console.log(`${version.project} · ${version.fingerprint} · PID ${version.pid}`);
-    const named = result.states?.find((x: { project: string }) => x.project === version.project);
-    if (named) console.log(`  état ${named.state}${named.note ? ` · ${named.note}` : ''}`);
-  }
+  for (const line of versionLines(result.versions)) console.log(line);
   console.log(`Rejeux : ${result.runs.map((run: { run: number }) => run.run).join(', ')}`);
 }
 
