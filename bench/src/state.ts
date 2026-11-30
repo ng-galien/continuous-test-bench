@@ -25,6 +25,12 @@ export async function init(b: Project): Promise<{ drift: string[]; closedRuns: n
     [b.id],
   );
   for (const c of orphans) await event(b, 'session-closed', { journey: c.journey_name, actor: c.agent ?? undefined, detail: { capture: c.id, reason: 'arrêt du banc' } });
+  // Capture d'un rejeu restée ouverte par un arrêt : close à la fin de son exécution, sinon maintenant.
+  await b.pool.query(
+    `update capture c set finished_at = coalesce((select max(r.finished_at) from run r where r.capture_id = c.id), now())
+      where c.origin = 'run' and c.finished_at is null and c.project_id = $1`,
+    [b.id],
+  );
   const heads = new Map(
     (await all<{ path: string; hash: string }>(b.pool, `select path, hash from source_head where ${ofProject('path', 1)}`, [b.name])).map((h) => [h.path, h.hash]),
   );
