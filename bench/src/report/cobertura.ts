@@ -1,5 +1,5 @@
 import { exercisedLines } from './lcov.ts';
-import type { CoverageFile, Report } from './model.ts';
+import type { CoverageFile, ReportCoverage, ReportIdentity } from './model.ts';
 import { xml } from './xml.ts';
 
 const rate = (n: number, total: number) => (total ? n / total : 0).toFixed(4);
@@ -31,7 +31,7 @@ function fileClass(f: CoverageFile): string {
 }
 
 /** Cobertura XML : un paquet par projet et côté, une classe par script, une méthode par fonction. */
-export function toCobertura(report: Report): string {
+export function toCobertura(report: { coverage: ReportCoverage; identity: Pick<ReportIdentity, 'bench' | 'generatedAt'> }): string {
   const packages = new Map<string, CoverageFile[]>();
   for (const f of report.coverage.files) {
     const key = `${f.project}/${f.side}`;

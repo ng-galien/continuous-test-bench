@@ -1,10 +1,10 @@
-import type { CoverageFile, Report } from './model.ts';
+import type { CoverageFile, ReportCoverage } from './model.ts';
 
 /** Lignes exercées d'un fichier : byStep et startupOnly. */
 export const exercisedLines = (f: CoverageFile) => new Set([...f.classes.byStep, ...f.classes.startupOnly]);
 
 /** LCOV avec fonctions : un enregistrement par script, DA à 1 pour une ligne exercée, 0 pour une ligne non attestée. */
-export function toLcov(report: Report): string {
+export function toLcov(report: { subject: { kind: string }; coverage: ReportCoverage }): string {
   return report.coverage.files
     .map((f) => {
       const hit = exercisedLines(f);

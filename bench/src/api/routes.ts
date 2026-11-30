@@ -11,8 +11,8 @@ import { listProposals, readProposal } from './resources/proposals.ts';
 import { latestBaseline, listBaselines, readBaseline } from './resources/baselines.ts';
 import { getJob, jobKinds, jobStates, listJobs, postBaseline, postReplay } from './resources/jobs.ts';
 import { createMission, listMissions, readMission, renewKit, stopMission } from './resources/missions.ts';
-import { coverageOfProduct, coverageOfProject, formatOf, reportFor } from './resources/reports.ts';
-import { reportFormats, reportSchema } from '../report/index.ts';
+import { coverageFormatOf, coverageOfProduct, coverageOfProject, formatOf, reportFor } from './resources/reports.ts';
+import { coverageFormats, reportFormats, reportSchema } from '../report/index.ts';
 import type { Scope } from './auth.ts';
 import { listDeviations, listRuns, readDeviation, readRun } from './resources/runs.ts';
 import { enumFilter, intParam, journeyFilter, optionalInt, type Context, type Route } from './router.ts';
@@ -27,6 +27,7 @@ const page = (ctx: Context<ApiDb>) => ({ cursor: ctx.query.get('cursor'), limit:
 const projectParam = { name: 'project', description: 'Nom du projet.' };
 const formatParam = { name: 'format', description: 'json (ctb-report/1, défaut), junit, lcov ou cobertura.', enum: reportFormats };
 const reportTypes = ['application/json', 'application/xml', 'text/plain'];
+const coverageFormatParam = { name: 'format', description: 'json (défaut), lcov ou cobertura ; junit est refusé : une couverture ne porte pas de résultats de tests.', enum: coverageFormats };
 const idempotency = [{ name: 'Idempotency-Key', description: 'Clé d\'idempotence : la même demande avec la même clé rend la même tâche.' }];
 const jobRead: readonly Scope[] = ['bench:read', 'jobs:run'];
 const journeyParam = { name: 'journey', description: 'Nom du parcours ; s\'emploie avec project.' };
@@ -175,12 +176,12 @@ export function routes(options: RouteOptions): Route<ApiDb>[] {
       handle: (ctx) => reportFor(ctx.db, { kind: 'product', name: ctx.params.name }, formatOf(ctx.query.get('format'))),
     },
     {
-      method: 'GET', path: '/projects/{project}/coverage', scope: 'bench:read', tag: 'reports', summary: 'Couverture des références actives d\'un projet.', response: s.Coverage,
-      handle: (ctx) => coverageOfProject(ctx.db, ctx.params.project),
+      method: 'GET', path: '/projects/{project}/coverage', scope: 'bench:read', tag: 'reports', summary: 'Couverture des références actives d\'un projet.', response: s.Coverage, query: [coverageFormatParam], produces: reportTypes,
+      handle: (ctx) => coverageOfProject(ctx.db, ctx.params.project, coverageFormatOf(ctx.query.get('format'))),
     },
     {
-      method: 'GET', path: '/products/{name}/coverage', scope: 'bench:read', tag: 'reports', summary: 'Couverture des références actives d\'un produit.', response: s.Coverage,
-      handle: (ctx) => coverageOfProduct(ctx.db, ctx.params.name),
+      method: 'GET', path: '/products/{name}/coverage', scope: 'bench:read', tag: 'reports', summary: 'Couverture des références actives d\'un produit.', response: s.Coverage, query: [coverageFormatParam], produces: reportTypes,
+      handle: (ctx) => coverageOfProduct(ctx.db, ctx.params.name, coverageFormatOf(ctx.query.get('format'))),
     },
     {
       method: 'GET', path: '/products/{name}/baselines', scope: 'bench:read', tag: 'baselines', summary: 'Baselines d\'un produit, la plus récente d\'abord.', response: s.Baseline, list: true,

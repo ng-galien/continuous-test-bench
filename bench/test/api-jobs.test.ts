@@ -202,6 +202,19 @@ test('rapports par l API : exécution, baseline, produit, formats et couverture'
   assert.equal(coverage.status, 200);
   assert.ok(coverage.body.coverage.captures.length === 1);
   assert.equal((await call('GET', '/products/carnets/coverage', 'ci')).status, 200);
+  const lcov = await call('GET', '/projects/notes/coverage?format=lcov', 'ci');
+  assert.match(lcov.type, /text\/plain/);
+  assert.equal(lcov.status, 200);
+  assert.ok(lcov.text === '' || lcov.text.startsWith('TN:project\n'), lcov.text);
+  const cobertura = await call('GET', '/products/carnets/coverage?format=cobertura', 'ci');
+  assert.match(cobertura.type, /application\/xml/);
+  assert.match(cobertura.text, /<coverage line-rate=/);
+  const junitCoverage = await call('GET', '/projects/notes/coverage?format=junit', 'ci');
+  assert.equal(junitCoverage.status, 400);
+  assert.match(junitCoverage.body.error.message, /json, lcov, cobertura/);
+  const openapi = await call('GET', '/openapi.json', 'ci');
+  const params = openapi.body.paths['/api/v1/projects/{project}/coverage'].get.parameters.map((x: any) => x.name);
+  assert.ok(params.includes('format'), params.join(','));
   assert.equal((await call('GET', '/runs/1/report?format=pdf', 'ci')).status, 400);
 });
 

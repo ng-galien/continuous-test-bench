@@ -1,7 +1,7 @@
 export * from './model.ts';
 export { reportSchema, validateReport, isReport } from './schema.ts';
 export { runReport, changeReport, productReport, baselineReport, projectCoverage, productCoverage, reportIdentity, deviationSummary, type ReportContext } from './collect.ts';
-export { render, reportFormats, isReportFormat, type ReportFormat } from './render.ts';
+export { coverageFormats, isCoverageFormat, render, renderCoverage, reportFormats, isReportFormat, type CoverageFormat, type ReportFormat } from './render.ts';
 export { dbReportContext, reportContextOf, reportOf, reportPublicUrl, reportTarget, type ReportTarget } from './context.ts';
 export { cumulatedCoverage } from './coverage.ts';
 export { toJUnit } from './junit.ts';

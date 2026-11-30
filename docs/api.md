@@ -83,7 +83,7 @@ La lecture des missions exige aussi `missions:manage`. Une mission dit quel agen
 | `GET /changes/{id}/report?format=` | rapport d'un changement |
 | `GET /baselines/{id}/report?format=` | rapport d'une baseline |
 | `GET /products/{name}/report?format=` | rapport d'un produit |
-| `GET /projects/{project}/coverage`, `/products/{name}/coverage` | couverture des références actives |
+| `GET /projects/{project}/coverage?format=`, `/products/{name}/coverage?format=` | couverture des références actives |
 | `GET /products/{name}/baselines`, `/products/{name}/baselines/latest`, `/baselines/{id}` | baselines d'un produit : liste, dernière, fiche avec versions et rejeux |
 | `POST /jobs/replay` `{project, journey, account?}` | tâche de rejeu d'un parcours |
 | `POST /jobs/baseline` `{product}` | tâche de baseline d'un produit |
@@ -100,6 +100,8 @@ Un parcours se désigne par son projet et son nom. Toute ressource qui nomme un 
 ## Rapports
 
 `format` vaut `json` (défaut : rapport `ctb-report/1`, schéma à `/schemas/ctb-report`), `junit` ou `cobertura` (`application/xml`), `lcov` (`text/plain`). Le contrat est décrit dans [rapports.md](rapports.md). Une exécution en cours rend `409 run_in_progress`.
+
+La couverture d'un projet ou d'un produit prend `format` : `json` (défaut), `lcov` (`text/plain`) ou `cobertura` (`application/xml`). `junit` y est refusé par `400 invalid_parameter` : une couverture ne porte pas de résultats de tests.
 
 ## Tâches
 

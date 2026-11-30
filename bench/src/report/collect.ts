@@ -29,7 +29,7 @@ const outcomes: JourneyOutcome[] = ['clean', 'deviations', 'failed', 'interrupte
 
 const iso = (value: unknown) => (value instanceof Date ? value.toISOString() : value == null ? null : String(value));
 
-function benchPackage(): { name: string; version: string } {
+export function benchPackage(): { name: string; version: string } {
   const pkg = JSON.parse(fs.readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'));
   return { name: String(pkg.name), version: String(pkg.version) };
 }

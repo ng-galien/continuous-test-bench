@@ -1,4 +1,17 @@
-import { isReportFormat, productCoverage, projectCoverage, render, reportFormats, reportOf, type ReportFormat, type ReportTarget } from '../../report/index.ts';
+import {
+  coverageFormats,
+  isCoverageFormat,
+  isReportFormat,
+  productCoverage,
+  projectCoverage,
+  render,
+  renderCoverage,
+  reportFormats,
+  reportOf,
+  type CoverageFormat,
+  type ReportFormat,
+  type ReportTarget,
+} from '../../report/index.ts';
 import type { ReportContext } from '../../report/coverage.ts';
 import type { ApiDb } from '../db.ts';
 import { conflict, invalidParameter, notFound } from '../errors.ts';
@@ -15,6 +28,19 @@ export function formatOf(raw: string | null): ReportFormat {
   if (raw == null || raw === '') return 'json';
   if (!isReportFormat(raw)) throw invalidParameter(`format : valeurs attendues parmi ${reportFormats.join(', ')}.`);
   return raw;
+}
+
+export function coverageFormatOf(raw: string | null): CoverageFormat {
+  if (raw == null || raw === '') return 'json';
+  if (!isCoverageFormat(raw)) throw invalidParameter(`format : valeurs attendues parmi ${coverageFormats.join(', ')} ; une couverture n'a pas de forme JUnit.`);
+  return raw;
+}
+
+/** Couverture en JSON, ou texte de sa conversion LCOV ou Cobertura. */
+function coverageReply(value: Awaited<ReturnType<typeof projectCoverage>> | Awaited<ReturnType<typeof productCoverage>>, kind: 'project' | 'product', format: CoverageFormat, links: Record<string, string>) {
+  if (format === 'json') return { ...value, links };
+  const out = renderCoverage(value, kind, format);
+  return new RawReply(out.contentType, out.body);
 }
 
 /** Contrôle l'objet avant d'assembler : 404 inconnu, 409 exécution en cours. */
@@ -44,16 +70,16 @@ export async function reportFor(db: ApiDb, target: ReportTarget, format: ReportF
   return new RawReply(out.contentType, out.body);
 }
 
-export async function coverageOfProject(db: ApiDb, project: string) {
+export async function coverageOfProject(db: ApiDb, project: string, format: CoverageFormat = 'json') {
   const { rows } = await db.pool.query('select 1 from project where name = $1', [project]);
   if (!rows[0]) throw notFound(`Projet inconnu : ${project}.`);
   const out = await projectCoverage(await context(db), project);
-  return { ...out, links: { self: link(`/projects/${encodeURIComponent(project)}/coverage`), project: link(`/projects/${encodeURIComponent(project)}`) } };
+  return coverageReply(out, 'project', format, { self: link(`/projects/${encodeURIComponent(project)}/coverage`), project: link(`/projects/${encodeURIComponent(project)}`) });
 }
 
-export async function coverageOfProduct(db: ApiDb, product: string) {
+export async function coverageOfProduct(db: ApiDb, product: string, format: CoverageFormat = 'json') {
   const { rows } = await db.pool.query('select 1 from product where name = $1 and retired_at is null', [product]);
   if (!rows[0]) throw notFound(`Produit inconnu : ${product}.`);
   const out = await productCoverage(await context(db), product);
-  return { ...out, links: { self: link(`/products/${encodeURIComponent(product)}/coverage`), report: link(`/products/${encodeURIComponent(product)}/report`) } };
+  return coverageReply(out, 'product', format, { self: link(`/products/${encodeURIComponent(product)}/coverage`), report: link(`/products/${encodeURIComponent(product)}/report`) });
 }
