@@ -962,7 +962,7 @@ html[data-menu='gouttière'] .nav-projects .count { position: absolute; top: 0; 
 .strip.sm i { width: 7px; height: 12px; }
 @container content (max-width: 900px) {
   .jr-title { display: none; }
-  .jr-name { flex-wrap: wrap; row-gap: 4px; }
+  .jr-name > .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 }
 @container content (max-width: 640px) {
   .jr-head { grid-template-columns: 18px minmax(0, 1fr) auto; padding: 8px 12px; row-gap: 6px; }
