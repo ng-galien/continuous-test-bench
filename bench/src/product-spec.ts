@@ -13,7 +13,7 @@ export const productSpecSchema = z.strictObject({
   projects: z.array(slug).min(1),
   units: z.array(z.strictObject({
     name: slug,
-    label: z.string().trim().refine((label) => /^\S+(\s+\S+){1,3}$/.test(label)),
+    label: z.string().trim().refine((label) => /^\S+(\s+\S+){1,3}$/.test(label), { message: 'libellé de deux à quatre mots attendu' }),
     ci: z.boolean(),
   })).min(1),
   projection,

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { parseArgs } from 'node:util';
+import * as z from 'zod';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { clusterRunning, ensureDatabase, startCluster, stopCluster } from '../src/cluster.ts';
@@ -24,10 +25,12 @@ import {
   version,
   type Contract,
 } from '../src/config.ts';
+import { accountLine } from '../src/account-view.ts';
 import { doctor } from '../src/doctor.ts';
 import { probeBench } from '../src/health.ts';
 import { describeConfig, flatConfig, isLoopback, urlHost } from '../src/settings/bench-config.ts';
 import { portCollisions } from '../src/settings/ports.ts';
+import { zodFaults } from '../src/settings/versions.ts';
 import { readSecrets } from '../src/settings/secrets.ts';
 import { rulesInForce, rulesText } from '../src/display/config.ts';
 import { all, connect, expectedSchema, listMigrations, migrate, one, readOnlyQuery, schemaVersion } from '../src/db.ts';
@@ -225,6 +228,31 @@ async function down() {
   console.log('écran de suivi, applications, API, banc et base arrêtés');
 }
 
+/**
+ * Efface un projet inscrit par une commande en échec : retiré d'abord pour que le banc arrête son moteur, puis supprimé avec
+ * les seuls événements de démarrage et d'arrêt que le banc a écrits entre-temps. Une autre ligne liée le laisse retiré.
+ */
+async function forgetNewProject(pool: ReturnType<typeof connect>, name: string) {
+  await pool.query('update project set retired_at = now() where name = $1', [name]);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && alive('bench')) {
+    const row = await one<{ projects: { project: string }[] }>(pool, 'select projects from bench_state where id = 1');
+    if (!row?.projects?.some((p) => p.project === name)) break;
+    await sleep(250);
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('begin');
+    await client.query(`delete from loop_event where project_id = (select id from project where name = $1) and kind in ('project-started', 'project-stopped')`, [name]);
+    await client.query('delete from project where name = $1', [name]);
+    await client.query('commit');
+  } catch {
+    await client.query('rollback');
+  } finally {
+    client.release();
+  }
+}
+
 /** ctb project add <dossier> | remove <nom> */
 async function project() {
   const [verb, target] = rest;
@@ -246,12 +274,26 @@ async function project() {
       if (clash.length) throw new UsageError(`Ports en collision : ${clash.map((f) => `${f.file} : ${f.key} : ${f.message}`).join(' ; ')}.`);
       const current = await one<{ dir: string | null; retired_at: Date | null }>(pool, 'select dir, retired_at from project where name = $1', [contract.name]);
       if (current?.dir && !current.retired_at && current.dir !== contract.dir) throw new UsageError(`Le projet ${contract.name} est inscrit depuis ${current.dir} : ctb project remove ${contract.name} d'abord.`);
-      await startApp(contract);
+      // Inscription avant le lancement : une application en --inspect-wait reste figée tant que le banc ne la prend pas.
+      const before = await one<{ dir: string | null; registered_at: Date | null; retired_at: Date | null }>(
+        pool,
+        'select dir, registered_at, retired_at from project where name = $1',
+        [contract.name],
+      );
+      const wasRunning = alive(appRunName(contract.name));
       await pool.query(
         `insert into project (name, dir, registered_at) values ($1, $2, now())
          on conflict (name) do update set dir = excluded.dir, registered_at = case when project.retired_at is null and project.dir = excluded.dir then project.registered_at else now() end, retired_at = null`,
         [contract.name, contract.dir],
       );
+      try {
+        await startApp(contract);
+      } catch (error) {
+        if (!wasRunning) await stopProcess(appRunName(contract.name));
+        if (before) await pool.query('update project set dir = $2, registered_at = $3, retired_at = $4 where name = $1', [contract.name, before.dir, before.registered_at, before.retired_at]);
+        else await forgetNewProject(pool, contract.name);
+        throw error;
+      }
       const deadline = Date.now() + 20000;
       let served = false;
       while (!served && Date.now() < deadline && alive('bench')) {
@@ -479,7 +521,21 @@ async function productCommand() {
     return;
   }
   const file = path.resolve(target);
-  const spec = loadProductSpec(file);
+  let spec: ReturnType<typeof loadProductSpec>;
+  try {
+    spec = loadProductSpec(file);
+  } catch (error) {
+    if (!(error instanceof z.ZodError)) throw error;
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const valueAt = (keys: readonly PropertyKey[]) => keys.reduce<any>((at, k) => (at && typeof at === 'object' ? at[k as any] : undefined), raw);
+    const relative = path.relative(process.cwd(), file);
+    const shown = relative && !relative.startsWith('..') ? relative : file;
+    const faults = error.issues.flatMap((issue) => {
+      const value = valueAt(issue.path);
+      return zodFaults(shown, raw, new z.ZodError([issue])).map((f) => `${f.key} : ${f.message}${typeof value === 'string' ? ` (« ${value} »)` : ''}`);
+    });
+    throw new UsageError(`Produit fautif : ${shown} : ${faults.join(' ; ')}.`);
+  }
   const repository = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: path.dirname(file), encoding: 'utf8' }).trim();
   projectionDir(repository, spec.projection);
   await withPool((db) => registerProduct(db, spec, repository));
@@ -571,6 +627,7 @@ async function proposal() {
   const p = detail.proposal;
   console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}${p.project ? ` (${p.project})` : ''}, état ${p.status}`);
   console.log(`Proposée par ${p.proposedBy} : ${p.reason}`);
+  if (p.account) console.log(`Compte : ${accountLine(p.account, p.login)}`);
   console.log(`Variables de cette exécution : ${Object.entries(detail.variables).map(([k, v]) => shownVariable(k, v)).join(', ') || 'aucune'}`);
   if (detail.deviations.length) {
     console.log(`\nÉcarts de l'exécution ${p.run} par rapport à la référence active, avec l'explication du proposant :`);
@@ -653,6 +710,7 @@ function printProposalView(v: any) {
   const p = v.proposal;
   console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}${p.project ? ` (${p.project})` : ''}, état ${p.status}`);
   console.log(`Proposée par ${p.proposedBy} : ${p.reason}`);
+  if (p.account) console.log(`Compte : ${accountLine(p.account, p.login)}`);
   if (v.checks) {
     const c = v.checks;
     console.log(`Invariants sur les ${c.steps} pas : ${typeof c.invariants === 'string' ? c.invariants : c.invariants.map((x: any) => `pas ${x.step} ${x.measure} ${x.kind}`).join(' ; ')}`);

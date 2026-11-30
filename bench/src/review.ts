@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import { mask, bodyEntries, variablesIn, type Measures, type Variables } from './compare.ts';
-import type { Rules } from './config.ts';
+import { accountLogin, type AccountLogin } from './account-view.ts';
+import { loadProject, type Rules } from './config.ts';
 import { all, one } from './db.ts';
 import { describeAction } from './driver.ts';
 import type { HttpAction } from './http.ts';
@@ -120,9 +121,21 @@ export async function withdraw(pool: pg.Pool, proposalId: number, by: string) {
   return { proposal: proposalId, status: 'withdrawn', by: by.trim(), at: row.withdrawn_at };
 }
 
+/** Façon de connexion du compte d'une proposition, lue dans le contrat du projet inscrit ; null sans compte ou sans contrat lisible. */
+export function proposalLogin(dir: string | null | undefined, account: string | null | undefined): AccountLogin | null {
+  if (!account || !dir) return null;
+  try {
+    return accountLogin(loadProject(dir), account);
+  } catch {
+    return null;
+  }
+}
+
 export async function proposalDetail(pool: pg.Pool, rules: Rules, id: number) {
-  const proposal = await one<any>(pool, 'select p.*, x.name as project from proposal p left join project x on x.id = p.project_id where p.id = $1', [id]);
+  const proposal = await one<any>(pool, 'select p.*, x.name as project, x.dir as project_dir from proposal p left join project x on x.id = p.project_id where p.id = $1', [id]);
   if (!proposal) throw new BenchError(`Proposition inconnue : ${id}.`);
+  const account: string | null = proposal.definition?.account ?? null;
+  const login = proposalLogin(proposal.project_dir, account);
   const capture = await one<{ variables: Variables }>(pool, 'select variables from capture where id = $1', [proposal.capture_id]);
   const variables = capture?.variables || {};
   const rows = await all<any>(
@@ -173,6 +186,7 @@ export async function proposalDetail(pool: pg.Pool, rules: Rules, id: number) {
       id: proposal.id,
       project: proposal.project,
       journey: proposal.journey_name,
+      ...(account ? { account, login } : {}),
       kind: proposal.kind,
       status: proposal.status,
       run: proposal.run_id,

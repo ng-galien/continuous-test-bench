@@ -12,6 +12,7 @@ import { closeSession, secondPass, session } from './sessions.ts';
 import { accountOfText, HurlError, parseHurl, requestBlock, stripComment } from './hurl.ts';
 import { accountSession, operatorHurl, withAccount } from './accounts.ts';
 import { journeyText, textCheck } from './thread.ts';
+import { accountLogin } from './account-view.ts';
 import { noRules, writtenIn } from './review.ts';
 import { hiddenValues, hideIn, loadSecrets, sensitiveNames } from './http.ts';
 export { awaitDecision, awaitProposal, capNote, decisionOf, maxWaitMs, writtenIn } from './review.ts';
@@ -458,7 +459,7 @@ export async function proposalView(b: Project, id: number) {
   };
   const explainedCount = proposal.run_id ? deviations.filter((e) => e.explanation).reduce((n, e) => n + e.ids.length, 0) : 0;
   return {
-    proposal: { id: proposal.id, project: proposal.project, journey: proposal.journey_name, ...(proposal.definition?.account ? { account: proposal.definition.account } : {}), kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at },
+    proposal: { id: proposal.id, project: proposal.project, journey: proposal.journey_name, ...(proposal.definition?.account ? { account: proposal.definition.account, login: accountLogin(b.contract, proposal.definition.account) } : {}), kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at },
     ...(proposal.run_id ? { deviationCount: deviationIds.length, allExplained: explainedCount === deviationIds.length } : {}),
     checks,
     comparedTo: base,

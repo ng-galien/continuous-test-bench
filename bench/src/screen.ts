@@ -10,7 +10,7 @@ import { toSpan } from './live.ts';
 import { httpStepView, plumbing, serverFunctions } from './thread.ts';
 import { deviationKey, groupDeviations } from './compare.ts';
 import { appRunName, listen, loadProject, loadRules, ports, runDir, type Contract, type Rules } from './config.ts';
-import { servedHost } from './settings/bench-config.ts';
+import { accountView, type AccountView } from './account-view.ts';
 import { all, connect, one } from './db.ts';
 import { BenchError, withTimeout } from './common.ts';
 import { feedback, settleFeedback } from './feedback.ts';
@@ -145,78 +145,6 @@ const outcomeOrder = ['clean', 'deviations', 'failed', 'interrupted', 'error'];
 /** Hôte d'une adresse dans une URL : une adresse IPv6 entre crochets. */
 const hostOf = (address: string) => (address.includes(':') ? `[${address}]` : address);
 
-/**
- * Adresse d'un fichier des comptes réduite à son origine et à son chemin : identifiants, chaîne de requête et fragment
- * retirés, masked vrai quand l'adresse en portait ; adresse null quand elle est illisible.
- */
-export function reducedAddress(raw: unknown): { address: string | null; masked: boolean } {
-  if (typeof raw !== 'string' || !raw.trim()) return { address: null, masked: false };
-  const text = raw.trim();
-  if (/[\s\u0000-\u001f\\]/.test(text)) return { address: null, masked: true };
-  const cut = text.search(/[?#]/);
-  const masked = cut >= 0;
-  const head = masked ? text.slice(0, cut) : text;
-  const absolute = /^([a-z][a-z0-9+.-]*:)?\/\/([^/]*)(.*)$/i.exec(head);
-  if (absolute) {
-    const [, scheme = '', authority, rest] = absolute;
-    const at = authority.lastIndexOf('@');
-    const host = at >= 0 ? authority.slice(at + 1) : authority;
-    if (!host || (scheme && !/^https?:$/i.test(scheme))) return { address: null, masked: true };
-    return { address: `${scheme}//${host}${rest}`, masked: masked || at >= 0 };
-  }
-  if (/[:@]/.test(head)) return { address: null, masked: true };
-  return { address: head, masked };
-}
-
-export type AccountView = {
-  name: string;
-  method: 'oauth' | 'token' | 'hurl' | 'browser' | 'anonyme' | null;
-  label: string | null;
-  address: string | null;
-  masked: boolean;
-  session: { at: string; renewed: boolean; kept: boolean } | null;
-};
-
-/**
- * Façon de connexion d'un compte, lue dans le fichier des comptes du projet sans valeur secrète : la façon, le grant
- * OAuth, l'en-tête d'un jeton fixe, le fichier Hurl, l'adresse réduite de l'émetteur, du point de jeton ou du premier goto.
- * Le fichier des secrets n'est pas lu ; jeton, client, secret, identifiants et valeurs des actions ne sont pas retenus.
- */
-export function accountView(contract: Pick<Contract, 'accounts'>, name: string): AccountView {
-  const view: AccountView = { name, method: null, label: null, address: null, masked: false, session: null };
-  let spec: any;
-  try {
-    spec = contract.accounts ? JSON.parse(fs.readFileSync(contract.accounts, 'utf8'))?.[name] : undefined;
-  } catch {
-    return view;
-  }
-  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return view;
-  const take = (raw: unknown) => {
-    const r = reducedAddress(raw);
-    view.address = r.address;
-    view.masked = r.masked;
-  };
-  if (spec.oauth && typeof spec.oauth === 'object') {
-    view.method = 'oauth';
-    view.label = `OAuth 2, ${typeof spec.oauth.grant === 'string' ? spec.oauth.grant : 'grant inconnu'}`;
-    take(spec.oauth.issuer ?? spec.oauth.token);
-  } else if ('token' in spec) {
-    view.method = 'token';
-    view.label = `jeton fixe, en-tête ${typeof spec.header === 'string' && /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(spec.header) ? spec.header : 'Authorization'}`;
-  } else if (typeof spec.hurl === 'string') {
-    view.method = 'hurl';
-    view.label = `suite Hurl ${/^[A-Za-z0-9._\/-]+\.hurl$/.test(spec.hurl) ? spec.hurl : ''}`.trim();
-  } else if (Array.isArray(spec.browser)) {
-    view.method = 'browser';
-    view.label = 'connexion de navigateur';
-    take(spec.browser.find((a: any) => a && typeof a.goto === 'string')?.goto);
-  } else {
-    view.method = 'anonyme';
-    view.label = 'anonyme';
-  }
-  return view;
-}
-
 export class Screen {
   pool: pg.Pool;
   reader: pg.Pool;
@@ -289,7 +217,7 @@ export class Screen {
   async refreshProbes() {
     await this.refreshProjects().catch(() => {});
     const [bench, ...apps] = await Promise.all([
-      probe(`http://${hostOf(servedHost)}:${ports.mcp}/mcp`, { method: 'GET' }, 'bench'),
+      probe(`http://${hostOf(listen)}:${ports.mcp}/mcp`, { method: 'GET' }, 'bench'),
       ...this.projects.map((p) => probe(p.contract.baseUrl + p.contract.health, undefined, appRunName(p.name)).then((x) => ({ ...x, url: p.contract.baseUrl }))),
     ]);
     this.probes = { bench, apps: Object.fromEntries(this.projects.map((p, i) => [p.name, apps[i]])) };
@@ -948,7 +876,7 @@ function slimProposal(p: any) {
 
 /** Fil des exécutions en direct : relayé tel quel depuis le banc, qui le tient en mémoire. */
 function relayLive(req: http.IncomingMessage, res: http.ServerResponse) {
-  const upstream = http.get({ host: servedHost, port: ports.mcp, path: '/live' }, (live) => {
+  const upstream = http.get({ host: listen, port: ports.mcp, path: '/live' }, (live) => {
     if (live.statusCode !== 200) {
       live.resume();
       return json(res, 503, { error: 'Banc injoignable.' });
