@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { BenchError } from './common.ts';
+import { maxAgentReplays, maxAgentSessions } from './config.ts';
 import { capsOf, missionById, missionOfAgent, missionsReady, type Mission, type MissionCaps } from './missions.ts';
 
 /**
@@ -12,21 +13,9 @@ export type LimitScope = 'bench' | 'mission';
 /** Détenteur de places : un agent, avec sa mission s'il en a une, et le nombre de places qu'il tient. */
 export type Holder = { agent: string; mission: number | null; count: number };
 
-/** Valeurs de départ des plafonds du banc ; réglables par la configuration. */
-export const defaultAgentCaps = { sessions: 8, replays: 4 } as const;
-
-const envCap = (name: string, fallback: number) => {
-  const raw = process.env[name];
-  const n = raw === undefined || raw === '' ? fallback : Number(raw);
-  return Number.isInteger(n) && n >= 0 ? n : fallback;
-};
-
-/** Plafonds du banc : sessions ouvertes et rejeux d'agents en cours, tous projets confondus. */
+/** Plafonds du banc : sessions ouvertes et rejeux d'agents en cours, tous projets confondus (limits.maxAgentSessions, limits.maxAgentReplays). */
 export function agentCaps(): { sessions: number; replays: number } {
-  return {
-    sessions: envCap('CTB_MAX_AGENT_SESSIONS', defaultAgentCaps.sessions),
-    replays: envCap('CTB_MAX_AGENT_REPLAYS', defaultAgentCaps.replays),
-  };
+  return { sessions: maxAgentSessions(), replays: maxAgentReplays() };
 }
 
 /** Plafonds d'une mission ; null là où elle n'en déclare pas. */

@@ -12,13 +12,14 @@ import type { Project } from './project.ts';
 import { event, publishState } from './state.ts';
 import { placeOf } from './live.ts';
 import { checkSessionOpen } from './limits.ts';
+import { sessionRestartWaitMs } from './config.ts';
 import { httpStepView, plumbing, plumbingShare, responseOf, serverFunctions } from './thread.ts';
 import { accountOf, accountSession, accountVariableNames, accountVariables, coupleName, splitCouple, withAccount, type AccountSession } from './accounts.ts';
 import { accountOfText } from './hurl.ts';
 
 export { commonFunctions, plumbingShare } from './thread.ts';
 
-const restartWaitMs = Number(process.env.CTB_SESSION_RESTART_WAIT_MS || 15000);
+const restartWaitMs = sessionRestartWaitMs();
 
 export type Session = {
   id: string;

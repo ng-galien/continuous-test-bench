@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { appLogOf, loadDisplay } from './config.ts';
+import { appLogOf, loadDisplay, restartWaitMs as restartWaitSetting, runTimeoutMs as runTimeoutSetting, stepTimeoutMs as stepTimeoutSetting } from './config.ts';
 import { checkInvariants, compareStep, type Deviation, type Measures, type Variables } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
@@ -69,12 +69,12 @@ export function appLogFailure(b: Pick<Project, 'name' | 'contract'>, offset: num
   return failureFromLog(appLogSince(b, offset), b.contract.dir, b.name);
 }
 
-const runTimeoutMs = Number(process.env.CTB_RUN_TIMEOUT_MS || 60000);
+const runTimeoutMs = runTimeoutSetting();
 /** Attente d'une application qui redémarre après un changement serveur : nouveau processus et route de santé. */
-export const restartWaitMs = Number(process.env.CTB_RESTART_WAIT_MS || 60000);
+export const restartWaitMs = restartWaitSetting();
 /** Début de l'avertissement d'un pas dont la couverture serveur n'a pas été prise. */
 const coverageMissingWarning = 'couverture serveur absente';
-const stepTimeoutMs = Number(process.env.CTB_STEP_TIMEOUT_MS || 20000);
+const stepTimeoutMs = stepTimeoutSetting();
 
 const httpOf = (action: Action) => (kindOf(action) === 'http' ? (action as HttpAction) : null);
 

@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page, type Request } from 'playwright';
-import type { Contract } from './config.ts';
+import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, headlessSessions, type Contract } from './config.ts';
 import type { Measures, NetworkEntry } from './compare.ts';
 import type { V8Script } from './coverage.ts';
 import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspector.ts';
@@ -90,10 +90,10 @@ export function describeBrowserAction(action: BrowserAction): string {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const quietMs = Number(process.env.CTB_QUIET_MS || 60);
-const minWaitMs = Number(process.env.CTB_MIN_WAIT_MS || 40);
+const quietMs = browserQuietMs();
+const minWaitMs = browserMinWaitMs();
 export const actionTimeoutDefaultMs = 5000;
-export const actionTimeoutAfterCauseMs = Number(process.env.CTB_ACTION_TIMEOUT_AFTER_CAUSE_MS || 400);
+export const actionTimeoutAfterCauseMs = actionTimeoutAfterCauseSetting();
 
 type Tracked = { entry: NetworkEntry; started: number; request: Request };
 
@@ -261,7 +261,7 @@ export class Browsers {
 
   async get(visible: boolean): Promise<Browser> {
     if (visible) {
-      if (!this.headed || !this.headed.isConnected()) this.headed = await chromium.launch({ headless: process.env.CTB_HEADLESS_SESSIONS === '1' });
+      if (!this.headed || !this.headed.isConnected()) this.headed = await chromium.launch({ headless: headlessSessions() });
       return this.headed;
     }
     if (!this.headless || !this.headless.isConnected()) this.headless = await chromium.launch({ headless: true });

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileOf, loadProject, relOf, type Contract } from './config.ts';
+import { fileOf, loadProject, parallelReplays as parallelReplaysSetting, relOf, type Contract } from './config.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { storeBlob } from './step-trace.ts';
@@ -15,8 +15,8 @@ import { loadAccounts } from './accounts.ts';
 import { relatedJourneys, type RelatedJourney } from './cross-project.ts';
 import { reserveAgentReplay } from './limits.ts';
 
-/** Rejeux simultanés après un changement (CTB_PARALLEL_REPLAYS). */
-export const parallelReplays = Math.max(1, Math.floor(Number(process.env.CTB_PARALLEL_REPLAYS || 4)));
+/** Rejeux simultanés après un changement (réglage replay.parallel). */
+export const parallelReplays = Math.max(1, parallelReplaysSetting());
 
 export function journeyTouched(
   c: { hash: string; lines: number[]; functions: { start: number; end: number }[] },
