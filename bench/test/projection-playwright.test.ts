@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import type pg from 'pg';
+import { browserProjection } from '../bin/browser-projection-runtime.ts';
+import { loadProject, type ContractFile } from '../src/config.ts';
+import { projectBrowser } from '../src/playwright-projection.ts';
+
+function contract(t: TestContext, login: unknown[]) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-playwright-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const spec: ContractFile = {
+    name: 'fixture',
+    baseUrl: 'http://127.0.0.1:8888',
+    health: '/health',
+    start: { cwd: '.', command: ['node', 'server.js'], env: {} },
+    traces: { protocol: 'otlp-http-json', propagation: 'w3c-traceparent' },
+    coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9229' } },
+    sources: [{ dir: '.', side: 'server', exclude: ['bench'] }],
+    rules: 'bench/rules.json',
+    invariants: 'bench/invariants.json',
+    secrets: 'bench/secrets.json',
+    accounts: 'bench/accounts.json',
+  };
+  fs.mkdirSync(path.join(dir, 'bench'));
+  fs.writeFileSync(path.join(dir, 'bench/contract.json'), JSON.stringify(spec));
+  fs.writeFileSync(path.join(dir, 'bench/rules.json'), JSON.stringify({ volatile: [] }));
+  fs.writeFileSync(path.join(dir, 'bench/invariants.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'bench/secrets.json'), JSON.stringify({ mot_de_passe: 'valeur-secrete' }));
+  fs.writeFileSync(path.join(dir, 'bench/accounts.json'), JSON.stringify({ nav: { browser: login } }));
+  fs.writeFileSync(path.join(dir, 'server.js'), '');
+  return loadProject(dir);
+}
+
+const measures = { url: 'http://127.0.0.1:8888/notes', aria: ['- heading "Notes"'], text: ['Notes'], console: [], network: [] };
+
+function database(steps: unknown[]) {
+  return {
+    async query(sql: string) {
+      if (sql.includes('c.variables')) return { rows: [{ variables: { carnet: 'carnet-1' }, spec: { carnet: { kind: 'unique', prefix: 'carnet' } }, account: 'nav' }] };
+      return { rows: steps.map((action, index) => ({ ordinal: index + 1, action, measures })) };
+    },
+  } as unknown as pg.PoolClient;
+}
+
+const login = [
+  { goto: '/connexion' },
+  { fill: { label: 'Mot de passe', value: '{{ mot_de_passe }}' } },
+  { click: { role: 'button', name: 'Se connecter' } },
+];
+
+test('la connexion reçoit les secrets déclarés, les pas du parcours tapent leur texte', async (t) => {
+  const steps = [{ goto: '/notes' }, { fill: { label: 'Note', value: '{{mot_de_passe}} ${carnet}' } }];
+  const projected = await projectBrowser(database(steps), { name: 'voir@nav', reference: 1 }, contract(t, login));
+  assert.deepEqual(projected.secrets, ['mot_de_passe']);
+  assert.match(projected.text, /fill\(runner\.secret\("\{\{ mot_de_passe \}\}"\)\)/);
+  assert.match(projected.text, /fill\(runner\.value\("\{\{mot_de_passe\}\} \$\{carnet\}"\)\)/);
+  assert.doesNotMatch(projected.text, /valeur-secrete/);
+});
+
+test('un secret absent du fichier des secrets du projet refuse la projection en le nommant', async (t) => {
+  const steps = [{ goto: '/notes' }];
+  const bad = [{ goto: '/connexion' }, { fill: { label: 'Mot de passe', value: '{{inconnu}}' } }];
+  await assert.rejects(projectBrowser(database(steps), { name: 'voir@nav', reference: 1 }, contract(t, bad)), /Secret non déclaré · inconnu/);
+});
+
+test('le runtime projeté remplace les variables dans un pas et les secrets dans la connexion seulement', async (t) => {
+  const page = { on() {}, async route() {} } as never;
+  const runner = await browserProjection(page, {} as never, { variables: { carnet: { kind: 'unique', prefix: 'carnet' } }, rules: [] });
+  process.env.CTB_SECRET_mot_de_passe = 'valeur-ci';
+  t.after(() => { delete process.env.CTB_SECRET_mot_de_passe; });
+  assert.equal(runner.value('{{mot_de_passe}}'), '{{mot_de_passe}}');
+  assert.match(runner.value('${carnet}'), /^carnet-[0-9a-f]{12}$/);
+  assert.equal(runner.value('${absente}'), '${absente}');
+  assert.equal(runner.secret('{{ mot_de_passe }}'), 'valeur-ci');
+  assert.equal(runner.secret('${carnet}'), '${carnet}');
+  assert.throws(() => runner.secret('{{autre}}'), /Secret requis · autre/);
+});

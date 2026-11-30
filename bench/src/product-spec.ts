@@ -5,7 +5,9 @@ import * as z from 'zod';
 const slug = z.string().regex(/^[a-z0-9][a-z0-9-]*$/);
 const journeyName = z.string().regex(/^[a-z0-9][a-z0-9-]*(@[a-z0-9][a-z0-9-]*)?$/);
 const projection = z.string().regex(/^[a-zA-Z0-9_-]+(\/[a-zA-Z0-9_-]+)*$/);
-const spec = z.strictObject({
+export const productSpecSchema = z.strictObject({
+  $schema: z.string().optional(),
+  version: z.number().int().positive().optional(),
   name: slug,
   label: z.string().trim().min(1),
   projects: z.array(slug).min(1),
@@ -18,11 +20,11 @@ const spec = z.strictObject({
   assignments: z.record(journeyName, slug).optional(),
 });
 
-export type ProductSpec = z.infer<typeof spec>;
+export type ProductSpec = z.infer<typeof productSpecSchema>;
 export type Unit = ProductSpec['units'][number];
 
 export function loadProductSpec(file: string): ProductSpec {
-  const product = spec.parse(JSON.parse(fs.readFileSync(file, 'utf8')));
+  const product = productSpecSchema.parse(JSON.parse(fs.readFileSync(file, 'utf8')));
   const units = new Set(product.units.map((unit) => unit.name));
   if (units.size !== product.units.length || new Set(product.projects).size !== product.projects.length) {
     throw new Error('Projets ou unités en double.');
@@ -42,4 +44,10 @@ export function projectionDir(root: string, relative: string): string {
     if (stat && !stat.isDirectory()) throw new Error(`Dossier de projection invalide : ${relative}.`);
   }
   return dir;
+}
+
+/** Deux dossiers générés identiques ou emboîtés, sur leurs chemins normalisés. */
+export function overlappingProjections(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((dir) => path.resolve(dir) + path.sep);
+  return x.startsWith(y) || y.startsWith(x);
 }

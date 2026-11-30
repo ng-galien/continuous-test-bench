@@ -5,6 +5,7 @@ import type { BrowserAction } from './browser.ts';
 import { BenchError, validateAction, type JourneyDefinition } from './common.ts';
 import { mask, type Measures, type Variables } from './compare.ts';
 import { loadRules, type Contract } from './config.ts';
+import { loadSecrets } from './http.ts';
 
 export function playwrightRuntime(): string {
   return fs.readFileSync(new URL('../bin/browser-projection-runtime.ts', import.meta.url), 'utf8');
@@ -13,8 +14,12 @@ export function playwrightRuntime(): string {
 type RecordedStep = { ordinal: number; action: BrowserAction; measures: Measures };
 type Capture = { variables: Variables; spec: JourneyDefinition['variables']; account: string | null };
 
-function sourceOfAction(action: BrowserAction, baseUrl: string) {
-  const value = (input: string) => 'runner.value(' + JSON.stringify(input) + ')';
+/** Écriture d'un secret au banc : {{ nom }}, espaces admis. */
+export const secretPattern = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
+
+/** Source d'un geste ; `resolver` est `value` pour un pas du parcours, `secret` pour la connexion. */
+function sourceOfAction(action: BrowserAction, baseUrl: string, resolver: 'value' | 'secret') {
+  const value = (input: string) => 'runner.' + resolver + '(' + JSON.stringify(input) + ')';
   const field = (label: string) => 'page.getByLabel(' + value(label) + ', { exact: true })';
   if ('goto' in action) return 'page.goto(' + JSON.stringify(baseUrl) + ' + ' + value(action.goto) + ')';
   if ('click' in action) return 'page.getByRole(' + JSON.stringify(action.click.role) + ', { name: ' + value(action.click.name) + ', exact: true }).click()';
@@ -49,16 +54,24 @@ export async function projectBrowser(
   const login = definition?.browser ?? [];
   const rules = loadRules(contract);
   const normalized = (value: string, measure: string) => mask(value, measure, rules, variables).masked;
+  const declared = loadSecrets(contract);
   const secrets = new Set<string>();
-  function actionSource(action: BrowserAction, priorSteps: number) {
+  function loginSource(action: BrowserAction) {
+    if (!validateAction(action)) fail('Geste navigateur inconnu');
+    if ('revisit' in action) fail('Adresse d’un pas précédent indisponible');
+    for (const [, name] of JSON.stringify(action).matchAll(secretPattern)) {
+      if (!Object.hasOwn(declared, name)) fail('Secret non déclaré · ' + name);
+      secrets.add(name);
+    }
+    return sourceOfAction(action, contract.baseUrl, 'secret');
+  }
+  function stepSource(action: BrowserAction, priorSteps: number) {
     if (!validateAction(action)) fail('Geste navigateur inconnu');
     if ('revisit' in action && action.revisit > priorSteps) fail('Adresse d’un pas précédent indisponible');
-    const encoded = JSON.stringify(action);
-    for (const [, name] of encoded.matchAll(/\$\{(\w+)\}/g)) if (!Object.hasOwn(spec, name)) fail('Variable inconnue · ' + name);
-    for (const [, name] of encoded.matchAll(/\{\{(\w+)\}\}/g)) secrets.add(name);
-    return sourceOfAction(action, contract.baseUrl);
+    for (const [, name] of JSON.stringify(action).matchAll(/\$\{(\w+)\}/g)) if (!Object.hasOwn(spec, name)) fail('Variable inconnue · ' + name);
+    return sourceOfAction(action, contract.baseUrl, 'value');
   }
-  const commands = login.map((action) => '    await ' + actionSource(action, 0) + ';');
+  const commands = login.map((action) => '    await ' + loginSource(action) + ';');
   const content = [
     '// Généré par le banc. Ne pas modifier à la main.',
     '',
@@ -84,7 +97,7 @@ export async function projectBrowser(
       text: measures.text.map((line) => normalized(line, 'text')),
       network: measures.network.map(({ method, path, status }) => method + ' ' + normalized(path, 'network') + ' → ' + status).sort(),
     };
-    content.push('  await runner.step(' + ordinal + ', () => ' + actionSource(action, index) + ',');
+    content.push('  await runner.step(' + ordinal + ', () => ' + stepSource(action, index) + ',');
     content.push(...JSON.stringify(observation, null, 2).split('\n').map((line) => '    ' + line));
     content[content.length - 1] += ');';
   }

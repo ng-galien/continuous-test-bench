@@ -14,7 +14,7 @@ import { loadProductSpec, projectionDir } from '../src/product-spec.ts';
 import { isBrowserProjection, verifiedProjection, type ProjectedJourney } from '../src/projection.ts';
 import { listSources, significantLines, sourceDirOf, urlToSource } from '../src/sources.ts';
 
-type TestResult = { test: ProjectedJourney; ok: boolean; seconds: number };
+type TestResult = { test: ProjectedJourney; ok: boolean; seconds: number; failure?: string };
 const taskEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   !/^(CTB_SECRET_|HURL_|PG|NODE_V8_COVERAGE|CTB_SECRETS_JSON|PWDEBUG)/.test(key),
 ));
@@ -85,14 +85,71 @@ async function stopApp(app: { child: ChildProcess; done: Promise<number> }) {
   }
 }
 
-async function replay(dir: string, test: ProjectedJourney, secrets: Record<string, string>, playwrightConfig: string) {
+type HurlEntry = { index: number; line: number; asserts?: { line: number; success: boolean }[] };
+
+/** Pas et mesure en défaut d'un rapport JSON de Hurl, lus sur le fichier projeté ; aucune valeur observée. */
+export function hurlFailure(source: string, report: unknown): string {
+  const entries = (Array.isArray(report) ? report[0]?.entries : undefined) as HurlEntry[] | undefined;
+  const failed = entries?.find((entry) => entry.asserts?.some((assert) => !assert.success)) ?? entries?.at(-1);
+  if (!failed) return 'rapport Hurl illisible';
+  const lines = source.split('\n');
+  const comments: string[] = [];
+  for (let line = failed.line - 2; line >= 0 && lines[line].startsWith('#'); line--) comments.unshift(lines[line].replace(/^#+\s*/, ''));
+  const title = comments.filter((text) => text && !text.startsWith('Généré par le banc')).join(' ');
+  const step = 'pas ' + failed.index + (title ? ' (' + title + ')' : '');
+  const assert = failed.asserts?.find((item) => !item.success);
+  if (!assert) return step + ' · requête en échec';
+  const text = (lines[assert.line - 1] ?? '').trim();
+  if (/^HTTP(\/[\d.]+)?\s/.test(text)) return step + ' · statut HTTP';
+  const query = /^[a-zA-Z]+(\s+"(?:[^"\\]|\\.)*")?/.exec(text)?.[0];
+  return step + ' · ' + (query ?? 'assertion ligne ' + assert.line);
+}
+
+/** Pas et mesure en défaut d'un rapport JSON de Playwright, d'après les messages bornés de l'exécution projetée. */
+export function playwrightFailure(report: unknown): string {
+  const messages: string[] = [];
+  const walk = (node: unknown) => {
+    if (Array.isArray(node)) node.forEach(walk);
+    else if (node && typeof node === 'object') {
+      for (const [key, value] of Object.entries(node)) {
+        if (key === 'message' && typeof value === 'string') messages.push(value);
+        else walk(value);
+      }
+    }
+  };
+  walk(report);
+  for (const message of messages) {
+    const found = /(Pas \d+|Connexion du compte) · ([^\n]+)/.exec(message);
+    if (found) return found[1].replace(/^Pas/, 'pas').replace(/^Connexion/, 'connexion') + ' · ' + found[2];
+  }
+  if (messages.some((message) => /Test timeout of \d+ms exceeded/.test(message))) return 'délai du test dépassé';
+  return 'exécution Playwright en échec';
+}
+
+/** Retire toute valeur de secret d'un texte destiné à la console ou au rapport. */
+export function withoutSecrets(text: string, secrets: Record<string, string>) {
+  for (const value of Object.values(secrets)) if (value) text = text.split(value).join('***');
+  return text;
+}
+
+function readReport(file: string): unknown {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+async function replay(dir: string, test: ProjectedJourney, secrets: Record<string, string>, playwrightConfig: string, reports: string) {
   const env = { ...taskEnv };
   const browser = isBrowserProjection(test);
   const file = path.join(dir, test.file);
+  const report = fs.mkdtempSync(path.join(reports, 'test-'));
   let command: string;
   let args: string[];
   if (browser) {
     for (const name of test.secrets) env[`CTB_SECRET_${name}`] = secrets[name];
+    env.PLAYWRIGHT_JSON_OUTPUT_FILE = path.join(report, 'report.json');
     const cli = createRequire(import.meta.url).resolve('@playwright/test/cli');
     command = process.execPath;
     args = [cli, 'test', '--config', playwrightConfig, '^' + file.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&') + '$'];
@@ -102,18 +159,25 @@ async function replay(dir: string, test: ProjectedJourney, secrets: Record<strin
       env[`HURL_VARIABLE_${name}`] = `${spec.prefix}-${crypto.randomBytes(6).toString('hex')}`;
     }
     command = 'hurl';
-    args = ['--test', '--max-time', '20', '--', file];
+    args = ['--test', '--max-time', '20', '--report-json', report, '--', file];
   }
   const start = performance.now();
   const child = spawn(command, args, { env, stdio: 'ignore' });
   const ok = await completed(child) === 0;
-  console.log(`${ok ? 'Parcours propre' : 'Parcours en échec'} · ${test.journey}`);
-  return { test, ok, seconds: (performance.now() - start) / 1000 };
+  const seconds = (performance.now() - start) / 1000;
+  if (ok) {
+    console.log(`Parcours propre · ${test.journey}`);
+    return { test, ok, seconds };
+  }
+  const json = readReport(path.join(report, 'report.json'));
+  const failure = withoutSecrets(browser ? playwrightFailure(json) : hurlFailure(fs.readFileSync(file, 'utf8'), json), secrets);
+  console.log(`Parcours en échec · ${test.journey} · ${failure}`);
+  return { test, ok, seconds, failure };
 }
 
-function junit(product: string, results: TestResult[]) {
-  const items = results.map(({ test, ok, seconds }) =>
-    `  <testcase classname="${xml(test.project)}" name="${xml(test.journey)}" time="${seconds.toFixed(3)}">${ok ? '' : `<failure message="Échec ${isBrowserProjection(test) ? 'Playwright' : 'Hurl'}"/>`}</testcase>`,
+export function junit(product: string, results: TestResult[]) {
+  const items = results.map(({ test, ok, seconds, failure }) =>
+    `  <testcase classname="${xml(test.project)}" name="${xml(test.journey)}" time="${seconds.toFixed(3)}">${ok ? '' : `<failure message="${xml(`Échec ${isBrowserProjection(test) ? 'Playwright' : 'Hurl'} · ${failure ?? 'cause inconnue'}`)}"/>`}</testcase>`,
   );
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -223,10 +287,12 @@ async function run() {
         testDir: dir,
         outputDir: path.join(work, 'playwright'),
         workers: 1,
-        reporter: 'dot',
+        reporter: 'json',
       }));
     }
-    for (const test of tests) results.push(await replay(dir, test, secrets, playwrightConfig));
+    const reports = path.join(work, 'reports');
+    fs.mkdirSync(reports);
+    for (const test of tests) results.push(await replay(dir, test, secrets, playwrightConfig, reports));
     await stop();
     fs.mkdirSync(report, { recursive: true });
     fs.writeFileSync(path.join(report, 'junit.xml'), junit(product.name, results));
@@ -242,9 +308,11 @@ async function run() {
   }
 }
 
-try {
-  await run();
-} catch (error) {
-  console.error((error as Error).message);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    await run();
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exitCode = 1;
+  }
 }

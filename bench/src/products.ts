@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import { BenchError } from './common.ts';
-import type { ProductSpec, Unit } from './product-spec.ts';
+import { overlappingProjections, type ProductSpec, type Unit } from './product-spec.ts';
+import path from 'node:path';
 
 type Query = Pick<pg.Pool, 'query'> | Pick<pg.PoolClient, 'query'>;
 type ProductRow = Pick<ProductSpec, 'name' | 'label' | 'projection'> & { id: number; repository: string };
@@ -58,6 +59,13 @@ export async function registerProduct(pool: pg.Pool, spec: ProductSpec, reposito
     if (missing.length) throw new BenchError(`Projets non inscrits : ${missing.join(', ')}.`);
     const owned = members.find((member) => member.owner && member.owner !== spec.name);
     if (owned) throw new BenchError(`Produit de ${owned.name} : ${owned.owner}.`);
+    const { rows: others } = await db.query<{ name: string; repository: string; projection: string }>(
+      'select name, repository, projection from product where name <> $1 and retired_at is null', [spec.name],
+    );
+    const nested = others.find((other) => overlappingProjections(
+      path.join(repository, spec.projection), path.join(other.repository, other.projection),
+    ));
+    if (nested) throw new BenchError(`Dossier de projection emboîté avec le produit ${nested.name}.`);
     const { rows: [saved] } = await db.query<ProductRow>(`
       insert into product (name, label, repository, projection) values ($1, $2, $3, $4)
       on conflict (name) do update set label = excluded.label, repository = excluded.repository, projection = excluded.projection, retired_at = null

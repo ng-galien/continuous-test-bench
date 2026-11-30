@@ -5,7 +5,7 @@ import { loadAccounts } from './accounts.ts';
 import { loadSecrets } from './http.ts';
 import { products, type Product } from './products.ts';
 import { projectionDir } from './product-spec.ts';
-import { browserRuntimeFile, replaceProjection, sha256, type ProjectionJourney, type ProjectionManifest, type ProjectedJourney } from './projection.ts';
+import { browserRuntimeFile, currentManifestVersion, replaceProjection, sha256, type ProjectionJourney, type ProjectionManifest, type ProjectedJourney } from './projection.ts';
 import { playwrightRuntime, projectBrowser } from './playwright-projection.ts';
 import { baselineSources } from './baseline-sources.ts';
 import type { Project } from './project.ts';
@@ -39,11 +39,52 @@ function projectJourney(ref: Reference, unit: Product['units'][number], operator
   const file = `${unit.name}/${ref.name}${ref.http ? '.hurl' : '.spec.ts'}`;
   const text = ref.http ? '# Généré par le banc. Ne pas modifier à la main.\n\n' + operator.text : operator.text;
   checkSecrets(text, contracts);
+  const declared = loadSecrets(contracts.get(ref.project)!);
+  const unknown = operator.secrets.find((secret) => !Object.hasOwn(declared, secret));
+  if (unknown) throw new BenchError(`Secret non déclaré · ${ref.name} : ${unknown}.`);
   files.set(file, text);
   return { journey: ref.name, project: ref.project, file, sha256: sha256(text), secrets: [...operator.secrets].sort(), variables: operator.variables };
 }
 
-export async function baseline(pool: pg.Pool, name: string, activeProjects: ReadonlyMap<string, Project>, signal?: AbortSignal) {
+type Trace = { id: number; versions(versions: unknown): Promise<void>; run(entry: { project: string; journey: string; run: number }): Promise<void> };
+
+async function startTrace(pool: pg.Pool, product: number, requestedBy: string | null): Promise<Trace> {
+  const { rows: [{ id }] } = await pool.query<{ id: number }>(
+    'insert into baseline (product_id, requested_by) values ($1, $2) returning id', [product, requestedBy],
+  );
+  return {
+    id,
+    async versions(versions) {
+      await pool.query('update baseline set versions = $2 where id = $1', [id, JSON.stringify(versions)]);
+    },
+    async run({ project, journey, run }) {
+      await pool.query('insert into baseline_run (baseline_id, project, journey, run_id) values ($1, $2, $3, $4)', [id, project, journey, run]);
+    },
+  };
+}
+
+async function finishTrace(pool: pg.Pool, id: number, outcome: 'accepted' | 'refused' | 'error', reason: string | null) {
+  await pool.query('update baseline set outcome = $2, reason = $3, finished_at = now() where id = $1 and outcome is null', [id, outcome, reason]);
+}
+
+/** Baseline d'un produit, enregistrée avec son demandeur, son issue, ses versions et ses rejeux. */
+export async function baseline(pool: pg.Pool, name: string, activeProjects: ReadonlyMap<string, Project>, signal?: AbortSignal, requestedBy: string | null = null) {
+  const registered = await products(pool);
+  const known = registered.find((p) => p.name === name);
+  if (!known) throw new BenchError(`Produit inconnu : ${name} · Produits : ${registered.map((p) => p.name).join(', ')}`);
+  const trace = await startTrace(pool, known.id, requestedBy);
+  try {
+    const result = await traced(pool, name, activeProjects, trace, signal);
+    await finishTrace(pool, trace.id, 'accepted', null);
+    return result;
+  } catch (error) {
+    const refused = error instanceof BenchError;
+    await finishTrace(pool, trace.id, refused ? 'refused' : 'error', (error as Error).message).catch(() => {});
+    throw error;
+  }
+}
+
+async function traced(pool: pg.Pool, name: string, activeProjects: ReadonlyMap<string, Project>, trace: Trace, signal?: AbortSignal) {
   const db = await pool.connect();
   try {
     const { rows: [{ locked }] } = await db.query<{ locked: boolean }>(
@@ -70,6 +111,7 @@ export async function baseline(pool: pg.Pool, name: string, activeProjects: Read
       const badUnit = current.find((ref) => !product.units.some((unit) => unit.id === ref.unit_id));
       if (badUnit) throw new BenchError(`Unité requise : ${badUnit.name}.`);
       const proof = await baselineSources([...projects.values()]);
+      await trace.versions(proof.versions);
       const interrupted = () => signal?.aborted ? 'baseline annulée' : proof.changed();
       const failures: string[] = [];
       const runs: { project: string; journey: string; run: number }[] = [];
@@ -79,6 +121,7 @@ export async function baseline(pool: pg.Pool, name: string, activeProjects: Read
           verify: proof.verify,
           sourceState: proof.versions,
         });
+        await trace.run({ project: ref.project, journey: ref.name, run: run.run });
         if (run.outcome === 'interrupted') throw new BenchError(`Baseline refusée · ${ref.name} : ${run.error}.`);
         if (run.reference !== ref.reference) throw new BenchError(`Baseline refusée : référence changée · ${ref.name}.`);
         if (run.outcome !== 'clean') failures.push(`${ref.name} (${run.outcome})`);
@@ -87,7 +130,7 @@ export async function baseline(pool: pg.Pool, name: string, activeProjects: Read
       if (failures.length) throw new BenchError(`Baseline refusée : ${failures.join(', ')}.`);
 
       const files = new Map<string, string>();
-      const manifest: ProjectionManifest = { version: 2, product: name, units: [] };
+      const manifest: ProjectionManifest = { version: currentManifestVersion, baseline: trace.id, product: name, units: [] };
       for (const unit of product.units) {
         const journeys: ProjectionJourney[] = [];
         for (const ref of current.filter((ref) => ref.unit_id === unit.id)) {
@@ -126,7 +169,7 @@ export async function baseline(pool: pg.Pool, name: string, activeProjects: Read
       const interruption = interrupted();
       if (interruption) throw new BenchError(`Baseline refusée : ${interruption}.`);
       replaceProjection(dir, manifest, files);
-      return { references: current.length, projected: files.size - Number(Boolean(manifest.browserRuntime)), projection: product.projection, versions: proof.versions, runs };
+      return { baseline: trace.id, references: current.length, projected: files.size - Number(Boolean(manifest.browserRuntime)), projection: product.projection, versions: proof.versions, runs };
     } finally {
       await db.query("select pg_advisory_unlock(hashtext('ctb-baseline'), hashtext($1))", [name]);
     }

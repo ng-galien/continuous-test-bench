@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as z from 'zod';
+import { BenchError } from './common.ts';
 
 const slug = z.string().regex(/^[a-z0-9][a-z0-9-]*$/);
 const name = z.string().regex(/^[a-z0-9][a-z0-9-]*(@[a-z0-9][a-z0-9-]*)?$/);
@@ -15,14 +16,15 @@ const projected = entry.extend({
 });
 const omitted = entry.extend({ reason: z.enum(['unité banc seulement', 'parcours de navigateur']) });
 const manifestSchema = z.object({
-  version: z.union([z.literal(1), z.literal(2)]),
+  version: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  baseline: z.number().int().positive().optional(),
   browserRuntime: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   product: slug,
   units: z.array(z.object({
     name: slug, label: z.string(), ci: z.boolean(),
     journeys: z.array(z.union([projected, omitted])),
   })),
-});
+}).refine((manifest) => (manifest.version === 3) === (manifest.baseline !== undefined), { message: 'Numéro de baseline requis en version 3 seulement.' });
 
 export type ProjectionManifest = z.infer<typeof manifestSchema>;
 export type ProjectedJourney = z.infer<typeof projected>;
@@ -31,9 +33,13 @@ export const manifestName = 'manifest.json';
 export const browserRuntimeFile = '_browser.ts';
 export const sha256 = (data: string | Buffer) => crypto.createHash('sha256').update(data).digest('hex');
 
+export const currentManifestVersion = 3;
+
 export function readManifest(dir: string): ProjectionManifest {
   const file = path.join(dir, manifestName);
-  if (!fs.lstatSync(file).isFile()) throw new Error('Manifeste de baseline invalide.');
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) throw new BenchError(`Manifeste de baseline absent : ${dir}.`);
+  if (!stat.isFile()) throw new Error('Manifeste de baseline invalide.');
   return manifestSchema.parse(JSON.parse(fs.readFileSync(file, 'utf8')));
 }
 
@@ -59,13 +65,13 @@ export function verifiedProjection(dir: string, product: string): ProjectedJourn
       if (journeys.has(test.journey)) throw new Error(`Parcours en double : ${test.journey}.`);
       journeys.add(test.journey);
       if (!('file' in test)) {
-        if (manifest.version === 2 && unit.ci) throw new Error(`Parcours non projeté : ${test.journey}.`);
+        if (manifest.version >= 2 && unit.ci) throw new Error(`Parcours non projeté : ${test.journey}.`);
         continue;
       }
       const browser = isBrowserProjection(test);
       const ext = browser ? '.spec.ts' : '.hurl';
       const file = `${unit.name}/${test.journey}${ext}`;
-      if (!unit.ci || test.file !== file || (browser && manifest.version !== 2)) throw new Error(`Manifeste invalide : ${test.journey}.`);
+      if (!unit.ci || test.file !== file || (browser && manifest.version < 2)) throw new Error(`Manifeste invalide : ${test.journey}.`);
       verifyFile(dir, file, test.sha256);
       files.add(file);
       tests.push(test);
@@ -89,8 +95,12 @@ export function verifiedProjection(dir: string, product: string): ProjectedJourn
 /** Prépare la projection entière avant de remplacer le dossier généré. */
 export function replaceProjection(dir: string, manifest: ProjectionManifest, files: Map<string, string>) {
   const existing = fs.existsSync(dir);
-  if (existing && fs.readdirSync(dir).length && readManifest(dir).product !== manifest.product) {
-    throw new Error('Dossier de projection occupé.');
+  if (existing && fs.readdirSync(dir).length) {
+    if (!fs.lstatSync(path.join(dir, manifestName), { throwIfNoEntry: false })) {
+      throw new BenchError(`Dossier de projection non vide sans manifeste : ${dir}.`);
+    }
+    const owner = readManifest(dir).product;
+    if (owner !== manifest.product) throw new BenchError(`Dossier de projection occupé par le produit ${owner} : ${dir}.`);
   }
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   const temp = fs.mkdtempSync(path.join(path.dirname(dir), '.ctb-baseline-'));
