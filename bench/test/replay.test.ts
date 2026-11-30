@@ -130,7 +130,7 @@ test('pendant l\'attente le banc ne se rejoint pas à l\'ancien processus, qui s
 });
 
 /** Projet simulé pour un rejeu HTTP : base en mémoire qui consigne ses requêtes, application locale, inspecteur réglé. */
-async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp }) {
+async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean }) {
   const { parseHurl } = await import('../src/hurl.ts');
   const { HttpClient } = await import('../src/http.ts');
   const app = http.createServer((_req, res) => {
@@ -147,7 +147,10 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
     hold: async () => {},
     release: async () => (options.coverage === 'server' ? [script] : Object.assign([], { missed: 'inspecteur non joint (fetch failed)' })),
   };
-  const contract = { name: 'essai', dir, baseUrl: origin, health: '/health', sources: [{ dir: 'essai/srv', side: 'server' }] } as any;
+  const contract = {
+    name: 'essai', dir, baseUrl: origin, health: '/health', sources: [{ dir: 'essai/srv', side: 'server' }],
+    ...(options.declared ? { coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9' } } } : {}),
+  } as any;
   const [entry] = parseHurl(`# Lire\nGET ${origin}/x\nHTTP 200\n`, origin);
   const queries: { sql: string; params: unknown[] }[] = [];
   let refMeasures: unknown = null;
@@ -252,6 +255,59 @@ test('le rejeu d\'essai d\'un parcours HTTP ne mentionne aucun contrôle d\'affi
     assert.doesNotMatch(result.note, /display|affichage/);
     assert.equal('display' in result, false);
   } finally {
+    close();
+  }
+});
+
+const finishedDetail = (queries: { sql: string; params: unknown[] }[]) => {
+  const q = queries.find((x) => /insert into loop_event/.test(x.sql) && x.params[0] === 'replay-finished');
+  return q ? (q.params[6] as any) : null;
+};
+
+test('un rejeu de baseline sans couverture serveur d\'un projet qui la déclare s\'interrompt en nommant le pas, sans état des sources', async () => {
+  const { replay } = await import('../src/replay.ts');
+  const { b, queries, close } = await replayBench({ coverage: 'missed', declared: true });
+  const sourceState = [{ project: 'essai', fingerprint: 'f', pid: 1, generation: 1 }];
+  try {
+    const run = await replay(b, 'lire', 'agent', { sourceState, verify: async () => {} });
+    assert.equal(run.outcome, 'interrupted');
+    assert.equal(run.error, 'couverture serveur absente au pas 1 (Lire (GET /x)) : état des sources non attesté');
+    const detail = finishedDetail(queries);
+    assert.ok(detail, 'replay-finished écrit');
+    assert.equal(detail.sourceState, undefined);
+  } finally {
+    close();
+  }
+});
+
+test('un projet qui ne déclare pas de couverture serveur garde son rejeu de baseline propre et son état des sources', async () => {
+  const { replay } = await import('../src/replay.ts');
+  const { b, queries, close } = await replayBench({ coverage: 'missed' });
+  const sourceState = [{ project: 'essai', fingerprint: 'f', pid: 1, generation: 1 }];
+  try {
+    const run = await replay(b, 'lire', 'agent', { sourceState, verify: async () => {} });
+    assert.equal(run.outcome, 'clean');
+    assert.deepEqual(finishedDetail(queries)?.sourceState, sourceState);
+  } finally {
+    close();
+  }
+});
+
+test('une application qui attend l\'inspecteur est jointe dès que sa nouvelle cible apparaît, puis rendue prête', async () => {
+  let calls = 0;
+  const server: any = stubServer('ancien', () => (++calls > 1 ? 'nouveau' : 'ancien'));
+  let joined = false;
+  server.ensure = async () => {
+    joined = true;
+  };
+  const { b, up, close } = await fakeApp('en-attente', server);
+  // La route de santé ne répond qu'une fois l'inspecteur joint.
+  const timer = setInterval(() => joined && up(), 20);
+  try {
+    assert.equal(await waitForRestart(b, () => null, 0, 5000), 'ready');
+    assert.ok(joined);
+  } finally {
+    clearInterval(timer);
     close();
   }
 });

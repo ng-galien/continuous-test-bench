@@ -305,6 +305,9 @@ export async function replay(
         }
         interruption ||= options.shouldAbort?.();
       }
+      // Projet qui déclare une couverture serveur : un pas sans elle n'atteste pas l'état des sources demandé.
+      const unattested = !interruption && outcome === 'clean' && options.sourceState && b.contract.coverage?.server ? coverageMissing[0] : undefined;
+      if (unattested) interruption = `couverture serveur absente au pas ${unattested.step} (${unattested.action}) : état des sources non attesté`;
       if (interruption && outcome !== 'interrupted') {
         outcome = 'interrupted';
         error = interruption;
@@ -334,7 +337,7 @@ export async function replay(
     if (outcome === 'clean' && !coverageMissing.length) await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
     await event(b, 'replay-finished', {
       run: run!.id, change: options.change?.id, journey: journeyName,
-      detail: { outcome, deviations: deviations.length, error, ...(outcome === 'clean' && options.sourceState ? { sourceState: options.sourceState } : {}) },
+      detail: { outcome, deviations: deviations.length, error, ...(outcome === 'clean' && options.sourceState && !(coverageMissing.length && b.contract.coverage?.server) ? { sourceState: options.sourceState } : {}) },
     });
     return {
       run: run!.id,
@@ -386,7 +389,8 @@ export async function monitorApp(b: Project): Promise<void> {
     await event(b, reachable ? 'app-reachable' : 'app-unreachable', { detail: { url: b.contract.baseUrl + b.contract.health } });
     await publishState(b);
   }
-  if (reachable && b.server.connected === false && !b.changeRunning) {
+  // Une application lancée avec --inspect-wait ne répond qu'une fois l'inspecteur joint : se joindre à toute cible nouvelle.
+  if (b.server.connected === false && !b.changeRunning && (reachable || (await newTarget(b)))) {
     const before = b.server.pid;
     await b.server.ensure().catch(() => {});
     if (before && b.server.pid && b.server.pid !== before) {
@@ -394,6 +398,12 @@ export async function monitorApp(b: Project): Promise<void> {
       await publishState(b);
     }
   }
+}
+
+/** Vrai quand l'inspecteur sert une cible à laquelle le banc ne s'est pas encore joint. */
+async function newTarget(b: Project): Promise<boolean> {
+  const id = await b.server.targetId();
+  return id !== null && id !== (b.server.target ?? null);
 }
 
 const unreachableErrors = /ERR_CONNECTION_(REFUSED|RESET|CLOSED)|ERR_EMPTY_RESPONSE/;
@@ -411,6 +421,7 @@ export function unreachableIn(measures: Pick<Measures, 'url' | 'network'>, error
 export async function waitReachable(b: Project, ms: number): Promise<boolean> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
+    await b.server.ensure().catch(() => {});
     if (await healthy(b)) {
       await b.server.ensure().catch(() => {});
       return true;
@@ -468,8 +479,9 @@ export type RestartOutcome = 'ready' | 'crashed' | 'timeout' | 'superseded';
 
 /**
  * Attend l'application après un changement serveur, jusqu'à `waitMs` : ready dès que la route de santé répond après le
- * redémarrage, crashed dès que le journal montre un démarrage en échec. Le banc ne se joint pas à l'inspecteur pendant
- * l'attente : il lit seulement l'identifiant de sa cible, ce qui laisse l'ancien processus sortir.
+ * redémarrage, crashed dès que le journal montre un démarrage en échec. Le banc ne se joint pas à l'ancien processus
+ * pendant l'attente, ce qui le laisse sortir ; il se joint au nouveau dès que sa cible apparaît, ce qui libère un
+ * processus lancé avec --inspect-wait.
  */
 export async function waitForRestart(b: Project, superseded: () => string | null, logOffset = appLogSize(b), waitMs = restartWaitMs): Promise<RestartOutcome> {
   const before = b.server.target ?? null;
@@ -481,9 +493,13 @@ export async function waitForRestart(b: Project, superseded: () => string | null
     while (Date.now() < deadline) {
       if (superseded()) return 'superseded';
       if (appLogCrashed(b, logOffset)) return 'crashed';
-      if (!renewed && before !== null) {
+      if (!renewed) {
         const id = await b.server.targetId();
-        renewed = id !== null && id !== before;
+        renewed = id !== null && (before === null ? Date.now() > restartWindow : id !== before);
+        if (renewed) {
+          b.server.resume();
+          await b.server.ensure().catch(() => {});
+        }
       }
       if ((renewed || Date.now() > restartWindow) && (await healthy(b))) {
         b.server.resume();
