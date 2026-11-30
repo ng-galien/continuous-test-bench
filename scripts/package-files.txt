@@ -13,6 +13,7 @@ dist/bin/config-check.js
 dist/bin/ctb.js
 dist/bin/mission.js
 dist/bin/project-init.js
+dist/bin/report.js
 dist/schemas/accounts.schema.json
 dist/schemas/contract.schema.json
 dist/schemas/display.schema.json
@@ -34,6 +35,7 @@ dist/sql/migrations/0010-baseline.sql
 dist/sql/migrations/0020-api.sql
 dist/sql/migrations/0030-mission.sql
 dist/sql/migrations/0040-jobs.sql
+dist/src/account-view.js
 dist/src/accounts.js
 dist/src/api/auth.js
 dist/src/api/codes.js
