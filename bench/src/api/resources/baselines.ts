@@ -3,7 +3,7 @@ import { iso, isoOf, type ApiDb } from '../db.ts';
 import { notFound } from '../errors.ts';
 import { decodeCursor, pageOf } from '../pagination.ts';
 import { link } from '../router.ts';
-import { untrackedSeenNote } from '../../states.ts';
+import { trackedNow, untrackedSeenNote } from '../../states.ts';
 
 /** Baselines d'un produit. */
 
@@ -46,6 +46,12 @@ export async function latestBaseline(db: ApiDb, product: string) {
   return readBaseline(db, rows[0].id);
 }
 
+/** Chemins que Git suit maintenant dans le dossier inscrit d'un projet ; null sans dossier ou hors dépôt. */
+async function trackedOf(db: ApiDb, project: string): Promise<Set<string> | null> {
+  const { rows } = await db.pool.query<{ dir: string | null }>('select dir from project where name = $1', [project]);
+  return rows[0]?.dir ? trackedNow(rows[0].dir) : null;
+}
+
 export async function readBaseline(db: ApiDb, id: number) {
   const { rows } = await db.pool.query(`${baselineSql} where b.id = $1`, [id]);
   if (!rows[0]) throw notFound(`Baseline inconnue : ${id}.`);
@@ -56,10 +62,11 @@ export async function readBaseline(db: ApiDb, id: number) {
   return {
     ...baselineOut(rows[0]),
     versions: Array.isArray(rows[0].versions) ? rows[0].versions : [],
-    sourceStates: (Array.isArray(rows[0].versions) ? rows[0].versions : []).filter((v: any) => v?.state).map((v: any) => {
+    sourceStates: await Promise.all((Array.isArray(rows[0].versions) ? rows[0].versions : []).filter((v: any) => v?.state).map(async (v: any) => {
       const untracked: string[] = Array.isArray(v.untracked) ? v.untracked : [];
-      return { project: String(v.project), state: String(v.state), algorithm: String(v.algorithm ?? 'sha1'), untracked, note: untracked.length ? untrackedSeenNote(untracked) : null };
-    }),
+      const tracked = untracked.length ? await trackedOf(db, String(v.project)) : null;
+      return { project: String(v.project), state: String(v.state), algorithm: String(v.algorithm ?? 'sha1'), untracked, note: untracked.length ? untrackedSeenNote(untracked, tracked, 'à la baseline') : null };
+    })),
     runs: runs.map((r: any) => ({ journey: { project: r.project, name: r.journey }, run: r.run_id, state: runState(r.outcome), link: link(`/runs/${r.run_id}`) })),
   };
 }

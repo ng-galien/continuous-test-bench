@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Contract } from '../src/config.ts';
-import { attestedLines, commitState, compareFiles, compareToAttested, layoutOf, workingState } from '../src/states.ts';
+import { attestedLines, commitState, compareFiles, compareToAttested, layoutOf, trackedNow, workingState } from '../src/states.ts';
 import { observeRepository, repositoryOf, stateRef, storeState } from '../src/repository.ts';
 
 const env: NodeJS.ProcessEnv = { ...process.env, GIT_AUTHOR_NAME: 'essai', GIT_AUTHOR_EMAIL: 'essai@localhost', GIT_COMMITTER_NAME: 'essai', GIT_COMMITTER_EMAIL: 'essai@localhost' };
@@ -150,9 +150,16 @@ test('la CI dit l écart à l état attesté et distingue une source non suivie 
     assert.equal(gap.conform, false);
     assert.deepEqual(gap.untrackedMissing, ['app/src/local.js']);
     assert.deepEqual(gap.modified, ['app/src/lib/a.js']);
-    const lines = attestedLines('demo', 3, attested, gap);
-    assert.match(lines[1], /absents, non suivis par Git à la baseline \(aucun commit ne les livre\) : app\/src\/local\.js/);
-    assert.match(lines[2], /contenu différent : app\/src\/lib\/a\.js/);
+    const still = attestedLines('demo', 3, attested, gap, await trackedNow(f.dir));
+    assert.equal(still[1], '  absents, hors du suivi de Git à la baseline : app/src/local.js ; toujours hors du suivi de Git : app/src/local.js');
+    assert.match(still[2], /contenu différent : app\/src\/lib\/a\.js/);
+    f.write('src/local.js', 'non suivi\n');
+    git(f.root, 'add', 'app/src/local.js');
+    git(f.root, 'commit', '-q', '-m', 'fichier local suivi');
+    fs.rmSync(path.join(f.dir, 'src/local.js'));
+    const now = attestedLines('demo', 3, attested, compareToAttested(f.contract, attested), await trackedNow(f.dir));
+    assert.equal(now[1], '  absents, hors du suivi de Git à la baseline : app/src/local.js ; suivies par Git maintenant : app/src/local.js');
+    assert.ok(now.every((line) => !line.includes('aucun commit')));
   } finally {
     f.cleanup();
   }

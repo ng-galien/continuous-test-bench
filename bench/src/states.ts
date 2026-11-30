@@ -146,9 +146,25 @@ export const diffSize = (d: StateDiff) => d.added.length + d.removed.length + d.
 export const untrackedNote = (files: string[]) =>
   `sources hors du suivi de Git : ${files.join(', ')} ; aucun commit ne livre cet état`;
 
-/** Même phrase pour un état enregistré : le constat date de l'observation de l'état. */
-export const untrackedSeenNote = (files: string[]) =>
-  `sources hors du suivi de Git quand l'état a été vu : ${files.join(', ')} ; aucun commit ne livrait alors cet état`;
+/**
+ * Phrase des sources non suivies d'un état enregistré : le constat date de l'observation de l'état ; avec `trackedNow`,
+ * suivi actuel de Git, elle dit lesquelles Git suit maintenant et lesquelles restent hors de son suivi.
+ */
+export function untrackedSeenNote(files: string[], trackedNow: Set<string> | null = null, when = "quand l'état a été vu"): string {
+  let note = `sources hors du suivi de Git ${when} : ${files.join(', ')}`;
+  if (trackedNow) {
+    const now = files.filter((f) => trackedNow.has(f));
+    const still = files.filter((f) => !trackedNow.has(f));
+    if (now.length) note += ` ; suivies par Git maintenant : ${now.join(', ')}`;
+    if (still.length) note += ` ; toujours hors du suivi de Git : ${still.join(', ')}`;
+  }
+  return note;
+}
+
+/** Chemins que Git suit maintenant dans le dossier d'un projet ; null hors dépôt. */
+export async function trackedNow(dir: string): Promise<Set<string> | null> {
+  return repository.trackedPaths(dir).catch(() => null);
+}
 
 /**
  * Écart entre les sources reçues d'un projet et l'état attesté par une baseline : fichiers absents parce que Git ne les
@@ -168,12 +184,12 @@ export function compareToAttested(contract: Contract, attested: Pick<SourceState
   };
 }
 
-/** Lignes qui disent l'écart d'un projet à l'état de sa baseline. */
-export function attestedLines(project: string, baseline: number | undefined, attested: Pick<SourceState, 'state'>, gap: ReturnType<typeof compareToAttested>): string[] {
+/** Lignes qui disent l'écart d'un projet à l'état de sa baseline ; `tracked` : chemins que Git suit dans le checkout reçu. */
+export function attestedLines(project: string, baseline: number | undefined, attested: Pick<SourceState, 'state'>, gap: ReturnType<typeof compareToAttested>, tracked: Set<string> | null = null): string[] {
   const of = `baseline${baseline ? ` ${baseline}` : ''}`;
   if (gap.conform) return [`Sources de ${project} conformes à la ${of} (état ${attested.state.slice(0, 12)}).`];
   const lines = [`Sources de ${project} différentes de l'état de la ${of} (état attesté ${attested.state.slice(0, 12)}, reçu ${gap.received.slice(0, 12)}) :`];
-  if (gap.untrackedMissing.length) lines.push(`  absents, non suivis par Git à la baseline (aucun commit ne les livre) : ${gap.untrackedMissing.join(', ')}`);
+  if (gap.untrackedMissing.length) lines.push(`  absents, ${untrackedSeenNote(gap.untrackedMissing, tracked, 'à la baseline').replace(/^sources /, '')}`);
   if (gap.modified.length) lines.push(`  contenu différent : ${gap.modified.join(', ')}`);
   if (gap.added.length) lines.push(`  ajoutés depuis la baseline : ${gap.added.join(', ')}`);
   if (gap.removed.length) lines.push(`  retirés depuis la baseline : ${gap.removed.join(', ')}`);
@@ -373,7 +389,7 @@ export async function commitReading(db: Query, project: ProjectRef, rev: string,
           nearest: {
             state: nearest.state,
             ...nearest.diff,
-            ...(nearest.untracked.length ? { untracked: nearest.untracked, note: untrackedSeenNote(nearest.untracked) } : {}),
+            ...(nearest.untracked.length ? { untracked: nearest.untracked, note: untrackedSeenNote(nearest.untracked, await trackedNow(project.contract.dir)) } : {}),
           },
         }
       : {}),
@@ -419,10 +435,11 @@ export async function productCommitReading(db: Query, product: { name: string; r
 }
 
 /** Fichiers d'un état, ou comparaison de deux états d'un projet. */
-export async function stateReading(db: Query, project: { id: number; name: string }, state: string, against?: string) {
+export async function stateReading(db: Query, project: { id: number; name: string; dir?: string | null }, state: string, against?: string) {
   const row = await stateRow(db, project.id, state);
   if (!row) return null;
-  const base = { project: project.name, state: row.state, algorithm: row.algorithm, prefix: row.prefix, firstSeenAt: row.first_seen_at, repositoryCommit: row.repository_commit, ...(row.untracked.length ? { untracked: row.untracked, note: untrackedSeenNote(row.untracked) } : {}) };
+  const tracked = row.untracked.length && project.dir ? await trackedNow(project.dir) : null;
+  const base = { project: project.name, state: row.state, algorithm: row.algorithm, prefix: row.prefix, firstSeenAt: row.first_seen_at, repositoryCommit: row.repository_commit, ...(row.untracked.length ? { untracked: row.untracked, note: untrackedSeenNote(row.untracked, tracked) } : {}) };
   if (!against) return { ...base, files: row.files.map((f) => ({ path: f.path, mode: f.mode, blob: f.blob })) };
   const other = await stateRow(db, project.id, against);
   if (!other) return { ...base, against: { state: against, found: false } };
