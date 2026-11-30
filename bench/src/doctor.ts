@@ -78,9 +78,9 @@ export async function doctor(): Promise<Check[]> {
     writable = true;
   } catch {}
   checks.push({ name: "dossier d'état inscriptible", ok: writable, required: true, detail: stateDir });
-  const owners: Record<string, string> = { mcp: 'bench', otlp: 'bench', screen: 'screen' };
+  const owners: Record<string, string> = { mcp: 'bench', otlp: 'bench', screen: 'screen', api: 'api' };
   for (const [key, owner] of Object.entries(owners)) {
-    const port = benchConfig.config.ports[key as 'mcp' | 'otlp' | 'screen'];
+    const port = benchConfig.config.ports[key as 'mcp' | 'otlp' | 'screen' | 'api'];
     const free = await portFree(port);
     const ours = !free && pidAlive(owner);
     checks.push({

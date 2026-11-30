@@ -7,7 +7,7 @@ import type { HealthProbe } from './health.ts';
 import { startJobRunner } from './jobs.ts';
 import { startMcpHttp } from './mcp.ts';
 import { startOtlpReceiver } from './otlp.ts';
-import { flatConfig, servedHost } from './settings/bench-config.ts';
+import { flatConfig } from './settings/bench-config.ts';
 
 const hostOf = (host: string) => (host.includes(':') ? `[${host}]` : host);
 
@@ -59,7 +59,7 @@ const monitor = setInterval(() => {
 }, 1000);
 
 console.log(
-  `banc ${version} prêt, schéma ${schema} : projets ${bench.names()} ; MCP http://${hostOf(listen)}:${ports.mcp}/mcp, OTLP http://${servedHost}:${ports.otlp}/v1/traces, santé http://${hostOf(listen)}:${ports.mcp}/health`,
+  `banc ${version} prêt, schéma ${schema} : projets ${bench.names()} ; MCP http://${hostOf(listen)}:${ports.mcp}/mcp, OTLP http://${hostOf(listen)}:${ports.otlp}/v1/traces, santé http://${hostOf(listen)}:${ports.mcp}/health`,
 );
 
 async function stop() {

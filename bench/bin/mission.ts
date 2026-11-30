@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { ports } from '../src/config.ts';
+import { listen, ports } from '../src/config.ts';
 import { connect, one } from '../src/db.ts';
 import { BenchError } from '../src/common.ts';
 import { launchKit, writeKit } from '../src/launch-kit.ts';
 import * as missions from '../src/missions.ts';
 import { roles } from '../src/roles.ts';
+import { urlHost } from '../src/settings/bench-config.ts';
 
 /** Missions d'agents : create, list, show, stop, kit. */
 
@@ -18,7 +19,7 @@ const usage = `Usage :
   node bench/bin/mission.ts stop <id> --by <nom> [--reason "<raison>"] [--json]
   node bench/bin/mission.ts kit <id> [--out <dossier>] [--json]    renouvelle le jeton ; l'ancien est révoqué`;
 
-const mcpUrl = () => `http://127.0.0.1:${ports.mcp}/mcp`;
+const mcpUrl = () => `http://${urlHost(listen)}:${ports.mcp}/mcp`;
 const print = (value: unknown) => console.log(JSON.stringify(value, null, 2));
 
 async function kitOf(pool: ReturnType<typeof connect>, m: missions.Mission, token: string, out: string | undefined) {
