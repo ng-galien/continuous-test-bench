@@ -4,7 +4,7 @@ import type { Contract } from './config.ts';
 import { all } from './db.ts';
 import { languageOf, type SourceProvider } from './source-provider.ts';
 import { functionIndex, innermostFunction, sourceDirOf } from './sources.ts';
-import { classifyContent, loadedAt } from './coverage.ts';
+import { classifyContent, loadedAt, type Loaded } from './coverage.ts';
 import { serverLoadedOf } from './readings.ts';
 
 export type LineHit = { journey: string; step: number; action: string };
@@ -15,10 +15,10 @@ const scriptExtensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts'];
 const isScript = (p: string) => scriptExtensions.some((e) => p.endsWith(e));
 
 /**
- * Lignes d'une version : hits, exécutées par un pas ; startup, niveau module d'un script serveur chargé à cette version
- * par le processus observé ; missed, lignes non attestées (ni par un pas, ni au démarrage).
+ * Lignes d'une version : hits, exécutées par un pas ; startup, exécutées au chargement mesuré, sinon niveau module d'un
+ * script serveur chargé à cette version par le processus observé ; missed, lignes non attestées (ni par un pas, ni au démarrage).
  */
-function analyse(content: string, side: string, steps: StepRow[], loaded: boolean) {
+function analyse(content: string, side: string, steps: StepRow[], loaded: Loaded) {
   const index = functionIndex(content);
   const hits: Record<number, LineHit[]> = {};
   for (const s of steps) {

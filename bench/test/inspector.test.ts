@@ -48,3 +48,46 @@ test('l\'identifiant de la cible se lit sans se joindre et change avec le proces
     second.child.kill('SIGKILL');
   }
 });
+
+test('jointe à un processus en --inspect-wait, la couverture du chargement compte le corps d\'une fonction d\'amorçage', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-boot-')));
+  const file = path.join(dir, 'boot.cjs');
+  fs.writeFileSync(file, ['const state = [];', 'function boot() {', '  state.push(1);', '  return state.length;', '}', 'function later() {', '  return 2;', '}', 'boot();', 'setInterval(() => {}, 1000);', ''].join('\n'));
+  const url = pathToFileURL(file).href;
+  const child = spawn(process.execPath, ['--inspect-wait=127.0.0.1:0', file], { stdio: ['ignore', 'ignore', 'pipe'] });
+  try {
+    const address = await new Promise<string>((resolve, reject) => {
+      let err = '';
+      child.stderr!.on('data', (d) => {
+        err += d;
+        const m = /ws:\/\/(127\.0\.0\.1:\d+)\//.exec(err);
+        if (m) resolve(m[1]);
+      });
+      setTimeout(() => reject(new Error('inspecteur non ouvert')), 5000);
+    });
+    const inspector = new ServerCoverage(address, (u) => u === url);
+    await inspector.ensure();
+    assert.equal(inspector.startupPending, true);
+    await new Promise((r) => setTimeout(r, 300));
+    await inspector.settleStartup();
+    assert.equal(inspector.startupPending, false);
+    const lines = inspector.startup?.get(url)?.lines ?? [];
+    assert.ok(lines.includes(3) && lines.includes(9), `lignes du chargement : ${lines}`);
+    assert.ok(!lines.includes(7), 'corps de later() non exécuté');
+    // La prise suivante est une fenêtre ordinaire.
+    assert.equal((await inspector.take()).missed, undefined);
+    inspector.close();
+    // Jointe de nouveau au même processus déjà en marche : le chargement n'est pas mesuré.
+    await inspector.ensure();
+    assert.equal(inspector.startupPending, false);
+    assert.equal(inspector.startup, null);
+    inspector.close();
+  } finally {
+    child.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

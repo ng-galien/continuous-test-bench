@@ -1,8 +1,11 @@
-import type { V8Script } from './coverage.ts';
+import { executedLines, type V8Script } from './coverage.ts';
 
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void };
 
 export type ScriptWithSource = V8Script & { source?: string };
+
+/** Lignes exécutées au chargement d'un script, sur la source que le processus a chargée. */
+export type StartupScript = { source: string; lines: number[] };
 
 /** Couverture prise sur le serveur ; missed dit pourquoi elle n'a pas pu l'être. */
 export type TakenCoverage = ScriptWithSource[] & { missed?: string };
@@ -25,9 +28,16 @@ export class ServerCoverage {
   /** Cible de l'inspecteur jointe en dernier : son identifiant change avec le processus. */
   target: string | undefined;
   onDetach: ((reason: string) => void) | undefined;
+  /** Scripts serveur du projet, par adresse : sert à savoir si le processus attend l'inspecteur avant son premier code. */
+  private isServerScript: ((url: string) => boolean) | undefined;
+  /** Jonction faite avant le premier code du processus : la prochaine prise est la couverture de son chargement. */
+  startupPending = false;
+  /** Couverture du chargement du processus joint, par adresse ; null quand le banc s'est joint après le démarrage. */
+  startup: Map<string, StartupScript> | null = null;
 
-  constructor(address: string) {
+  constructor(address: string, isServerScript?: (url: string) => boolean) {
     this.address = address;
+    this.isServerScript = isServerScript;
   }
 
   get connected(): boolean {
@@ -116,14 +126,26 @@ export class ServerCoverage {
     this.sources.clear();
     this.scripts.clear();
     this.parsed.clear();
+    this.startup = null;
+    this.startupPending = false;
     await this.send('Runtime.enable');
     await this.send('Debugger.enable');
+    // Debugger.enable annonce les scripts déjà analysés : aucun script serveur du projet, le processus attend l'inspecteur.
+    const before = this.isServerScript ? ![...this.parsed.keys()].some(this.isServerScript) : false;
     await this.send('Profiler.enable');
     await this.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
     const evaluated = await this.send('Runtime.evaluate', { expression: 'process.pid', returnByValue: true });
     this.pid = evaluated?.result?.value;
     this.target = targets[0].id;
     this.generation++;
+    this.startupPending = before;
+    // Sans effet sur un processus déjà en marche ; libère un processus lancé avec --inspect-wait.
+    await this.send('Runtime.runIfWaitingForDebugger');
+  }
+
+  /** Prend la couverture du chargement si elle est attendue ; sans effet sinon. */
+  async settleStartup(): Promise<void> {
+    if (this.startupPending && this.connected) await this.take();
   }
 
   private async scriptSource(id: string): Promise<string> {
@@ -158,9 +180,22 @@ export class ServerCoverage {
     } catch (e) {
       return taken([], `inspecteur non joint (${(e as Error).message})`);
     }
+    const startup = this.startupPending;
+    this.startupPending = false;
     try {
       const result = await this.send('Profiler.takePreciseCoverage');
       const scripts = result.result as ScriptWithSource[];
+      if (startup) {
+        // Première prise après une jonction avant le premier code : couverture du chargement, attribuée à aucun pas.
+        const measured = new Map<string, StartupScript>();
+        for (const s of scripts) {
+          if (!s.scriptId || !s.url || !this.isServerScript?.(s.url)) continue;
+          const source = await this.scriptSource(s.scriptId);
+          measured.set(s.url, { source, lines: executedLines(source, s.functions).lines });
+        }
+        this.startup = measured;
+        return taken([]);
+      }
       for (const s of scripts) {
         if (!s.scriptId || !withSources(s.url)) continue;
         s.source = await this.scriptSource(s.scriptId);

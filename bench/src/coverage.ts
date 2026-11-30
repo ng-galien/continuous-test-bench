@@ -70,31 +70,40 @@ function dedupe(fns: { name: string; start: number; end: number }[]) {
   return [...seen.values()].sort((a, b) => a.start - b.start);
 }
 
-/** Scripts serveur chargés par le processus observé, attestés par leur source dans l'inspecteur : chemin → empreinte. */
-export type ServerLoaded = { generation: number; pid: number | null; scripts: Record<string, string> };
+/**
+ * Scripts serveur chargés par le processus observé, attestés par leur source dans l'inspecteur : chemin → empreinte.
+ * startup : lignes exécutées au chargement, par chemin, quand le banc s'est joint avant le premier code du processus.
+ */
+export type ServerLoaded = { generation: number; pid: number | null; scripts: Record<string, string>; startup?: Record<string, number[]> };
 
 /**
  * Classes des lignes significatives d'un script : exécutées par un pas (byStep) ; attestées au démarrage seulement
- * (startupOnly : niveau module d'un script serveur chargé à cette version) ; non attestées (notAttested : ni l'un ni
- * l'autre). Le corps d'une fonction appelée au chargement n'est pas mesuré tant que l'inspecteur se joint après le
- * démarrage : il est notAttested.
+ * (startupOnly) ; non attestées (notAttested : ni l'un ni l'autre). Au démarrage seulement : lignes exécutées au
+ * chargement quand il a été mesuré, corps des fonctions d'amorçage compris ; sinon niveau module d'un script serveur
+ * chargé à cette version.
  */
 export type LineClasses = { lines: number[]; byStep: number[]; startupOnly: number[]; notAttested: number[] };
 
-/** Le processus observé a chargé ce script à cette version. */
-export function loadedAt(loaded: ServerLoaded | null | undefined, path: string, version: string | null | undefined): boolean {
-  return Boolean(version && loaded?.scripts?.[path] === version);
+/** Chargement d'un script : non chargé (false), chargé sans mesure (true), ou chargé avec ses lignes exécutées au chargement. */
+export type Loaded = boolean | { startup: number[] };
+
+/** Le processus observé a chargé ce script à cette version ; avec les lignes du chargement quand il a été mesuré. */
+export function loadedAt(loaded: ServerLoaded | null | undefined, path: string, version: string | null | undefined): Loaded {
+  if (!version || loaded?.scripts?.[path] !== version) return false;
+  const startup = loaded.startup?.[path];
+  return Array.isArray(startup) ? { startup } : true;
 }
 
 /** Classe les lignes significatives d'un contenu à partir des lignes exécutées par les pas. */
-export function classifyContent(content: string, side: 'server' | 'browser' | string, executed: Iterable<number>, loaded: boolean): LineClasses {
+export function classifyContent(content: string, side: 'server' | 'browser' | string, executed: Iterable<number>, loaded: Loaded): LineClasses {
   const lines = significantLines(content, content.split('\n').map((_, i) => i + 1));
   const index = functionIndex(content);
   const hit = new Set(executed);
+  const measured = typeof loaded === 'object' && loaded ? new Set(loaded.startup) : null;
   const out: LineClasses = { lines, byStep: [], startupOnly: [], notAttested: [] };
   for (const l of lines) {
     if (hit.has(l)) out.byStep.push(l);
-    else if (side === 'server' && loaded && !innermostFunction(index, l)) out.startupOnly.push(l);
+    else if (side === 'server' && loaded && (measured ? measured.has(l) : !innermostFunction(index, l))) out.startupOnly.push(l);
     else out.notAttested.push(l);
   }
   return out;

@@ -63,3 +63,30 @@ test('la publication de l état porte serverLoaded et la relit quand la généra
   const projects = JSON.parse(writes.at(-1)[8]);
   assert.deepEqual(projects[0].serverLoaded, { generation: 3, pid: 42, scripts: { 'app/server/main.js': hashOf('v1') } });
 });
+
+test('le chargement mesuré est publié pour les scripts chargés à la même source, et pris quand l application répond', async () => {
+  const main = 'function boot() {\n  return 1;\n}\nboot();\n';
+  const server: any = inspector([{ url: 'file:///srv/app/server/main.js', source: main }]);
+  server.startup = new Map([
+    ['file:///srv/app/server/main.js', { source: main, lines: [1, 2, 4] }],
+    ['file:///srv/app/server/old.js', { source: 'autre', lines: [1] }],
+  ]);
+  assert.deepEqual((await readServerLoaded(server, contract)).startup, { 'app/server/main.js': [1, 2, 4] });
+  server.startup = null;
+  assert.equal((await readServerLoaded(server, contract)).startup, undefined);
+
+  const bench = new Bench({ query: async () => ({ rows: [] }) } as any, {} as any);
+  let settled = 0;
+  server.startupPending = true;
+  server.settleStartup = async () => {
+    settled++;
+    server.startupPending = false;
+    server.startup = new Map([['file:///srv/app/server/main.js', { source: main, lines: [1, 2, 4] }]]);
+  };
+  await bench.refreshServerLoaded({ name: 'app', contract, app: { reachable: false }, server });
+  assert.equal(settled, 0);
+  assert.equal(bench.serverLoaded.get('app')?.value?.startup, undefined);
+  assert.equal(await bench.refreshServerLoaded({ name: 'app', contract, app: { reachable: true }, server }), true);
+  assert.equal(settled, 1);
+  assert.deepEqual(bench.serverLoaded.get('app')?.value?.startup, { 'app/server/main.js': [1, 2, 4] });
+});

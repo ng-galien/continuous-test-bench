@@ -36,7 +36,7 @@ export function createProject(shared: Shared, row: ProjectRow): Project {
     invariants: loadInvariants(contract),
     rulesHash: '',
     invariantsHash: '',
-    server: new ServerCoverage(contract.coverage.server?.address || '127.0.0.1:9229'),
+    server: new ServerCoverage(contract.coverage.server?.address || '127.0.0.1:9229', (url) => urlToSource(contract, url)?.side === 'server'),
     sources: new BenchSourceProvider(shared.pool, contract),
     status: { phase: 'au repos', since: new Date() },
     app: { reachable: false, since: new Date() },
@@ -59,9 +59,16 @@ export function createProject(shared: Shared, row: ProjectRow): Project {
   };
 }
 
-type LoadedSource = { connected: boolean; generation: number; inspectSources(wanted: (url: string) => boolean): Promise<{ generation: number; pid: number; scripts: { url: string; source: string }[] }> };
+type LoadedSource = {
+  connected: boolean;
+  generation: number;
+  startup?: Map<string, { source: string; lines: number[] }> | null;
+  inspectSources(wanted: (url: string) => boolean): Promise<{ generation: number; pid: number; scripts: { url: string; source: string }[] }> };
 
-/** Scripts serveur que le processus observé a chargés, attestés par leur source dans l'inspecteur : chemin → empreinte. */
+/**
+ * Scripts serveur que le processus observé a chargés, attestés par leur source dans l'inspecteur : chemin → empreinte ;
+ * avec les lignes exécutées à leur chargement quand le banc s'est joint avant le premier code du processus.
+ */
 export async function readServerLoaded(server: LoadedSource, contract: Contract): Promise<ServerLoaded> {
   const wanted = (url: string) => urlToSource(contract, url)?.side === 'server';
   const { generation, pid, scripts } = await server.inspectSources(wanted);
@@ -70,7 +77,13 @@ export async function readServerLoaded(server: LoadedSource, contract: Contract)
     const source = urlToSource(contract, s.url);
     if (source?.side === 'server') out[source.path] = hashOf(s.source);
   }
-  return { generation, pid, scripts: out };
+  if (!server.startup || server.generation !== generation) return { generation, pid, scripts: out };
+  const startup: Record<string, number[]> = {};
+  for (const [url, measured] of server.startup) {
+    const source = urlToSource(contract, url);
+    if (source?.side === 'server' && out[source.path] === hashOf(measured.source)) startup[source.path] = measured.lines;
+  }
+  return { generation, pid, scripts: out, startup };
 }
 
 /** Banc : les ressources communes et un moteur par projet inscrit. */
@@ -227,14 +240,18 @@ export class Bench {
   }
 
   /** Relit les scripts serveur chargés quand l'inspecteur a changé de génération ou analysé d'autres scripts ; rend vrai si la valeur publiée change. */
-  async refreshServerLoaded(p: Pick<Project, 'name' | 'contract'> & { server: LoadedSource & { parsed: Map<string, number> } }): Promise<boolean> {
+  async refreshServerLoaded(
+    p: Pick<Project, 'name' | 'contract'> & { app?: { reachable: boolean }; server: LoadedSource & { parsed: Map<string, number>; startupPending?: boolean; settleStartup?(): Promise<void> } },
+  ): Promise<boolean> {
     const known = this.serverLoaded.get(p.name);
     if (!p.server.connected) {
       if (!known?.value) return false;
       this.serverLoaded.set(p.name, { key: '', value: null });
       return true;
     }
-    const key = `${p.server.generation}:${p.server.parsed.size}`;
+    // Le chargement est fini quand l'application répond à sa route de santé : sa couverture se prend alors.
+    if (p.server.startupPending && p.app?.reachable) await p.server.settleStartup?.().catch(() => {});
+    const key = `${p.server.generation}:${p.server.parsed.size}:${p.server.startup ? 'startup' : ''}`;
     if (known?.key === key || (known?.failedAt && Date.now() - known.failedAt < 5000)) return false;
     try {
       const value = await readServerLoaded(p.server, p.contract);
