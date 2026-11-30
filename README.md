@@ -40,16 +40,27 @@ mesure réseau.
 Les règles et les invariants sont des fichiers JSON déclaratifs de l'application observée
 (`sample-app/bench/rules.json`, `sample-app/bench/invariants.json`). Ils sont stockés en base avec leur version.
 
+## Notices
+
+| Notice | Contenu |
+| --- | --- |
+| [Installation](docs/installation.md) | prérequis, checkout, archive du paquet, image de conteneur |
+| [Exploitation](docs/exploitation.md) | dossier d'état, configuration du banc, démarrage et arrêt, santé, migrations, deux bancs sur une machine |
+| [Configuration d'un projet](docs/configuration.md) | fichiers d'un projet et leurs schémas, validation, mesure du démarrage, secrets |
+| [Missions d'agents](docs/missions.md) | rôle, objectif, limites et jeton d'un agent |
+| [API d'intégration](docs/api.md) | lecture, rapports, tâches, missions, jetons et portées |
+| [Rapports](docs/rapports.md) | contrat `ctb-report/1`, couverture, JUnit, LCOV, Cobertura |
+
 ## Mode d'emploi
 
-Prérequis : Node 24 ou plus, et un serveur PostgreSQL installé (`initdb`, `pg_ctl`, `postgres`) ; s'il n'est pas dans
-le `PATH`, indiquez son répertoire par `CTB_PG_BIN`.
+Prérequis et installation : [installation](docs/installation.md). Depuis le checkout :
 
 ```sh
 git submodule update --init
 npm ci
 for app in sample-app notes-app idp-app; do npm ci --prefix "$app"; done
-node bench/bin/ctb.ts up             # base jetable, banc, applications des projets inscrits et écran de suivi en marche
+node bench/bin/ctb.ts doctor         # prérequis, configuration, ports
+node bench/bin/ctb.ts up             # base, banc, API d'intégration, applications des projets inscrits et écran de suivi
 node bench/bin/ctb.ts project add sample-app   # inscrit le projet du dossier et lance son application
 node bench/bin/ctb.ts status
 node bench/bin/ctb.ts restart-bench  # relance le banc et l'écran
@@ -58,11 +69,31 @@ node bench/bin/ctb.ts down
 
 Dans la suite, `ctb` désigne `node bench/bin/ctb.ts`.
 
+`ctb help` liste toutes les commandes. Par sujet :
+
+| Sujet | Commandes |
+| --- | --- |
+| Exploitation | `up`, `down`, `status`, `restart-bench`, `--version`, `config`, `doctor` ([exploitation](docs/exploitation.md#démarrage-état-arrêt)) |
+| Projets | `project init`, `config check`, `project add`, `project remove` ([configuration](docs/configuration.md#commandes)) |
+| Produits | `product add`, `product remove`, `journeys`, `baseline` |
+| Validation | `proposals`, `proposal`, `validate`, `reject`, `withdraw` |
+| Agents | `mcp`, `mission` ([missions](docs/missions.md)), `feedbacks`, `follow-up`, `feedback-withdraw` |
+| Intégration | `api` ([API](docs/api.md)), `report` ([rapports](docs/rapports.md)) |
+| Affichage | `display-rules`, `display-check` |
+| Lecture | `query`, `sql`, `hurl`, `screen` |
+
+Réglages du banc : fichier `ctb.config.json` du dossier d'état (ou celui que nomme `CTB_CONFIG`), puis variables `CTB_*`.
+Chaque variable citée ici a sa clé ; `ctb config` affiche la valeur effective de chaque clé et son origine. Table des clés :
+[exploitation](docs/exploitation.md#configuration-du-banc). Une faute de configuration arrête la commande en nommant la
+source, la clé et la valeur admise.
+
 `ctb restart-bench` arrête le serveur de l'écran puis le banc, relance le banc avec le même environnement, attend son
 serveur MCP, puis relance l'écran, qui exécute ainsi le code courant ; une page ouverte s'y reconnecte seule. La
 base et l'application restent en marche. Elle attend d'abord la fin des sessions d'enregistrement actives
-(une action depuis moins de 5 min, `CTB_SESSION_IDLE_MS`) en les nommant ; `--force` relance sans attendre. C'est la relance qui charge du code du banc modifié et applique le
-schéma de la base. Sans base en marche, elle renvoie à `ctb up`. Le contrat de l'application est relu sans relance
+(une action depuis moins de 5 min, `limits.sessionIdleMs`) en les nommant ; `--force` relance sans attendre. C'est la
+relance qui charge du code du banc modifié et applique les migrations numérotées de `bench/sql/migrations/`. Une base plus
+récente que le banc, ou une migration appliquée puis modifiée, arrête le démarrage
+([exploitation](docs/exploitation.md#schéma-de-la-base)). Sans base en marche, elle renvoie à `ctb up`. Le contrat de l'application est relu sans relance
 dès qu'il change : la surveillance suit ses répertoires de sources (événement `contract-reloaded` dans `loop_event`).
 
 `ctb status` vérifie que le banc et l'application répondent, et pas seulement que leurs processus existent. Il donne la
@@ -72,7 +103,7 @@ de chaque rejeu, les sessions ouvertes et l'heure de démarrage du banc.
 
 ### Écran de suivi
 
-`ctb up` sert l'écran de suivi sur `http://127.0.0.1:4472/` (`CTB_SCREEN_PORT`) ; `ctb screen` le sert au premier plan.
+`ctb up` sert l'écran de suivi sur `http://<listen>:4472/` (`listen`, `ports.screen`) ; `ctb screen` le sert au premier plan.
 Il lit la base du banc et se met à jour en direct. Il porte les gestes de l'humain : la validation et les retours
 d'expérience.
 
@@ -114,7 +145,7 @@ d'une session, rejeu d'essai, avec le parcours, le demandeur, le pas en cours et
 et les traces de l'application rattachées à chaque pas, avec leur durée. Les exécutions simultanées s'y suivent en
 vignettes : parcours, pas, action, image, avancement ; une vignette ouvre l'exécution en détail. Le banc tient ce fil en mémoire (les six
 dernières exécutions closes sont relues de la base à son démarrage, sans image) et le sert en SSE sur son serveur HTTP,
-`http://127.0.0.1:4470/live` ; l'écran le relaie par `/api/live`. L'image vient de Chromium (`Page.startScreencast`, JPEG)
+`http://<listen>:4470/live` ; l'écran le relaie par `/api/live`. L'image vient de Chromium (`Page.startScreencast`, JPEG)
 et n'est émise que tant qu'un client écoute le fil ; elle n'est jamais écrite en base.
 
 Pour les contrôles visuels, l'adresse de l'écran suivie de `?panne=banc`, `?panne=base`, `?panne=instance`,
@@ -128,11 +159,12 @@ La page est écrite en TypeScript (`bench/screen/screen.ts`, `bench/screen/explo
 `npm run typecheck` ; le serveur de l'écran en retire les types à la lecture (`stripTypeScriptTypes` de Node), sans
 étape de compilation.
 
-Dans la rubrique Couverture, un explorateur présente les fichiers du fournisseur de sources en arborescence, avec la
+La rubrique Couverture donne en tête trois chiffres : lignes exécutées par un pas, au démarrage seulement, sans exécution
+attestée (voir [Couverture](#couverture)). Un explorateur présente les fichiers du fournisseur de sources en arborescence, avec la
 part exercée de chaque dossier et de chaque fichier ; il atteint un fichier ou une fonction par son nom (`/` ou
 `Cmd+P`), filtre le code non exercé, modifié ou d'un parcours, et liste les fonctions du fichier ouvert. L'arbre est
 servi par `/api/coverage/tree`. Le code source s'ouvre dans Monaco, servi par le projet (dépendance `monaco-editor`) :
-lignes exécutées, non exécutées, exécutées au démarrage et modifiées sans parcours qui les exerce, en marge, en fond, dans
+lignes exécutées par un pas, au démarrage seulement, sans exécution attestée, et modifiées sans parcours qui les exerce, en marge, en fond, dans
 la règle et la mini-carte ; au survol d'une ligne, les parcours et les pas qui l'exécutent ; la version vue par la
 référence et sa différence avec la version courante.
 
@@ -152,19 +184,27 @@ distant) remplace celle-ci dans `bench/src/screen.ts` sans toucher à la page.
 Vérifications du banc, sans navigateur :
 
 ```sh
-npm run typecheck     # vérification de types (tsc, sans émission)
-npm test              # tous les fichiers de bench/test, un à la fois
+npm run typecheck                        # vérification de types (tsc, sans émission)
+npm test -- bench/test/<fichier>.test.ts # fichiers nommés, un à la fois ; sans fichier, la commande refuse
+npm run gate -- tests                    # tous les fichiers de bench/test, un à la fois
 ```
 
-`up` crée sous `.data/` un cluster PostgreSQL propre au projet. Il n'écoute que sur une socket Unix et porte deux bases :
-`bench` pour le banc, `app` pour l'application de test. Supprimer `.data/` efface tout. Les journaux sont dans `.run/`.
+`up` crée sous `.data/` du dossier d'état (la racine du checkout par défaut) une grappe PostgreSQL propre au banc. Elle
+n'écoute que sur une socket Unix et porte la base `bench` du banc et la base de chaque projet qui en déclare une (`app`
+pour `sample-app`). Supprimer `.data/` efface tout. Les journaux sont dans `.run/`.
 
 ### Agents : le serveur MCP
 
-Le banc sert ses outils en MCP sur `http://127.0.0.1:4470/mcp`. Le fichier `.mcp.json` du dépôt l'inscrit pour un agent
+Le banc sert ses outils en MCP sur `http://<listen>:4470/mcp`. Le fichier `.mcp.json` du dépôt l'inscrit pour un agent
 qui travaille dans ce dépôt. Sans client MCP, `node bench/bin/ctb.ts mcp <outil> '<arguments JSON>'` appelle le même
 outil, et `ctb mcp --list` liste les outils. La sortie standard ne porte que le JSON ; la durée de l'appel va sur la
 sortie d'erreur au terminal, ou avec `--time`.
+
+Sans jeton, le serveur est en mode déclaré : l'agent se nomme par l'argument `agent`. Avec le jeton d'une mission, il
+n'expose que les outils du rôle de la mission et prend son nom ; `missions.required` exige ce jeton
+([missions](docs/missions.md)). Les sessions ouvertes et les rejeux demandés par des agents ont un plafond pour le banc
+(`limits.maxAgentSessions`, 8 ; `limits.maxAgentReplays`, 4) et, au besoin, par mission (limites `sessions: N` et
+`rejeux: N`) ; un dépassement est refusé avec le plafond et ses détenteurs.
 
 Enregistrer un parcours :
 
@@ -175,7 +215,7 @@ ctb mcp session_act '{"session":"<id>","action":{"click":{"role":"link","name":"
 ctb mcp session_propose '{"session":"<id>","agent":"dev","unit":"catalogue","reason":"Parcours vérifié"}'
 ```
 
-La fenêtre du navigateur est visible pendant la session. Chaque action renvoie les mesures du pas, les écarts aux
+La fenêtre du navigateur est visible pendant la session, sauf avec `sessions.headless`. Chaque action renvoie les mesures du pas, les écarts aux
 invariants globaux, l'identifiant de trace et les fonctions exécutées. La description de `session_act` donne le vocabulaire des actions,
 un exemple de chacune. Une action refusée ou impossible n'est pas enregistrée ; l'action suivante d'une autre sorte est
 alors retenue une fois (`held`), pour qu'aucun pas ne s'enregistre sur une page restée en l'état. `session_undo` retire
@@ -245,7 +285,18 @@ avant le texte Hurl s'y écrit avec les assertions tirées de son enregistrement
 Secrets : `secrets` dans le contrat nomme un fichier JSON du projet, hors dépôt (`sample-app/bench/secrets.json`,
 `{"reading_password": "…"}`). Leur valeur ne s'écrit ni dans les pas, ni dans les mesures, ni dans les vues. Une capture
 née d'une requête qui porte un secret, ou employée dans un en-tête `Authorization`, se masque de même (`{{token}}`) :
-base, traces, réponses des outils, direct. Sa valeur ne vit qu'en mémoire du banc, le temps de la session ou du rejeu.
+base, traces, réponses des outils, direct. Se masquent aussi :
+
+- une capture dont le nom, la dernière clé de son chemin JSON ou l'en-tête capturé est un nom d'accréditation (`token`,
+  `jwt`, `secret`, `password`, `session`, `sid`, `apikey`, `auth`, `authorization`, `credential`, `signature`, `cookie`, ou
+  un nom qui finit par `token`, `secret`, `password`, `apikey`, `sessionid`) ;
+- toute capture tirée d'un cookie ;
+- une variable employée dans un en-tête, un cookie, un paramètre d'adresse, un champ de formulaire ou une clé JSON nommés
+  comme une accréditation ;
+- toute valeur de forme JWT, dans une adresse comprise.
+
+Les noms se comparent entiers : `author`, `authorId`, `sessionCount`, `tokenizer` restent lisibles. Une valeur masquée ne
+vit qu'en mémoire du banc, le temps de la session ou du rejeu.
 
 ### Comptes
 
@@ -340,7 +391,7 @@ Quand un fichier servi est supprimé ou qu'un script du navigateur ne s'exécute
 `causes` : fichier, fait, lignes, erreur de page, parcours touchés. Par exécution, `fromCause` résume les écarts qui en
 découlent (nombre, pas, nombre par mesure, premier écart, identifiants pour `deviation_read`) au lieu de les lister ; les
 autres écarts restent listés en groupes. Une fois la cause établie, l'action d'un pas suivant n'attend que 400 ms
-(`CTB_ACTION_TIMEOUT_AFTER_CAUSE_MS`) au lieu de 5 s : la réponse arrive dans le délai d'un changement ordinaire. La
+(`browser.actionTimeoutAfterCauseMs`) au lieu de 5 s : la réponse arrive dans le délai d'un changement ordinaire. La
 cause reste dite dans la réponse des changements suivants tant que le fichier diffère de la version vue par la
 référence, quel que soit le fichier changé ensuite. Chaque groupe donne les fonctions modifiées exécutées dans le
 pas, ou dans un pas précédent (marquées `inEarlierStep`), y compris celles des fichiers changés par d'autres changements
@@ -390,9 +441,9 @@ règle de la validation : nom obligatoire, requête acceptée seulement d'une pa
 En ligne de commande, `ctb query` passe une requête à l'outil `query` sans JSON à écrire : `ctb query "select …"`, ou
 `ctb query <<'SQL'` suivi de la requête et de `SQL`. Une colonne ou une table inconnue rappelle les colonnes.
 
-Un rejeu a un délai limite (`CTB_RUN_TIMEOUT_MS`, 60 s ; `CTB_STEP_TIMEOUT_MS`, 20 s par pas). Il se termine en
+Un rejeu a un délai limite (`replay.runTimeoutMs`, 60 s ; `replay.stepTimeoutMs`, 20 s par pas). Il se termine en
 `error`, avec son message en base et dans la réponse, quand ce délai est dépassé ou quand l'application ne répond plus.
-L'attente de fin d'activité réseau après chaque action s'arrête après 60 ms de silence (`CTB_QUIET_MS`).
+L'attente de fin d'activité réseau après chaque action s'arrête après 60 ms de silence (`browser.quietMs`).
 Pour éprouver ces délais, relancez le banc seul avec un délai court, par exemple
 `CTB_STEP_TIMEOUT_MS=100 ctb restart-bench`, puis `ctb mcp replay '{"journey":"creation-livre"}'`.
 
@@ -419,10 +470,15 @@ ctb reject <id> --by "<nom>" --reason "<raison>"
 ctb withdraw <id> --by "<nom>"       # retire une proposition en attente : son proposant seulement (outil proposal_withdraw)
 ```
 
+La vue d'une proposition sous compte (`ctb proposal`, `proposal_read`, écran) dit le compte et sa façon de connexion :
+`Compte : administrateur, OAuth 2, password, http://127.0.0.1:4462`. L'adresse est réduite à son origine et à son chemin ;
+identifiants, chaîne de requête et fragment retirés sont signalés par « paramètres masqués ». Le fichier des secrets
+n'est pas lu.
+
 La base enregistre l'identité de celui qui valide, la raison et la date. Une validation sous le nom du proposant est
 refusée, tout comme un remplacement comparé à une référence qui n'est plus active. C'est une règle consignée, pas un verrou : le nom est déclaré, pas authentifié, et la commande comme l'écran restent
-accessibles à quiconque dispose d'un terminal ou d'un navigateur sur la machine. L'écran n'écoute que sur 127.0.0.1 et
-n'accepte une décision que d'une page servie par lui-même.
+accessibles à quiconque dispose d'un terminal ou d'un navigateur sur la machine. L'écran n'écoute que sur `listen`, adresse de
+boucle locale, et n'accepte une décision que d'une page servie par lui-même.
 
 ### Test classique de comparaison
 
@@ -460,9 +516,17 @@ Un serveur de banc, une base et un écran servent plusieurs projets. Un projet e
 `bench/contract.json` ; ses chemins (sources, démarrage, règles, invariants, affichage) se lisent depuis ce dossier.
 
 ```sh
+ctb project init <dossier>  # écrit un contrat, des règles et des invariants conformes
+ctb config check <dossier>  # vérifie les fichiers du projet, banc arrêté ou en marche
 ctb project add <dossier>   # inscrit le projet, crée sa base dans la grappe du banc, lance son application
 ctb project remove <nom>    # retire le projet et arrête son application ; son historique reste en base
 ```
+
+`ctb project add` refuse un contrat fautif et un port déjà employé par un projet inscrit ou par le banc. Il inscrit le
+projet, puis lance son application et attend sa santé ; une application qui ne répond pas fait échouer la commande, qui
+arrête l'application lancée et rend au projet son inscription d'avant. Le banc vérifie le contrat, les règles et les
+invariants d'un projet chaque fois qu'il le charge ; une faute nomme le fichier, la clé et la raison
+([configuration](docs/configuration.md#chargement-et-inscription)).
 
 Le banc tient un moteur par projet inscrit : contrat, couverture du serveur, surveillance des sources, sessions,
 changements. Base, navigateur, fil du direct et limite des rejeux simultanés sont communs. Le banc rejoue aussi les
@@ -506,7 +570,11 @@ ctb baseline bibliotheque
 ctb baseline carnets
 ```
 
-La baseline rejoue toutes les références du produit sur le code courant. Le banc compare les scripts chargés par l’inspecteur et les fichiers publics servis aux sources déclarées. Il suit chaque instance et les écritures de sources jusqu’à la publication. Une version incertaine, une interruption ou un rejeu non propre conserve la projection précédente. La commande rend les empreintes des versions et les numéros des rejeux.
+La baseline rejoue toutes les références du produit sur le code courant. `ctb baseline`, l'outil `product_baseline` et la
+tâche `POST /jobs/baseline` de l'API la lancent ; une seule tourne à la fois par produit. Chaque baseline est enregistrée
+et numérotée : demandeur, versions attestées, rejeux, issue `accepted`, `refused` ou `error` et sa raison ; le manifeste
+(version 3) porte son numéro. Pour un projet qui déclare `coverage.server`, un pas sans couverture serveur fait refuser
+la baseline, parcours et pas nommés. Le banc compare les scripts chargés par l’inspecteur et les fichiers publics servis aux sources déclarées. Il suit chaque instance et les écritures de sources jusqu’à la publication. Une version incertaine, une interruption ou un rejeu non propre conserve la projection précédente. La commande rend les empreintes des versions et les numéros des rejeux.
 
 Le manifeste donne une empreinte à chaque test Hurl ou Playwright et une raison aux parcours laissés au banc. Les tests navigateur reprennent les gestes et les observations de la référence. Le banc conserve ses mesures d’affichage et de couverture par pas. Commitez la projection avec le code testé. Corrigez les parcours au banc.
 
@@ -515,7 +583,7 @@ node bench/bin/ci.ts bench/products/bibliotheque/product.json
 node bench/bin/ci.ts bench/products/carnets/product.json
 ```
 
-La CI requiert Node, PostgreSQL, Hurl 8 et Chromium (`npx playwright install chromium`). Libérez les ports des applications avant le lancement. Le script crée une base PostgreSQL temporaire, vérifie le manifeste et démarre les applications. Il prend les secrets dans l'environnement, sous `CTB_SECRET_<nom>`. Les sorties arrivent dans `test-results/<produit>/junit.xml` et `lcov.info`.
+La CI requiert Node, PostgreSQL, Hurl 8 et Chromium (`npx playwright install chromium`). Libérez les ports des applications avant le lancement. Le script crée une base PostgreSQL temporaire, vérifie le manifeste et démarre les applications. Il prend les secrets dans l'environnement, sous `CTB_SECRET_<nom>`. Les sorties arrivent dans `test-results/<produit>/junit.xml` et `lcov.info` du dossier d'état. Un échec nomme le parcours, le pas et la mesure, sans valeur observée.
 
 | Produit | Variables d'environnement |
 | --- | --- |
@@ -523,6 +591,42 @@ La CI requiert Node, PostgreSQL, Hurl 8 et Chromium (`npx playwright install chr
 | Carnets | `CTB_SECRET_notes_client_secret`, `CTB_SECRET_alice_password`, `CTB_SECRET_bruno_password`, `CTB_SECRET_signing_seed` |
 
 Carnets vérifie la clé publique du fournisseur d'identité. Fournissez la même graine de test au banc et à la CI.
+
+## Couverture
+
+Chaque ligne significative d'un script entre dans une classe, la même pour `coverage_read`, l'écran, l'API et les
+rapports :
+
+- par un pas : exécutée par un pas ;
+- au démarrage seulement : exécutée au chargement de l'application ;
+- sans exécution attestée : ni par un pas ni au démarrage.
+
+Pour un projet lancé avec `--inspect-wait`, le banc mesure ce qui s'exécute au démarrage, corps des fonctions
+d'amorçage compris ; sinon, seules les lignes de niveau module d'un script chargé comptent au démarrage
+([configuration](docs/configuration.md#mesure-du-démarrage), [rapports](docs/rapports.md#couverture)). Un rejeu propre
+dont un pas manque de couverture serveur garde la version des sources vue par la référence et le dit dans
+`coverageMissing`.
+
+## Missions d'agents
+
+Une mission lance un agent avec un rôle (`proposer`, `validator`, `responder`, `maintainer`), un objectif, des limites et
+un jeton : `ctb mission create | list | show | stop | kit`, ou l'API sous la portée `missions:manage`. Le kit de lancement
+porte la configuration MCP et le jeton ; l'agent commence par `mission_brief` et rend la main par `mission_end`
+([missions](docs/missions.md)).
+
+## API d'intégration
+
+`ctb up` démarre l'API `/api/v1` en processus à part, sur `api.listen` et `ports.api` (4473). Elle rend en lecture
+projets, parcours, exécutions, changements, propositions, baselines, couverture et rapports, et un flux d'événements avec
+reprise. Elle inscrit des tâches de rejeu et de baseline, exécutées par le banc, et gère des missions. Chaque jeton a ses
+portées (`bench:read`, `events:read`, `jobs:run`, `missions:manage`), lecture seule par défaut :
+`ctb api create --label <nom> [--scopes …]` ([API](docs/api.md)).
+
+## Rapports
+
+`ctb report <run|change|baseline|product> <numéro ou nom> [--format json|junit|lcov|cobertura] [--out <fichier>]`, l'outil
+`report` et l'API rendent le même rapport : contrat `ctb-report/1`, défauts d'affichage en échec dans le JUnit, couverture
+en trois classes ([rapports](docs/rapports.md)).
 
 ## Contrat d'une application observée
 
@@ -534,23 +638,20 @@ Le banc ne connaît de l'application que ce que déclare son contrat (`sample-ap
   (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`), avec la propagation W3C `traceparent`. Le banc ouvre la trace de chaque pas et
   injecte cet en-tête dans les requêtes de la page ; les spans du serveur (requêtes HTTP, SQL) s'y rattachent ;
 - son adaptateur de couverture : ici l'inspecteur V8 de Node pour le serveur et la couverture V8 de Chromium pour le
-  navigateur ;
+  navigateur ; `--inspect-wait` dans la commande fait mesurer le démarrage ;
 - ses répertoires de sources et la correspondance entre adresses de scripts et fichiers ;
 - ses règles de classement et ses invariants ;
 - sa configuration d'affichage ;
 - le fichier de ses secrets, hors dépôt ;
 - le fichier de ses comptes.
 
-L'application n'importe rien du banc.
+L'application n'importe rien du banc. Le contrat, ses règles et ses invariants ont un schéma publié dans `bench/schemas/`
+([configuration](docs/configuration.md)).
 
-## Limites connues
-
-- La couverture navigateur d'un script dont la page est quittée pendant le pas peut manquer ; elle est relevée à la fin
-  du pas.
 ## Rejeux simultanés
 
 Après un changement, les parcours choisis sont rejoués à plusieurs en même temps : 4 par défaut,
-`CTB_PARALLEL_REPLAYS` pour une autre valeur (1 : un à la fois). La réponse est la même qu'un à la fois : mêmes parcours,
+`replay.parallel` pour une autre valeur (1 : un à la fois). La réponse est la même qu'un à la fois : mêmes parcours,
 pas, écarts, défauts d'affichage et fonctions désignées.
 
 La couverture du serveur se relève pour tout le processus. Chaque requête d'une page vers l'application est retenue par
@@ -582,6 +683,10 @@ termine en `interrupted`, le changement est consigné comme interrompu, et le ch
 réellement exécutée, lue par l'inspecteur et par Chromium. Un changement que le banc ne relie à aucun parcours, comme un
 schéma SQL, est rendu dans `unlinked`.
 
+Après un changement d'un script serveur, le banc attend le nouveau processus et sa route de santé jusqu'à
+`replay.restartWaitMs` (60 s), sans se joindre à l'ancien processus, qui peut ainsi sortir. Un démarrage en échec dans le
+journal de l'application est rendu sans attendre la fin du délai.
+
 Au démarrage, le banc compare les versions de sources qu'il connaît aux fichiers. Un écart est consigné comme un
 changement (`origin` : `startup`), avec sa réponse. Une exécution restée ouverte est close en `interrupted`, et un
 changement interrompu avant l'arrêt est repris.
@@ -603,6 +708,22 @@ Le code de niveau module d'un fichier serveur s'exécute au démarrage de l'appl
 
 Une ligne changée de niveau module d'un script serveur fait rejouer tous les parcours : sa valeur peut atteindre une page
 sans qu'aucun pas n'exécute sa lecture (fonction appelée au chargement, ici ou par un autre module, copie dans une autre
-valeur de niveau module, résultat mis en cache), et le banc ne mesure pas ce qui s'exécute au chargement.
+valeur de niveau module, résultat mis en cache), et ce qui s'exécute au chargement n'est rattaché à aucun pas.
 
 La version des sources vue par une référence est celle de son dernier passage propre : l'enregistrement validé, puis chaque rejeu sans écart ; la sélection des parcours, la part exercée et la vue reference_seen_source la suivent. L'éditeur de la rubrique Couverture montre cette version et sa différence avec la version courante.
+
+## Limites connues
+
+- Les outils des agents, l'écran et le récepteur de traces n'écoutent que sur la boucle locale (`listen` : 127.0.0.0/8 ou
+  `::1`). L'API d'intégration écoute sur la boucle locale par défaut et n'admet une autre adresse qu'avec un jeton actif.
+- Le banc en conteneur n'est joignable que de l'intérieur du conteneur (`docker compose exec bench …`).
+- Un projet a une seule cible : une adresse, une application, une instance.
+- Sans mission, l'identité d'un agent est déclarée par son nom et n'est pas prouvée.
+- La décision sur une proposition, validation ou refus, se prend dans l'écran ou par `ctb validate` et `ctb reject` ; elle
+  est absente des outils des agents et de l'API.
+- Le banc ne relie aucun état à un commit : versions des sources par empreinte de contenu, sans référence Git.
+- La mesure du démarrage ne vaut que pour un projet dont la commande porte `--inspect-wait`.
+- La déclaration d'un produit est rangée dans le dépôt qui porte ses tests générés.
+- Le paquet n'a pas de licence.
+- La couverture navigateur d'un script dont la page est quittée pendant le pas peut manquer ; elle est relevée à la fin
+  du pas.
