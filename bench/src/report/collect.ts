@@ -14,7 +14,9 @@ import {
   type DeviationGroup,
   type JourneyOutcome,
   type Report,
+  type ReportBaseline,
   type ReportChange,
+  type ReportCoverage,
   type ReportIdentity,
   type ReportJourney,
   type ReportSubject,
@@ -77,7 +79,8 @@ async function rulesOf(ctx: ReportContext, capture: number): Promise<Rules | und
 
 async function stepsOf(ctx: ReportContext, capture: number, run: number | null) {
   const { rows } = await ctx.pool.query(
-    `select s.ordinal, s.action, s.outcome, s.error, s.duration_ms, coalesce(x.volatile_ignored, '[]') as volatile_ignored
+    `select s.ordinal, s.action, s.outcome, s.error, s.duration_ms, coalesce(x.volatile_ignored, '[]') as volatile_ignored,
+            case when jsonb_typeof(s.display->'defects') = 'array' then jsonb_array_length(s.display->'defects') else 0 end as display_defects
        from capture_step s left join run_step x on x.run_id = $2 and x.ordinal = s.ordinal
       where s.capture_id = $1 and s.ordinal > 0 order by s.ordinal`,
     [capture, run],
@@ -89,6 +92,7 @@ async function stepsOf(ctx: ReportContext, capture: number, run: number | null) 
     durationMs: s.duration_ms as number,
     error: (s.error as string | null) ?? null,
     volatileIgnored: (s.volatile_ignored as any[]).map((v) => ({ measure: v.measure, rules: v.rules ?? [], reference: v.reference, observed: v.observed })),
+    ...(Number(s.display_defects) > 0 ? { displayDefects: Number(s.display_defects) } : {}),
   }));
 }
 
@@ -117,6 +121,7 @@ const unitOf = (r: JourneyRow) => (r.unit_name ? { name: r.unit_name, label: r.u
 
 async function journeyFromRun(ctx: ReportContext, run: RunRow): Promise<{ journey: ReportJourney; groups: any[] }> {
   const steps = await stepsOf(ctx, run.capture_id, run.id);
+  const shown = steps.filter((s) => s.displayDefects);
   return {
     groups: await deviationGroups(ctx, run),
     journey: {
@@ -140,6 +145,7 @@ async function journeyFromRun(ctx: ReportContext, run: RunRow): Promise<{ journe
       durationMs: steps.reduce((n, s) => n + s.durationMs, 0),
       steps,
       deviations: [],
+      ...(shown.length ? { display: { defects: shown.reduce((n, s) => n + s.displayDefects!, 0), steps: shown.map((s) => s.ordinal) } } : {}),
       link: journeyLink(ctx.publicUrl, run.project, run.name),
     },
   };
@@ -190,7 +196,15 @@ export async function reportIdentity(ctx: ReportContext, projects: string[], cap
   };
 }
 
-async function assemble(ctx: ReportContext, subject: ReportSubject, screen: string, entries: { journey: ReportJourney; groups: any[] }[], projects: string[], change?: ReportChange): Promise<Report> {
+async function assemble(
+  ctx: ReportContext,
+  subject: ReportSubject,
+  screen: string,
+  entries: { journey: ReportJourney; groups: any[] }[],
+  projects: string[],
+  change?: ReportChange,
+  baseline?: ReportBaseline,
+): Promise<Report> {
   const causes = settle(ctx, entries);
   const journeys = entries.map((e) => e.journey);
   const captures = journeys.map((j) => j.capture).filter((c): c is number => c !== null);
@@ -200,6 +214,7 @@ async function assemble(ctx: ReportContext, subject: ReportSubject, screen: stri
     identity: await reportIdentity(ctx, projects, captures),
     summary: summarize(journeys),
     ...(change ? { change } : {}),
+    ...(baseline ? { baseline } : {}),
     journeys,
     causes,
     coverage: await cumulatedCoverage(ctx, captures),
@@ -299,4 +314,59 @@ export async function productReport(ctx: ReportContext, productName: string): Pr
     });
   }
   return assemble(ctx, { kind: 'product', product: p.name, label: p.label }, productLink(ctx.publicUrl), entries, projects.map((x) => x.name));
+}
+
+/** Rapport d'une baseline : ses rejeux, sa demande, son issue et les versions attestées. */
+export async function baselineReport(ctx: ReportContext, baselineId: number): Promise<Report> {
+  const { rows: [b] } = await ctx.pool.query(
+    `select b.id, b.requested_by, b.started_at, b.finished_at, b.outcome, b.reason, b.versions, p.name as product
+       from baseline b join product p on p.id = b.product_id where b.id = $1`,
+    [baselineId],
+  );
+  if (!b) throw new BenchError(`Baseline inconnue : ${baselineId}.`);
+  const { rows: runs } = await ctx.pool.query<RunRow>(
+    `${runSelect} join baseline_run br on br.run_id = r.id where br.baseline_id = $1 and r.finished_at is not null order by r.id`,
+    [baselineId],
+  );
+  const entries = [];
+  for (const run of runs) entries.push(await journeyFromRun(ctx, run));
+  const { rows: projects } = await ctx.pool.query<{ name: string }>(
+    'select x.name from product_project px join project x on x.id = px.project_id join product p on p.id = px.product_id where p.name = $1 order by x.name',
+    [b.product],
+  );
+  const baseline: ReportBaseline = {
+    id: b.id,
+    product: b.product,
+    requestedBy: b.requested_by ?? null,
+    startedAt: iso(b.started_at)!,
+    finishedAt: iso(b.finished_at),
+    outcome: b.outcome ?? null,
+    reason: b.reason ?? null,
+    versions: Array.isArray(b.versions) ? b.versions : [],
+  };
+  return assemble(ctx, { kind: 'baseline', baseline: b.id, product: b.product }, productLink(ctx.publicUrl), entries, projects.map((x) => x.name), undefined, baseline);
+}
+
+async function activeSelections(ctx: ReportContext, where: string, param: unknown): Promise<number[]> {
+  const { rows } = await ctx.pool.query<{ id: number }>(
+    `select distinct r.selection_capture_id as id from reference r join journey j on j.id = r.journey_id
+      where r.replaced_at is null and r.selection_capture_id is not null and ${where} order by 1`,
+    [param],
+  );
+  return rows.map((r) => r.id);
+}
+
+/** Couverture d'un projet : captures de sélection de ses références actives, la règle de coverageMap. */
+export async function projectCoverage(ctx: ReportContext, project: string): Promise<{ project: string; coverage: ReportCoverage }> {
+  const { rows: [x] } = await ctx.pool.query<{ id: number }>('select id from project where name = $1', [project]);
+  if (!x) throw new BenchError(`Projet inconnu : ${project}.`);
+  return { project, coverage: await cumulatedCoverage(ctx, await activeSelections(ctx, 'j.project_id = $1', x.id)) };
+}
+
+/** Couverture d'un produit : captures de sélection des références actives de ses projets. */
+export async function productCoverage(ctx: ReportContext, product: string): Promise<{ product: string; coverage: ReportCoverage }> {
+  const { rows: [p] } = await ctx.pool.query<{ id: number }>('select id from product where name = $1 and retired_at is null', [product]);
+  if (!p) throw new BenchError(`Produit inconnu : ${product}.`);
+  const captures = await activeSelections(ctx, 'j.project_id in (select project_id from product_project where product_id = $1)', p.id);
+  return { product, coverage: await cumulatedCoverage(ctx, captures) };
 }

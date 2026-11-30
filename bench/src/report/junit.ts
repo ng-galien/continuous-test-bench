@@ -14,6 +14,10 @@ function testcase(j: ReportJourney): string {
   for (const g of j.deviations) {
     body.push(`      <failure type="${xml(g.class)}" message="${xml(g.summary)}">${xml(`${g.firstAction}\n${g.link}`)}</failure>`);
   }
+  if (j.display) {
+    const n = j.display.defects;
+    body.push(`      <failure type="display" message="${xml(`${n} défaut${n > 1 ? 's' : ''} d'affichage · pas ${j.display.steps.join(', ')}`)}">${xml(j.link)}</failure>`);
+  }
   if (j.fromCause) {
     body.push(`      <failure type="cause" message="${xml(`${j.fromCause.deviationCount} écarts d'une cause commune · ${j.fromCause.files.join(', ')}`)}"/>`);
   }
@@ -22,7 +26,7 @@ function testcase(j: ReportJourney): string {
   return [head, ...body, '    </testcase>'].join('\n');
 }
 
-/** JUnit XML : une suite par unité du produit (ou par projet sans unité), un cas par parcours, un échec par groupe d'écarts. */
+/** JUnit XML : une suite par unité du produit (ou par projet sans unité), un cas par parcours, un échec par groupe d'écarts et pour les défauts d'affichage. */
 export function toJUnit(report: Report): string {
   const suites = new Map<string, { name: string; journeys: ReportJourney[] }>();
   for (const j of report.journeys) {
@@ -31,7 +35,7 @@ export function toJUnit(report: Report): string {
     s.journeys.push(j);
     suites.set(key, s);
   }
-  const failures = (js: ReportJourney[]) => js.filter((j) => j.deviations.length || j.fromCause).length;
+  const failures = (js: ReportJourney[]) => js.filter((j) => j.deviations.length || j.fromCause || j.display).length;
   const errors = (js: ReportJourney[]) => js.filter((j) => ['failed', 'error', 'interrupted'].includes(j.outcome)).length;
   const skipped = (js: ReportJourney[]) => js.filter((j) => j.outcome === 'notReplayed').length;
   const time = (js: ReportJourney[]) => seconds(js.reduce((n, j) => n + j.durationMs, 0));

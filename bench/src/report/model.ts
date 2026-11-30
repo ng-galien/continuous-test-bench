@@ -2,12 +2,12 @@
 
 export const reportFormat = 'ctb-report/1';
 
-/** Objet du rapport ; « baseline » est réservé, aucun rapport de ce format ne le produit encore. */
+/** Objet du rapport. */
 export type ReportSubject =
   | { kind: 'run'; run: number; project: string; journey: string }
   | { kind: 'change'; change: number; project: string }
   | { kind: 'product'; product: string; label: string }
-  | { kind: 'baseline'; baseline: string; product: string };
+  | { kind: 'baseline'; baseline: number; product: string };
 
 /** Empreinte nommée : son nom dit ce qu'elle désigne, l'algorithme dit comment la recalculer. */
 export type Fingerprint = { name: string; algorithm: string; value: string };
@@ -33,6 +33,8 @@ export type ReportStep = {
   durationMs: number;
   error: string | null;
   volatileIgnored: VolatileIgnored[];
+  /** Défauts d'affichage mesurés à ce pas ; absent sans défaut. */
+  displayDefects?: number;
 };
 
 export type DeviationClass = 'strict' | 'budget' | 'invariant';
@@ -81,6 +83,8 @@ export type ReportJourney = {
   steps: ReportStep[];
   deviations: DeviationGroup[];
   fromCause?: FromCause;
+  /** Défauts d'affichage mesurés pendant l'exécution et pas qui en portent ; absent sans défaut. */
+  display?: { defects: number; steps: number[] };
   link: string;
 };
 
@@ -114,12 +118,24 @@ export type ReportChange = {
   response: { readyAt: string; delayMs: number; replayed: string[]; notReplayed: string[]; uncovered: unknown[] } | null;
 };
 
+export type ReportBaseline = {
+  id: number;
+  product: string;
+  requestedBy: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  outcome: 'accepted' | 'refused' | 'error' | null;
+  reason: string | null;
+  versions: unknown[];
+};
+
 export type Report = {
   format: typeof reportFormat;
   subject: ReportSubject;
   identity: ReportIdentity;
   summary: ReportSummary;
   change?: ReportChange;
+  baseline?: ReportBaseline;
   journeys: ReportJourney[];
   causes: Cause[];
   coverage: ReportCoverage;
