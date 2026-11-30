@@ -89,8 +89,9 @@ async function applyText(b: Project, s: ReturnType<typeof session>, text: string
   }
 }
 
-export async function proposeReference(b: Project, sessionId: string, agent: string, reason: string, text?: string, unit?: string) {
+export async function proposeReference(b: Project, sessionId: string, agent: string, reason: string, text?: string, unit?: string, mission: number | null = null) {
   const s = session(b, sessionId);
+  if (mission !== null) agent = s.agent;
   const assigned = await proposalUnit(b.pool, b.id, s.journey, unit);
   if (!reason?.trim()) throw new BenchError('Une raison est obligatoire.');
   if (!s.steps.length) throw new BenchError('La session ne contient aucun pas réussi.');
@@ -102,7 +103,8 @@ export async function proposeReference(b: Project, sessionId: string, agent: str
     `insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition, project_id, unit_id) values ($1, 'reference', $2, $3, $4, $5, $6, $7) returning id`,
     [s.journey, s.captureId, agent || s.agent, reason, definition, b.id, assigned.id],
   );
-  await event(b, 'proposal', { proposal: proposal!.id, journey: s.journey, actor: agent || s.agent, detail: { kind: 'reference', steps: s.steps.length } });
+  if (mission !== null) await b.pool.query('update proposal set mission_id = $2 where id = $1', [proposal!.id, mission]);
+  await event(b, 'proposal', { proposal: proposal!.id, journey: s.journey, actor: agent || s.agent, mission, detail: { kind: 'reference', steps: s.steps.length } });
   const versions = await recordingVersions(b.pool, s.captureId);
   await closeSession(b, sessionId, 'proposée');
   return {
@@ -201,8 +203,9 @@ export function assignExplanations(
 
 export async function proposeReplacement(
   b: Project,
-  input: { run: number; agent: string; reason: string; files?: string[]; explanations: { deviation?: number; deviations?: number[]; file?: string; explanation: string }[] },
+  input: { run: number; agent: string; reason: string; files?: string[]; explanations: { deviation?: number; deviations?: number[]; file?: string; explanation: string }[]; mission?: number | null },
 ) {
+  const mission = input.mission ?? null;
   if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
   if (!input.reason?.trim()) throw new BenchError('Une raison est obligatoire.');
   const run = await one<{ id: number; journey_id: number; capture_id: number; outcome: string; project_id: number }>(b.pool, 'select * from run where id = $1', [input.run]);
@@ -250,7 +253,8 @@ export async function proposeReplacement(
      values ($1, 'replacement', $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
     [journey!.name, run.capture_id, run.id, input.agent, input.reason, JSON.stringify([...explained].map(([deviation, e]) => ({ deviation, ...e }))), journey!.definition, b.id, journey!.unit_id],
   );
-  await event(b, 'proposal', { proposal: proposal!.id, run: run.id, journey: journey!.name, actor: input.agent, detail: { kind: 'replacement', replaces: active?.id } });
+  if (mission !== null) await b.pool.query('update proposal set mission_id = $2 where id = $1', [proposal!.id, mission]);
+  await event(b, 'proposal', { proposal: proposal!.id, run: run.id, journey: journey!.name, actor: input.agent, mission, detail: { kind: 'replacement', replaces: active?.id } });
   return {
     proposal: proposal!.id,
     status: 'pending',

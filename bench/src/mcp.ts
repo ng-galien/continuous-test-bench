@@ -19,6 +19,12 @@ import { agentReplay } from './selection.ts';
 import { actAll, act, actHurl, actionVocabulary, closeSession, observe, openSession, undo } from './sessions.ts';
 import { state } from './state.ts';
 import { coupleName } from './accounts.ts';
+import { markRow } from './missions.ts';
+import {
+  brief, callerOf, checkDeclaredName, declared, end, missionIdOf, missionOf, missionToolShapes, missionToolTexts, ownSession, projectFor, startKeeper, type Caller,
+} from './mission-tools.ts';
+import { allowed, missionInstructions } from './roles.ts';
+import { closedNote } from './sessions.ts';
 
 const action = z
   .record(z.string(), z.any())
@@ -55,40 +61,77 @@ function strict<S extends z.ZodRawShape>(tool: string, shape: S) {
   }, { when: () => true });
 }
 
+function failure(error: unknown) {
+  const message = error instanceof BenchError ? error.message : `Erreur du banc : ${(error as Error).message}`;
+  return { content: [{ type: 'text' as const, text: message }], isError: true };
+}
+
 function guarded<A>(fn: (args: A, signal?: AbortSignal) => Promise<unknown>) {
   return async (args: A, extra?: { signal?: AbortSignal }) => {
     try {
       return reply(await fn(args, extra?.signal));
     } catch (error) {
-      const message = error instanceof BenchError ? error.message : `Erreur du banc : ${(error as Error).message}`;
-      return { content: [{ type: 'text' as const, text: message }], isError: true };
+      return failure(error);
     }
   };
 }
 
-export function buildServer(bench: Bench): McpServer {
-  const server = new McpServer(
-    { name: 'continuous-test-bench', version: '0.1.0' },
-    {
-      instructions:
-        "Banc de test continu. Vous vérifiez un parcours de l'application observée en pilotant le navigateur par session_open puis session_act ; " +
-        'project nomme le projet ; facultatif quand un seul est inscrit, ou quand session, run, deviation, proposal ou change le désigne. ' +
-        'chaque action renvoie les mesures du pas. Quand le comportement est correct, session_propose en fait une proposition de référence. ' +
-        "Une autorité valide hors de ces outils. À chaque changement de code, le banc rejoue les parcours concernés : change_response donne sa réponse. " +
-        'Donnez votre retour d\'expérience par feedback. Chaque outil refuse un argument inconnu en donnant les arguments admis.',
-    },
-  );
+const declaredInstructions =
+  "Banc de test continu. Vous vérifiez un parcours de l'application observée en pilotant le navigateur par session_open puis session_act ; " +
+  'project nomme le projet ; facultatif quand un seul est inscrit, ou quand session, run, deviation, proposal ou change le désigne. ' +
+  'chaque action renvoie les mesures du pas. Quand le comportement est correct, session_propose en fait une proposition de référence. ' +
+  "Une autorité valide hors de ces outils. À chaque changement de code, le banc rejoue les parcours concernés : change_response donne sa réponse. " +
+  'Donnez votre retour d\'expérience par feedback. Chaque outil refuse un argument inconnu en donnant les arguments admis. ' +
+  'Mode déclaré : le nom d\'agent donné aux outils n\'est pas prouvé ; une mission du banc le prouve par son jeton (Authorization: Bearer).';
+
+/** Serveur MCP d'un appelant : en mode déclaré, tous les outils ; en mission, ceux de son rôle, au nom de la mission. */
+export function buildServer(bench: Bench, caller: Caller = declared): McpServer {
+  const m = missionOf(caller);
+  const server = new McpServer({ name: 'continuous-test-bench', version: '0.1.0' }, { instructions: m ? missionInstructions(m) : declaredInstructions });
 
   const project = z.string().optional().describe('Projet ; facultatif avec un seul projet inscrit');
-  const register = (name: string, config: { title: string; description: string; inputSchema: z.ZodRawShape }, handler: (args: any) => Promise<unknown>) => {
-    const inputSchema = ['query', 'feedback_follow_up', 'product_baseline'].includes(name) ? config.inputSchema : { ...config.inputSchema, project };
-    return server.registerTool(name, { ...config, inputSchema: strict(name, inputSchema) }, handler as any);
+  /** Avant l'outil : nom de la mission, projet de la mission, nom déclaré libre, session de l'appelant. */
+  const prepare = async (args: any, proven: string[], scoped: boolean) => {
+    args = { ...(args ?? {}) };
+    if (m) {
+      for (const k of proven) args[k] = m.agent;
+      if (scoped) args.project = projectFor(caller, args.project);
+    } else {
+      await checkDeclaredName(bench.shared.pool, caller, args.agent);
+      await checkDeclaredName(bench.shared.pool, caller, args.by);
+    }
+    if (typeof args.session === 'string') {
+      const note = closedNote(args.session);
+      if (note && ![...bench.projects.values()].some((p) => p.sessions.has(args.session))) throw new BenchError(note);
+      const p = bench.ofSession(args.session, args.project);
+      ownSession(caller, p.sessions.get(args.session)!);
+    }
+    return args;
   };
+  const register = (name: string, config: { title: string; description: string; inputSchema: z.ZodRawShape }, handler: (args: any, extra?: any) => Promise<unknown>) => {
+    if (m && !allowed(m.role, name)) return;
+    const scoped = !['query', 'feedback_follow_up', 'product_baseline'].includes(name);
+    let inputSchema: z.ZodRawShape = scoped ? { ...config.inputSchema, project } : config.inputSchema;
+    const proven: string[] = m ? Object.keys(inputSchema).filter((k) => k === 'agent' || k === 'by') : [];
+    if (proven.length) inputSchema = Object.fromEntries(Object.entries(inputSchema).filter(([k]) => !proven.includes(k)));
+    const description = proven.length ? `${config.description} Votre nom d'agent vient de votre mission (${m!.agent}).` : config.description;
+    const run = async (args: any, extra?: any) => {
+      try {
+        args = await prepare(args, proven, scoped && 'project' in inputSchema);
+      } catch (error) {
+        return failure(error);
+      }
+      return handler(args, extra);
+    };
+    return server.registerTool(name, { ...config, description, inputSchema: strict(name, inputSchema) }, run as any);
+  };
+  const mission = missionIdOf(caller);
 
   register(
     'journeys',
     { title: 'Parcours', description: 'Parcours et propositions par produit et unité fonctionnelle. Filtres : product, project.', inputSchema: { product: z.string().optional() } },
     guarded(async (a: any) => {
+      if (m?.product && a.product === undefined) a = { ...a, product: m.product };
       const registered = await products(bench.shared.reader);
       if (a.product && !registered.some((p) => p.name === a.product)) {
         throw new BenchError(`Produit inconnu : ${a.product} · Produits : ${registered.map((p) => p.name).join(', ')}`);
@@ -132,7 +175,7 @@ export function buildServer(bench: Bench): McpServer {
         variables: z.record(z.string(), z.object({ kind: z.literal('unique'), prefix: z.string() })).optional(),
       },
     },
-    guarded(({ project: name, ...a }: any) => openSession(bench.pick(name), a)),
+    guarded(({ project: name, ...a }: any) => openSession(bench.pick(name), { ...a, mission })),
   );
 
   register(
@@ -189,7 +232,7 @@ export function buildServer(bench: Bench): McpServer {
         'hurl : le texte rendu par session_act, corrigé ; mêmes requêtes, captures et options ; ses assertions et valeurs ignorées remplacent celles des pas une fois vérifiées par un passage neuf. Arguments : session, agent (votre nom), reason, unit (unité fonctionnelle), hurl (facultatif).',
       inputSchema: { session: z.string(), agent: z.string(), reason: z.string(), unit: z.string().optional().describe('Unité fonctionnelle requise'), hurl: z.string().optional().describe('Texte Hurl corrigé du parcours HTTP') },
     },
-    guarded((a: any) => proposals.proposeReference(bench.ofSession(a.session, a.project), a.session, a.agent, a.reason, a.hurl, a.unit)),
+    guarded((a: any) => proposals.proposeReference(bench.ofSession(a.session, a.project), a.session, a.agent, a.reason, a.hurl, a.unit ?? m?.unit ?? undefined, mission)),
   );
 
   register(
@@ -223,6 +266,7 @@ export function buildServer(bench: Bench): McpServer {
       const p = bench.pick(a.project);
       if (a.account && a.journey.includes('@')) throw new BenchError('replay : le compte se donne par account ou par parcours@compte, pas les deux.');
       const { run, files } = await agentReplay(p, coupleName(a.journey, a.account), a.agent);
+      if (mission !== null && typeof run.run === 'number') await markRow(p.pool, 'run', run.run, mission);
       return Object.assign(replayReply(run, files, a.detail === true, p.rules), { [denseReply]: a.detail !== true });
     }),
   );
@@ -236,7 +280,10 @@ export function buildServer(bench: Bench): McpServer {
         'issue (clean, deviations, failed, error), écarts groupés par zone, valeurs ignorées par règle, défauts d\'affichage à toutes les largeurs. Aucune exécution, référence ni écart écrits en base. Sert à savoir, avant de proposer, que le parcours se rejoue. Arguments : session ou proposal.',
       inputSchema: { session: z.string().optional(), proposal: z.number().int().optional() },
     },
-    guarded(async ({ project: name, ...a }: any) => rehearse(a.session !== undefined ? bench.ofSession(a.session, name) : await bench.owner('proposal', a.proposal, name), a)),
+    guarded(async ({ project: name, ...a }: any) => {
+      if (m?.role === 'validator' && a.session !== undefined) throw new BenchError('rehearse : le validateur rejoue une proposition (proposal), pas une session.');
+      return rehearse(a.session !== undefined ? bench.ofSession(a.session, name) : await bench.owner('proposal', a.proposal, name), a);
+    }),
   );
 
   register(
@@ -258,7 +305,7 @@ export function buildServer(bench: Bench): McpServer {
         ).describe('Une explication par écart, par groupe d\'écarts ({"deviations": [ids], "explanation": "…"}) ou pour tous les écarts venant d\'un fichier ({"file": "…", "explanation": "…"})'),
       },
     },
-    guarded(async ({ project: name, ...a }: any) => proposals.proposeReplacement(await bench.owner('run', a.run, name), a)),
+    guarded(async ({ project: name, ...a }: any) => proposals.proposeReplacement(await bench.owner('run', a.run, name), { ...a, mission })),
   );
 
   register(
@@ -277,9 +324,9 @@ export function buildServer(bench: Bench): McpServer {
         waitMs: z.number().int().optional().describe('Attente maximale, 60000 par défaut'),
       },
     },
-    guarded(async (a: any) => {
+    guarded(async (a: any, signal) => {
       const p = a.change !== undefined && (await one(bench.shared.pool, 'select 1 from code_change where id = $1', [a.change])) ? await bench.owner('code_change', a.change, a.project) : bench.pick(a.project);
-      return Object.assign(await awaitResponse(p, a.after, a.waitMs ?? 60000, a.change, a.paths, a.detail === true), { [denseReply]: a.detail !== true });
+      return Object.assign(await awaitResponse(p, a.after, a.waitMs ?? 60000, a.change, a.paths, a.detail === true, signal), { [denseReply]: a.detail !== true });
     }),
   );
 
@@ -304,10 +351,10 @@ export function buildServer(bench: Bench): McpServer {
         detail: z.boolean().optional().describe('true : chaque pas en entier'),
       },
     },
-    guarded(async (a: any) => {
+    guarded(async (a: any, signal) => {
       const p = await bench.owner('proposal', a.proposal, a.project);
-      if (a.waitMs && !a.detail) return review.decisionOf(p.pool, a.proposal, a.waitMs);
-      const wait = a.waitMs ? await review.awaitDecision(p.pool, a.proposal, a.waitMs) : undefined;
+      if (a.waitMs && !a.detail) return review.decisionOf(p.pool, a.proposal, a.waitMs, review.maxWaitMs, signal);
+      const wait = a.waitMs ? await review.awaitDecision(p.pool, a.proposal, a.waitMs, review.maxWaitMs, signal) : undefined;
       return { ...(wait ? { wait } : {}), ...(a.detail ? await review.proposalDetail(p.pool, p.rules, a.proposal) : await proposals.proposalView(p, a.proposal)) };
     }),
   );
@@ -333,9 +380,9 @@ export function buildServer(bench: Bench): McpServer {
         waitMs: z.number().int().optional().describe('Attente maximale, 60000 par défaut'),
       },
     },
-    guarded((a: any) => {
+    guarded((a: any, signal) => {
       const p = bench.pick(a.project);
-      return review.awaitProposal(p.pool, a.after, a.waitMs ?? 60000, review.maxWaitMs, p.id);
+      return review.awaitProposal(p.pool, a.after, a.waitMs ?? 60000, review.maxWaitMs, p.id, signal);
     }),
   );
 
@@ -385,7 +432,9 @@ export function buildServer(bench: Bench): McpServer {
     },
     guarded(async ({ project: name, ...a }: any) => {
       const named = name !== undefined ? bench.pick(name).id : await journeyProject(bench, `${a.about ?? ''} ${a.text ?? ''}`);
-      return feedback(bench.shared.pool, { ...a, project: named });
+      const given = await feedback(bench.shared.pool, { ...a, project: named });
+      if (mission !== null) await markRow(bench.shared.pool, 'feedback', given.feedback, mission);
+      return given;
     }),
   );
 
@@ -408,6 +457,11 @@ export function buildServer(bench: Bench): McpServer {
     guarded((a: any) => settleFeedback(bench.shared.pool, a)),
   );
 
+  if (m) {
+    register('mission_brief', { ...missionToolTexts.mission_brief, inputSchema: missionToolShapes.mission_brief }, guarded(() => brief(bench, m)));
+    register('mission_end', { ...missionToolTexts.mission_end, inputSchema: missionToolShapes.mission_end }, guarded((a: any) => end(bench, m, a)));
+  }
+
   return server;
 }
 
@@ -417,7 +471,15 @@ async function journeyProject(bench: Bench, text: string): Promise<number | null
   return row?.project_id ?? null;
 }
 
+/** Refus HTTP 401 d'un appel MCP, avec la raison en message d'erreur JSON-RPC. */
+function refuse(res: http.ServerResponse, body: unknown, message: string) {
+  const id = body && typeof body === 'object' && !Array.isArray(body) ? ((body as { id?: unknown }).id ?? null) : null;
+  res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer realm="continuous-test-bench"' });
+  res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message }, id }));
+}
+
 export function startMcpHttp(bench: Bench, port: number): http.Server {
+  const keeper = startKeeper(bench);
   const httpServer = http.createServer(async (req, res) => {
     if (req.method === 'GET' && req.url === '/live') return bench.shared.live.serve(req, res);
     if (!req.url?.startsWith('/mcp')) {
@@ -440,7 +502,9 @@ export function startMcpHttp(bench: Bench, port: number): http.Server {
       res.end();
       return;
     }
-    const server = buildServer(bench);
+    const who = await callerOf(bench.shared.pool, req.headers.authorization).catch((error) => ({ refused: `Jeton de mission non vérifié : ${(error as Error).message}` }));
+    if ('refused' in who) return refuse(res, body, who.refused);
+    const server = buildServer(bench, who.caller);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       void transport.close();
@@ -449,6 +513,7 @@ export function startMcpHttp(bench: Bench, port: number): http.Server {
     await server.connect(transport);
     await transport.handleRequest(req, res, body);
   });
+  httpServer.on('close', () => keeper.stop());
   httpServer.requestTimeout = 0;
   httpServer.listen(port, '127.0.0.1');
   return httpServer;

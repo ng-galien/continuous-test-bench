@@ -202,15 +202,30 @@ export async function pendingProposals(pool: pg.Pool, project: number | null = n
 export const maxWaitMs = 120000;
 const pollMs = 250;
 
-/** Attend, sans que l'appelant sonde, que `ready` rende une valeur ; rend undefined au délai. */
-export async function waitFor<T>(ready: () => Promise<T | undefined>, waitMs: number, interval = pollMs, max = maxWaitMs): Promise<T | undefined> {
+/** Pause de `ms`, écourtée quand `signal` est levé. */
+export function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(t);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const t = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+/** Attend, sans que l'appelant sonde, que `ready` rende une valeur ; rend undefined au délai ou à l'annulation de l'appel. */
+export async function waitFor<T>(ready: () => Promise<T | undefined>, waitMs: number, interval = pollMs, max = maxWaitMs, signal?: AbortSignal): Promise<T | undefined> {
   const deadline = Date.now() + Math.min(Math.max(waitMs || 0, 0), max);
   for (;;) {
     const value = await ready();
     if (value !== undefined) return value;
     const left = deadline - Date.now();
-    if (left <= 0) return undefined;
-    await new Promise((r) => setTimeout(r, Math.min(interval, left)));
+    if (left <= 0 || signal?.aborted) return undefined;
+    await pause(Math.min(interval, left), signal);
+    if (signal?.aborted) return undefined;
   }
 }
 
@@ -219,7 +234,7 @@ export async function waitFor<T>(ready: () => Promise<T | undefined>, waitMs: nu
 export const capNote = (waitMs: number, max: number) =>
   waitMs > max ? { waitCappedMs: max, waitNote: `Attente demandée ${waitMs} ms, plafonnée à ${max} ms : rappelez pour attendre davantage.` } : {};
 
-export async function awaitProposal(pool: pg.Pool, after: number | undefined, waitMs: number, max = maxWaitMs, project: number | null = null) {
+export async function awaitProposal(pool: pg.Pool, after: number | undefined, waitMs: number, max = maxWaitMs, project: number | null = null, signal?: AbortSignal) {
   const t0 = Date.now();
   const found = await waitFor(
     () =>
@@ -234,6 +249,7 @@ export async function awaitProposal(pool: pg.Pool, after: number | undefined, wa
     waitMs,
     pollMs,
     max,
+    signal,
   );
   if (found) {
     const { pendingNow, ...proposal } = found;
@@ -243,7 +259,7 @@ export async function awaitProposal(pool: pg.Pool, after: number | undefined, wa
 }
 
 /** Attend la décision sur une proposition, au plus `waitMs` ; rend l'état atteint et la durée d'attente. */
-export async function awaitDecision(pool: pg.Pool, id: number, waitMs: number, max = maxWaitMs) {
+export async function awaitDecision(pool: pg.Pool, id: number, waitMs: number, max = maxWaitMs, signal?: AbortSignal) {
   const t0 = Date.now();
   if (!(await one(pool, 'select 1 from proposal where id = $1', [id]))) throw new BenchError(`Proposition inconnue : ${id}.`);
   const status = await waitFor(async () => {
@@ -254,13 +270,13 @@ export async function awaitDecision(pool: pg.Pool, id: number, waitMs: number, m
       [id],
     );
     return row && row.status !== 'pending' ? row.status : row?.replaced ? 'pending, référence comparée remplacée' : undefined;
-  }, waitMs, pollMs, max);
+  }, waitMs, pollMs, max, signal);
   return { status: status ?? 'pending', waitedMs: Date.now() - t0, ...capNote(waitMs, max) };
 }
 
 /** Décision d'une proposition, attendue au plus `waitMs` : statut, validateur, raison, référence née de la validation. */
-export async function decisionOf(pool: pg.Pool, id: number, waitMs: number, max = maxWaitMs) {
-  const wait = await awaitDecision(pool, id, waitMs, max);
+export async function decisionOf(pool: pg.Pool, id: number, waitMs: number, max = maxWaitMs, signal?: AbortSignal) {
+  const wait = await awaitDecision(pool, id, waitMs, max, signal);
   const row = await one<any>(
     pool,
     `select p.journey_name as journey, v.validated_by as by, v.reason, v.at, (select r.id from reference r where r.proposal_id = p.id) as reference

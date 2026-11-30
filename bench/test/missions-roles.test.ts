@@ -1,0 +1,73 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { allowed, firstAction, missionInstructions, roles, roleText, rolesDir } from '../src/roles.ts';
+import { ownSession, projectFor, declared, type Caller } from '../src/mission-tools.ts';
+import { roleNames, type Mission } from '../src/missions.ts';
+
+const allTools = [
+  'journeys', 'session_open', 'session_act', 'session_undo', 'session_observe', 'session_propose', 'session_close', 'product_baseline', 'replay', 'rehearse',
+  'propose_replacement', 'change_response', 'deviation_read', 'proposal_read', 'proposal_withdraw', 'proposal_wait', 'coverage_read', 'display_rules', 'query',
+  'feedback', 'feedback_follow_up',
+];
+
+const mission = (over: Partial<Mission> = {}): Mission => ({
+  id: 7, role: 'proposer', projectId: 1, project: 'sample-app', productId: 1, product: 'bibliotheque', unitId: 2, unit: 'etageres', objective: 'Enregistrer la création d\'étagère',
+  limits: ['ne touche pas aux comptes'], agent: 'agent-7', state: 'running', createdBy: 'solution', createdAt: new Date(), startedAt: null, lastSeenAt: null, expiresAt: null,
+  endedAt: null, result: null, stoppedBy: null, ...over,
+});
+
+test('chaque rôle ne nomme que des outils du banc et reçoit les outils de mission', () => {
+  for (const role of roleNames) {
+    for (const tool of roles[role].tools) assert.ok(allTools.includes(tool), `${role} : ${tool}`);
+    assert.ok(allowed(role, 'mission_brief') && allowed(role, 'mission_end'));
+  }
+});
+
+test('le validateur lit et attend, sans session ni dépôt de proposition', () => {
+  assert.ok(allowed('validator', 'proposal_wait') && allowed('validator', 'proposal_read'));
+  for (const tool of ['session_open', 'session_propose', 'propose_replacement', 'feedback_follow_up', 'product_baseline']) assert.equal(allowed('validator', tool), false, tool);
+});
+
+test('seul le mainteneur consigne la suite des retours et crée une baseline', () => {
+  for (const role of roleNames) {
+    assert.equal(allowed(role, 'feedback_follow_up'), role === 'maintainer', role);
+    assert.equal(allowed(role, 'product_baseline'), role === 'maintainer', role);
+  }
+});
+
+test('la consigne rendue est celle du fichier distribuable', () => {
+  for (const role of roleNames) {
+    const file = fs.readFileSync(path.join(rolesDir, `${role}.md`), 'utf8');
+    assert.equal(roleText(role), file);
+    assert.ok(missionInstructions(mission({ role })).startsWith(file));
+  }
+});
+
+test('la première action suit le rôle et reprend une session ouverte', () => {
+  assert.match(firstAction(mission()), /^journeys \{"product": "bibliotheque"\}/);
+  assert.match(firstAction(mission(), [{ session: 'abc' }]), /session_observe \{"session": "abc"\}/);
+  assert.match(firstAction(mission({ role: 'validator' })), /^proposal_wait/);
+  assert.match(firstAction(mission({ role: 'responder' })), /^change_response/);
+  assert.match(firstAction(mission({ role: 'maintainer' })), /^query/);
+});
+
+test('une session appartient à la mission qui l a ouverte', () => {
+  const mine: Caller = { mode: 'mission', mission: mission() };
+  const other: Caller = { mode: 'mission', mission: mission({ id: 8 }) };
+  assert.doesNotThrow(() => ownSession(mine, { id: 's1', mission: 7 }));
+  assert.throws(() => ownSession(other, { id: 's1', mission: 7 }), /Session s1 de la mission 7 : hors de votre mission 8/);
+  assert.throws(() => ownSession(declared, { id: 's1', mission: 7 }), /ne se pilote que par le jeton de sa mission/);
+  assert.throws(() => ownSession(mine, { id: 's2', mission: null }), /ouverte en mode déclaré/);
+  assert.doesNotThrow(() => ownSession(declared, { id: 's2', mission: null }));
+});
+
+test('le projet de la mission s applique par défaut et un autre est refusé', () => {
+  const mine: Caller = { mode: 'mission', mission: mission() };
+  assert.equal(projectFor(mine, undefined), 'sample-app');
+  assert.equal(projectFor(mine, 'sample-app'), 'sample-app');
+  assert.throws(() => projectFor(mine, 'notes-app'), /hors de la mission 7/);
+  assert.equal(projectFor(declared, 'notes-app'), 'notes-app');
+  assert.equal(projectFor({ mode: 'mission', mission: mission({ project: null }) }, 'notes-app'), 'notes-app');
+});

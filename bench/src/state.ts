@@ -19,6 +19,12 @@ export async function init(b: Project): Promise<{ drift: string[]; closedRuns: n
     [b.id],
   );
   for (const r of closed) await event(b, 'replay-finished', { run: r.id, detail: { outcome: 'interrupted', error: 'banc arrêté pendant le rejeu' } });
+  const orphans = await all<{ id: number; journey_name: string; agent: string | null }>(
+    b.pool,
+    `update capture set finished_at = now() where origin = 'session' and finished_at is null and project_id = $1 returning id, journey_name, agent`,
+    [b.id],
+  );
+  for (const c of orphans) await event(b, 'session-closed', { journey: c.journey_name, actor: c.agent ?? undefined, detail: { capture: c.id, reason: 'arrêt du banc' } });
   const heads = new Map(
     (await all<{ path: string; hash: string }>(b.pool, `select path, hash from source_head where ${ofProject('path', 1)}`, [b.name])).map((h) => [h.path, h.hash]),
   );
@@ -81,7 +87,7 @@ export function state(b: Project) {
     phase: b.status.phase,
     since: b.status.since,
     activeRuns: [...b.active].map(([run, a]) => ({ run, project: b.name, ...a, runningMs: Date.now() - a.startedAt.getTime() })),
-    sessions: [...b.sessions.values()].map((s) => ({ session: s.id, project: b.name, agent: s.agent, journey: s.journey, steps: s.steps.length, startedAt: s.startedAt, lastActionAt: s.lastActionAt })),
+    sessions: [...b.sessions.values()].map((s) => ({ session: s.id, project: b.name, agent: s.agent, ...(s.mission !== null ? { mission: s.mission } : {}), journey: s.journey, steps: s.steps.length, startedAt: s.startedAt, lastActionAt: s.lastActionAt })),
     app: { ...b.app, url: b.contract.baseUrl, pid: b.server.pid, failure: b.appFailure },
   };
 }

@@ -274,7 +274,7 @@ export function replayReply(run: any, files: ChangedFile[], detail = false, rule
   return { ...short, note: `${full.note} ${short.note}` };
 }
 
-export async function awaitResponse(b: Project, after: number | undefined, timeoutMs: number, change?: number, paths?: string[], detail = false) {
+export async function awaitResponse(b: Project, after: number | undefined, timeoutMs: number, change?: number, paths?: string[], detail = false, signal?: AbortSignal) {
   if (paths?.length && change !== undefined) throw new BenchError('change_response : paths et change s\'excluent ; paths choisit le premier changement qui porte un de ces fichiers.');
   const wanted = paths?.map((p) => p.trim()).filter(Boolean) ?? [];
   if (change !== undefined && after !== undefined) throw new BenchError('change_response : after et change s\'excluent ; change lit la réponse d\'un changement donné, after attend le premier changement suivant.');
@@ -326,18 +326,21 @@ export async function awaitResponse(b: Project, after: number | undefined, timeo
       const short = compactResponse(full);
       return { ...short, note: `${full.note} ${short.note}` };
     }
-    if (Date.now() >= deadline) {
+    if (Date.now() >= deadline || signal?.aborted) {
       const capped = timeoutMs > 120000 ? { waitCappedMs: 120000, waitNote: `Attente demandée ${timeoutMs} ms, plafonnée à 120000 ms : rappelez pour attendre davantage.` } : {};
       if (!wanted.length) return { pending: true, ...capped, state: state(b) };
       const last = await one<{ id: number }>(b.pool, `select max(r.change_id) as id from response r join code_change c on c.id = r.change_id where c.project_id = $1`, [b.id]);
       return { pending: true, ...capped, paths: wanted, lastChange: last?.id ?? null, note: `Aucune réponse à un changement qui porte ${wanted.join(', ')}${after !== undefined ? ` après le changement ${after}` : ''} pendant l'attente.`, state: state(b) };
     }
     await new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, Math.max(0, deadline - Date.now()));
-      b.responseWaiters.push(() => {
+      const done = () => {
         clearTimeout(t);
+        signal?.removeEventListener('abort', done);
         resolve();
-      });
+      };
+      const t = setTimeout(done, Math.max(0, deadline - Date.now()));
+      b.responseWaiters.push(done);
+      signal?.addEventListener('abort', done, { once: true });
     });
   }
 }

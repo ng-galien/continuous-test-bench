@@ -100,13 +100,18 @@ export class Slots {
   }
 }
 
-export type EventFields = { change?: number; run?: number; proposal?: number; journey?: string; actor?: string; detail?: unknown };
+export type EventFields = { change?: number; run?: number; proposal?: number; journey?: string; actor?: string; detail?: unknown; mission?: number | null };
 
-/** Consigne un événement de la boucle ; `project` nul pour un événement du banc. */
+/** Consigne un événement de la boucle ; `project` nul pour un événement du banc ; `mission` seulement pour un appelant prouvé. */
 export async function insertEvent(pool: pg.Pool, project: number | null, kind: string, fields: EventFields) {
+  const values = [kind, fields.change ?? null, fields.run ?? null, fields.proposal ?? null, fields.journey ?? null, fields.actor ?? null, fields.detail ?? {}, project];
+  if (fields.mission == null) {
+    await pool.query('insert into loop_event (kind, change_id, run_id, proposal_id, journey_name, actor, detail, project_id) values ($1, $2, $3, $4, $5, $6, $7, $8)', values);
+    return;
+  }
   await pool.query(
-    'insert into loop_event (kind, change_id, run_id, proposal_id, journey_name, actor, detail, project_id) values ($1, $2, $3, $4, $5, $6, $7, $8)',
-    [kind, fields.change ?? null, fields.run ?? null, fields.proposal ?? null, fields.journey ?? null, fields.actor ?? null, fields.detail ?? {}, project],
+    'insert into loop_event (kind, change_id, run_id, proposal_id, journey_name, actor, detail, project_id, mission_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)',
+    [...values, fields.mission],
   );
 }
 

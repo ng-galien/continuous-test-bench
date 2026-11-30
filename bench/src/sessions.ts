@@ -22,6 +22,8 @@ const restartWaitMs = Number(process.env.CTB_SESSION_RESTART_WAIT_MS || 15000);
 export type Session = {
   id: string;
   agent: string;
+  /** Mission qui a ouvert la session ; null en mode déclaré. */
+  mission: number | null;
   /** Nom du couple parcours et compte (notes-suppression@lecteur), le parcours seul sans compte. */
   journey: string;
   /** Compte sous lequel le parcours tourne ; null : aucun. */
@@ -157,7 +159,7 @@ async function sameJourney(b: Project, journey: string) {
   );
 }
 
-export async function openSession(b: Project, input: { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables']; account?: string }) {
+export async function openSession(b: Project, input: { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables']; account?: string; mission?: number | null }) {
   if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
   const named = splitCouple(input.journey);
   if (named.account && input.account && named.account !== input.account) throw new BenchError(`Compte en double : ${named.account} dans journey, ${input.account} dans account.`);
@@ -190,10 +192,12 @@ export async function openSession(b: Project, input: { journey: string; agent: s
     `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash, project_id) values ($1, $2, 'session', $3, $4, $5, $6) returning id`,
     [existing?.id ?? null, input.journey, input.agent, values, b.rulesHash, b.id],
   );
+  const mission = input.mission ?? null;
+  if (mission !== null) await b.pool.query('update capture set mission_id = $2 where id = $1', [capture!.id, mission]);
   const id = crypto.randomBytes(6).toString('hex');
   const live = b.live.begin({ project: b.name, kind: 'session', journey: input.journey, by: input.agent });
-  b.sessions.set(id, { id, agent: input.agent, journey: input.journey, account: account ?? null, title, variables, values, generated: { ...values }, captureId: capture!.id, tab: null, kind: null, steps: [], startedAt: new Date(), lastActionAt: null, live });
-  await event(b, 'session-opened', { journey: input.journey, actor: input.agent, detail: { session: id, capture: capture!.id } });
+  b.sessions.set(id, { id, agent: input.agent, mission, journey: input.journey, account: account ?? null, title, variables, values, generated: { ...values }, captureId: capture!.id, tab: null, kind: null, steps: [], startedAt: new Date(), lastActionAt: null, live });
+  await event(b, 'session-opened', { journey: input.journey, actor: input.agent, mission, detail: { session: id, capture: capture!.id, ...(mission === null ? { identity: 'declared' } : {}) } });
   await publishState(b);
   return {
     session: id,
@@ -446,16 +450,43 @@ export async function observe(b: Project, sessionId: string) {
   return s.kind === 'http' ? hideIn({ ...m, steps: s.steps.length }, hidden) : { url: m.url, aria: m.aria, pageHeight: m.pageHeight, steps: s.steps.length };
 }
 
-export async function closeSession(b: Project, sessionId: string, reason: 'fermée' | 'proposée' | 'arrêt du banc' = 'fermée') {
+export type CloseReason = 'fermée' | 'proposée' | 'arrêt du banc' | 'inactive' | 'mission finie';
+
+/** Raison de fermeture des sessions fermées par le banc, dite à l'agent qui les rappelle. */
+const closedByBench = new Map<string, { reason: CloseReason; at: Date; idleMs?: number }>();
+const closedKept = 500;
+
+/** Refus d'une session fermée par le banc (inactivité, fin de mission) ; undefined pour une autre. */
+export function closedNote(sessionId: string): string | undefined {
+  const c = closedByBench.get(sessionId);
+  if (!c) return undefined;
+  return c.reason === 'inactive'
+    ? `Session ${sessionId} fermée par le banc pour inactivité le ${c.at.toISOString()}, sans action depuis ${Math.round((c.idleMs ?? 0) / 60000)} min ; ses pas restent enregistrés, rouvrez une session pour reprendre.`
+    : `Session ${sessionId} fermée par le banc le ${c.at.toISOString()} : sa mission est finie.`;
+}
+
+export async function closeSession(b: Project, sessionId: string, reason: CloseReason = 'fermée', idleMs?: number) {
   const s = session(b, sessionId);
   b.sessions.delete(sessionId);
+  if (reason === 'inactive' || reason === 'mission finie') {
+    closedByBench.set(sessionId, { reason, at: new Date(), ...(idleMs !== undefined ? { idleMs } : {}) });
+    if (closedByBench.size > closedKept) closedByBench.delete(closedByBench.keys().next().value!);
+  }
   b.live.end(s.live, { outcome: reason });
   await s.tab?.close();
   await recordingVersions(b.pool, s.captureId);
   await b.pool.query('update capture set finished_at = now() where id = $1', [s.captureId]);
-  await event(b, 'session-closed', { journey: s.journey, actor: s.agent, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason } });
+  await event(b, 'session-closed', { journey: s.journey, actor: s.agent, mission: s.mission, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason } });
   await publishState(b);
   return { closed: sessionId };
+}
+
+/** Sessions sans action depuis plus de `idleMs` (dernière action, ou ouverture) ; aucune pour 0. */
+export function idleSessions(b: Pick<Project, 'sessions'>, idleMs: number, now = Date.now()): { id: string; idleMs: number }[] {
+  if (!(idleMs > 0)) return [];
+  return [...b.sessions.values()]
+    .map((s) => ({ id: s.id, idleMs: now - (s.lastActionAt ?? s.startedAt).getTime() }))
+    .filter((x) => x.idleMs > idleMs);
 }
 
 const idKey = /^(id|uuid|key|token)$|(Id|_id|Uuid|Token|_token)$/;
