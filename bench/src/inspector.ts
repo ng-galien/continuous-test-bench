@@ -134,13 +134,18 @@ export class ServerCoverage {
     const before = this.isServerScript ? ![...this.parsed.keys()].some(this.isServerScript) : false;
     await this.send('Profiler.enable');
     await this.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
-    const evaluated = await this.send('Runtime.evaluate', { expression: 'process.pid', returnByValue: true });
-    this.pid = evaluated?.result?.value;
+    this.startupPending = before;
+    // Sans effet sur un processus déjà en marche ; libère un processus lancé avec --inspect-wait, qui n'évalue rien avant.
+    await this.send('Runtime.runIfWaitingForDebugger');
+    // Un processus tout juste libéré n'a pas encore son objet process : réessayer un court instant.
+    this.pid = undefined;
+    for (let i = 0; i < 40 && !Number.isInteger(this.pid); i++) {
+      if (i) await new Promise((r) => setTimeout(r, 50));
+      const evaluated = await this.send('Runtime.evaluate', { expression: 'process.pid', returnByValue: true });
+      this.pid = evaluated?.result?.value;
+    }
     this.target = targets[0].id;
     this.generation++;
-    this.startupPending = before;
-    // Sans effet sur un processus déjà en marche ; libère un processus lancé avec --inspect-wait.
-    await this.send('Runtime.runIfWaitingForDebugger');
   }
 
   /** Prend la couverture du chargement si elle est attendue ; sans effet sinon. */

@@ -72,6 +72,7 @@ test('jointe à un processus en --inspect-wait, la couverture du chargement comp
     const inspector = new ServerCoverage(address, (u) => u === url);
     await inspector.ensure();
     assert.equal(inspector.startupPending, true);
+    assert.equal(inspector.pid, child.pid);
     await new Promise((r) => setTimeout(r, 300));
     await inspector.settleStartup();
     assert.equal(inspector.startupPending, false);
