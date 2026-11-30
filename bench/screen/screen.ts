@@ -232,9 +232,10 @@ const agentHtml = (n: any) => `<span class="agent" data-card="agent|${esc(n)}">$
 
 /** Sorte d'un parcours inscrit ; celle de ses pas pour un parcours inconnu. */
 function journeyKind(project: string | null, name: string, http = false) {
-  const j = (state.snap?.journeys || []).find((x: any) => x.name === name && (!project || !x.project || x.project === project));
-  return j?.kind || (http ? 'http' : 'browser');
+  return journeyOf(project ?? '', name)?.kind || (http ? 'http' : 'browser');
 }
+/** Étiquette du compte d'un parcours nommé : colonne account du parcours, sinon le nom. */
+const journeyAccount = (project: string | null | undefined, name: string) => accountTag(name, journeyOf(project ?? '', name)?.account);
 const DEVIANT = new Set(['deviations', 'failed', 'error']);
 const deviant = (o: any) => DEVIANT.has(o);
 
@@ -602,9 +603,14 @@ function blame(fns: any) {
     .join('<br>');
 }
 
+/** Écart nommé par l'adresse (?ecart=<id>), donnée par un rapport ; 0 sans écart nommé. */
+const namedDeviation = () => (route().view === 'boucle' ? Number(route().q.get('ecart')) || 0 : 0);
+
 function groupHtml(g: any, explanation: any) {
   const steps = g.steps.length > 1 ? `pas ${g.steps.join(', ')}` : `pas ${g.steps[0]}`;
-  return `<div class="group">
+  const named = namedDeviation();
+  const hit = named && (g.ids || []).includes(named);
+  return `<div class="group ${hit ? 'designated' : ''}" ${hit ? `id="ecart-${named}"` : ''}>
     <div class="group-head"><strong>${esc(MEASURE[g.measure] || g.measure)} ${esc(KIND[g.kind] || g.kind)}</strong>
       <span>${esc(steps)}</span><span class="faint">${esc(CLASS[g.class] || g.class)}</span>
       ${g.ids.length > 1 ? `<span class="faint">${g.ids.length} écarts</span>` : ''}
@@ -720,7 +726,7 @@ const otherRunProject = (project: string | undefined, changed: string) => projec
 function deviantRuns(project: string, runs: any[], back = new Set<string>()) {
   return runs
     .filter((r) => runBad(r.outcome))
-    .map((r) => `<span class="run-chip" data-card="run|${esc(r.project ?? project ?? '')}|${esc(r.journey)}|${r.run}">${kindGlyph(journeyKind(r.project ?? project, r.journey))}<span class="mono">${esc(baseName(r.journey))}</span>${accountTag(r.journey)}${otherRunProject(r.project, project)}${back.has(r.journey) ? tag(OUTCOME[r.outcome][0]) : outcomeTag(r.outcome)}${r.groups ? `<span class="faint nowrap">${plural(r.groups, 'groupe', 'groupes')}</span>` : ''}${propTags(r.proposals)}</span>`)
+    .map((r) => `<span class="run-chip" data-card="run|${esc(r.project ?? project ?? '')}|${esc(r.journey)}|${r.run}">${kindGlyph(journeyKind(r.project ?? project, r.journey))}<span class="mono">${esc(baseName(r.journey))}</span>${journeyAccount(r.project ?? project, r.journey)}${otherRunProject(r.project, project)}${back.has(r.journey) ? tag(OUTCOME[r.outcome][0]) : outcomeTag(r.outcome)}${r.groups ? `<span class="faint nowrap">${plural(r.groups, 'groupe', 'groupes')}</span>` : ''}${propTags(r.proposals)}</span>`)
     .join('');
 }
 
@@ -763,7 +769,7 @@ function changeRow(c: any) {
     if (c.responded) body += `<div class="block-title">Réponse</div><div>${time(c.responseAt)}, ${dur(c.delayMs)} après la détection${c.notReplayed.length ? `<span class="muted">, non rejoués : ${esc(c.notReplayed.join(', '))}</span>` : ''}</div>`;
     if (common) body += `<div class="block-title">Cause commune<span class="faint">${plural(c.runs.filter((r: any) => runBad(r.outcome)).length, 'rejeu', 'rejeux')}</span></div><div class="warn">${esc(clean(common))}</div>`;
     for (const r of c.runs.filter((r: any) => r.outcome !== 'clean' && !(common && r.error === common))) {
-      body += `<h3 style="margin-top:16px" class="run-chip">${kindGlyph(journeyKind(r.project ?? c.project, r.journey))}<span class="mono">${esc(baseName(r.journey))}</span>${accountTag(r.journey)}${otherRunProject(r.project, c.project)}<span class="faint">exécution ${r.run}</span>${outcomeTag(r.outcome)}</h3>`;
+      body += `<h3 style="margin-top:16px" class="run-chip">${kindGlyph(journeyKind(r.project ?? c.project, r.journey))}<span class="mono">${esc(baseName(r.journey))}</span>${journeyAccount(r.project ?? c.project, r.journey)}${otherRunProject(r.project, c.project)}<span class="faint">exécution ${r.run}</span>${outcomeTag(r.outcome)}</h3>`;
       body += r.outcome === null ? '<div class="loading">rejeu en cours</div>' : runDetailHtml(r.run);
     }
     if (c.uncovered.length) body += `<div class="block-title">Code modifié non exercé</div><ul class="plain-list">${c.uncovered.map((u: any) => `<li class="blame">${fnLink(u)} <span class="faint">lignes ${esc(u.lines.join(', '))}</span></li>`).join('')}</ul>`;
@@ -786,7 +792,7 @@ function replayRow(r: any) {
   return `<div class="row ${open ? 'open' : ''}" id="${key}">
     <div class="row-head" role="button" tabindex="0" aria-expanded="${open}" ${goAttr('boucle', key)}>
       <span class="row-time">${time(r.at)}</span>
-      <span class="row-title">${kindGlyph(journeyKind(r.project, r.journey))}<strong class="mono">${esc(baseName(r.journey))}</strong>${accountTag(r.journey)}${projTag(r.project)}<span class="faint">demandé</span>${r.by ? `<span class="faint">${agentHtml(r.by)}</span>` : ''}</span>
+      <span class="row-title">${kindGlyph(journeyKind(r.project, r.journey))}<strong class="mono">${esc(baseName(r.journey))}</strong>${journeyAccount(r.project, r.journey)}${projTag(r.project)}<span class="faint">demandé</span>${r.by ? `<span class="faint">${agentHtml(r.by)}</span>` : ''}</span>
       <span class="row-side">${outcomeTag(r.outcome)}${r.finishedAt ? `<span class="num faint">${dur(new Date(r.finishedAt).getTime() - new Date(r.at).getTime())}</span>` : ''}</span>
       ${r.outcome === 'deviations' || r.error || r.proposals.length ? `<span class="row-lines">${r.outcome === 'deviations' ? `<span class="faint">${plural(r.deviations, 'écart', 'écarts')}</span>` : ''}${r.error ? `<span class="warn">${esc(clean(r.error))}</span>` : ''}${r.proposals.length ? `<span class="runs">${propTags(r.proposals)}</span>` : ''}</span>` : ''}
     </div>
@@ -842,7 +848,46 @@ function delaysChart(all: any[], med: number | null) {
 
 const LOOP_TYPES: [string, string][] = [['changements', 'Changements'], ['rejeux', 'Rejeux'], ['propositions', 'Propositions']];
 
+/** Exécution nommée par l'adresse boucle/rejeu-<id> : un rejeu demandé, sinon le changement qui la porte. */
+function resolveRunAddress(loop: any[]): number | null {
+  const m = /^rejeu-(\d+)$/.exec(route().obj);
+  if (!m) return null;
+  const id = Number(m[1]);
+  const r = route();
+  if (loop.some((x: any) => x.type === 'replay' && x.id === id)) {
+    if (r.q.get('type') !== 'rejeux') {
+      r.q.set('type', 'rejeux');
+      history.replaceState(null, '', href('boucle', r.obj, r.project, r.q.toString()));
+    }
+    const at = loop.filter((x: any) => x.type === 'replay').findIndex((x: any) => x.id === id);
+    if (at >= state.loopLimit) state.loopLimit = at + 1;
+    return null;
+  }
+  const changes = loop.filter((x: any) => x.type === 'change');
+  const at = changes.findIndex((x: any) => x.runs.some((y: any) => y.run === id));
+  if (at >= 0) {
+    r.q.delete('type');
+    history.replaceState(null, '', href('boucle', `changement-${changes[at].id}`, r.project, r.q.toString()));
+    if (at >= state.loopLimit) state.loopLimit = at + 1;
+    return null;
+  }
+  return id;
+}
+
+/** Ligne d'une exécution hors du fil de Boucle, lue par son détail. */
+function lostRunRow(id: number) {
+  const d = state.runs.get(id);
+  if (!d) {
+    loadRun(id);
+    return '<div class="loading">chargement</div>';
+  }
+  if (d.error) return `<div class="warn">${esc(d.error)}</div>`;
+  const x = d.run;
+  return replayRow({ id, project: route().project || null, at: x.startedAt, journey: x.journey, by: x.by, outcome: x.outcome, error: x.error, deviations: d.groups.reduce((n: number, g: any) => n + g.ids.length, 0), finishedAt: x.finishedAt, proposals: [] });
+}
+
 function viewBoucle(s: any) {
+  const lost = resolveRunAddress(s.loop || []);
   const loop = s.loop || [];
   const all = s.delays || [];
   const ok = all.filter((d: any) => !d.interrupted);
@@ -870,7 +915,7 @@ function viewBoucle(s: any) {
     list = viewPropositions(s);
   } else {
     const items = type === 'rejeux' ? replays : changes;
-    const rows = items.slice(0, state.loopLimit).map((x: any) => (x.type === 'change' ? changeRow(x) : replayRow(x))).join('');
+    const rows = (lost ? lostRunRow(lost) : '') + items.slice(0, state.loopLimit).map((x: any) => (x.type === 'change' ? changeRow(x) : replayRow(x))).join('');
     list = rows
       ? `<div class="list">${rows}</div>${items.length > state.loopLimit ? `<div class="more-row"><button type="button" class="btn" data-more>${Math.min(40, items.length - state.loopLimit)} plus anciens</button></div>` : ''}`
       : empty(type === 'rejeux' ? 'Aucun rejeu demandé' : 'Aucun changement');
@@ -911,8 +956,9 @@ function proposalCard(p: any) {
   const selfName = name.trim() && name.trim() === p.proposedBy.trim();
   const vars = Object.entries(p.variables || {});
   return `<article class="proposal" id="proposal-${p.id}">
-    <div class="proposal-head">${kindGlyph(journeyKind(p.project, p.journey))}<h3 class="mono">${esc(baseName(p.journey))}</h3>${accountTag(p.journey)}${projTag(p.project)}<span class="faint">proposition ${p.id}</span>${tag(KINDP[p.kind] || p.kind)}
+    <div class="proposal-head">${kindGlyph(journeyKind(p.project, p.journey))}<h3 class="mono">${esc(baseName(p.journey))}</h3>${p.account?.name ? accountTag(p.journey, p.account.name) : journeyAccount(p.project, p.journey)}${projTag(p.project)}<span class="faint">proposition ${p.id}</span>${tag(KINDP[p.kind] || p.kind)}
       <span class="muted">${agentHtml(p.proposedBy)} à ${time(p.createdAt)}</span>${p.run ? `<span class="muted">exécution ${p.run}</span>` : ''}</div>
+    ${p.account?.name ? `<div class="proposal-section">${accountLine(p.account, p.journey)}</div>` : ''}
     <div class="proposal-section"><div class="block-title">Raison du proposant</div><div class="reason">${esc(p.reason)}</div>
       ${vars.length ? `<div class="block-title">Variables de l'exécution</div><div class="ignored">${vars.map(([k, v]) => `\${${esc(k)}} = ${esc(v)}`).join(', ')}</div>` : ''}
       ${p.comparedTo ? `<div class="block-title">Référence comparée</div><div>${stale ? `<span class="warn">référence ${p.comparedTo.reference}, remplacée depuis par la référence ${p.comparedTo.active}</span>` : `référence ${p.comparedTo.reference}, active`}</div>` : ''}
@@ -939,7 +985,7 @@ function viewPropositions(s: any) {
   const list = pending.length ? pending.map(proposalCard).join('') : empty('Aucune proposition en attente');
   const table = decisions.length
     ? `<div class="table-wrap"><table class="stack"><thead><tr><th class="tight">Date</th><th class="tight">Proposition</th><th class="tight">Parcours</th><th class="tight">Décision</th><th>Proposant</th><th>Par</th><th>Raison</th></tr></thead><tbody>
-      ${decisions.map((d: any) => `<tr><td class="time lead">${time(d.at)}</td><td class="tight lead"><b class="num">Proposition ${d.proposal_id}</b> <span class="faint">${esc(KINDP[d.kind])}</span></td><td class="mono tight lead">${kindGlyph(journeyKind(d.project, d.journey_name))} ${esc(baseName(d.journey_name))} ${accountTag(d.journey_name)} ${projTag(d.project)}</td><td class="tight lead">${d.decision === 'validated' ? tag('validée', 'green') : tag('refusée')}</td><td class="mono" data-label="Proposant">${agentHtml(d.proposed_by)}</td><td data-label="Par">${agentHtml(d.validated_by)}</td><td class="full"><div class="clamp" data-tip="${esc(d.reason)}">${esc(d.reason)}</div></td></tr>`).join('')}
+      ${decisions.map((d: any) => `<tr><td class="time lead">${time(d.at)}</td><td class="tight lead"><b class="num">Proposition ${d.proposal_id}</b> <span class="faint">${esc(KINDP[d.kind])}</span></td><td class="mono tight lead">${kindGlyph(journeyKind(d.project, d.journey_name))} ${esc(baseName(d.journey_name))} ${journeyAccount(d.project, d.journey_name)} ${projTag(d.project)}</td><td class="tight lead">${d.decision === 'validated' ? tag('validée', 'green') : tag('refusée')}</td><td class="mono" data-label="Proposant">${agentHtml(d.proposed_by)}</td><td data-label="Par">${agentHtml(d.validated_by)}</td><td class="full"><div class="clamp" data-tip="${esc(d.reason)}">${esc(d.reason)}</div></td></tr>`).join('')}
       </tbody></table></div>`
     : empty('Aucune décision', '');
   const flash = state.flash ? `<div class="decision flash"><span class="dot ok"></span><strong>${esc(state.flash)}</strong></div>` : '';
@@ -1003,6 +1049,20 @@ function threadData(j: any): { data?: any; error?: string } {
   return threads.get(j.name)!;
 }
 
+/** Ligne Compte : compte, façon de connexion, adresse réduite, session obtenue ; vide sans compte. */
+function accountLine(a: any, name: string, account?: string | null) {
+  const label = accountTag(name, a?.name ?? account);
+  if (!label) return '';
+  const parts = [label];
+  if (a?.label) parts.push(`<span>${esc(a.label)}</span>`);
+  if (a?.address) parts.push(`<span class="mono">${esc(a.address)}</span>`);
+  else if (a?.masked) parts.push('<span class="faint">adresse masquée</span>');
+  if (a?.address && a.masked) parts.push('<span class="faint">paramètres masqués</span>');
+  const ss = a?.session;
+  if (ss) parts.push(`<span>session ${ss.kept ? `gardée depuis ${time(ss.at)}` : `obtenue à ${time(ss.at)}${ss.renewed ? ', renouvelée' : ''}`}</span>`);
+  return `<div class="block-title">Compte</div><div class="jr-facts acct-line">${parts.join('')}</div>`;
+}
+
 /** Affichage de la dernière exécution d'un parcours de navigateur : défauts sur leur pas, image de la largeur fautive. */
 function displaySection(j: any) {
   const d = threadData(j);
@@ -1023,7 +1083,7 @@ function threadSection(j: any) {
   const title =
     src.kind === 'run' ? (src.trigger === 'change' && src.change ? `Changement ${src.change}` : 'Rejeu demandé') : src.kind === 'reference' ? 'Référence' : 'Proposition';
   const bad = x.steps.reduce((n: number, s: ThreadStep) => n + s.http.diffs.length, 0);
-  const head = `<div class="block-title th-line"><span>${esc(title)}</span>${accountTag(j.name)}<span>${plural(x.steps.length, 'pas', 'pas')}</span><span class="num">${esc(dur(x.durationMs))}</span>${
+  const head = `<div class="block-title th-line"><span>${esc(title)}</span>${accountTag(j.name, j.account)}<span>${plural(x.steps.length, 'pas', 'pas')}</span><span class="num">${esc(dur(x.durationMs))}</span>${
     src.kind === 'run' ? (bad ? tag(plural(bad, 'écart', 'écarts'), 'red') : outcomeTag(src.outcome)) : ''
   }${x.designated ? `<span class="mono">${esc(short(x.designated.file))}${x.designated.line ? ` · ligne ${x.designated.line}` : ''}</span>` : ''}</div>`;
   return `${head}${src.error ? `<div class="warn">${esc(clean(src.error))}</div>` : ''}${thread.html(`journey-${j.name}`, x.steps)}`;
@@ -1073,13 +1133,13 @@ function journeyRow(j: any, scope: string | null) {
     const totals = total.map(([o, n]) => `<span class="${deviant(o) ? 'warn' : ''}"><b class="num">${n}</b> ${esc(o === 'clean' ? (n > 1 ? 'propres' : 'propre') : o === 'deviations' ? 'en écart' : o === 'failed' ? 'pas impossible' : o === 'error' ? 'en erreur' : n > 1 ? 'interrompues' : 'interrompue')}</span>`);
     body += `<div class="jr-facts">${j.title ? `<span class="muted">${esc(j.title)}</span>` : ''}${j.steps ? `<span><b class="num">${j.steps}</b> pas</span>` : ''}${totals.join('')}${j.lastRun ? `<span class="faint">dernière exécution ${j.lastRun.id}</span>` : ''}</div>`;
     if (j.pending.length) body += `<div class="block-title">Propositions en attente</div><div class="runs">${j.pending.map((id: number) => `<a class="tag blue" href="${esc(propHref(String(id), scope))}">proposition ${id}</a>`).join('')}</div>`;
-    body += j.kind === 'http' ? threadSection(j) : displaySection(j);
+    body += j.kind === 'http' ? threadSection(j) : accountLine(threadData(j).data?.account, j.name, j.account) + displaySection(j);
     body += `<div class="block-title">Historique des références</div>${j.references.length ? j.references.map((r: any) => `<div class="ref"><div>${r.state === 'référence' ? okMark('référence') : tag(r.state)}</div><div><b>Référence ${r.id}</b> <span class="muted">du ${time(r.since)}${r.until ? ` au ${time(r.until)}, remplacée par la référence ${r.replacedBy}` : ''}</span><br><span class="muted">proposition ${r.proposal} (${esc(KINDP[r.kind])}) par ${agentHtml(r.proposedBy)}, validée par ${agentHtml(r.validatedBy)}</span></div><div class="why ${state.open.has(`reason-${r.id}`) ? '' : 'one-line'}" role="button" tabindex="0" aria-expanded="${state.open.has(`reason-${r.id}`)}" data-toggle="reason-${r.id}" data-tip="${state.open.has(`reason-${r.id}`) ? '' : esc(r.reason)}">${esc(r.reason)}</div></div>`).join('') : '<div class="faint">aucune référence validée</div>'}`;
   }
   return `<div class="jr ${open ? 'open' : ''}" id="parcours-${esc(j.name)}">
     <a class="jr-head" href="${esc(href('parcours', open ? '' : j.name, scope, route().q.toString()))}" aria-expanded="${open}">
       <span class="jr-kind">${kindGlyph(j.kind)}</span>
-      <span class="jr-name"><span class="mono" data-card="parcours|${esc(j.project || '')}|${esc(j.name)}">${esc(baseName(j.name))}</span>${accountTag(j.name)}${j.title ? `<span class="jr-title">${esc(j.title)}</span>` : ''}</span>
+      <span class="jr-name"><span class="mono" data-card="parcours|${esc(j.project || '')}|${esc(j.name)}">${esc(baseName(j.name))}</span>${accountTag(j.name, j.account)}${j.title ? `<span class="jr-title">${esc(j.title)}</span>` : ''}</span>
       <span class="jr-marks">${marks.join('')}</span>
       <span class="strip jr-strip" data-strip role="group" aria-label="20 dernières exécutions">${strip}</span>
       <span class="jr-last">${last}</span>
@@ -1256,8 +1316,11 @@ function viewCouverture(s: any) {
   const c = s.coverage;
   if (!c) return `<div class="view-head"><h1>Couverture</h1></div>${empty('Couverture indisponible', '')}`;
   const figures = `<div class="figures">
-    <div class="figure"><div class="figure-value num">${nf.format(c.exercisedShare)} %</div><div class="figure-name">part exercée ${info('Lignes significatives exécutées par les dernières exécutions propres des références actives, rapportées à la version courante des fichiers. Les lignes de niveau module du serveur, exécutées au démarrage, comptent comme exercées.')}</div></div>
+    <div class="figure"><div class="figure-value num">${nf.format(c.exercisedShare)} %</div><div class="figure-name">part exercée ${info("Lignes significatives de la version courante des fichiers, en trois classes. Par un pas : exécutées par un pas des dernières exécutions propres des références actives. Au démarrage seulement : niveau module d'un script serveur que l'application observée a chargé à cette version. Sans exécution attestée : ni l'un ni l'autre. La part exercée compte les deux premières.")}</div></div>
     <div class="figure"><div class="figure-value num">${nf.format(c.exercised)} / ${nf.format(c.lines)}</div><div class="figure-name">lignes exercées</div></div>
+    ${c.byStep === undefined ? '' : `<div class="figure"><div class="figure-value num">${nf.format(c.byStep)}</div><div class="figure-name"><i class="lg hit"></i>par un pas</div></div>
+    <div class="figure"><div class="figure-value num">${nf.format(c.startupOnly ?? 0)}</div><div class="figure-name"><i class="lg boot"></i>au démarrage seulement</div></div>
+    <div class="figure"><div class="figure-value num">${nf.format(c.notAttested ?? 0)}</div><div class="figure-name"><i class="lg miss"></i>sans exécution attestée</div></div>`}
     <div class="figure"><div class="figure-value num">${nf.format(c.functionsHit)} / ${nf.format(c.functions)}</div><div class="figure-name">fonctions exercées</div></div>
     <div class="figure"><div class="figure-value num">${c.journeys.length}</div><div class="figure-name">références actives</div></div>
     <div class="figure"><div class="figure-value num ${c.uncovered.length ? 'red' : 'green'}">${c.uncovered.length}</div><div class="figure-name">fonctions modifiées non exercées</div></div>
@@ -1384,9 +1447,10 @@ function sourcePanel(c: any) {
     const view = src.mode === 'référence' ? d.previous : cur;
     legend = `<div class="src-legend">
         ${src.mode === 'différence' ? `<span class="diff-nav"><span class="diff-sides"><b>référence</b><span class="faint">|</span><b>courante</b></span><button type="button" class="btn sm" data-diff-nav="-1">précédente</button><span id="diff-pos" class="num">${esc(diffPosText())}</span><button type="button" class="btn sm" data-diff-nav="1">suivante</button></span>` : ''}
-        <span><i class="lg hit"></i>lignes exécutées <b class="num">${view.counts.exercised} / ${view.counts.lines}</b> <span class="num">${sharePercent(view.counts.exercised, view.counts.lines)} %</span></span>
-        ${view.counts.startup ? `<span><i class="lg boot"></i>dont au démarrage <b class="num">${view.counts.startup}</b></span>` : ''}
-        <span><i class="lg miss"></i>non exécutées <b class="num">${view.counts.missed}</b></span>
+        <span>lignes exercées <b class="num">${view.counts.exercised} / ${view.counts.lines}</b> <span class="num">${sharePercent(view.counts.exercised, view.counts.lines)} %</span></span>
+        <span><i class="lg hit"></i>par un pas <b class="num">${view.counts.byStep ?? view.counts.exercised - (view.counts.startup ?? 0)}</b></span>
+        <span><i class="lg boot"></i>au démarrage seulement <b class="num">${view.counts.startup ?? 0}</b></span>
+        <span><i class="lg miss"></i>sans exécution attestée <b class="num">${view.counts.notAttested ?? view.counts.missed}</b></span>
         ${src.mode === 'référence' ? '' : `<span><i class="lg changed"></i>modifiées non exercées <b class="num">${changed.reduce((n: any, u: any) => n + u.lines.length, 0)}</b></span>`}
         <span class="src-journeys">${esc((src.mode === 'référence' ? d.seen.journeys : d.journeys).join(', ') || 'aucun parcours')}</span>
       </div>`;
@@ -1697,14 +1761,14 @@ function decorationsFor(monaco: any, analysis: any, changed: any) {
         linesDecorationsClassName: 'cov-gutter cov-gutter-hit',
         overviewRuler: { color: green, position: R.Left },
         minimap: { color: green, position: M.Gutter },
-        hoverMessage: { value: `**Exécutée** par ${plural(journeys.length, 'parcours', 'parcours')}, ${plural(hits.length, 'pas', 'pas')}\n\n${hitsHover(hits)}` },
+        hoverMessage: { value: `**Par un pas** : ${plural(journeys.length, 'parcours', 'parcours')}, ${plural(hits.length, 'pas', 'pas')}\n\n${hitsHover(hits)}` },
       },
     });
   }
   for (const l of analysis.startup) {
     list.push({
       range: new monaco.Range(l, 1, l, 1),
-      options: { isWholeLine: true, linesDecorationsClassName: 'cov-gutter cov-gutter-boot', overviewRuler: { color: slate, position: R.Left }, hoverMessage: { value: "**Exécutée au démarrage** de l'application" } },
+      options: { isWholeLine: true, linesDecorationsClassName: 'cov-gutter cov-gutter-boot', overviewRuler: { color: slate, position: R.Left }, hoverMessage: { value: "**Au démarrage seulement** : niveau module chargé par l'application à cette version" } },
     });
   }
   for (const l of analysis.missed) {
@@ -1718,7 +1782,7 @@ function decorationsFor(monaco: any, analysis: any, changed: any) {
         glyphMarginClassName: u ? 'cov-glyph-changed' : undefined,
         overviewRuler: { color: red, position: u ? R.Full : R.Left },
         minimap: { color: red, position: M.Gutter },
-        hoverMessage: u ? changedHover(u) : { value: '**Non exécutée** par les références' },
+        hoverMessage: u ? changedHover(u) : { value: '**Sans exécution attestée**' },
       },
     });
   }
@@ -2879,18 +2943,26 @@ window.addEventListener('hashchange', () => {
   if (r.obj) remember(r);
   state.rendered = '';
   render();
-  if (r.view !== before.view || r.project !== before.project) window.scrollTo(0, 0);
-  else if (r.obj) revealObject(r);
+  if (r.view !== before.view || r.project !== before.project) {
+    window.scrollTo(0, 0);
+    if (r.q.has('ecart') && !revealObject(r)) state.revealPending = true;
+  } else if (r.obj && !revealObject(r)) state.revealPending = true;
 });
 
 /** Objet ouvert par l'adresse, amené dans la vue : parcours, ligne de Boucle, carte de proposition. */
 function revealObject(r: Route) {
+  const named = r.view === 'boucle' ? Number(r.q.get('ecart')) || 0 : 0;
+  const deviation = named ? document.getElementById(`ecart-${named}`) : null;
+  if (deviation) {
+    deviation.scrollIntoView({ block: 'center' });
+    return true;
+  }
   const id = r.view === 'parcours' ? `parcours-${r.obj}` : r.view === 'retours' ? `feedback-${r.obj}` : r.view === 'boucle' ? (r.obj.startsWith('carte-') ? `proposal-${r.obj.slice(6)}` : r.obj) : '';
   const el = id ? document.getElementById(id) : null;
   if (!el) return false;
   const top = el.getBoundingClientRect().top;
   if (top < 60 || top > window.innerHeight - 80) el.scrollIntoView({ block: 'start' });
-  return true;
+  return !named || !el.querySelector('.loading');
 }
 let resizeTimer: ReturnType<typeof setTimeout> | undefined;
 window.addEventListener('resize', () => {

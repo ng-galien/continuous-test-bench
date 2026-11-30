@@ -24,10 +24,16 @@ const escText = (v: string) => v.replace(/[&<>"']/g, (c) => (({ '&': '&amp;', '<
 /** Nom du parcours d'un couple parcours@compte ; le nom tel quel sans compte. */
 export const baseName = (name: string) => String(name ?? '').split('@')[0];
 
-/** Étiquette du compte d'un couple : glyphe et nom du compte ; vide sans compte. */
-export function accountTag(name: string) {
+/** Compte d'un couple lu dans son nom, après le @ ; null sans compte. */
+export const accountOfName = (name: string) => {
   const at = String(name ?? '').indexOf('@');
-  if (at < 0) return '';
-  const account = escText(name.slice(at + 1));
+  return at < 0 ? null : String(name).slice(at + 1);
+};
+
+/** Étiquette du compte d'un parcours : glyphe et nom du compte ; le compte donné, sinon celui du nom ; vide sans compte. */
+export function accountTag(name: string, given?: string | null) {
+  const own = given === undefined ? accountOfName(name) : given;
+  if (!own) return '';
+  const account = escText(own);
   return `<span class="tag acct"><span class="kd" role="img" aria-label="compte"><svg viewBox="0 0 20 20" aria-hidden="true">${ACCOUNT}</svg></span>${account}</span>`;
 }

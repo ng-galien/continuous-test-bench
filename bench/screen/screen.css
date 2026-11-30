@@ -251,6 +251,11 @@ h3 { font-size: 14px; font-weight: 600; margin: 0; }
 .group { border: 1px solid var(--line); border-radius: var(--radius); margin-top: 8px; background: var(--surface); }
 .group-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 7px 10px; border-bottom: 1px solid var(--line); background: var(--surface-2); font-size: 12.5px; }
 .group-head strong { font-weight: 600; font-size: 13px; }
+.group.designated { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); }
+.figure-name .lg { flex: none; }
+.figure-name:has(> .lg) { white-space: nowrap; }
+.figure:has(> .figure-name > .lg) { flex-basis: auto; }
+.acct-line > span { white-space: nowrap; }
 .diff { display: grid; grid-template-columns: 1fr 1fr; }
 .diff > div { padding: 7px 10px; min-width: 0; }
 .diff > div + div { border-left: 1px solid var(--line); }

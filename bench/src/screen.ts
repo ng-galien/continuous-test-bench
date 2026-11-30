@@ -1,14 +1,16 @@
 import fs from 'node:fs';
 import http from 'node:http';
-import { stripTypeScriptTypes } from 'node:module';
+import { createRequire, stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { describeAction, kindOf } from './driver.ts';
 import type { HttpAction } from './http.ts';
 import { toSpan } from './live.ts';
 import { httpStepView, plumbing, serverFunctions } from './thread.ts';
 import { deviationKey, groupDeviations } from './compare.ts';
-import { appRunName, loadProject, loadRules, ports, root, runDir, type Contract, type Rules } from './config.ts';
+import { appRunName, listen, loadProject, loadRules, ports, runDir, type Contract, type Rules } from './config.ts';
+import { servedHost } from './settings/bench-config.ts';
 import { all, connect, one } from './db.ts';
 import { BenchError, withTimeout } from './common.ts';
 import { feedback, settleFeedback } from './feedback.ts';
@@ -39,10 +41,13 @@ class ProjectsSourceProvider implements SourceProvider {
   }
 }
 
-const monacoDir = path.join(root, 'node_modules', 'monaco-editor', 'min');
+/** Dossier d'un paquet installé, trouvé par la résolution de modules de Node : checkout comme paquet installé. */
+const requireOf = createRequire(import.meta.url);
+const packageOf = (name: string) => path.dirname(requireOf.resolve(`${name}/package.json`));
+const monacoDir = path.join(packageOf('monaco-editor'), 'min');
 const fontDirs: Record<string, string> = {
-  sans: path.join(root, 'node_modules', '@fontsource', 'ibm-plex-sans', 'files'),
-  mono: path.join(root, 'node_modules', '@fontsource', 'ibm-plex-mono', 'files'),
+  sans: path.join(packageOf('@fontsource/ibm-plex-sans'), 'files'),
+  mono: path.join(packageOf('@fontsource/ibm-plex-mono'), 'files'),
 };
 const assetTypes: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
@@ -74,7 +79,8 @@ function serveFile(res: http.ServerResponse, dir: string, rel: string): boolean 
   return true;
 }
 
-const staticDir = path.join(root, 'bench', 'screen');
+/** Page de l'écran, à côté du dossier de ce module : bench/screen dans le checkout, dist/screen dans le paquet. */
+const staticDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'screen');
 /** Fichiers de la page, relus à chaque requête : un module nouveau de bench/screen est servi sans relance de l'écran. */
 function staticFile(pathname: string): string | null {
   if (pathname === '/') return 'index.html';
@@ -135,6 +141,81 @@ async function probe(url: string, init: RequestInit | undefined, pidName: string
 }
 
 const outcomeOrder = ['clean', 'deviations', 'failed', 'interrupted', 'error'];
+
+/** Hôte d'une adresse dans une URL : une adresse IPv6 entre crochets. */
+const hostOf = (address: string) => (address.includes(':') ? `[${address}]` : address);
+
+/**
+ * Adresse d'un fichier des comptes réduite à son origine et à son chemin : identifiants, chaîne de requête et fragment
+ * retirés, masked vrai quand l'adresse en portait ; adresse null quand elle est illisible.
+ */
+export function reducedAddress(raw: unknown): { address: string | null; masked: boolean } {
+  if (typeof raw !== 'string' || !raw.trim()) return { address: null, masked: false };
+  const text = raw.trim();
+  if (/[\s\u0000-\u001f\\]/.test(text)) return { address: null, masked: true };
+  const cut = text.search(/[?#]/);
+  const masked = cut >= 0;
+  const head = masked ? text.slice(0, cut) : text;
+  const absolute = /^([a-z][a-z0-9+.-]*:)?\/\/([^/]*)(.*)$/i.exec(head);
+  if (absolute) {
+    const [, scheme = '', authority, rest] = absolute;
+    const at = authority.lastIndexOf('@');
+    const host = at >= 0 ? authority.slice(at + 1) : authority;
+    if (!host || (scheme && !/^https?:$/i.test(scheme))) return { address: null, masked: true };
+    return { address: `${scheme}//${host}${rest}`, masked: masked || at >= 0 };
+  }
+  if (/[:@]/.test(head)) return { address: null, masked: true };
+  return { address: head, masked };
+}
+
+export type AccountView = {
+  name: string;
+  method: 'oauth' | 'token' | 'hurl' | 'browser' | 'anonyme' | null;
+  label: string | null;
+  address: string | null;
+  masked: boolean;
+  session: { at: string; renewed: boolean; kept: boolean } | null;
+};
+
+/**
+ * Façon de connexion d'un compte, lue dans le fichier des comptes du projet sans valeur secrète : la façon, le grant
+ * OAuth, l'en-tête d'un jeton fixe, le fichier Hurl, l'adresse réduite de l'émetteur, du point de jeton ou du premier goto.
+ * Le fichier des secrets n'est pas lu ; jeton, client, secret, identifiants et valeurs des actions ne sont pas retenus.
+ */
+export function accountView(contract: Pick<Contract, 'accounts'>, name: string): AccountView {
+  const view: AccountView = { name, method: null, label: null, address: null, masked: false, session: null };
+  let spec: any;
+  try {
+    spec = contract.accounts ? JSON.parse(fs.readFileSync(contract.accounts, 'utf8'))?.[name] : undefined;
+  } catch {
+    return view;
+  }
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return view;
+  const take = (raw: unknown) => {
+    const r = reducedAddress(raw);
+    view.address = r.address;
+    view.masked = r.masked;
+  };
+  if (spec.oauth && typeof spec.oauth === 'object') {
+    view.method = 'oauth';
+    view.label = `OAuth 2, ${typeof spec.oauth.grant === 'string' ? spec.oauth.grant : 'grant inconnu'}`;
+    take(spec.oauth.issuer ?? spec.oauth.token);
+  } else if ('token' in spec) {
+    view.method = 'token';
+    view.label = `jeton fixe, en-tête ${typeof spec.header === 'string' && /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(spec.header) ? spec.header : 'Authorization'}`;
+  } else if (typeof spec.hurl === 'string') {
+    view.method = 'hurl';
+    view.label = `suite Hurl ${/^[A-Za-z0-9._\/-]+\.hurl$/.test(spec.hurl) ? spec.hurl : ''}`.trim();
+  } else if (Array.isArray(spec.browser)) {
+    view.method = 'browser';
+    view.label = 'connexion de navigateur';
+    take(spec.browser.find((a: any) => a && typeof a.goto === 'string')?.goto);
+  } else {
+    view.method = 'anonyme';
+    view.label = 'anonyme';
+  }
+  return view;
+}
 
 export class Screen {
   pool: pg.Pool;
@@ -208,7 +289,7 @@ export class Screen {
   async refreshProbes() {
     await this.refreshProjects().catch(() => {});
     const [bench, ...apps] = await Promise.all([
-      probe(`http://127.0.0.1:${ports.mcp}/mcp`, { method: 'GET' }, 'bench'),
+      probe(`http://${hostOf(servedHost)}:${ports.mcp}/mcp`, { method: 'GET' }, 'bench'),
       ...this.projects.map((p) => probe(p.contract.baseUrl + p.contract.health, undefined, appRunName(p.name)).then((x) => ({ ...x, url: p.contract.baseUrl }))),
     ]);
     this.probes = { bench, apps: Object.fromEntries(this.projects.map((p, i) => [p.name, apps[i]])) };
@@ -273,7 +354,7 @@ export class Screen {
 
   async snapshot() {
     await this.refreshProjects();
-    const [activeProducts, state, changes, proposals, journeys, references, runs, feedback, events, decisions, changeCounts] = await Promise.all([
+    const [activeProducts, state, changes, proposals, journeys, references, runs, feedback, events, decisions, changeCounts, outcomeCounts] = await Promise.all([
       products(this.reader),
       one<any>(this.reader, 'select to_jsonb(b) as s from bench_state b where id = 1'),
       all<any>(
@@ -287,7 +368,7 @@ export class Screen {
                 v.decision, v.validated_by, v.reason as decision_reason, v.at as decided_at
            from proposal p left join project x on x.id = p.project_id left join validation v on v.proposal_id = p.id order by p.id`,
       ),
-      all<any>(this.reader, `select j.id, j.unit_id, x.name as project, j.name, j.title, jsonb_array_length(j.definition->'actions') as steps, j.definition->'actions'->0 ? 'request' as http, j.created_at from journey j left join project x on x.id = j.project_id order by j.name`),
+      all<any>(this.reader, `select j.id, j.unit_id, x.name as project, j.name, j.account, j.title, jsonb_array_length(j.definition->'actions') as steps, j.definition->'actions'->0 ? 'request' as http, j.created_at from journey j left join project x on x.id = j.project_id order by j.name`),
       all<any>(
         this.reader,
         `select r.id, r.journey_id, r.created_at, r.replaced_at, r.replaced_by, r.proposal_id, p.kind, p.proposed_by, v.validated_by, v.reason
@@ -322,6 +403,7 @@ export class Screen {
            from validation v join proposal p on p.id = v.proposal_id left join project x on x.id = p.project_id order by v.id desc limit 40`,
       ),
       all<any>(this.reader, `select x.name as project, count(*)::int as n from code_change c left join project x on x.id = c.project_id group by x.name`),
+      all<{ journey_id: number; outcome: string; n: number }>(this.reader, `select journey_id, outcome, count(*)::int as n from run where outcome is not null group by journey_id, outcome`),
     ]);
 
     const bench = state?.s ?? null;
@@ -407,7 +489,8 @@ export class Screen {
         running: activeRuns.find((r) => r.journey === j.name && (!r.project || r.project === j.project)) ?? null,
         lastRun: last ? { id: last.id, at: last.finished_at, outcome: last.outcome, trigger: last.trigger, by: last.requested_by, deviations: last.deviations, error: last.error } : null,
         history: own.slice(0, 40).reverse().map((r) => ({ id: r.id, outcome: r.outcome, at: r.started_at, trigger: r.trigger })),
-        counts: Object.fromEntries(outcomeOrder.map((o) => [o, own.filter((r) => r.outcome === o).length])),
+        account: j.account ?? null,
+        counts: Object.fromEntries(outcomeOrder.map((o) => [o, outcomeCounts.find((c) => c.journey_id === j.id && c.outcome === o)?.n ?? 0])),
         references: refs.map((r) => ({
           id: r.id,
           state: r.replaced_at ? 'remplacé' : 'référence',
@@ -506,7 +589,8 @@ export class Screen {
       this.reader,
       `select (select coalesce(max(id), 0) from response) || ':' || (select coalesce(max(id), 0) from reference) || ':' ||
               (select coalesce(string_agg(selection_capture_id::text, ',' order by id), '') from reference where replaced_at is null) ||
-              ':' || (select coalesce(max(observed_at)::text, '') from source_head) as k`,
+              ':' || (select coalesce(max(observed_at)::text, '') from source_head) ||
+              ':' || coalesce((select md5(coalesce(jsonb_path_query_array(projects, '$[*].serverLoaded')::text, '')) from bench_state where id = 1), '') as k`,
     );
     const k = `${key?.k}|${this.projects.map((p) => `${p.id}:${p.dir}`).join(',')}`;
     if (this.coverageCache && this.coverageCache.key === k) return this.coverageCache.value;
@@ -539,11 +623,15 @@ export class Screen {
       const fns = map.files.flatMap((f) => f.functions);
       const lines = map.files.reduce((n, f) => n + f.lines, 0);
       const exercised = map.files.reduce((n, f) => n + f.exercised, 0);
+      const sum = (k: 'byStep' | 'startupOnly' | 'notAttested') => map.files.reduce((n, f) => n + ((f as any)[k] ?? 0), 0);
       return {
         key: k,
         exercisedShare: lines ? Math.round((exercised / lines) * 1000) / 10 : 0,
         lines,
         exercised,
+        byStep: sum('byStep'),
+        startupOnly: sum('startupOnly'),
+        notAttested: sum('notAttested'),
         functions: fns.length,
         functionsHit: fns.filter((f) => f.exercised > 0).length,
         journeys: Object.keys(map.journeys),
@@ -597,7 +685,12 @@ export class Screen {
   }
 
   private async proposalView(id: number) {
-    const owner = await one<{ project: string }>(this.reader, 'select x.name as project from proposal p join project x on x.id = p.project_id where p.id = $1', [id]);
+    const owner = await one<{ project: string; project_id: number; account: string | null; started_at: Date | null; finished_at: Date | null }>(
+      this.reader,
+      `select x.name as project, p.project_id, p.definition->>'account' as account, c.started_at, c.finished_at
+         from proposal p join project x on x.id = p.project_id left join capture c on c.id = p.capture_id where p.id = $1`,
+      [id],
+    );
     const rules = this.rulesOf(owner?.project);
     const d: any = await proposalDetail(this.reader, rules, id);
     const groups: any[] = [];
@@ -610,7 +703,23 @@ export class Screen {
         for (const f of x.changed_functions || []) if (!g.functions.some((y: any) => y.file === f.file && y.function === f.function)) g.functions.push(f);
       } else groups.push({ key, ids: [x.id], steps: [x.step], measure: x.measure, class: x.class, kind: x.kind, before: x.before, after: x.after, explanation: x.explanation, functions: [...(x.changed_functions || [])] });
     }
-    return { ...d.proposal, project: owner?.project ?? null, variables: d.variables, groups: groups.map(({ key, ...g }) => g), steps: d.steps };
+    const account = await this.accountOf(owner?.project_id, owner?.account, owner?.finished_at ?? null, owner?.started_at ?? null);
+    return { ...d.proposal, project: owner?.project ?? null, account, variables: d.variables, groups: groups.map(({ key, ...g }) => g), steps: d.steps };
+  }
+
+  /** Compte d'un parcours ou d'une proposition : façon de connexion sans valeur secrète, session obtenue avant `until`. */
+  async accountOf(projectId: number | null | undefined, name: string | null | undefined, until: Date | null, since: Date | null): Promise<AccountView | null> {
+    if (!name) return null;
+    const project = this.projects.find((p) => p.id === projectId);
+    const view = project ? accountView(project.contract, name) : { name, method: null, label: null, address: null, masked: false, session: null };
+    const row = await one<{ at: Date; renewed: boolean | null }>(
+      this.reader,
+      `select at, (detail->>'renewed')::boolean as renewed from loop_event
+        where kind = 'account-session' and project_id = $1 and detail->>'account' = $2 and ($3::timestamptz is null or at <= $3) order by id desc limit 1`,
+      [projectId ?? null, name, until],
+    );
+    if (row) view.session = { at: row.at.toISOString(), renewed: Boolean(row.renewed), kept: Boolean(since && row.at < since) };
+    return view;
   }
 
   /** Fil d'un parcours HTTP : sa dernière exécution close, sinon sa référence, sinon sa proposition en attente. */
@@ -645,7 +754,9 @@ export class Screen {
     const spans = steps.length
       ? await all<any>(this.reader, `select * from span where source = 'server' and trace_id = any($1) order by start_ns`, [steps.map((s) => s.trace_id)])
       : [];
-    const common = await plumbing(this.reader, (await one<{ project_id: number }>(this.reader, 'select project_id from journey where name = $1', [name]))?.project_id ?? 0);
+    const owner = await one<{ project_id: number; account: string | null }>(this.reader, 'select project_id, account from journey where name = $1', [name]);
+    const common = await plumbing(this.reader, owner?.project_id ?? 0);
+    const account = await this.accountOf(owner?.project_id, owner?.account, run?.finished_at ?? fallback?.created_at ?? null, run?.started_at ?? null);
     const variables = (await one<{ variables: Record<string, string> }>(this.reader, 'select variables from capture where id = $1', [captureId]))?.variables ?? {};
     const designated = steps.flatMap((s) => s.found.flatMap((d: any) => d.functions ?? []))[0] ?? null;
     return {
@@ -653,6 +764,7 @@ export class Screen {
       source: run
         ? { kind: 'run', run: run.id, trigger: run.trigger, by: run.requested_by, change: run.change_id, outcome: run.outcome, error: run.error, at: run.finished_at }
         : { kind: fallback.origin, at: fallback.created_at },
+      account,
       durationMs: steps.reduce((n, s) => n + s.duration_ms, 0),
       designated: designated ? { file: designated.file, function: designated.function, line: designated.lines?.[0] ?? null } : null,
       display: steps.some((s) => s.display)
@@ -777,7 +889,8 @@ export class Screen {
       if (req.method === 'GET' && m) return json(res, 200, await this.runDetail(Number(m[1])));
       if (req.method === 'POST' && url.pathname.startsWith('/api/')) {
         const host = req.headers.host || '';
-        if (!/^(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(host) || req.headers.origin !== `http://${host}`) {
+        const name = host.replace(/:\d+$/, '');
+        if (!/:\d+$/.test(host) || ![hostOf(listen), '127.0.0.1', 'localhost', '[::1]'].includes(name) || req.headers.origin !== `http://${host}`) {
           return json(res, 403, { error: 'Geste accepté depuis l\'écran de suivi seulement.' });
         }
         if (!String(req.headers['content-type'] || '').startsWith('application/json')) return json(res, 415, { error: 'Corps JSON attendu.' });
@@ -835,7 +948,7 @@ function slimProposal(p: any) {
 
 /** Fil des exécutions en direct : relayé tel quel depuis le banc, qui le tient en mémoire. */
 function relayLive(req: http.IncomingMessage, res: http.ServerResponse) {
-  const upstream = http.get({ host: '127.0.0.1', port: ports.mcp, path: '/live' }, (live) => {
+  const upstream = http.get({ host: servedHost, port: ports.mcp, path: '/live' }, (live) => {
     if (live.statusCode !== 200) {
       live.resume();
       return json(res, 503, { error: 'Banc injoignable.' });
@@ -874,7 +987,7 @@ export async function startScreen(port = ports.screen) {
   const server = http.createServer((req, res) => void screen.handle(req, res));
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '127.0.0.1', resolve);
+    server.listen(port, listen, resolve);
   });
   let busy = false;
   const loop = setInterval(async () => {
@@ -911,5 +1024,5 @@ export async function startScreen(port = ports.screen) {
   };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
-  return { url: `http://127.0.0.1:${port}/`, server };
+  return { url: `http://${hostOf(listen)}:${port}/`, server };
 }
