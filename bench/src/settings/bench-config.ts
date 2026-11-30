@@ -52,10 +52,7 @@ export class BenchConfigError extends Error {
   }
 }
 
-/**
- * Adresse où le serveur MCP et l'écran écoutent réellement, et que visent leurs clients : 127.0.0.1 tant qu'ils ne
- * prennent pas `listen` en paramètre. Le récepteur OTLP écoute sur `listen`.
- */
+/** Adresse par défaut de `listen`. Les serveurs du banc écoutent sur `listen` ; ses clients la visent. */
 export const servedHost = '127.0.0.1';
 
 const loopbackExpected =

@@ -26,7 +26,7 @@ import {
 } from '../src/config.ts';
 import { doctor } from '../src/doctor.ts';
 import { probeBench } from '../src/health.ts';
-import { describeConfig, flatConfig, isLoopback, servedHost, urlHost } from '../src/settings/bench-config.ts';
+import { describeConfig, flatConfig, isLoopback, urlHost } from '../src/settings/bench-config.ts';
 import { portCollisions } from '../src/settings/ports.ts';
 import { readSecrets } from '../src/settings/secrets.ts';
 import { rulesInForce, rulesText } from '../src/display/config.ts';
@@ -45,11 +45,11 @@ const logOf = (name: string) => path.join(runDir, `${name}.log`);
 /** Fichiers du démon et de la commande, de même extension que ce module (source ou code construit). */
 const here = fileURLToPath(import.meta.url);
 const daemonFile = fileURLToPath(new URL(`../src/daemon${path.extname(here)}`, import.meta.url));
-const benchUrl = `http://${servedHost}:${ports.mcp}`;
-const screenUrl = `http://${servedHost}:${ports.screen}/`;
+const benchUrl = `http://${urlHost(listen)}:${ports.mcp}`;
+const screenUrl = `http://${urlHost(listen)}:${ports.screen}/`;
 const apiHost = benchConfig.config.api.listen;
 /** Adresse que visent les clients de l'API : la boucle locale quand elle écoute sur toutes les adresses. */
-const apiUrl = `http://${urlHost(apiHost === '0.0.0.0' || apiHost === '::' ? servedHost : apiHost)}:${ports.api}/api/v1`;
+const apiUrl = `http://${urlHost(apiHost === '0.0.0.0' || apiHost === '::' ? '127.0.0.1' : apiHost)}:${ports.api}/api/v1`;
 const apiOffMachine = () => !isLoopback(apiHost) && apiHost !== 'localhost';
 const apiOffMachineNote = `écoute de l'API sur ${apiHost}, hors de la boucle locale : règle provisoire, un banc joignable hors de la machine attend la décision du propriétaire`;
 /** Fichier d'une commande livrée à côté de ctb, de même extension que ce module. */
@@ -206,7 +206,7 @@ async function up() {
   }
   if (!alive('screen')) launch('screen', process.execPath, [here, 'screen'], root, env);
   if (!(await waitFor(screenUrl, undefined, 10000))) throw new Error(`l'écran de suivi ne répond pas : voir ${logOf('screen')}`);
-  console.log(`base, banc, applications et écran de suivi en marche (${Date.now() - t0} ms)`);
+  console.log(`base, banc, API, applications et écran de suivi en marche (${Date.now() - t0} ms)`);
   for (const p of projects) if (p.contract) console.log(`  ${p.name.padEnd(16)} ${p.contract.baseUrl}`);
   if (!projects.length) console.log('  aucun projet : ctb project add <dossier>');
   console.log(`  serveur MCP      ${benchUrl}/mcp`);
@@ -214,7 +214,6 @@ async function up() {
   if (apiOffMachine()) console.log(`  ${apiOffMachineNote}`);
   console.log(`  écran de suivi   ${screenUrl}`);
   console.log(`  journaux         ${runDir}`);
-  if (listen !== servedHost) console.log(`  écoute           ${listen} configurée : le récepteur OTLP y écoute ; le serveur MCP et l'écran écoutent encore sur ${servedHost}`);
 }
 
 async function down() {
@@ -422,7 +421,6 @@ async function configCommand() {
   }
   console.log(`fichier : ${benchConfig.file ?? 'aucun'}`);
   for (const line of describeConfig(benchConfig)) console.log(line);
-  if (listen !== servedHost) console.log(`écoute ${listen} configurée : le récepteur OTLP y écoute ; le serveur MCP et l'écran écoutent encore sur ${servedHost}`);
   if (apiOffMachine()) console.log(apiOffMachineNote);
 }
 
