@@ -157,6 +157,62 @@ test('capture sensible : née d\'une requête qui porte un secret ou employée d
   assert.deepEqual(hideIn({ body: { token: 'abcd1234' }, headers: 'Bearer abcd1234', list: 'liste-1' }, hidden), { body: { token: '{{token}}' }, headers: 'Bearer {{token}}', list: 'liste-1' });
 });
 
+test('capture sensible par nature : jeton en paramètre d\'adresse, réponse d\'une requête à secret sous un nom neutre, forme JWT ; identifiant ordinaire lisible', async () => {
+  const { sensitiveNames, hiddenValues, hideIn, isCredentialName } = await import('../src/http.ts');
+  const origin = 'http://127.0.0.1:4461';
+  const steps = parseHurl(
+    `# Se connecter\nPOST ${origin}/login\n{"password": "{{pw}}"}\nHTTP 200\n[Captures]\nk: jsonpath "$.key"\nrefresh: jsonpath "$.refresh"\n\n` +
+      `# Ouvrir un lien\nGET ${origin}/share\nHTTP 200\n[Captures]\nt: jsonpath "$.link"\ncarnet: jsonpath "$.carnet.id"\nauthor: jsonpath "$.author"\nsessionCount: jsonpath "$.sessionCount"\njeton: jsonpath "$.data.access_token"\nsid: cookie "connect.sid"\n\n` +
+      `# Lire le carnet\nGET ${origin}/carnets/{{carnet}}?token={{t}}&page=2\nHTTP 200\n`,
+    origin,
+  );
+  const names = sensitiveNames(steps, { pw: 'mot-de-passe' });
+  assert.deepEqual(names.sort(), ['jeton', 'k', 'refresh', 'sid', 't']);
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl';
+  const values = { k: 'cle-123456', refresh: 'rf-123456', t: 'lien-abcdef', carnet: 'carnet-1234', author: 'Alice Martin', sessionCount: '12345', jeton: 'acces-9876', sid: 's%3Aabcd', any: jwt };
+  const hidden = hiddenValues(names, values);
+  assert.deepEqual(Object.keys(hidden).sort(), ['any', 'jeton', 'k', 'refresh', 'sid', 't']);
+  const url = `${origin}/carnets/carnet-1234?token=lien-abcdef&page=2`;
+  assert.equal(hideIn(url, hidden), `${origin}/carnets/carnet-1234?token={{t}}&page=2`);
+  assert.deepEqual(hideIn({ who: 'Alice Martin', n: '12345', bearer: jwt }, hidden), { who: 'Alice Martin', n: '12345', bearer: '{{any}}' });
+  for (const n of ['token', 'access_token', 'X-Api-Key', 'connect.sid', 'Authorization', 'refreshToken', 'session']) assert.ok(isCredentialName(n), n);
+  for (const n of ['author', 'sessionCount', 'authorId', 'carnet', 'keyboard', 'tokenizer']) assert.ok(!isCredentialName(n), n);
+});
+
+test('une capture employée comme accréditation dans un cookie, un champ ou une clé JSON est sensible', async () => {
+  const { sensitiveNames } = await import('../src/http.ts');
+  const action = (request: any, capture?: any) => ({ alias: 'x', request: { method: 'POST', path: '/x', ...request }, ...(capture ? { capture } : {}) });
+  const steps = [
+    action({}, { a: { query: 'jsonpath "$.a"' }, b: { query: 'jsonpath "$.b"' }, c: { query: 'jsonpath "$.c"' }, d: { query: 'jsonpath "$.d"' }, e: { query: 'jsonpath "$.e"' }, id: { query: 'jsonpath "$.id"' } }),
+    action({ cookies: { theme: '${a}' } }),
+    action({ form: { api_key: '${b}', name: '${id}' } }),
+    action({ body: '{"refresh_token": "${c}", "id": "${id}"}', bodyType: 'json' }),
+    action({ headers: { 'X-CSRF-Token': '${d}' } }),
+    action({ json: { secret: '${e}', list: '${id}' } }),
+  ];
+  assert.deepEqual(sensitiveNames(steps, {}).sort(), ['a', 'b', 'c', 'd', 'e']);
+});
+
+test('pas HTTP sans couverture serveur : l\'avertissement porte la raison donnée par l\'inspecteur', async () => {
+  const http = await import('node:http');
+  const { HttpClient } = await import('../src/http.ts');
+  const server = http.createServer((_req, res) => res.end('ok'));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const pool = { query: async () => ({ rows: [{ n: 1 }] }) } as any;
+  const [entry] = parseHurl(`# Lire\nGET ${origin}/x\n`, origin);
+  try {
+    const missed = { hold: async () => {}, release: async () => Object.assign([], { missed: 'inspecteur non joint (fetch failed)' }) } as any;
+    const a = await new HttpClient().step({ action: entry, contract: { baseUrl: origin, sources: [] } as any, pool, server: missed, variables: {} });
+    assert.ok(a.warnings.includes('couverture serveur absente : inspecteur non joint (fetch failed)'), a.warnings.join(' | '));
+    const silent = { hold: async () => {}, release: async () => [] } as any;
+    const b = await new HttpClient().step({ action: entry, contract: { baseUrl: origin, sources: [] } as any, pool, server: silent, variables: {} });
+    assert.ok(b.warnings.includes('couverture serveur absente : inspecteur non joint'));
+  } finally {
+    server.close();
+  }
+});
+
 test('une valeur ignorée de même forme aux deux passages se signale avec sa forme', async () => {
   const { sameShape } = await import('../src/hurl.ts');
   assert.equal(sameShape('jsonpath "$.addedAt"', { addedAt: '2026-11-21T10:00:00.000Z' }, {}, { addedAt: '2026-11-21T11:00:00.000Z' }, {}), 'isIsoDate');

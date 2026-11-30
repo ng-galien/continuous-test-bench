@@ -3,7 +3,7 @@ import { chromium, type Browser, type BrowserContext, type CDPSession, type Page
 import type { Contract } from './config.ts';
 import type { Measures, NetworkEntry } from './compare.ts';
 import type { V8Script } from './coverage.ts';
-import type { ScriptWithSource, ServerCoverage } from './inspector.ts';
+import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspector.ts';
 import type { Runner, StepOptions, StepResult } from './driver.ts';
 import { insertSpans, type SpanRow } from './otlp.ts';
 import { urlToSource } from './sources.ts';
@@ -98,7 +98,7 @@ export const actionTimeoutAfterCauseMs = Number(process.env.CTB_ACTION_TIMEOUT_A
 type Tracked = { entry: NetworkEntry; started: number; request: Request };
 
 /** Détenteur de la fenêtre du serveur pour une page : un pas, ou la page hors de ses pas. */
-type Holder = { traceId: string | null; keep: boolean; scripts: ScriptWithSource[] };
+type Holder = { traceId: string | null; keep: boolean; scripts: ScriptWithSource[]; missed?: string };
 
 /**
  * Requêtes d'une page vers l'application, retenues par Chromium (CDP Fetch) jusqu'à ce que la page détienne la fenêtre
@@ -170,8 +170,9 @@ class AppRequests {
     this.releasing = (async () => {
       if (holder.traceId && this.pool && !this.closed) await waitForServerSpans(this.pool, holder.traceId, this.finished.get(holder.traceId) ?? 0);
       if (this.open.size || this.holding !== holder) return;
-      const scripts = this.server ? await this.server.release(holder, this.keepSource) : [];
+      const scripts: TakenCoverage = this.server ? await this.server.release(holder, this.keepSource) : [];
       if (holder.keep) holder.scripts.push(...scripts);
+      if (holder.keep && scripts.missed) holder.missed ??= scripts.missed;
       if (this.holding === holder) this.holding = null;
     })().finally(() => {
       this.releasing = null;
@@ -191,11 +192,11 @@ class AppRequests {
   }
 
   /** Clôt le pas : sa fenêtre est rendue après ses traces ; les requêtes tardives de la page gardent sa trace, hors du pas. */
-  async end(holder: Holder): Promise<ScriptWithSource[]> {
+  async end(holder: Holder): Promise<TakenCoverage> {
     this.current = { traceId: holder.traceId, keep: false, scripts: [] };
     await this.turn;
     while (this.holding === holder) await this.drain();
-    return holder.scripts;
+    return Object.assign(holder.scripts, holder.missed ? { missed: holder.missed } : {});
   }
 
   /** Page fermée : une fenêtre détenue est rendue, les requêtes retenues ne partent plus. */
@@ -528,7 +529,7 @@ export class Tab implements Runner {
       }),
     ];
     await insertSpans(pool, spans);
-    if (!Object.values(coverage).some((c) => c.side === 'server') && expectedServer) warnings.push('couverture serveur absente : inspecteur non joint');
+    if (!Object.values(coverage).some((c) => c.side === 'server') && expectedServer) warnings.push(`couverture serveur absente : ${serverScripts.missed ?? 'inspecteur non joint'}`);
     return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
   }
 }

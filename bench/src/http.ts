@@ -3,6 +3,7 @@ import type { HttpExchange, Measures, NetworkEntry, Variables } from './compare.
 import type { Contract } from './config.ts';
 import type { Runner, StepOptions, StepResult } from './driver.ts';
 import { aliasMax, captureText, captureValue, check, type CheckResult, type HurlCapture, type HurlEntry, type Response } from './hurl.ts';
+import type { TakenCoverage } from './inspector.ts';
 import { insertSpans } from './otlp.ts';
 import { urlToSource } from './sources.ts';
 import { hex, mapCoverage, waitForServerSpans } from './step-trace.ts';
@@ -263,15 +264,74 @@ export class HttpClient implements Runner {
         attributes: { 'http.request.method': r.method, 'url.path': r.path, 'http.response.status_code': status },
       },
     ]);
-    if (!failure && !Object.values(coverage).some((c) => c.side === 'server')) warnings.push('couverture serveur absente : inspecteur non joint');
+    if (!failure && !Object.values(coverage).some((c) => c.side === 'server')) warnings.push(`couverture serveur absente : ${(serverScripts as TakenCoverage).missed ?? 'inspecteur non joint'}`);
     const measures: Measures = { url: contract.baseUrl + shownPath, aria: [], text: [], network, console: [], pageHeight: 0, durationMs, http: exchange };
     return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
   }
 }
 
+/** Noms d'accréditation entiers, comparés sans casse ni séparateur (access_token, X-Api-Key, connect.sid). */
+const credentialNames = new Set([
+  'token', 'jwt', 'bearer', 'secret', 'password', 'passwd', 'pwd', 'passphrase', 'apikey', 'accesskey', 'secretkey', 'privatekey',
+  'sid', 'sessid', 'phpsessid', 'jsessionid', 'connectsid', 'session', 'sessionid', 'auth', 'authorization', 'credential', 'credentials',
+  'signature', 'sig', 'otp', 'cookie', 'setcookie',
+]);
+const credentialEndings = ['token', 'secret', 'password', 'apikey', 'sessionid'];
+
+/** Le nom désigne une accréditation : nom entier de la liste, ou nom qui finit par token, secret, password, apikey, sessionid. */
+export function isCredentialName(name: string): boolean {
+  const n = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return Boolean(n) && (credentialNames.has(n) || credentialEndings.some((e) => n.endsWith(e)));
+}
+
+/** La source d'une capture rend un jeton : cookie, en-tête ou dernière clé d'un chemin JSON nommés comme une accréditation. */
+function credentialSource(c: HttpCapture): boolean {
+  const text = 'query' in c ? c.query : 'json' in c ? `jsonpath "${c.json}"` : `header "${c.header}"`;
+  const kind = /^\s*(\w+)/.exec(text)?.[1] ?? '';
+  const arg = /"((?:[^"\\]|\\.)*)"/.exec(text)?.[1] ?? '';
+  if (kind === 'cookie') return true;
+  if (kind === 'header') return isCredentialName(arg);
+  if (kind === 'jsonpath') {
+    const last = /([A-Za-z0-9_-]+)['"\]]*\s*$/.exec(arg.replace(/\\"/g, '"'))?.[1];
+    return Boolean(last && isCredentialName(last));
+  }
+  return false;
+}
+
+const decoded = (text: string) => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+};
+
+/** Variables employées comme accréditation dans une requête : en-tête, cookie, paramètre d'adresse, champ ou clé JSON nommés comme une accréditation. */
+function credentialUses(r: HttpAction['request']): string[] {
+  const uses = (text: string) => [...text.matchAll(/\$\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]);
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(r.headers ?? {})) if (isCredentialName(k)) out.push(...uses(v));
+  for (const v of Object.values(r.cookies ?? {})) out.push(...uses(v));
+  for (const [k, v] of Object.entries(r.form ?? {})) if (isCredentialName(k)) out.push(...uses(v));
+  const pairs = (text: string) => {
+    for (const m of text.matchAll(/(?:^|[?&])([^=&?#]+)=([^&#]*)/g)) if (isCredentialName(decoded(m[1]))) out.push(...uses(m[2]));
+  };
+  pairs(r.path.includes('?') ? r.path.slice(r.path.indexOf('?')) : '');
+  const keyed = (text: string) => {
+    for (const m of text.matchAll(/"([^"]+)"\s*:\s*"([^"]*)"/g)) if (isCredentialName(m[1])) out.push(...uses(m[2]));
+  };
+  if (r.json !== undefined) keyed(JSON.stringify(r.json));
+  if (r.body !== undefined) {
+    keyed(r.body);
+    if (r.bodyType !== 'json') pairs(r.body);
+  }
+  return out;
+}
+
 /**
- * Variables sensibles d'un parcours HTTP : captures d'un pas dont la requête porte un secret, variables employées dans
- * un en-tête d'autorisation. Leur valeur se masque comme celle d'un secret dans ce que le banc écrit et montre.
+ * Variables sensibles d'un parcours HTTP : captures d'un pas dont la requête porte un secret ; variables employées dans
+ * un en-tête d'autorisation ou comme accréditation ailleurs (cookie, paramètre d'adresse, champ, clé JSON) ; captures
+ * dont le nom ou la source désigne un jeton. Leur valeur se masque comme celle d'un secret dans ce que le banc écrit et montre.
  */
 export function sensitiveNames(actions: unknown[], secrets: Record<string, string>): string[] {
   const names = new Set<string>();
@@ -282,13 +342,18 @@ export function sensitiveNames(actions: unknown[], secrets: Record<string, strin
     const sent = JSON.stringify([r.path, r.headers ?? {}, r.body ?? '', r.json ?? null, r.form ?? {}, r.cookies ?? {}]);
     if (uses(sent).some((n) => n in secrets)) for (const name of Object.keys(a.capture ?? {})) names.add(name);
     for (const [k, v] of Object.entries(r.headers ?? {})) if (/^(proxy-)?authorization$/i.test(k)) for (const n of uses(v)) if (!(n in secrets)) names.add(n);
+    for (const n of credentialUses(r)) if (!(n in secrets)) names.add(n);
+    for (const [name, from] of Object.entries(a.capture ?? {})) if (isCredentialName(name) || credentialSource(from)) names.add(name);
   }
   return [...names];
 }
 
-/** Valeurs à masquer : celles des variables sensibles connues. */
+/** Valeur de forme JWT : trois segments base64url, le premier un en-tête JSON. */
+const jwtShape = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/;
+
+/** Valeurs à masquer : celles des variables sensibles connues, et toute valeur de forme JWT. */
 export const hiddenValues = (names: string[], values: Record<string, string>) =>
-  Object.fromEntries(names.filter((n) => values[n]).map((n) => [n, values[n]]));
+  Object.fromEntries(Object.entries(values).filter(([n, v]) => v && (names.includes(n) || (typeof v === 'string' && jwtShape.test(v)))));
 
 /** Valeur JSON dont chaque valeur masquée est remplacée par {{nom}}. */
 export function hideIn<T>(value: T, hidden: Record<string, string>): T {
