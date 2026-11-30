@@ -4,6 +4,7 @@ import { iso, isoOf, type ApiDb } from '../db.ts';
 import { notFound } from '../errors.ts';
 import { decodeCursor, pageOf, type Page } from '../pagination.ts';
 import { link } from '../router.ts';
+import { projectSources } from './states.ts';
 
 /** Produits et projets. */
 
@@ -72,7 +73,7 @@ function projectOut(r: any) {
           updatedAt: iso(r.state_at),
         }
       : null,
-    links: { self: link(`/projects/${encodeURIComponent(r.name)}`), coverage: link(`/projects/${encodeURIComponent(r.name)}/coverage`) },
+    links: { self: link(`/projects/${encodeURIComponent(r.name)}`), coverage: link(`/projects/${encodeURIComponent(r.name)}/coverage`), commits: link(`/projects/${encodeURIComponent(r.name)}/commits/{commit}`) },
   };
 }
 
@@ -85,7 +86,7 @@ export async function listProjects(db: ApiDb, cursor: string | null, limit: numb
 export async function readProject(db: ApiDb, name: string) {
   const { rows } = await db.pool.query(`${projectSql} where x.name = $1`, [name]);
   if (!rows[0]) throw notFound(`Projet inconnu : ${name}.`);
-  return projectOut(rows[0]);
+  return { ...projectOut(rows[0]), ...(await projectSources(rows[0].dir ?? null)) };
 }
 
 /** Identifiant d'un projet par son nom ; 404 quand il n'existe pas. */

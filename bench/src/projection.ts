@@ -15,16 +15,30 @@ const projected = entry.extend({
   variables: z.record(variable, z.object({ kind: z.literal('unique'), prefix: z.string().regex(/^[a-z0-9-]+$/) })),
 });
 const omitted = entry.extend({ reason: z.enum(['unité banc seulement', 'parcours de navigateur']) });
+const objectId = z.string().regex(/^[a-f0-9]{40}([a-f0-9]{24})?$/);
+const sourceState = z.strictObject({
+  project: slug,
+  state: objectId,
+  algorithm: z.enum(['sha1', 'sha256']),
+  prefix: z.string(),
+  files: z.array(z.strictObject({ path: z.string().min(1), mode: z.enum(['100644', '100755', '120000']), blob: objectId })),
+  untracked: z.array(z.string()),
+});
 const manifestSchema = z.object({
-  version: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
   baseline: z.number().int().positive().optional(),
   browserRuntime: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   product: slug,
+  states: z.array(sourceState).optional(),
   units: z.array(z.object({
     name: slug, label: z.string(), ci: z.boolean(),
     journeys: z.array(z.union([projected, omitted])),
   })),
-}).refine((manifest) => (manifest.version === 3) === (manifest.baseline !== undefined), { message: 'Numéro de baseline requis en version 3 seulement.' });
+}).refine((manifest) => (manifest.version >= 3) === (manifest.baseline !== undefined), { message: 'Numéro de baseline requis à partir de la version 3.' })
+  .refine((manifest) => (manifest.version === 4) === (manifest.states !== undefined), { message: 'États des projets requis en version 4 seulement.' });
+
+/** État des sources d'un projet tel que la baseline l'a attesté. */
+export type ManifestState = z.infer<typeof sourceState>;
 
 export type ProjectionManifest = z.infer<typeof manifestSchema>;
 export type ProjectedJourney = z.infer<typeof projected>;
@@ -33,7 +47,7 @@ export const manifestName = 'manifest.json';
 export const browserRuntimeFile = '_browser.ts';
 export const sha256 = (data: string | Buffer) => crypto.createHash('sha256').update(data).digest('hex');
 
-export const currentManifestVersion = 3;
+export const currentManifestVersion = 4;
 
 export function readManifest(dir: string): ProjectionManifest {
   const file = path.join(dir, manifestName);

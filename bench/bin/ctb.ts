@@ -35,7 +35,8 @@ import { readSecrets } from '../src/settings/secrets.ts';
 import { rulesInForce, rulesText } from '../src/display/config.ts';
 import { all, connect, expectedSchema, listMigrations, migrate, one, readOnlyQuery, schemaVersion } from '../src/db.ts';
 import { loadProductSpec, projectionDir } from '../src/product-spec.ts';
-import { registerProduct, retireProduct } from '../src/products.ts';
+import { products as listProducts, registerProduct, retireProduct } from '../src/products.ts';
+import * as states from '../src/states.ts';
 import * as feedbackRecords from '../src/feedback.ts';
 import * as review from '../src/review.ts';
 
@@ -402,6 +403,7 @@ async function status() {
     const appUp = Boolean(alive(appRunName(p.name)));
     const appResponds = await responds(p.contract.baseUrl + p.contract.health);
     console.log(`${p.name.padEnd(12)} ${say(appUp, appResponds, p.contract.health)}, ${p.contract.baseUrl}`);
+    for (const line of await repositoryLines(p.contract)) console.log(`             ${line}`);
     if (appUp && !appResponds) process.exitCode = 2;
   }
   const apiUp = Boolean(alive('api'));
@@ -561,6 +563,108 @@ async function journeysCommand() {
   }
 }
 
+/** Lignes du dépôt et de l'état des sources d'un projet, pour ctb status ; lecture seule. */
+async function repositoryLines(contract: Contract): Promise<string[]> {
+  let view: Awaited<ReturnType<typeof states.repositoryView>>;
+  try {
+    view = await states.repositoryView(contract);
+  } catch (error) {
+    return [`état des sources non nommé : ${(error as Error).message}`];
+  }
+  const state = `état ${view.state.slice(0, 12)}`;
+  if (!view.repository) return [`sans dépôt Git ; ${state}`];
+  const lines = [
+    `dépôt ${view.remote ?? 'sans adresse distante'}, ${view.branch ? `branche ${view.branch}` : 'tête détachée'}, commit ${view.commit?.slice(0, 12) ?? 'aucun'}, ${view.clean ? 'dossier propre' : 'dossier modifié'} ; ${state}${view.headState ? ', celui du commit' : ''}`,
+  ];
+  if (view.untracked?.length) lines.push(states.untrackedNote(view.untracked));
+  return lines;
+}
+
+const outcomeText: Record<string, string> = { accepted: 'acceptée', refused: 'refusée', error: 'en erreur', running: 'en cours' };
+const at = (d: unknown) => (d ? new Date(d as string).toISOString().slice(0, 19).replace('T', ' ') : '');
+
+/** Texte d'une lecture de commit pour un projet. */
+function commitText(r: any, indent = ''): string[] {
+  if (!r.found) return [`${indent}${r.project} · ${r.commit} : ${r.reason}`];
+  const lines = [`${indent}${r.project} · commit ${r.commit.slice(0, 12)} · état ${r.state.slice(0, 12)} · ${r.seen ? 'état connu du banc' : 'état jamais vu par le banc'}`];
+  const sub = indent + '  ';
+  if (r.changes.length) lines.push(`${sub}changements : ${r.changes.map((c: any) => `${c.id} (${c.role === 'arrival' ? 'arrivée' : 'départ'}${c.operation ? `, ${c.operation.text}` : ''})`).join(', ')}`);
+  if (r.runs.length) lines.push(`${sub}rejeux : ${r.runs.map((x: any) => `${x.id} ${x.journey} ${x.outcome}`).join(', ')}`);
+  if (r.references.length) lines.push(`${sub}références : ${r.references.map((x: any) => `${x.id} ${x.journey}${x.active ? '' : ' (remplacée)'}`).join(', ')}`);
+  if (r.baselines.length) lines.push(`${sub}baselines : ${r.baselines.map((b: any) => `${b.id} ${outcomeText[b.outcome] ?? b.outcome} (${b.product})`).join(', ')}`);
+  if (r.nearest) {
+    const n = r.nearest;
+    const parts = [n.modified.length ? `modifiés ${n.modified.join(', ')}` : '', n.added.length ? `ajoutés ${n.added.join(', ')}` : '', n.removed.length ? `retirés ${n.removed.join(', ')}` : ''].filter(Boolean);
+    lines.push(`${sub}état connu le plus proche ${n.state.slice(0, 12)} : ${parts.join(' ; ') || 'aucun fichier'}`);
+    if (n.note) lines.push(`${sub}${n.note}`);
+  }
+  return lines;
+}
+
+async function commitCommand() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' } } });
+  if (positionals.length !== 2) throw new UsageError('Usage : ctb commit <projet | produit> <commit> [--json]');
+  const [target, rev] = positionals;
+  if (!clusterRunning()) throw new UsageError('la base est arrêtée : ctb up démarre tout');
+  const list = (await registered()).filter((p) => p.contract) as (Registered & { contract: Contract })[];
+  const pool = connect('bench_reader', 2);
+  try {
+    const project = list.find((p) => p.name === target);
+    if (project) {
+      const r = await states.commitReading(pool, project, rev);
+      return values.json ? print(r) : console.log(commitText(r).join('\n'));
+    }
+    const product = (await listProducts(pool)).find((p) => p.name === target);
+    if (!product) throw new UsageError(`Ni projet ni produit : ${target}. Projets inscrits : ${list.map((p) => p.name).join(', ') || 'aucun'}.`);
+    const members = product.projects.map((x) => list.find((p) => p.id === x.id));
+    const missing = product.projects.filter((_, i) => !members[i]).map((x) => x.name);
+    if (missing.length) throw new UsageError(`Projets du produit retirés ou au contrat illisible : ${missing.join(', ')}.`);
+    const r = await states.productCommitReading(pool, product, members as (Registered & { contract: Contract })[], rev);
+    if (values.json) return print(r);
+    if (!r.found) return console.log(`${r.product} · ${r.commit} : ${r.reason}`);
+    console.log(`${r.product} · commit ${r.commit.slice(0, 12)}`);
+    for (const p of r.projects) console.log(commitText(p, '  ').join('\n'));
+    console.log(r.baselines.length ? `baselines sur ces états : ${r.baselines.map((b) => `${b.id} ${outcomeText[b.outcome] ?? b.outcome}`).join(', ')}` : 'aucune baseline sur ces états');
+  } finally {
+    await pool.end();
+  }
+}
+
+async function stateCommand() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' } } });
+  if (positionals.length < 1 || positionals.length > 3) throw new UsageError('Usage : ctb state <projet> [état [autre état]] [--json]');
+  const [name, state, other] = positionals;
+  const p = await pickProject(name);
+  if (!state) {
+    const view = await states.repositoryView(p.contract);
+    if (values.json) return print(view);
+    console.log(`${p.name} · état ${view.state} (${view.algorithm})`);
+    for (const line of await repositoryLines(p.contract)) console.log(line);
+    return;
+  }
+  const pool = connect('bench_reader', 1);
+  try {
+    const r = await states.stateReading(pool, p, other ?? state, other ? state : undefined);
+    if (!r) throw new UsageError(`État inconnu du projet ${p.name} : ${other ?? state}.`);
+    if (values.json) return print(r);
+    if ('files' in r && r.files) {
+      console.log(`${p.name} · état ${r.state} (${r.algorithm}) · vu le ${at(r.firstSeenAt)}${r.repositoryCommit ? ` · gardé par ${r.repositoryCommit.slice(0, 12)}` : ''}`);
+      for (const f of r.files) console.log(`  ${f.path}`);
+    } else if ('against' in r && r.against) {
+      if (!r.against.found) throw new UsageError(`État inconnu du projet ${p.name} : ${state}.`);
+      const d = r as { modified?: string[]; added?: string[]; removed?: string[] };
+      console.log(`${p.name} · de ${r.against.state.slice(0, 12)} à ${r.state.slice(0, 12)}`);
+      for (const f of d.modified ?? []) console.log(`  modifié  ${f}`);
+      for (const f of d.added ?? []) console.log(`  ajouté   ${f}`);
+      for (const f of d.removed ?? []) console.log(`  retiré   ${f}`);
+      if (!(d.modified?.length || d.added?.length || d.removed?.length)) console.log('  aucun fichier différent');
+    }
+    if (r.note) console.log(r.note);
+  } finally {
+    await pool.end();
+  }
+}
+
 /** Demandeur enregistré d'une baseline lancée par la commande. */
 const baselineRequester = 'ctb baseline (ligne de commande)';
 const baselineOutcomes: Record<string, string> = { accepted: 'acceptée', refused: 'refusée', error: 'en erreur' };
@@ -588,7 +692,11 @@ async function baselineCommand() {
   console.log(`Baseline ${result.baseline} acceptée · ${product}
 ${result.references} références propres · ${result.projected} parcours projetés
 ${result.projection}`);
-  for (const version of result.versions) console.log(`${version.project} · ${version.fingerprint} · PID ${version.pid}`);
+  for (const version of result.versions) {
+    console.log(`${version.project} · ${version.fingerprint} · PID ${version.pid}`);
+    const named = result.states?.find((x: { project: string }) => x.project === version.project);
+    if (named) console.log(`  état ${named.state}${named.note ? ` · ${named.note}` : ''}`);
+  }
   console.log(`Rejeux : ${result.runs.map((run: { run: number }) => run.run).join(', ')}`);
 }
 
@@ -981,6 +1089,8 @@ ctb report …                rapports d'exécution (ctb report pour l'aide)
 ctb product add <fichier> | remove <nom>
 ctb journeys [--product <nom>] [--project <nom>] [--json]
 ctb baseline <produit>
+ctb commit <projet | produit> <commit> [--json]   ce que le banc sait de l'état que livre ce commit ; lecture seule
+ctb state <projet> [état [autre état]] [--json]   état courant, fichiers d'un état, ou fichiers qui diffèrent entre deux états
 ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend la fin des sessions d'enregistrement actives (action depuis moins de 5 min), sauf --force
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
 ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>]
@@ -1028,6 +1138,8 @@ try {
   else if (command === 'product') await productCommand();
   else if (command === 'journeys') await journeysCommand();
   else if (command === 'baseline') await baselineCommand();
+  else if (command === 'commit') await commitCommand();
+  else if (command === 'state') await stateCommand();
   else if (command === 'display-check') await displayCheck();
   else if (command === 'hurl') await hurlText();
   else console.log(usage);

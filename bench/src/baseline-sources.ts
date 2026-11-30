@@ -6,6 +6,7 @@ import type { Project } from './project.ts';
 import { sha256 } from './projection.ts';
 import { healthy } from './replay.ts';
 import { listSources, sourceDirOf } from './sources.ts';
+import * as states from './states.ts';
 
 function fileStamp(file: string): string {
   const stat = fs.statSync(file, { bigint: true });
@@ -77,12 +78,24 @@ export async function baselineSources(projects: Project[]) {
       return fail(project, `version servie non attestable (${(error as Error).message})`);
     }
   };
-  const checked = await Promise.all(observed.map(async (record) => ({ ...record, runtime: await inspect(record, true) })));
-  const versions = checked.map(({ project, files, runtime }) => ({
+  const checked = await Promise.all(observed.map(async (record) => ({ ...record, runtime: await inspect(record, true), named: (await states.currentState(record.project.contract)).current })));
+  const versions = checked.map(({ project, files, runtime, named }) => ({
     project: project.name,
     fingerprint: sha256(JSON.stringify(files.map(({ path, hash }) => [path, hash]))),
     pid: runtime.pid,
     generation: runtime.generation,
+    state: named.state,
+    algorithm: named.algorithm,
+    untracked: named.untracked,
+  }));
+  /** État de chaque projet pour le manifeste : identité, disposition et fichiers. */
+  const sourceStates = checked.map(({ named }) => ({
+    project: named.project,
+    state: named.state,
+    algorithm: named.algorithm,
+    prefix: named.prefix,
+    files: named.files.map(({ path, mode, blob }) => ({ path, mode, blob })),
+    untracked: named.untracked,
   }));
   const changed = () => {
     for (const { project, revision, lastDownAt, runtime } of checked) {
@@ -108,6 +121,7 @@ export async function baselineSources(projects: Project[]) {
   assertUnchanged();
   return {
     versions,
+    sourceStates,
     changed,
     async verify(browser = false) {
       assertUnchanged();

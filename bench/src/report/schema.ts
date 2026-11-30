@@ -112,7 +112,14 @@ export const reportSchema = {
         rules: { type: 'array', items: obj({ project: str, algorithm: str, value: str }) },
         projects: {
           type: 'array',
-          items: obj({ project: str, fingerprints: { type: 'array', items: obj({ name: str, algorithm: str, value: str }) } }),
+          items: obj(
+            {
+              project: str,
+              fingerprints: { type: 'array', items: obj({ name: str, algorithm: str, value: str }) },
+              repository: obj({ present: { type: 'boolean' }, remote: { type: ['string', 'null'] }, branch: { type: ['string', 'null'] }, commit: { type: ['string', 'null'] }, clean: { type: ['boolean', 'null'] } }),
+            },
+            ['project', 'fingerprints'],
+          ),
         },
       }),
       summary: obj({ journeys: int, clean: int, deviations: int, failed: int, interrupted: int, error: int, notReplayed: int }),

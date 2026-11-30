@@ -25,6 +25,18 @@ export type ChangeOutcome = {
   why?: Record<string, string>;
   /** Parcours non rejoués dont la dernière exécution, comparée à leur référence, n'est pas propre. */
   notClean?: { journey: string; run: number; outcome: string }[];
+  /** États des sources du projet avant et après le changement. */
+  states?: ChangeStates;
+};
+
+/** États d'un changement : identités avant et après, opération de gestion de versions reconnue, sources hors du suivi de Git. */
+export type ChangeStates = {
+  before: string | null;
+  after: string | null;
+  algorithm?: string;
+  operation?: { kind: string; commit: string; branch: string | null; text: string };
+  untracked?: string[];
+  note?: string;
 };
 
 export { groupDeviations } from './compare.ts';
@@ -159,7 +171,7 @@ export function compactResponse(full: any) {
 export async function recordInterruptedResponse(b: Project, c: ChangeOutcome, interruption: string) {
   const { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs } = c;
   const body = {
-    change: { id: changeId, project: b.name, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
+    change: { id: changeId, project: b.name, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })), ...(c.states ? { state: c.states } : {}) },
     interrupted: interruption,
     replayed: [],
     notReplayed: journeys,
@@ -182,7 +194,7 @@ export async function recordResponse(
 ) {
   const { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs } = c;
   const body = {
-    change: { id: changeId, project: b.name, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })) },
+    change: { id: changeId, project: b.name, detectedAt, origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions, lines: f.newChanged })), ...(c.states ? { state: c.states } : {}) },
     ...(appDown ? { appDown } : {}),
     replayed: appDown && !appDown.during ? [] : runs.map((r) => r.journey),
     notReplayed: appDown && !appDown.during ? [] : journeys.filter((j) => !runs.some((r) => r.journey === j)),
@@ -210,7 +222,7 @@ export async function recordResponse(
   });
   const waiters = b.responseWaiters.splice(0);
   waiters.forEach((w) => w());
-  console.log(`changement ${changeId} : ${body.replayed.length ? 'rejoué ' + body.replayed.join(', ') : 'aucun parcours rejoué'}, réponse en ${delayMs} ms`);
+  console.log(`changement ${changeId}${c.states?.operation ? ` (${c.states.operation.text})` : ''} : ${body.replayed.length ? 'rejoué ' + body.replayed.join(', ') : 'aucun parcours rejoué'}, réponse en ${delayMs} ms`);
 }
 
 /** Condition SQL : la réponse porte un fichier désigné par un des chemins ($n), en préfixe depuis la racine ou à partir d'un dossier. */
@@ -268,6 +280,7 @@ export function replayReply(run: any, files: ChangedFile[], detail = false, rule
     journey: run.journey,
     ...accountField(run.journey),
     run: run.run,
+    ...(run.state ? { state: run.state } : {}),
     outcome: run.outcome,
     ...(run.error ? { error: run.error } : {}),
     designatedFiles: files.map((f) => ({ path: f.path, ...(f.change ? { change: f.change } : {}), ...(f.standing ? { standing: true } : {}), ...(f.toHash ? {} : { deleted: true }) })),
@@ -275,7 +288,7 @@ export function replayReply(run: any, files: ChangedFile[], detail = false, rule
     ...(inEveryGroup.length ? { changedFunctionsInEveryGroup: inEveryGroup } : {}),
     runs,
     note:
-      'Rejeu demandé : désignations sur les fichiers changés depuis la version vue par la référence (designatedFiles). Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id.' +
+      'Rejeu demandé : state est l\'état des sources du projet au départ du rejeu ; désignations sur les fichiers changés depuis la version vue par la référence (designatedFiles). Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id.' +
       (causes.length ? ' causes : fichier supprimé ou script qui ne s\'exécute plus, dit une fois ; fromCause résume les écarts qui en découlent.' : '') +
       coverageMissingNote(runs),
   };

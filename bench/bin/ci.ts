@@ -11,7 +11,8 @@ import { pgBin } from '../src/cluster.ts';
 import { fileOf, loadProject, reportsDir, root, type Contract } from '../src/config.ts';
 import { executedLines, type V8Script } from '../src/coverage.ts';
 import { loadProductSpec, projectionDir } from '../src/product-spec.ts';
-import { isBrowserProjection, verifiedProjection, type ProjectedJourney } from '../src/projection.ts';
+import { isBrowserProjection, readManifest, verifiedProjection, type ProjectedJourney } from '../src/projection.ts';
+import { attestedLines, compareToAttested } from '../src/states.ts';
 import { readSecrets, secretEnvPrefix } from '../src/settings/secrets.ts';
 import { listSources, significantLines, sourceDirOf, urlToSource } from '../src/sources.ts';
 
@@ -219,6 +220,22 @@ function lcov(contracts: Contract[], coverageDir: string) {
   }).join('');
 }
 
+/** Dit, pour chaque projet, si les sources reçues sont l'état attesté par la baseline ; sans effet sur l'issue de la CI. */
+function reportSourceStates(manifest: ReturnType<typeof readManifest>, contracts: Contract[]) {
+  if (!manifest.states) {
+    console.log(`Manifeste version ${manifest.version} : sans état des sources, aucune comparaison.`);
+    return;
+  }
+  for (const attested of manifest.states) {
+    const contract = contracts.find((c) => c.name === attested.project);
+    if (!contract) {
+      console.log(`Sources de ${attested.project} absentes du produit : comparaison impossible.`);
+      continue;
+    }
+    for (const line of attestedLines(attested.project, manifest.baseline, attested, compareToAttested(contract, attested))) console.log(line);
+  }
+}
+
 async function run() {
   if (process.argv.length !== 3) throw new Error('Usage : node bench/bin/ci.ts <déclaration du produit>');
   const product = loadProductSpec(process.argv[2]);
@@ -233,6 +250,7 @@ async function run() {
     return contract;
   });
   if (!tests.length) throw new Error(`Aucun parcours projeté · ${product.name}`);
+  reportSourceStates(readManifest(dir), contracts);
   const secrets: Record<string, string> = Object.assign({}, ...contracts.map((contract) => readSecrets(contract).values));
   const required = new Set([...tests.flatMap((test) => test.secrets), ...contracts.flatMap((contract) => contract.ciSecrets ?? [])]);
   const missing = [...required].filter((name) => !secrets[name]);

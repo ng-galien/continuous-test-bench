@@ -260,6 +260,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       title: 'Créer une baseline',
       description:
         'Rejoue les références sur les versions attestées du produit puis remplace sa projection de tests CI si tous les rejeux sont propres. ' +
+        'states : l\'état des sources de chaque projet attesté par la baseline ; untracked et note nomment les sources que Git ne suit pas, qu\'aucun commit ne livre. ' +
         `Arguments : product, by (demandeur enregistré, facultatif ; sans by : « ${declaredRequester} »).`,
       inputSchema: { product: z.string(), by: z.string().optional() },
     },
@@ -300,7 +301,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       description:
         'Rejoue un parcours sur l\'instance vivante et le compare pas à pas à sa référence active. Réponse de la forme de change_response : écarts groupés par zone, ' +
         'fonctions modifiées désignées sur les fichiers changés depuis la version vue par la référence, causes ; detail: true rend tout. ' +
-        "Affichage mesuré à chaque pas et à toutes les largeurs du projet. " +
+        "Affichage mesuré à chaque pas et à toutes les largeurs du projet. state : état des sources du projet au départ du rejeu. " +
         'Arguments : journey (parcours ou parcours@compte), account, agent, detail, facultatifs sauf journey.',
       inputSchema: { journey: z.string(), account: z.string().optional(), agent: z.string().optional(), detail: z.boolean().optional() },
     },
@@ -357,6 +358,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       description:
         'Donne la réponse du banc au dernier changement de code, attend la réponse au premier changement après le numéro after, ou lit la réponse du changement numéro change. ' +
         'La réponse dit les parcours rejoués, chaque écart pas à pas avec sa classe, ses valeurs, sa trace et les fonctions modifiées exécutées, et le code modifié non exercé. ' +
+        'change.state donne l\'état des sources avant et après le changement, et operation quand le changement est un changement de branche ou un retour à un commit. ' +
         'Avec paths, seuls comptent les changements qui portent un de ces fichiers ou dossiers (les changements des autres agents sont sautés). Réponse courte par défaut (lignes en plages, écarts groupés par zone de la page) ; detail: true rend tout. Arguments : after, change, paths, waitMs, detail, tous facultatifs.',
       inputSchema: {
         detail: z.boolean().optional().describe('true : réponse complète, chaque ligne et chaque écart avec sa trace'),

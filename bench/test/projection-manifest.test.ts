@@ -49,6 +49,19 @@ test('une baseline écrit un manifeste version 3 avec son numéro et des tests n
   assert.deepEqual(verifiedProjection(dir, 'prod').map((item) => item.journey), ['lire', 'voir@nav']);
 });
 
+test('un manifeste version 4 porte l état des sources de chaque projet ; sans états il est refusé', (t) => {
+  const states = [{ project: 'app', state: 'a'.repeat(40), algorithm: 'sha1' as const, prefix: '', files: [{ path: 'server.js', mode: '100644' as const, blob: 'b'.repeat(40) }], untracked: ['server.js'] }];
+  const dir = path.join(tempDir(t), 'ci');
+  replaceProjection(dir, { ...manifest(3, 7), version: 4, states }, files(3));
+  const read = readManifest(dir);
+  assert.equal(read.version, 4);
+  assert.deepEqual(read.states, states);
+  const bad = path.join(tempDir(t), 'ci');
+  fs.mkdirSync(bad);
+  write(bad, { ...manifest(3, 7), version: 4 });
+  assert.throws(() => readManifest(bad), /États des projets requis/);
+});
+
 test('les manifestes versions 1 et 2 restent lus et vérifiés', (t) => {
   for (const version of [1, 2] as const) {
     const dir = path.join(tempDir(t), 'ci');

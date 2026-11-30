@@ -16,6 +16,7 @@ import { sessionRestartWaitMs } from './config.ts';
 import { httpStepView, plumbing, plumbingShare, responseOf, serverFunctions } from './thread.ts';
 import { accountOf, accountSession, accountVariableNames, accountVariables, coupleName, splitCouple, withAccount, type AccountSession } from './accounts.ts';
 import { accountOfText } from './hurl.ts';
+import { nameState } from './states.ts';
 
 export { commonFunctions, plumbingShare } from './thread.ts';
 
@@ -203,8 +204,8 @@ async function openWithinCaps(b: Project, input: OpenSessionInput) {
   const values = generateValues(variables);
   const capture = await one<{ id: number }>(
     b.pool,
-    `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash, project_id) values ($1, $2, 'session', $3, $4, $5, $6) returning id`,
-    [existing?.id ?? null, input.journey, input.agent, values, b.rulesHash, b.id],
+    `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash, project_id, state) values ($1, $2, 'session', $3, $4, $5, $6, $7) returning id`,
+    [existing?.id ?? null, input.journey, input.agent, values, b.rulesHash, b.id, await nameState(b)],
   );
   const mission = input.mission ?? null;
   if (mission !== null) await b.pool.query('update capture set mission_id = $2 where id = $1', [capture!.id, mission]);

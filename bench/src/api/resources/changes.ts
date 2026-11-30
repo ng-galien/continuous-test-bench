@@ -9,7 +9,7 @@ import { link } from '../router.ts';
 /** Changements de code et réponse du banc à chacun. */
 
 const changeSelect = `
-  select c.id, c.detected_at, c.ready_at, c.origin, c.includes, c.files, x.name as project,
+  select c.id, c.detected_at, c.ready_at, c.origin, c.includes, c.files, c.from_state, c.to_state, c.operation, x.name as project,
          exists (select 1 from response r where r.change_id = c.id) as responded
     from code_change c left join project x on x.id = c.project_id`;
 
@@ -27,6 +27,7 @@ function changeOut(c: any) {
       functions: (f.functions ?? []).map(String),
       lines: (f.newChanged ?? f.lines ?? []).map(Number),
     })),
+    sourceStates: { before: c.from_state ?? null, after: c.to_state ?? null, operation: c.operation ?? null },
     responded: Boolean(c.responded),
     links: { self: link(`/changes/${c.id}`), report: link(`/changes/${c.id}/report`) },
   };

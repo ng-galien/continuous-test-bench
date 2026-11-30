@@ -57,7 +57,7 @@ test('le document OpenAPI décrit chaque route et ses schémas valides', () => {
   const run = ajv.getSchema('http://api/#/components/schemas/run');
   const sample = {
     id: 1, journey: { project: 'notes-app', name: 'notes-carnet' }, project: 'notes-app', state: 'clean', trigger: 'change', requestedBy: null,
-    change: 3, reference: 2, error: null, startedAt: '2026-11-30T05:00:00.000Z', finishedAt: null, deviationCount: 0, displayDefectCount: 0,
+    change: 3, reference: 2, sourceState: null, error: null, startedAt: '2026-11-30T05:00:00.000Z', finishedAt: null, deviationCount: 0, displayDefectCount: 0,
     links: { self: '/api/v1/runs/1', report: '/api/v1/runs/1/report' },
   };
   assert.ok(run(sample));

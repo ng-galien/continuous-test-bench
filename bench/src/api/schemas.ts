@@ -43,6 +43,11 @@ export const Product = named('product', 'Produit : dépôt, projection, projets 
   links: links('self', 'report', 'coverage', 'baselines', 'latestBaseline'),
 }));
 
+const SourceOperation = z.object({ kind: z.enum(['branch-switch', 'checkout', 'restore']), commit: z.string(), branch: z.string().nullable(), text: z.string() });
+
+/** État des sources d'un projet ; untracked nomme les sources que Git ne suit pas, qu'aucun commit ne livre. */
+const SourceStateOut = z.object({ state: z.string(), algorithm: z.string(), untracked: z.array(z.string()), note: z.string().nullable() });
+
 const Phase = z.object({ code: z.enum(phaseCodes), label: z.string(), since: date.nullable() });
 
 export const Project = named('project', 'Projet observé par le banc et son état courant.', z.object({
@@ -61,7 +66,20 @@ export const Project = named('project', 'Projet observé par le banc et son éta
       updatedAt: date.nullable(),
     })
     .nullable(),
-  links: links('self', 'coverage'),
+  /** Fiche d'un projet seulement : état courant de ses sources. */
+  sources: SourceStateOut.nullable().optional(),
+  /** Fiche d'un projet seulement : son dépôt Git observé ; present: false hors de tout dépôt. */
+  repository: z.object({
+    present: z.boolean(),
+    root: z.string().nullable(),
+    prefix: z.string().nullable(),
+    remote: z.string().nullable(),
+    branch: z.string().nullable(),
+    commit: z.string().nullable(),
+    clean: z.boolean().nullable(),
+    headState: z.boolean().nullable(),
+  }).nullable().optional(),
+  links: links('self', 'coverage', 'commits'),
 }));
 
 const ActiveReference = z.object({
@@ -107,6 +125,8 @@ const RunFields = {
   requestedBy: z.string().nullable(),
   change: id.nullable(),
   reference: id,
+  /** État des sources du projet au départ du rejeu ; nul pour une exécution antérieure aux états nommés. */
+  sourceState: z.string().nullable(),
   error: z.string().nullable(),
   startedAt: date,
   finishedAt: date.nullable(),
@@ -187,6 +207,7 @@ const ChangeFields = {
   readyAt: date.nullable(),
   includes: z.array(z.unknown()),
   files: z.array(z.object({ path: z.string(), side: z.string().nullable(), functions: z.array(z.string()), lines: z.array(z.number().int()) })),
+  sourceStates: z.object({ before: z.string().nullable(), after: z.string().nullable(), operation: SourceOperation.nullable() }),
   responded: z.boolean(),
   links: links('self', 'report'),
 };
@@ -265,7 +286,53 @@ export const Baseline = named('baseline', 'Baseline d\'un produit : demande, iss
 export const BaselineDetail = named('baseline-detail', 'Baseline, versions attestées par projet et rejeux.', z.object({
   ...BaselineFields,
   versions: z.array(z.unknown()),
+  sourceStates: z.array(SourceStateOut.extend({ project: z.string() })),
   runs: z.array(z.object({ journey: JourneyRef, run: id, state: z.enum(runStates), link: z.string() })),
+}));
+
+const StateDiff = { added: z.array(z.string()), removed: z.array(z.string()), modified: z.array(z.string()) };
+
+const CommitFields = {
+  project: z.string(),
+  commit: z.string(),
+  found: z.boolean(),
+  reason: z.string().optional(),
+  state: z.string().optional(),
+  algorithm: z.string().optional(),
+  seen: z.boolean().optional(),
+  firstSeenAt: z.unknown().optional(),
+  changes: z.array(z.object({ id, detectedAt: z.unknown(), role: z.enum(['arrival', 'departure']), operation: z.unknown().optional() })).optional(),
+  runs: z.array(z.object({ id, journey: z.string(), trigger: z.string(), outcome: z.string(), startedAt: z.unknown() })).optional(),
+  references: z.array(z.object({ id, journey: z.string(), createdAt: z.unknown(), active: z.boolean() })).optional(),
+  baselines: z.array(z.object({ id, product: z.string(), outcome: z.string(), finishedAt: z.unknown() })).optional(),
+  nearest: z.object({ state: z.string(), ...StateDiff, untracked: z.array(z.string()).optional(), note: z.string().optional() }).optional(),
+};
+
+export const CommitReading = named('commit-reading', 'Ce que le banc sait de l\'état que livre un commit du dépôt d\'un projet : changements, rejeux, références, baselines, ou état jamais vu et fichiers qui le séparent de l\'état connu le plus proche.', z.object(CommitFields));
+
+export const ProductCommitReading = named('product-commit-reading', 'Lecture d\'un commit du dépôt d\'un produit : par projet, l\'état livré et ce que le banc en sait ; baselines dont tous les états coïncident.', z.object({
+  product: z.string(),
+  commit: z.string(),
+  found: z.boolean(),
+  reason: z.string().optional(),
+  projects: z.array(z.object(CommitFields)).optional(),
+  baselines: z.array(z.object({ id, outcome: z.string() })).optional(),
+}));
+
+export const StateReading = named('state-reading', 'État des sources d\'un projet : ses fichiers, ou sa comparaison à un autre état.', z.object({
+  project: z.string(),
+  state: z.string(),
+  algorithm: z.string(),
+  prefix: z.string(),
+  firstSeenAt: z.unknown(),
+  repositoryCommit: z.string().nullable(),
+  untracked: z.array(z.string()).optional(),
+  note: z.string().optional(),
+  files: z.array(z.object({ path: z.string(), mode: z.string(), blob: z.string() })).optional(),
+  against: z.object({ state: z.string(), found: z.boolean() }).optional(),
+  added: z.array(z.string()).optional(),
+  removed: z.array(z.string()).optional(),
+  modified: z.array(z.string()).optional(),
 }));
 
 export const Coverage = named('coverage', 'Couverture cumulée des références actives d\'un projet ou d\'un produit, au format coverage de ctb-report/1.', z.object({

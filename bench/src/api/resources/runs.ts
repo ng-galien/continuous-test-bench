@@ -11,7 +11,7 @@ import { proposalOut, proposalSelect } from './proposals.ts';
 /** Exécutions et écarts. */
 
 const runSelect = `
-  select r.id, r.trigger, r.requested_by, r.change_id, r.reference_id, r.capture_id, r.outcome, r.error, r.started_at, r.finished_at,
+  select r.id, r.trigger, r.requested_by, r.change_id, r.reference_id, r.capture_id, r.outcome, r.error, r.started_at, r.finished_at, r.state as source_state,
          j.name as journey, jp.name as journey_project, coalesce(x.name, jp.name) as project,
          (select count(*) from deviation d where d.run_id = r.id)::int as deviation_count,
          (select coalesce(sum(jsonb_array_length(s.display->'defects')), 0) from capture_step s
@@ -30,6 +30,7 @@ function runOut(r: any) {
     requestedBy: r.requested_by ?? null,
     change: r.change_id ?? null,
     reference: r.reference_id,
+    sourceState: r.source_state ?? null,
     error: r.error ?? null,
     startedAt: isoOf(r.started_at),
     finishedAt: iso(r.finished_at),

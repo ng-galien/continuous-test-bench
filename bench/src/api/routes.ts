@@ -15,6 +15,7 @@ import { coverageFormatOf, coverageOfProduct, coverageOfProject, formatOf, repor
 import { coverageFormats, reportFormats, reportSchema } from '../report/index.ts';
 import type { Scope } from './auth.ts';
 import { listDeviations, listRuns, readDeviation, readRun } from './resources/runs.ts';
+import { productCommit, projectCommit, projectState } from './resources/states.ts';
 import { enumFilter, intParam, journeyFilter, optionalInt, type Context, type Route } from './router.ts';
 import * as s from './schemas.ts';
 
@@ -100,6 +101,19 @@ export function routes(options: RouteOptions): Route<ApiDb>[] {
     {
       method: 'GET', path: '/projects/{project}', scope: 'bench:read', tag: 'projects', summary: 'Un projet et son état.', response: s.Project,
       handle: (ctx) => readProject(ctx.db, ctx.params.project),
+    },
+    {
+      method: 'GET', path: '/projects/{project}/commits/{commit}', scope: 'bench:read', tag: 'states', summary: 'Ce que le banc sait de l\'état que livre un commit du dépôt du projet ; lecture seule.', response: s.CommitReading,
+      handle: (ctx) => projectCommit(ctx.db, ctx.params.project, ctx.params.commit),
+    },
+    {
+      method: 'GET', path: '/projects/{project}/states/{state}', scope: 'bench:read', tag: 'states', summary: 'Fichiers d\'un état des sources, ou sa comparaison à un autre état (against).', response: s.StateReading,
+      query: [{ name: 'against', description: 'État à comparer : fichiers ajoutés, retirés, modifiés pour aller de lui à l\'état demandé.' }],
+      handle: (ctx) => projectState(ctx.db, ctx.params.project, ctx.params.state, ctx.query.get('against')),
+    },
+    {
+      method: 'GET', path: '/products/{name}/commits/{commit}', scope: 'bench:read', tag: 'states', summary: 'Lecture d\'un commit du dépôt du produit : état de chaque projet et baselines qui les portent ; lecture seule.', response: s.ProductCommitReading,
+      handle: (ctx) => productCommit(ctx.db, ctx.params.name, ctx.params.commit),
     },
     {
       method: 'GET', path: '/projects/{project}/journeys', scope: 'bench:read', tag: 'journeys', summary: 'Parcours d\'un projet.', response: s.Journey, list: true,

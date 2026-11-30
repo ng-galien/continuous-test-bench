@@ -14,6 +14,7 @@ import { event, ofProject, setPhase } from './state.ts';
 import { loadAccounts } from './accounts.ts';
 import { relatedJourneys, type RelatedJourney } from './cross-project.ts';
 import { reserveAgentReplay } from './limits.ts';
+import * as states from './states.ts';
 
 /** Rejeux simultanés après un changement (réglage replay.parallel). */
 export const parallelReplays = Math.max(1, parallelReplaysSetting());
@@ -126,15 +127,24 @@ async function handleChange(
     return;
   }
   setPhase(b, 'changement détecté');
-  const change = await one<{ id: number }>(b.pool, 'insert into code_change (detected_at, files, origin, includes, project_id) values ($1, $2, $3, $4, $5) returning id', [
-    detectedAt,
-    JSON.stringify(files),
-    origin,
-    JSON.stringify(carriedChanges),
-    b.id,
-  ]);
+  const fromState = states.lastObserved(b.id);
+  const named = await states.advanceState(b, (rel, content) => storeBlob(b.pool, rel, content));
+  const operation = named ? await states.recognizeOperation(b.contract, fromState, named.state).catch(() => null) : null;
+  const sourceStates: response.ChangeStates = {
+    before: fromState,
+    after: named?.state ?? null,
+    ...(named ? { algorithm: named.algorithm } : {}),
+    ...(operation ? { operation } : {}),
+    ...(named?.untracked.length ? { untracked: named.untracked, note: states.untrackedNote(named.untracked) } : {}),
+  };
+  const change = await one<{ id: number }>(
+    b.pool,
+    'insert into code_change (detected_at, files, origin, includes, project_id, from_state, to_state, operation) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id',
+    [detectedAt, JSON.stringify(files), origin, JSON.stringify(carriedChanges), b.id, fromState, named?.state ?? null, operation ? JSON.stringify(operation) : null],
+  );
   const changeId = change!.id;
-  await event(b, 'code-change', { change: changeId, detail: { origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions })) } });
+  await event(b, 'code-change', { change: changeId, detail: { origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions })), state: sourceStates } });
+  if (named?.storeError) await event(b, 'state-store-failed', { change: changeId, detail: { state: named.state, error: named.storeError } });
   const superseded = () => (b.activitySeq !== startSeq ? 'un nouvel enregistrement de fichier est arrivé pendant le traitement' : null);
 
   const { selected: local, unlinked } = await select(b, files);
@@ -225,7 +235,7 @@ async function handleChange(
   if (interruption) {
     b.carriedPaths.push(...files.map((f) => f.path));
     b.carriedChanges.push(...carriedChanges, changeId);
-    await response.recordInterruptedResponse(b, { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs }, interruption);
+    await response.recordInterruptedResponse(b, { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs, states: sourceStates }, interruption);
     return;
   }
   for (const h of newHeads) {
@@ -255,7 +265,7 @@ async function handleChange(
     )
   ).filter((n) => !runs.some((r) => r.journey === n.journey));
   const why = Object.fromEntries(selected.map((s) => [s.journey, s.why]));
-  await response.recordResponse(b, { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs, why, notClean }, appDown, uncovered, unlinked);
+  await response.recordResponse(b, { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs, why, notClean, states: sourceStates }, appDown, uncovered, unlinked);
 }
 
 /** Pas d'un parcours lus par la sélection : ceux de la version vue par sa référence, et ceux de sa dernière exécution quand elle n'est pas propre. */

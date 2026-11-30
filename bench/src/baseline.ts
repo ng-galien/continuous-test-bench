@@ -11,6 +11,7 @@ import { baselineSources } from './baseline-sources.ts';
 import type { Project } from './project.ts';
 import { proposalView } from './proposals.ts';
 import { agentReplay } from './selection.ts';
+import { stateSummary } from './states.ts';
 
 type Reference = { name: string; project: string; unit_id: number; http: boolean; reference: number; proposal: number };
 type Operator = { text: string; secrets: string[]; variables: ProjectedJourney['variables'] };
@@ -130,7 +131,7 @@ async function traced(pool: pg.Pool, name: string, activeProjects: ReadonlyMap<s
       if (failures.length) throw new BenchError(`Baseline refusée : ${failures.join(', ')}.`);
 
       const files = new Map<string, string>();
-      const manifest: ProjectionManifest = { version: currentManifestVersion, baseline: trace.id, product: name, units: [] };
+      const manifest: ProjectionManifest = { version: currentManifestVersion, baseline: trace.id, product: name, states: proof.sourceStates, units: [] };
       for (const unit of product.units) {
         const journeys: ProjectionJourney[] = [];
         for (const ref of current.filter((ref) => ref.unit_id === unit.id)) {
@@ -169,7 +170,10 @@ async function traced(pool: pg.Pool, name: string, activeProjects: ReadonlyMap<s
       const interruption = interrupted();
       if (interruption) throw new BenchError(`Baseline refusée : ${interruption}.`);
       replaceProjection(dir, manifest, files);
-      return { baseline: trace.id, references: current.length, projected: files.size - Number(Boolean(manifest.browserRuntime)), projection: product.projection, versions: proof.versions, runs };
+      return {
+        baseline: trace.id, references: current.length, projected: files.size - Number(Boolean(manifest.browserRuntime)), projection: product.projection, versions: proof.versions, runs,
+        states: proof.versions.map((v) => ({ project: v.project, ...stateSummary({ state: v.state, algorithm: v.algorithm, untracked: v.untracked }) })),
+      };
     } finally {
       await db.query("select pg_advisory_unlock(hashtext('ctb-baseline'), hashtext($1))", [name]);
     }

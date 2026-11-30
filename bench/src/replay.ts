@@ -18,6 +18,7 @@ import { event, publishState, setPhase } from './state.ts';
 import { session } from './sessions.ts';
 import { placeOf } from './live.ts';
 import { accountSession, accountVariables, type AccountSession } from './accounts.ts';
+import * as states from './states.ts';
 
 const appLog = (b: Pick<Project, 'name'>) => appLogOf(b.name);
 
@@ -81,7 +82,7 @@ const httpOf = (action: Action) => (kindOf(action) === 'http' ? (action as HttpA
 export type ReplayVerification = {
   shouldAbort?: () => string | null;
   verify?: () => Promise<void>;
-  sourceState?: { project: string; fingerprint: string; pid: number; generation: number }[];
+  sourceState?: { project: string; fingerprint: string; pid: number; generation: number; state?: string; algorithm?: string; untracked?: string[] }[];
 };
 
 export async function replay(
@@ -102,15 +103,16 @@ export async function replay(
     [reference.capture_id],
   );
   const values = generateValues(journey.definition.variables);
+  const sourceState = await states.nameState(b);
   const capture = await one<{ id: number }>(
     b.pool,
-    `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash, project_id) values ($1, $2, 'run', $3, $4, $5, $6) returning id`,
-    [journey.id, journeyName, options.by ?? null, values, b.rulesHash, b.id],
+    `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash, project_id, state) values ($1, $2, 'run', $3, $4, $5, $6, $7) returning id`,
+    [journey.id, journeyName, options.by ?? null, values, b.rulesHash, b.id, sourceState],
   );
   const run = await one<{ id: number }>(
     b.pool,
-    `insert into run (journey_id, reference_id, capture_id, change_id, trigger, requested_by, project_id) values ($1, $2, $3, $4, $5, $6, $7) returning id`,
-    [journey.id, reference.id, capture!.id, options.change?.id ?? null, trigger, options.by ?? null, b.id],
+    `insert into run (journey_id, reference_id, capture_id, change_id, trigger, requested_by, project_id, state) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+    [journey.id, reference.id, capture!.id, options.change?.id ?? null, trigger, options.by ?? null, b.id, sourceState],
   );
   try {
     await event(b, 'replay-started', { run: run!.id, change: options.change?.id, journey: journeyName, actor: options.by });
@@ -344,6 +346,7 @@ export async function replay(
       reference: reference.id,
       journey: journeyName,
       project: b.name,
+      state: sourceState,
       ...(account ? { account } : {}),
       outcome,
       ...(error ? { error } : {}),
@@ -459,20 +462,21 @@ export async function stoppedDuringReplay(b: Project, logOffset: number, runs: {
 export async function errorRun(b: Project, journeyName: string, changeId: number, message: string) {
   const journey = await journeyByName(b.pool, journeyName, b.id);
   const reference = journey ? await activeReference(b.pool, journey.id) : undefined;
+  const sourceState = states.lastObserved(b.id);
   const capture = await one<{ id: number }>(
     b.pool,
-    `insert into capture (journey_id, journey_name, origin, variables, rules_hash, finished_at, project_id) values ($1, $2, 'run', '{}', $3, now(), $4) returning id`,
-    [journey?.id ?? null, journeyName, b.rulesHash, b.id],
+    `insert into capture (journey_id, journey_name, origin, variables, rules_hash, finished_at, project_id, state) values ($1, $2, 'run', '{}', $3, now(), $4, $5) returning id`,
+    [journey?.id ?? null, journeyName, b.rulesHash, b.id, sourceState],
   );
   const run = await one<{ id: number }>(
     b.pool,
-    `insert into run (journey_id, reference_id, capture_id, change_id, trigger, outcome, error, finished_at, project_id)
-     values ($1, $2, $3, $4, 'change', 'error', $5, now(), $6) returning id`,
-    [journey!.id, reference!.id, capture!.id, changeId, message, b.id],
+    `insert into run (journey_id, reference_id, capture_id, change_id, trigger, outcome, error, finished_at, project_id, state)
+     values ($1, $2, $3, $4, 'change', 'error', $5, now(), $6, $7) returning id`,
+    [journey!.id, reference!.id, capture!.id, changeId, message, b.id, sourceState],
   );
   await event(b, 'replay-finished', { run: run!.id, change: changeId, journey: journeyName, detail: { outcome: 'error', error: message } });
   b.live.end(b.live.begin({ project: b.name, kind: 'change', journey: journeyName, change: changeId, run: run!.id }), { outcome: 'error', error: message });
-  return { run: run!.id, reference: reference!.id, journey: journeyName, project: b.name, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], display: [] as RunDefect[], executed: [] as StepCoverage[], notExecuted: [] as string[], coverageMissing: [] as { step: number; action: string; reason: string }[] };
+  return { run: run!.id, reference: reference!.id, journey: journeyName, project: b.name, state: sourceState, outcome: 'error' as const, error: message, deviations: [], volatileIgnored: [], display: [] as RunDefect[], executed: [] as StepCoverage[], notExecuted: [] as string[], coverageMissing: [] as { step: number; action: string; reason: string }[] };
 }
 
 export type RestartOutcome = 'ready' | 'crashed' | 'timeout' | 'superseded';

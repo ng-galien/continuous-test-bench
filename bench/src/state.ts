@@ -4,6 +4,7 @@ import { all, one } from './db.ts';
 import { insertEvent, type EventFields } from './common.ts';
 import { storeBlob } from './step-trace.ts';
 import { hashOf, listSources, sourceDirOf } from './sources.ts';
+import * as states from './states.ts';
 import type { Project } from './project.ts';
 
 /** Projet du nom d'un chemin enregistré : condition SQL sur `col`, paramètre $n. */
@@ -50,6 +51,9 @@ export async function init(b: Project): Promise<{ drift: string[]; closedRuns: n
     if (fs.existsSync(fileOf(b.contract, rel)) || !sourceDirOf(b.contract, rel)) await b.pool.query('delete from source_head where path = $1', [rel]);
     else drift.push(rel);
   }
+  const named = await states.advanceState(b, (rel, content) => storeBlob(b.pool, rel, content));
+  await states.noteHead(b.contract);
+  if (named?.storeError) await event(b, 'state-store-failed', { detail: { state: named.state, error: named.storeError } });
   const last = await one<{ change_id: number; body: any }>(
     b.pool,
     'select r.change_id, r.body from response r join code_change c on c.id = r.change_id where c.project_id = $1 order by r.change_id desc limit 1',

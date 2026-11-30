@@ -17,8 +17,15 @@ export type ReportIdentity = {
   generatedAt: string;
   /** Empreintes des règles de comparaison sous lesquelles les captures du rapport ont été faites. */
   rules: { project: string; algorithm: string; value: string }[];
-  projects: { project: string; fingerprints: Fingerprint[] }[];
+  /**
+   * Par projet : empreinte des versions de ses sources (sources), identité de l'état de ses sources (state, arbre Git),
+   * et son dépôt observé à la génération du rapport.
+   */
+  projects: { project: string; fingerprints: Fingerprint[]; repository?: ReportRepository }[];
 };
+
+/** Dépôt Git d'un projet ; present: false hors de tout dépôt. */
+export type ReportRepository = { present: boolean; remote: string | null; branch: string | null; commit: string | null; clean: boolean | null };
 
 export type JourneyOutcome = 'clean' | 'deviations' | 'failed' | 'interrupted' | 'error' | 'notReplayed';
 

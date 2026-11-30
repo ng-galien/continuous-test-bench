@@ -3,6 +3,7 @@ import { iso, isoOf, type ApiDb } from '../db.ts';
 import { notFound } from '../errors.ts';
 import { decodeCursor, pageOf } from '../pagination.ts';
 import { link } from '../router.ts';
+import { untrackedNote } from '../../states.ts';
 
 /** Baselines d'un produit. */
 
@@ -55,6 +56,10 @@ export async function readBaseline(db: ApiDb, id: number) {
   return {
     ...baselineOut(rows[0]),
     versions: Array.isArray(rows[0].versions) ? rows[0].versions : [],
+    sourceStates: (Array.isArray(rows[0].versions) ? rows[0].versions : []).filter((v: any) => v?.state).map((v: any) => {
+      const untracked: string[] = Array.isArray(v.untracked) ? v.untracked : [];
+      return { project: String(v.project), state: String(v.state), algorithm: String(v.algorithm ?? 'sha1'), untracked, note: untracked.length ? untrackedNote(untracked) : null };
+    }),
     runs: runs.map((r: any) => ({ journey: { project: r.project, name: r.journey }, run: r.run_id, state: runState(r.outcome), link: link(`/runs/${r.run_id}`) })),
   };
 }

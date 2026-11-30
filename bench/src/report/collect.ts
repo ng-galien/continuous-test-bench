@@ -6,6 +6,7 @@ import { BenchError } from '../common.ts';
 import { summarizeFromCauses } from '../designation.ts';
 import { describeAction, type Action } from '../driver.ts';
 import { BenchSourceProvider } from '../source-provider.ts';
+import { repositoryView } from '../states.ts';
 import { cumulatedCoverage, type ReportContext } from './coverage.ts';
 import { changeLink, deviationLink, journeyLink, productLink, runLink } from './links.ts';
 import {
@@ -18,6 +19,7 @@ import {
   type ReportChange,
   type ReportCoverage,
   type ReportIdentity,
+  type ReportRepository,
   type ReportJourney,
   type ReportSubject,
   type ReportSummary,
@@ -173,20 +175,53 @@ function summarize(journeys: ReportJourney[]): ReportSummary {
   return s;
 }
 
-/** Identité : version du banc, empreintes des règles des captures et empreintes nommées des sources de chaque projet. */
-export async function reportIdentity(ctx: ReportContext, projects: string[], captures: number[]): Promise<ReportIdentity> {
+/** État des sources de chaque projet pour l'objet du rapport : celui de l'exécution, l'arrivée du changement, celui de la baseline. */
+async function subjectStates(ctx: ReportContext, subject?: ReportSubject): Promise<Map<string, { state: string; algorithm: string }>> {
+  const out = new Map<string, { state: string; algorithm: string }>();
+  if (!subject || subject.kind === 'product') return out;
+  const sql = subject.kind === 'run'
+    ? `select x.name as project, r.state, s.algorithm from run r join project x on x.id = r.project_id left join source_state s on s.project_id = r.project_id and s.state = r.state where r.id = $1 and r.state is not null`
+    : subject.kind === 'change'
+      ? `select x.name as project, c.to_state as state, s.algorithm from code_change c join project x on x.id = c.project_id left join source_state s on s.project_id = c.project_id and s.state = c.to_state where c.id = $1 and c.to_state is not null`
+      : `select v->>'project' as project, v->>'state' as state, v->>'algorithm' as algorithm from baseline b, jsonb_array_elements(b.versions) v where b.id = $1 and v ? 'state'`;
+  const id = subject.kind === 'run' ? subject.run : subject.kind === 'change' ? subject.change : subject.baseline;
+  try {
+    const { rows } = await ctx.pool.query<{ project: string; state: string; algorithm: string | null }>(sql, [id]);
+    for (const r of rows) out.set(r.project, { state: r.state, algorithm: r.algorithm ?? 'sha1' });
+  } catch {
+    /* base antérieure aux états nommés */
+  }
+  return out;
+}
+
+/**
+ * Identité : version du banc, empreintes des règles des captures, empreintes nommées des sources de chaque projet
+ * (versions et état), dépôt observé.
+ */
+export async function reportIdentity(ctx: ReportContext, projects: string[], captures: number[], subject?: ReportSubject): Promise<ReportIdentity> {
   const { rows } = await ctx.pool.query<{ project: string; hash: string }>(
     `select distinct x.name as project, c.rules_hash as hash from capture c join project x on x.id = c.project_id
       where c.id = any($1::int[]) and c.rules_hash is not null order by 1, 2`,
     [captures],
   );
   const fingerprints = [];
+  const recorded = await subjectStates(ctx, subject);
   for (const project of [...new Set(projects)].sort()) {
     const contract = ctx.contractOf(project);
     const list = contract ? await new BenchSourceProvider(ctx.pool, contract).list() : [];
     const digest = crypto.createHash('sha256');
     for (const f of [...list].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) digest.update(`${f.path}\t${f.version}\n`);
-    fingerprints.push({ project, fingerprints: [{ name: 'sources', algorithm: 'sha256', value: digest.digest('hex') }] });
+    const named: { name: string; algorithm: string; value: string }[] = [{ name: 'sources', algorithm: 'sha256', value: digest.digest('hex') }];
+    let repository: ReportRepository | undefined;
+    if (contract) {
+      const view = await repositoryView(contract).catch(() => null);
+      const state = recorded.get(project) ?? (view ? { state: view.state, algorithm: view.algorithm } : null);
+      if (state) named.push({ name: 'state', algorithm: `git-tree-${state.algorithm}`, value: state.state });
+      if (view) repository = view.repository
+        ? { present: true, remote: view.remote, branch: view.branch, commit: view.commit, clean: view.clean }
+        : { present: false, remote: null, branch: null, commit: null, clean: null };
+    }
+    fingerprints.push({ project, fingerprints: named, ...(repository ? { repository } : {}) });
   }
   return {
     bench: benchPackage(),
@@ -211,7 +246,7 @@ async function assemble(
   return {
     format: reportFormat,
     subject,
-    identity: await reportIdentity(ctx, projects, captures),
+    identity: await reportIdentity(ctx, projects, captures, subject),
     summary: summarize(journeys),
     ...(change ? { change } : {}),
     ...(baseline ? { baseline } : {}),
