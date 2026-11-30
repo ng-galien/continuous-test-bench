@@ -1,0 +1,263 @@
+import { z } from 'zod';
+import { appStates, deviationClasses, phaseCodes, proposalKinds, proposalStates, runStates, runTriggers } from './codes.ts';
+import { errorStatus } from './errors.ts';
+
+/** Schémas des ressources de l'API ; chacun est nommé dans le registre, qui donne le document OpenAPI et /schemas/{name}. */
+export const registry = z.registry<{ id: string; description?: string }>();
+
+function named<T extends z.ZodType>(id: string, description: string, schema: T): T {
+  registry.add(schema, { id, description });
+  return schema;
+}
+
+const date = z.iso.datetime();
+const id = z.number().int();
+
+export const ErrorBody = named('error', 'Erreur de l\'API : code stable, message en français, détails éventuels.', z.object({
+  error: z.object({
+    code: z.enum(Object.keys(errorStatus) as [keyof typeof errorStatus, ...(keyof typeof errorStatus)[]]),
+    message: z.string(),
+    details: z.unknown().optional(),
+  }),
+}));
+
+export const JourneyRef = named('journey-ref', 'Désignation d\'un parcours : son projet et son nom.', z.object({
+  project: z.string(),
+  name: z.string(),
+}));
+
+export const Health = named('health', 'Santé de l\'API et accès à la base du banc.', z.object({
+  status: z.enum(['ok', 'degraded']),
+  version: z.literal('v1'),
+  database: z.enum(['reachable', 'unreachable']),
+}));
+
+export const Product = named('product', 'Produit : dépôt, projection, projets et unités fonctionnelles.', z.object({
+  name: z.string(),
+  label: z.string(),
+  repository: z.string(),
+  projection: z.string(),
+  projects: z.array(z.object({ name: z.string(), registered: z.boolean() })),
+  units: z.array(z.object({ name: z.string(), label: z.string(), ci: z.boolean(), position: z.number().int() })),
+}));
+
+const Phase = z.object({ code: z.enum(phaseCodes), label: z.string(), since: date.nullable() });
+
+export const Project = named('project', 'Projet observé par le banc et son état courant.', z.object({
+  name: z.string(),
+  registered: z.boolean(),
+  product: z.string().nullable(),
+  createdAt: date,
+  registeredAt: date.nullable(),
+  retiredAt: date.nullable(),
+  state: z
+    .object({
+      phase: Phase,
+      activeRuns: z.number().int(),
+      sessions: z.number().int(),
+      app: z.object({ state: z.enum(appStates), url: z.string().nullable(), since: date.nullable(), failure: z.unknown() }),
+      updatedAt: date.nullable(),
+    })
+    .nullable(),
+}));
+
+const ActiveReference = z.object({
+  id,
+  since: date,
+  validatedBy: z.string().nullable(),
+  seenBy: z.object({ capture: id, run: id.nullable(), at: date.nullable() }).nullable(),
+});
+
+export const Journey = named('journey', 'Parcours enregistré et sa référence active.', z.object({
+  journey: JourneyRef,
+  title: z.string(),
+  account: z.string().nullable(),
+  unit: z.string().nullable(),
+  steps: z.number().int().nullable(),
+  reference: ActiveReference.nullable(),
+  pendingProposals: z.number().int(),
+}));
+
+export const Reference = named('reference', 'Référence d\'un parcours : enregistrement validé auquel chaque rejeu est comparé.', z.object({
+  id,
+  journey: JourneyRef,
+  active: z.boolean(),
+  capture: id,
+  selectionCapture: id,
+  proposal: id,
+  validation: z.object({ by: z.string(), reason: z.string(), at: date }),
+  createdAt: date,
+  replacedAt: date.nullable(),
+  replacedBy: id.nullable(),
+}));
+
+export const JourneyDetail = named('journey-detail', 'Parcours, sa référence active et l\'historique de ses références.', Journey.extend({
+  references: z.array(Reference),
+}));
+
+const RunFields = {
+  id,
+  journey: JourneyRef,
+  project: z.string(),
+  state: z.enum(runStates),
+  trigger: z.enum(runTriggers),
+  requestedBy: z.string().nullable(),
+  change: id.nullable(),
+  reference: id,
+  error: z.string().nullable(),
+  startedAt: date,
+  finishedAt: date.nullable(),
+  deviationCount: z.number().int(),
+};
+
+export const Run = named('run', 'Exécution d\'un parcours comparée à sa référence.', z.object(RunFields));
+
+const DeviationGroup = z.object({
+  ids: z.array(id),
+  steps: z.array(z.number().int()),
+  firstAction: z.string(),
+  measure: z.string(),
+  class: z.enum(deviationClasses),
+  kind: z.string(),
+  reference: z.unknown(),
+  observed: z.unknown(),
+  traceIds: z.array(z.string().nullable()),
+  changedFunctions: z.array(z.unknown()),
+  volatile: z.array(z.string()).optional(),
+});
+
+const ProposalFields = {
+  id,
+  journey: JourneyRef,
+  project: z.string().nullable(),
+  kind: z.enum(proposalKinds),
+  state: z.enum(proposalStates),
+  run: id.nullable(),
+  proposedBy: z.string(),
+  reason: z.string(),
+  createdAt: date,
+  decision: z.object({ decision: z.enum(['validated', 'rejected']), by: z.string(), reason: z.string(), at: date }).nullable(),
+  withdrawal: z.object({ by: z.string(), at: date.nullable() }).nullable(),
+};
+
+export const Proposal = named('proposal', 'Proposition de référence ou de remplacement et sa décision.', z.object(ProposalFields));
+
+export const RunDetail = named('run-detail', 'Exécution, ses écarts groupés, ses valeurs volatiles ignorées et ses propositions.', z.object({
+  ...RunFields,
+  steps: z.number().int(),
+  groups: z.array(DeviationGroup),
+  volatileIgnored: z.array(z.record(z.string(), z.unknown())),
+  proposals: z.array(z.object(ProposalFields)),
+}));
+
+const DeviationFields = {
+  id,
+  run: id,
+  journey: JourneyRef,
+  step: z.number().int(),
+  measure: z.string(),
+  class: z.enum(deviationClasses),
+  kind: z.string(),
+  reference: z.unknown(),
+  observed: z.unknown(),
+  traceId: z.string().nullable(),
+  changedFunctions: z.array(z.unknown()),
+};
+
+export const Deviation = named('deviation', 'Écart d\'une exécution à sa référence, sur un pas et une mesure.', z.object(DeviationFields));
+
+export const DeviationDetail = named('deviation-detail', 'Écart avec le pas de référence, le pas observé et la trace.', z.object({
+  ...DeviationFields,
+  referenceStep: z.unknown(),
+  observedStep: z.unknown(),
+  trace: z.array(z.record(z.string(), z.unknown())),
+}));
+
+const ChangeFields = {
+  id,
+  project: z.string().nullable(),
+  origin: z.string(),
+  detectedAt: date,
+  readyAt: date.nullable(),
+  includes: z.array(z.unknown()),
+  files: z.array(z.object({ path: z.string(), side: z.string().nullable(), functions: z.array(z.string()), lines: z.array(z.number().int()) })),
+  responded: z.boolean(),
+};
+
+export const Change = named('change', 'Changement de code détecté par le banc.', z.object(ChangeFields));
+
+const ResponseRun = z.object({
+  run: id.nullable(),
+  journey: JourneyRef,
+  state: z.enum(runStates),
+  why: z.string().nullable(),
+  error: z.string().nullable(),
+  deviationCount: z.number().int(),
+  deviations: z.array(z.unknown()),
+  volatileIgnored: z.unknown(),
+  display: z.unknown().optional(),
+  fromCause: z.unknown().optional(),
+});
+
+export const ChangeDetail = named('change-detail', 'Changement de code et la réponse du banc : parcours rejoués, écarts, code non exercé.', z.object({
+  ...ChangeFields,
+  response: z
+    .object({
+      readyAt: date,
+      delayMs: z.number().int(),
+      interrupted: z.string().nullable(),
+      appDown: z.unknown().nullable(),
+      replayed: z.array(JourneyRef),
+      notReplayed: z.array(JourneyRef),
+      notCleanNotReplayed: z.array(z.object({ journey: JourneyRef, run: id.nullable(), state: z.enum(runStates) })),
+      runs: z.array(ResponseRun),
+      causes: z.array(z.unknown()),
+      changedFunctionsInEveryGroup: z.array(z.unknown()),
+      uncovered: z.array(z.unknown()),
+      unlinked: z.array(z.unknown()),
+      supersededBy: z.object({ change: id, files: z.array(z.string()) }).nullable(),
+    })
+    .nullable(),
+}));
+
+export const ProposalDetail = named('proposal-detail', 'Proposition avec ses pas enregistrés, ses écarts expliqués et sa décision.', z.object({
+  ...ProposalFields,
+  variables: z.record(z.string(), z.unknown()),
+  deviations: z.array(z.record(z.string(), z.unknown())),
+  steps: z.array(z.record(z.string(), z.unknown())),
+}));
+
+export const Event = named('event', 'Événement du banc ; id croissant, repris par Last-Event-ID.', z.object({
+  id,
+  at: date,
+  kind: z.string(),
+  project: z.string().nullable(),
+  journey: JourneyRef.nullable(),
+  change: id.nullable(),
+  run: id.nullable(),
+  proposal: id.nullable(),
+  actor: z.string().nullable(),
+  detail: z.record(z.string(), z.unknown()),
+}));
+
+/** Page d'une liste : éléments et curseur suivant (null en fin de liste). */
+export function pageSchema<T extends z.ZodType>(item: T) {
+  return z.object({ items: z.array(item), next: z.string().nullable() });
+}
+
+/** Nom public de chaque schéma du registre. */
+export function schemaNames(): string[] {
+  const names: string[] = [];
+  for (const schema of registeredSchemas()) names.push(registry.get(schema)!.id);
+  return names.sort();
+}
+
+export function registeredSchemas(): z.ZodType[] {
+  return [ErrorBody, JourneyRef, Health, Product, Project, Journey, Reference, JourneyDetail, Run, RunDetail, Deviation, DeviationDetail, Change, ChangeDetail, Proposal, ProposalDetail, Event];
+}
+
+/** Schémas JSON de tout le registre, les renvois entre eux pointant sous `prefix`. */
+export function jsonSchemas(prefix: string): Record<string, Record<string, unknown>> {
+  const { schemas } = z.toJSONSchema(registry, { target: 'draft-2020-12', io: 'output', uri: (name) => prefix + name }) as { schemas: Record<string, Record<string, unknown>> };
+  return schemas;
+}
