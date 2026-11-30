@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import * as z from 'zod';
 import { browserInputSchema } from '../driver.ts';
 import { displayRules } from '../display/rules.ts';
-import * as productSpec from '../product-spec.ts';
+import { productSpecSchema } from '../product-spec.ts';
 import { contractSchema } from './contract.ts';
 import { invariantsSchema, rulesSchema } from './rules.ts';
 import { schemaField, settingVersions } from './versions.ts';
@@ -62,22 +62,15 @@ export const accountsShape = z
   .catchall(account)
   .meta({ title: "Comptes d'un projet du banc", description: '{"nom": façon d\'obtenir la session} ; valeurs secrètes écrites {{nom}}' });
 
-/** Schéma zod d'une déclaration de produit, exporté par bench/src/product-spec.ts quand il l'est. */
-export function productShape(): z.ZodType | null {
-  const exported = Object.values(productSpec as Record<string, unknown>).find((v) => v instanceof z.ZodType);
-  return (exported as z.ZodType | undefined) ?? null;
-}
-
 /** Schémas publiés : nom de fichier dans bench/schemas/ → schéma zod. */
 export function publishedShapes(): Record<string, z.ZodType> {
-  const product = productShape();
   return {
     'contract.schema.json': contractSchema,
     'rules.schema.json': rulesSchema,
     'invariants.schema.json': invariantsSchema,
     'display.schema.json': displayShape,
     'accounts.schema.json': accountsShape,
-    ...(product ? { 'product.schema.json': product } : {}),
+    'product.schema.json': productSpecSchema,
   };
 }
 

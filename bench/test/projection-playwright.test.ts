@@ -15,7 +15,7 @@ function contract(t: TestContext, login: unknown[]) {
     name: 'fixture',
     baseUrl: 'http://127.0.0.1:8888',
     health: '/health',
-    start: { cwd: '.', command: ['node', 'server.js'], env: {} },
+    start: { cwd: '.', command: ['node', '--inspect=127.0.0.1:9229', 'server.js'], env: {} },
     traces: { protocol: 'otlp-http-json', propagation: 'w3c-traceparent' },
     coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9229' } },
     sources: [{ dir: '.', side: 'server', exclude: ['bench'] }],
@@ -26,8 +26,8 @@ function contract(t: TestContext, login: unknown[]) {
   };
   fs.mkdirSync(path.join(dir, 'bench'));
   fs.writeFileSync(path.join(dir, 'bench/contract.json'), JSON.stringify(spec));
-  fs.writeFileSync(path.join(dir, 'bench/rules.json'), JSON.stringify({ volatile: [] }));
-  fs.writeFileSync(path.join(dir, 'bench/invariants.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'bench/rules.json'), JSON.stringify({ version: 1, volatile: [], budgets: { requests: { ratio: 0, absolute: 0 }, latencyMs: { ratio: 0, absolute: 0 }, pageHeight: { ratio: 0, absolute: 0 } } }));
+  fs.writeFileSync(path.join(dir, 'bench/invariants.json'), JSON.stringify({ version: 1, consoleErrors: { max: 0 }, failedRequests: { minStatus: 400 }, requestsPerStep: { max: 50 }, latencyPerStepMs: { max: 5000 } }));
   fs.writeFileSync(path.join(dir, 'bench/secrets.json'), JSON.stringify({ mot_de_passe: 'valeur-secrete' }));
   fs.writeFileSync(path.join(dir, 'bench/accounts.json'), JSON.stringify({ nav: { browser: login } }));
   fs.writeFileSync(path.join(dir, 'server.js'), '');

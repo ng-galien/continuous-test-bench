@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkSettings, reportText } from '../src/settings/check.ts';
+import { benchPorts, checkSettings, reportText } from '../src/settings/check.ts';
 import { initProject } from '../src/settings/init.ts';
 import { staleSchemas } from '../src/settings/schemas.ts';
 
@@ -81,11 +81,11 @@ test('collisions de ports entre projets et avec le banc', () => {
   const a = project('alpha', 4610);
   const b = project('beta', 4610);
   const c = project('gamma', 4470);
-  const report = checkSettings([a, b, c], { env: { CTB_API_PORT: '4611' } });
+  const report = checkSettings([a, b, c], { env: noEnv, bench: { ...benchPorts(), api: 4611 } });
   assert.equal(report.ok, false);
   assert.ok(report.collisions.some((f) => f.file === 'beta/bench/contract.json' && /port 4610 aussi employé par alpha/.test(f.message)));
   assert.ok(report.collisions.some((f) => f.file === 'gamma/bench/contract.json' && /le banc \(mcp\)/.test(f.message)));
-  const api = checkSettings([project('delta', 4611)], { env: { CTB_API_PORT: '4611' } });
+  const api = checkSettings([project('delta', 4611)], { env: noEnv, bench: { ...benchPorts(), api: 4611 } });
   assert.ok(api.collisions.some((f) => /le banc \(api\)/.test(f.message)));
 });
 

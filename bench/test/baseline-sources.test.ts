@@ -15,7 +15,7 @@ function fixture(t: TestContext) {
     name: 'fixture',
     baseUrl: 'http://127.0.0.1:8888',
     health: '/health',
-    start: { cwd: '.', command: ['node', 'server.js'], env: {} },
+    start: { cwd: '.', command: ['node', '--inspect=127.0.0.1:9229', 'server.js'], env: {} },
     traces: { protocol: 'otlp-http-json', propagation: 'w3c-traceparent' },
     coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9229' } },
     sources: [{ dir: '.', side: 'server', exclude: ['bench'] }],

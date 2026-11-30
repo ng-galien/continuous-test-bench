@@ -72,7 +72,7 @@ const portOf = (url: string) => {
   }
 };
 
-/** Ports que déclare un contrat : baseUrl, APP_PORT, --inspect= et coverage.server.address ; fautes de concordance. */
+/** Ports que déclare un contrat : baseUrl, APP_PORT, --inspect=, --inspect-brk=, --inspect-wait= et coverage.server.address ; fautes de concordance. */
 export function contractPorts(c: ContractSettings, file: string): { uses: PortUse[]; faults: Fault[] } {
   const uses: PortUse[] = [];
   const faults: Fault[] = [];
@@ -85,7 +85,7 @@ export function contractPorts(c: ContractSettings, file: string): { uses: PortUs
   }
   let inspect: number | null = null;
   c.start.command.forEach((arg, i) => {
-    const m = /^--inspect(?:-brk)?=(?:[^:\s]+:)?(\d+)$/.exec(arg);
+    const m = /^--inspect(?:-brk|-wait)?=(?:[^:\s]+:)?(\d+)$/.exec(arg);
     if (m) {
       inspect = Number(m[1]);
       uses.push({ port: inspect, role: 'inspecteur', key: `start.command[${i}]` });

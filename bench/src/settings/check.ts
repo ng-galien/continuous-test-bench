@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as z from 'zod';
 import { parseAccounts } from '../accounts.ts';
-import { ports as benchPortsOf } from '../config.ts';
 import { parseDisplayConfig } from '../display/config.ts';
 import { loadProductSpec } from '../product-spec.ts';
 import { checkContract, insideProject, type PortUse } from './contract.ts';
+import { benchPorts, collisionsOf } from './ports.ts';
 import { invariantsSchema, rulesSchema } from './rules.ts';
 import { hurlCaptures, readSecrets, secretNamesIn, secretsInventory, type SecretsInventory } from './secrets.ts';
 import { readJson, SettingsError, zodFaults, type Fault } from './versions.ts';
@@ -26,10 +26,7 @@ export type ProductReport = FileVerdict & { projects: { name: string; checked: b
 
 export type CheckReport = { ok: boolean; projects: ProjectReport[]; collisions: Fault[]; product: ProductReport | null };
 
-/** Ports du banc, que nul projet n'emploie : base, MCP, OTLP, écran, API d'intégration. */
-export function benchPorts(env: NodeJS.ProcessEnv = process.env): Record<string, number> {
-  return { ...benchPortsOf, api: Number(env.CTB_API_PORT || 4473) };
-}
+export { benchPorts } from './ports.ts';
 
 const read = (p: string) => fs.readFileSync(p, 'utf8');
 
@@ -117,25 +114,6 @@ function checkProject(dir: string, env: NodeJS.ProcessEnv): ProjectReport {
   return report;
 }
 
-const ROLE: Record<PortUse['role'], string> = { application: 'application', inspecteur: 'inspecteur' };
-
-/** Collisions : un port employé par deux projets, deux fois par un projet, ou par un projet et le banc. */
-function collisions(projects: ProjectReport[], bench: Record<string, number>): Fault[] {
-  const out: Fault[] = [];
-  const seen = new Map<number, { who: string; key: string; project: string; role: string }>();
-  for (const [service, port] of Object.entries(bench)) seen.set(port, { who: `le banc (${service})`, key: service, project: '', role: service });
-  for (const p of projects) {
-    const file = p.files[0].file;
-    for (const use of p.ports) {
-      const prev = seen.get(use.port);
-      const who = `${p.name ?? path.basename(p.dir)} (${ROLE[use.role]}, ${use.key})`;
-      if (prev && !(prev.project === p.dir && prev.role === use.role)) out.push({ file, key: use.key, message: `port ${use.port} aussi employé par ${prev.who}` });
-      else if (!prev) seen.set(use.port, { who, key: use.key, project: p.dir, role: use.role });
-    }
-  }
-  return out;
-}
-
 function checkProduct(file: string, checked: ProjectReport[]): ProductReport {
   const shown = path.relative(process.cwd(), path.resolve(file)).split(path.sep).join('/') || file;
   const r = readJson(file, shown, read);
@@ -151,10 +129,11 @@ function checkProduct(file: string, checked: ProjectReport[]): ProductReport {
 }
 
 /** Vérifie des dossiers de projet et, au besoin, une déclaration de produit. */
-export function checkSettings(dirs: string[], options: { product?: string; env?: NodeJS.ProcessEnv } = {}): CheckReport {
+/** `bench` : ports du banc, ceux de sa configuration par défaut. */
+export function checkSettings(dirs: string[], options: { product?: string; env?: NodeJS.ProcessEnv; bench?: Record<string, number> } = {}): CheckReport {
   const env = options.env ?? process.env;
   const projects = dirs.map((d) => checkProject(path.resolve(d), env));
-  const coll = collisions(projects, benchPorts(env));
+  const coll = collisionsOf(projects.map((p) => ({ dir: p.dir, name: p.name, file: p.files[0].file, ports: p.ports })), options.bench ?? benchPorts());
   const product = options.product ? checkProduct(options.product, projects) : null;
   const ok = !coll.length && projects.every((p) => p.files.every((f) => !f.faults.length)) && (!product || !product.faults.length);
   return { ok, projects, collisions: coll, product };

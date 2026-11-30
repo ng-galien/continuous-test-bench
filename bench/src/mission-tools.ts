@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import { BenchError } from './common.ts';
+import { missionRequired, sessionCloseIdleMs } from './config.ts';
 import * as missions from './missions.ts';
 import type { Mission } from './missions.ts';
 import type { Project, Shared } from './project.ts';
@@ -15,8 +16,7 @@ export const declared: Caller = { mode: 'declared' };
 export type BenchView = { shared: Shared; projects: ReadonlyMap<string, Project> };
 
 /** Réglages : appel sans jeton refusé ; fermeture des sessions inactives ; cadence du gardien. */
-export const missionRequired = () => process.env.CTB_MISSION_REQUIRED === '1';
-export const sessionCloseIdleMs = () => Number(process.env.CTB_SESSION_CLOSE_IDLE_MS ?? 1800000);
+export { missionRequired, sessionCloseIdleMs };
 export const keeperIntervalMs = 5000;
 
 /** Appelant d'une requête HTTP par son en-tête Authorization ; refus 401 avec la raison. */

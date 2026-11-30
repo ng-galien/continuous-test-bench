@@ -5,13 +5,16 @@ import { parseDisplayConfig, type DisplayConfig } from './display/config.ts';
 import {
   BenchConfigError,
   benchVersion,
+  defaultBenchConfig,
   findPackageDir,
   loadBenchConfig,
   pathsOf,
   defaultStateDir,
-  type BenchConfig,
   type LoadedBenchConfig,
 } from './settings/bench-config.ts';
+import { checkContract } from './settings/contract.ts';
+import { invariantsSchema, rulesSchema } from './settings/rules.ts';
+import { zodFaults } from './settings/versions.ts';
 
 /** Dossier du paquet du banc (le checkout, ou le paquet installé). */
 export const packageDir = findPackageDir(path.dirname(fileURLToPath(import.meta.url)));
@@ -24,14 +27,7 @@ function tryLoad(): { loaded: LoadedBenchConfig; fault: BenchConfigError | null 
   } catch (error) {
     if (!(error instanceof BenchConfigError)) throw error;
     const stateDir = defaultStateDir(packageDir);
-    const config: BenchConfig = {
-      listen: '127.0.0.1',
-      ports: { pg: 5470, mcp: 4470, otlp: 4471, screen: 4472 },
-      stateDir,
-      database: { bin: null, maxConnections: 30 },
-      limits: { stopTimeoutMs: 10000, startTimeoutMs: 20000, sessionIdleMs: 300000 },
-    };
-    return { loaded: { config, origins: {}, file: null, packageDir, paths: pathsOf(stateDir) }, fault: error };
+    return { loaded: { config: defaultBenchConfig(stateDir), origins: {}, file: null, packageDir, paths: pathsOf(stateDir) }, fault: error };
   }
 }
 
@@ -49,6 +45,24 @@ export const reportsDir = loaded.paths.reports;
 export const listen = loaded.config.listen;
 export const limits = loaded.config.limits;
 export const ports = { ...loaded.config.ports };
+
+/** Réglages du moteur, des missions et de l'API, lus de la configuration du banc. */
+const c = loaded.config;
+export const parallelReplays = () => c.replay.parallel;
+export const runTimeoutMs = () => c.replay.runTimeoutMs;
+export const stepTimeoutMs = () => c.replay.stepTimeoutMs;
+export const restartWaitMs = () => c.replay.restartWaitMs;
+export const sessionRestartWaitMs = () => c.sessions.restartWaitMs;
+export const headlessSessions = () => c.sessions.headless;
+export const browserQuietMs = () => c.browser.quietMs;
+export const browserMinWaitMs = () => c.browser.minWaitMs;
+export const actionTimeoutAfterCauseMs = () => c.browser.actionTimeoutAfterCauseMs;
+/** Fermeture des sessions sans action depuis ce délai ; 0 la désactive. */
+export const sessionCloseIdleMs = () => c.limits.sessionCloseIdleMs;
+export const maxAgentSessions = () => c.limits.maxAgentSessions;
+export const maxAgentReplays = () => c.limits.maxAgentReplays;
+export const missionRequired = () => c.missions.required;
+export const apiListen = () => c.api.listen;
 
 export type SourceDir = {
   dir: string;
@@ -113,6 +127,8 @@ export function loadProject(dir: string): Contract {
   const abs = path.resolve(dir);
   const file = contractFileOf(abs);
   if (!fs.existsSync(file)) throw new Error(`Aucun contrat dans ${abs} : bench/contract.json attendu.`);
+  const checked = checkContract(abs);
+  if (checked.faults.length) throw new Error(`Contrat fautif : ${checked.faults.map(faultText).join(' ; ')}.`);
   const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as ContractFile;
   if (!projectName.test(raw.name ?? '')) throw new Error(`Nom de projet invalide dans ${file} : minuscules, chiffres et tirets.`);
   const inside = (p: string) => {
@@ -147,12 +163,28 @@ export function relOf(contract: Pick<Contract, 'name' | 'dir'>, abs: string): st
   return rel ? `${contract.name}/${rel}` : contract.name;
 }
 
+const faultText = (f: { file: string; key: string; message: string }) => `${f.file} : ${f.key ? `${f.key} : ` : ''}${f.message}`;
+
+/** Fichier JSON d'un projet validé par son schéma ; une faute nomme le fichier, la clé et la raison. */
+function validated<T>(contract: Contract, abs: string, shape: { safeParse(v: unknown): { success: true; data: unknown } | { success: false; error: any } }, what: string): T {
+  const shown = `${path.basename(contract.dir)}/${path.relative(contract.dir, abs).split(path.sep).join('/')}`;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(fs.readFileSync(abs, 'utf8'));
+  } catch (e) {
+    throw new Error(`${what} : ${shown} : ${(e as Error).message}.`);
+  }
+  const parsed = shape.safeParse(raw);
+  if (!parsed.success) throw new Error(`${what} : ${zodFaults(shown, raw, parsed.error).map(faultText).join(' ; ')}.`);
+  return raw as T;
+}
+
 export function loadRules(contract: Contract): Rules {
-  return JSON.parse(fs.readFileSync(contract.rules, 'utf8'));
+  return validated<Rules>(contract, contract.rules, rulesSchema, 'Règles fautives');
 }
 
 export function loadInvariants(contract: Contract): Invariants {
-  return JSON.parse(fs.readFileSync(contract.invariants, 'utf8'));
+  return validated<Invariants>(contract, contract.invariants, invariantsSchema, 'Invariants fautifs');
 }
 
 export const pgEnv = () => ({ PGHOST: pgDir, PGPORT: String(ports.pg), PGUSER: 'bench' });

@@ -27,11 +27,11 @@ test('sans fichier ni variable : valeurs par défaut, dossier d\'état = checkou
   const pkg = packageIn(scratch(), true);
   const loaded = loadBenchConfig({ env: {}, packageDir: pkg });
   assert.equal(loaded.config.stateDir, pkg);
-  assert.deepEqual(loaded.config.ports, { pg: 5470, mcp: 4470, otlp: 4471, screen: 4472 });
+  assert.deepEqual(loaded.config.ports, { pg: 5470, mcp: 4470, otlp: 4471, screen: 4472, api: 4473 });
   assert.equal(loaded.config.listen, '127.0.0.1');
   assert.equal(loaded.paths.pg, path.join(pkg, '.data', 'pg'));
   assert.equal(loaded.paths.run, path.join(pkg, '.run'));
-  assert.ok(Object.values(loaded.origins).every((o) => o === 'défaut'));
+  assert.ok(Object.values(loaded.origins).every((o) => o.startsWith('défaut')));
   assert.equal(loaded.file, null);
 });
 
@@ -112,6 +112,39 @@ test('écoute : boucle locale seulement', () => {
   }
   assert.equal(loadBenchConfig({ env: { CTB_LISTEN: '127.0.0.2' }, packageDir: pkg }).config.listen, '127.0.0.2');
   assert.ok(isLoopback('::1') && isLoopback('127.255.0.9') && !isLoopback('127.0.0.256'));
+});
+
+test('réglages du moteur, des missions et de l\'API : valeurs d\'aujourd\'hui, fichier, variables', () => {
+  const pkg = packageIn(scratch(), true);
+  const d = loadBenchConfig({ env: {}, packageDir: pkg }).config;
+  assert.deepEqual(d.replay, { parallel: 4, runTimeoutMs: 60000, stepTimeoutMs: 20000, restartWaitMs: 60000 });
+  assert.deepEqual(d.sessions, { restartWaitMs: 15000, headless: false });
+  assert.deepEqual(d.browser, { quietMs: 60, minWaitMs: 40, actionTimeoutAfterCauseMs: 400 });
+  assert.equal(d.limits.sessionCloseIdleMs, 1800000);
+  assert.equal(d.limits.maxAgentSessions, 8);
+  assert.equal(d.limits.maxAgentReplays, 4);
+  assert.equal(d.missions.required, false);
+  assert.deepEqual(d.api, { listen: '127.0.0.1', pollMs: 1000, database: { host: path.join(pkg, '.data', 'pg'), port: 5470, user: 'bench_reader', name: 'bench' } });
+
+  fs.writeFileSync(path.join(pkg, 'ctb.config.json'), JSON.stringify({ missions: { required: true }, api: { database: { user: 'lecteur' } }, limits: { sessionCloseIdleMs: 0 } }));
+  const loaded = loadBenchConfig({
+    env: { CTB_HEADLESS_SESSIONS: '1', CTB_API_PG_PORT: '6000', CTB_PARALLEL_REPLAYS: '2', CTB_API_HOST: '0.0.0.0' },
+    packageDir: pkg,
+  });
+  assert.equal(loaded.config.missions.required, true);
+  assert.equal(loaded.config.limits.sessionCloseIdleMs, 0);
+  assert.equal(loaded.config.sessions.headless, true);
+  assert.equal(loaded.config.replay.parallel, 2);
+  assert.equal(loaded.config.api.listen, '0.0.0.0');
+  assert.equal(loaded.config.api.database.port, 6000);
+  assert.equal(loaded.origins['api.database.port'], 'variable CTB_API_PG_PORT');
+  assert.equal(loaded.config.api.database.user, 'lecteur');
+  assert.equal(loaded.origins['api.database.host'], 'défaut (base du banc)');
+  assert.equal(fault(() => loadBenchConfig({ env: { CTB_MISSION_REQUIRED: 'oui' }, packageDir: pkg })).key, 'missions.required');
+  assert.equal(fault(() => loadBenchConfig({ env: { CTB_PARALLEL_REPLAYS: '0' }, packageDir: pkg })).key, 'replay.parallel');
+  assert.equal(fault(() => loadBenchConfig({ env: { CTB_API_PORT: '4470' }, packageDir: pkg })).key, 'ports.api');
+  fs.writeFileSync(path.join(pkg, 'ctb.config.json'), JSON.stringify({ missions: { required: 'oui' } }));
+  assert.equal(fault(() => loadBenchConfig({ env: {}, packageDir: pkg })).key, 'missions.required');
 });
 
 const m = (version: number, checksum = `c${version}`): Migration => ({ version, name: `${String(version).padStart(4, '0')}-x.sql`, file: `/m/${version}`, checksum });

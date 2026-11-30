@@ -6,10 +6,22 @@ import { fileURLToPath } from 'node:url';
 /** Configuration effective du banc. */
 export type BenchConfig = {
   listen: string;
-  ports: { pg: number; mcp: number; otlp: number; screen: number };
+  ports: { pg: number; mcp: number; otlp: number; screen: number; api: number };
   stateDir: string;
   database: { bin: string | null; maxConnections: number };
-  limits: { stopTimeoutMs: number; startTimeoutMs: number; sessionIdleMs: number };
+  limits: {
+    stopTimeoutMs: number;
+    startTimeoutMs: number;
+    sessionIdleMs: number;
+    sessionCloseIdleMs: number;
+    maxAgentSessions: number;
+    maxAgentReplays: number;
+  };
+  missions: { required: boolean };
+  replay: { parallel: number; runTimeoutMs: number; stepTimeoutMs: number; restartWaitMs: number };
+  sessions: { restartWaitMs: number; headless: boolean };
+  browser: { quietMs: number; minWaitMs: number; actionTimeoutAfterCauseMs: number };
+  api: { listen: string; pollMs: number; database: { host: string; port: number; user: string; name: string } };
 };
 
 /** Dossiers tirés du dossier d'état. */
@@ -41,8 +53,8 @@ export class BenchConfigError extends Error {
 }
 
 /**
- * Adresse où les serveurs du banc écoutent réellement, et que visent ses clients. Le serveur MCP, le récepteur OTLP et
- * l'écran écoutent sur 127.0.0.1 tant qu'ils ne prennent pas `listen` en paramètre.
+ * Adresse où le serveur MCP et l'écran écoutent réellement, et que visent leurs clients : 127.0.0.1 tant qu'ils ne
+ * prennent pas `listen` en paramètre. Le récepteur OTLP écoute sur `listen`.
  */
 export const servedHost = '127.0.0.1';
 
@@ -56,41 +68,84 @@ export function isLoopback(address: string): boolean {
   return parts.length === 4 && parts[0] === '127' && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
 }
 
-type Kind = 'port' | 'ms' | 'connections' | 'listen' | 'dir';
+/** Hôte d'une adresse dans une URL : entre crochets pour IPv6. */
+export const urlHost = (address: string) => (address.includes(':') ? `[${address}]` : address);
 
-type KeySpec = { key: string; env?: string; kind: Kind };
+type Kind = 'port' | 'ms' | 'ms0' | 'count' | 'count0' | 'connections' | 'listen' | 'host' | 'text' | 'dir' | 'bool';
+
+type Value = string | number | boolean | null;
+
+/** Clé de la configuration : sa variable, sa sorte et sa valeur par défaut (null : tirée d'une autre valeur). */
+type KeySpec = { key: string; env?: string; kind: Kind; def: Value };
 
 const keys: KeySpec[] = [
-  { key: 'listen', env: 'CTB_LISTEN', kind: 'listen' },
-  { key: 'ports.pg', env: 'CTB_PG_PORT', kind: 'port' },
-  { key: 'ports.mcp', env: 'CTB_MCP_PORT', kind: 'port' },
-  { key: 'ports.otlp', env: 'CTB_OTLP_PORT', kind: 'port' },
-  { key: 'ports.screen', env: 'CTB_SCREEN_PORT', kind: 'port' },
-  { key: 'stateDir', env: 'CTB_STATE_DIR', kind: 'dir' },
-  { key: 'database.bin', env: 'CTB_PG_BIN', kind: 'dir' },
-  { key: 'database.maxConnections', kind: 'connections' },
-  { key: 'limits.stopTimeoutMs', env: 'CTB_STOP_TIMEOUT_MS', kind: 'ms' },
-  { key: 'limits.startTimeoutMs', env: 'CTB_START_TIMEOUT_MS', kind: 'ms' },
-  { key: 'limits.sessionIdleMs', env: 'CTB_SESSION_IDLE_MS', kind: 'ms' },
+  { key: 'listen', env: 'CTB_LISTEN', kind: 'listen', def: '127.0.0.1' },
+  { key: 'ports.pg', env: 'CTB_PG_PORT', kind: 'port', def: 5470 },
+  { key: 'ports.mcp', env: 'CTB_MCP_PORT', kind: 'port', def: 4470 },
+  { key: 'ports.otlp', env: 'CTB_OTLP_PORT', kind: 'port', def: 4471 },
+  { key: 'ports.screen', env: 'CTB_SCREEN_PORT', kind: 'port', def: 4472 },
+  { key: 'ports.api', env: 'CTB_API_PORT', kind: 'port', def: 4473 },
+  { key: 'stateDir', env: 'CTB_STATE_DIR', kind: 'dir', def: null },
+  { key: 'database.bin', env: 'CTB_PG_BIN', kind: 'dir', def: null },
+  { key: 'database.maxConnections', kind: 'connections', def: 30 },
+  { key: 'limits.stopTimeoutMs', env: 'CTB_STOP_TIMEOUT_MS', kind: 'ms', def: 10000 },
+  { key: 'limits.startTimeoutMs', env: 'CTB_START_TIMEOUT_MS', kind: 'ms', def: 20000 },
+  { key: 'limits.sessionIdleMs', env: 'CTB_SESSION_IDLE_MS', kind: 'ms', def: 300000 },
+  { key: 'limits.sessionCloseIdleMs', env: 'CTB_SESSION_CLOSE_IDLE_MS', kind: 'ms0', def: 1800000 },
+  { key: 'limits.maxAgentSessions', env: 'CTB_MAX_AGENT_SESSIONS', kind: 'count0', def: 8 },
+  { key: 'limits.maxAgentReplays', env: 'CTB_MAX_AGENT_REPLAYS', kind: 'count0', def: 4 },
+  { key: 'missions.required', env: 'CTB_MISSION_REQUIRED', kind: 'bool', def: false },
+  { key: 'replay.parallel', env: 'CTB_PARALLEL_REPLAYS', kind: 'count', def: 4 },
+  { key: 'replay.runTimeoutMs', env: 'CTB_RUN_TIMEOUT_MS', kind: 'ms', def: 60000 },
+  { key: 'replay.stepTimeoutMs', env: 'CTB_STEP_TIMEOUT_MS', kind: 'ms', def: 20000 },
+  { key: 'replay.restartWaitMs', env: 'CTB_RESTART_WAIT_MS', kind: 'ms', def: 60000 },
+  { key: 'sessions.restartWaitMs', env: 'CTB_SESSION_RESTART_WAIT_MS', kind: 'ms', def: 15000 },
+  { key: 'sessions.headless', env: 'CTB_HEADLESS_SESSIONS', kind: 'bool', def: false },
+  { key: 'browser.quietMs', env: 'CTB_QUIET_MS', kind: 'ms0', def: 60 },
+  { key: 'browser.minWaitMs', env: 'CTB_MIN_WAIT_MS', kind: 'ms0', def: 40 },
+  { key: 'browser.actionTimeoutAfterCauseMs', env: 'CTB_ACTION_TIMEOUT_AFTER_CAUSE_MS', kind: 'ms', def: 400 },
+  { key: 'api.listen', env: 'CTB_API_HOST', kind: 'host', def: '127.0.0.1' },
+  { key: 'api.pollMs', env: 'CTB_API_POLL_MS', kind: 'ms', def: 1000 },
+  { key: 'api.database.host', env: 'CTB_API_PG_HOST', kind: 'host', def: null },
+  { key: 'api.database.port', env: 'CTB_API_PG_PORT', kind: 'port', def: null },
+  { key: 'api.database.user', env: 'CTB_API_PG_USER', kind: 'text', def: 'bench_reader' },
+  { key: 'api.database.name', env: 'CTB_API_PG_DATABASE', kind: 'text', def: 'bench' },
 ];
 
 /** Clés admises dans le fichier, avec la variable qui l'emporte sur chacune. */
 export const benchConfigKeys = keys.map(({ key, env }) => ({ key, env: env ?? null }));
 
+const portKeys = keys.filter((k) => k.key.startsWith('ports.')).map((k) => k.key);
+
 const expectedOf: Record<Kind, string> = {
   port: 'entier de 1 à 65535',
   ms: 'entier positif de millisecondes',
+  ms0: 'entier de millisecondes, 0 ou plus',
+  count: 'entier de 1 ou plus',
+  count0: 'entier de 0 ou plus',
   connections: 'entier de 5 à 10000',
   listen: loopbackExpected,
+  host: 'adresse ou nom d\'hôte non vide',
+  text: 'texte non vide',
   dir: 'chemin de dossier non vide',
+  bool: 'true ou false (variable : 1, 0, true ou false)',
 };
 
 /** Valeur vérifiée d'une clé ; `fromText` pour une variable d'environnement. */
-function check(spec: KeySpec, value: unknown, source: string, fromText: boolean): string | number {
-  const fail = () => {
+function check(spec: KeySpec, value: unknown, source: string, fromText: boolean): Value {
+  const fail = (): never => {
     throw new BenchConfigError(source, spec.key, value, expectedOf[spec.kind]);
   };
-  if (spec.kind === 'listen' || spec.kind === 'dir') {
+  if (spec.kind === 'bool') {
+    if (typeof value === 'boolean' && !fromText) return value;
+    if (fromText && typeof value === 'string') {
+      const t = value.trim().toLowerCase();
+      if (t === '1' || t === 'true') return true;
+      if (t === '0' || t === 'false') return false;
+    }
+    return fail();
+  }
+  if (spec.kind === 'listen' || spec.kind === 'dir' || spec.kind === 'host' || spec.kind === 'text') {
     if (typeof value !== 'string' || !value.trim()) fail();
     const text = (value as string).trim();
     if (spec.kind === 'listen' && !isLoopback(text)) fail();
@@ -100,7 +155,8 @@ function check(spec: KeySpec, value: unknown, source: string, fromText: boolean)
   if (typeof n !== 'number' || !Number.isInteger(n)) fail();
   const num = n as number;
   if (spec.kind === 'port' && !(num >= 1 && num <= 65535)) fail();
-  if (spec.kind === 'ms' && !(num >= 1)) fail();
+  if ((spec.kind === 'ms' || spec.kind === 'count') && !(num >= 1)) fail();
+  if ((spec.kind === 'ms0' || spec.kind === 'count0') && !(num >= 0)) fail();
   if (spec.kind === 'connections' && !(num >= 5 && num <= 10000)) fail();
   return num;
 }
@@ -135,38 +191,56 @@ export function pathsOf(stateDir: string): BenchPaths {
   return { data, pg: path.join(data, 'pg'), run: path.join(stateDir, '.run'), reports: path.join(stateDir, 'test-results') };
 }
 
-const defaults = (stateDir: string): Record<string, string | number | null> => ({
-  listen: '127.0.0.1',
-  'ports.pg': 5470,
-  'ports.mcp': 4470,
-  'ports.otlp': 4471,
-  'ports.screen': 4472,
-  stateDir,
-  'database.bin': null,
-  'database.maxConnections': 30,
-  'limits.stopTimeoutMs': 10000,
-  'limits.startTimeoutMs': 20000,
-  'limits.sessionIdleMs': 300000,
-});
-
 /** Clés plates d'un objet de fichier : {"ports": {"mcp": 1}} donne ports.mcp. */
 function flatten(raw: Record<string, unknown>, file: string): Map<string, unknown> {
   const out = new Map<string, unknown>();
   const known = new Set(keys.map((k) => k.key));
-  const groups = new Set(keys.filter((k) => k.key.includes('.')).map((k) => k.key.split('.')[0]));
   const admitted = keys.map((k) => k.key).join(', ');
-  for (const [name, value] of Object.entries(raw)) {
-    if (groups.has(name)) {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BenchConfigError(file, name, value, `objet aux clés ${admitted}`);
-      for (const [sub, v] of Object.entries(value as Record<string, unknown>)) {
-        const key = `${name}.${sub}`;
-        if (!known.has(key)) throw new BenchConfigError(file, key, v, `une clé parmi ${admitted}`);
-        out.set(key, v);
-      }
-    } else if (known.has(name)) out.set(name, value);
-    else throw new BenchConfigError(file, name, value, `une clé parmi ${admitted}`);
-  }
+  const isGroup = (prefix: string) => keys.some((k) => k.key.startsWith(prefix + '.'));
+  const walk = (obj: Record<string, unknown>, prefix: string) => {
+    for (const [name, value] of Object.entries(obj)) {
+      const key = prefix ? `${prefix}.${name}` : name;
+      if (known.has(key)) out.set(key, value);
+      else if (isGroup(key)) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BenchConfigError(file, key, value, `objet aux clés ${admitted}`);
+        walk(value as Record<string, unknown>, key);
+      } else throw new BenchConfigError(file, key, value, `une clé parmi ${admitted}`);
+    }
+  };
+  walk(raw, '');
   return out;
+}
+
+/** Objet imbriqué depuis des clés plates. */
+function nest(values: Record<string, Value>): BenchConfig {
+  const out: Record<string, any> = {};
+  for (const [key, value] of Object.entries(values)) {
+    const parts = key.split('.');
+    let at = out;
+    for (const p of parts.slice(0, -1)) at = at[p] ??= {};
+    at[parts[parts.length - 1]] = value;
+  }
+  return out as BenchConfig;
+}
+
+/** Valeurs tirées d'une autre : la base de l'API est celle du banc. */
+function derive(values: Record<string, Value>, origins: Record<string, string>) {
+  if (values['api.database.host'] === null) {
+    values['api.database.host'] = pathsOf(values.stateDir as string).pg;
+    origins['api.database.host'] = 'défaut (base du banc)';
+  }
+  if (values['api.database.port'] === null) {
+    values['api.database.port'] = values['ports.pg'];
+    origins['api.database.port'] = 'défaut (ports.pg)';
+  }
+}
+
+/** Configuration aux valeurs par défaut, pour un dossier d'état donné. */
+export function defaultBenchConfig(stateDir: string): BenchConfig {
+  const values: Record<string, Value> = Object.fromEntries(keys.map((k) => [k.key, k.def]));
+  values.stateDir = stateDir;
+  derive(values, {});
+  return nest(values);
 }
 
 /**
@@ -178,7 +252,8 @@ export function loadBenchConfig(options: { env?: NodeJS.ProcessEnv; packageDir?:
   const cwd = options.cwd ?? process.cwd();
   const packageDir = options.packageDir ?? findPackageDir(path.dirname(fileURLToPath(import.meta.url)));
   const fallbackState = defaultStateDir(packageDir, env);
-  const values = defaults(fallbackState);
+  const values: Record<string, Value> = Object.fromEntries(keys.map((k) => [k.key, k.def]));
+  values.stateDir = fallbackState;
   const origins: Record<string, string> = Object.fromEntries(keys.map((k) => [k.key, 'défaut']));
 
   const named = env.CTB_CONFIG?.trim();
@@ -211,49 +286,29 @@ export function loadBenchConfig(options: { env?: NodeJS.ProcessEnv; packageDir?:
     origins[spec.key] = `variable ${spec.env}`;
   }
 
-  const portKeys = ['ports.pg', 'ports.mcp', 'ports.otlp', 'ports.screen'];
   for (const [i, a] of portKeys.entries()) {
     for (const b of portKeys.slice(i + 1)) {
       if (values[a] === values[b]) throw new BenchConfigError(origins[b], b, values[b], `port différent de ${a}`);
     }
   }
+  derive(values, origins);
 
-  const config: BenchConfig = {
-    listen: values.listen as string,
-    ports: { pg: values['ports.pg'] as number, mcp: values['ports.mcp'] as number, otlp: values['ports.otlp'] as number, screen: values['ports.screen'] as number },
-    stateDir: values.stateDir as string,
-    database: { bin: values['database.bin'] as string | null, maxConnections: values['database.maxConnections'] as number },
-    limits: {
-      stopTimeoutMs: values['limits.stopTimeoutMs'] as number,
-      startTimeoutMs: values['limits.startTimeoutMs'] as number,
-      sessionIdleMs: values['limits.sessionIdleMs'] as number,
-    },
-  };
+  const config = nest(values);
   return { config, origins, file: read, packageDir, paths: pathsOf(config.stateDir) };
 }
 
 /** Valeurs plates de la configuration, dans l'ordre des clés. */
-export function flatConfig(config: BenchConfig): Record<string, string | number | null> {
-  return {
-    listen: config.listen,
-    'ports.pg': config.ports.pg,
-    'ports.mcp': config.ports.mcp,
-    'ports.otlp': config.ports.otlp,
-    'ports.screen': config.ports.screen,
-    stateDir: config.stateDir,
-    'database.bin': config.database.bin,
-    'database.maxConnections': config.database.maxConnections,
-    'limits.stopTimeoutMs': config.limits.stopTimeoutMs,
-    'limits.startTimeoutMs': config.limits.startTimeoutMs,
-    'limits.sessionIdleMs': config.limits.sessionIdleMs,
-  };
+export function flatConfig(config: BenchConfig): Record<string, string | number | boolean | null> {
+  return Object.fromEntries(
+    keys.map(({ key }) => [key, key.split('.').reduce<any>((at, p) => (at === undefined || at === null ? at : at[p]), config) ?? null]),
+  );
 }
 
 /** Lignes « clé valeur origine » de la configuration effective. */
 export function describeConfig(loaded: LoadedBenchConfig): string[] {
   const flat = flatConfig(loaded.config);
   const width = Math.max(...Object.keys(flat).map((k) => k.length));
-  return Object.entries(flat).map(([k, v]) => `${k.padEnd(width)}  ${v === null ? '(aucune)' : String(v)}  ${loaded.origins[k]}`);
+  return Object.entries(flat).map(([k, v]) => `${k.padEnd(width)}  ${v === null ? '(aucune)' : String(v)}  ${loaded.origins[k] ?? 'défaut'}`);
 }
 
 /** Version du paquet du banc. */

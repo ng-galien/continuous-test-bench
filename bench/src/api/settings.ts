@@ -1,6 +1,9 @@
-import { pgDir, ports } from '../config.ts';
+import { benchConfig } from '../config.ts';
 
-/** Adresse et port d'écoute de l'API, et accès à la base du banc ; l'environnement surcharge chaque valeur. */
+/**
+ * Adresse et port d'écoute de l'API, et accès à la base du banc, lus de la configuration du banc (clés api.* et ports.api) ;
+ * les variables CTB_API_* l'emportent, comme pour toute clé de cette configuration.
+ */
 export type ApiSettings = {
   host: string;
   port: number;
@@ -11,17 +14,13 @@ export type ApiSettings = {
 
 export const defaultApiPort = 4473;
 
-export function apiSettings(env: NodeJS.ProcessEnv = process.env): ApiSettings {
+export function apiSettings(): ApiSettings {
+  const { api, ports } = benchConfig.config;
   return {
-    host: env.CTB_API_HOST || '127.0.0.1',
-    port: Number(env.CTB_API_PORT || defaultApiPort),
-    database: {
-      host: env.CTB_API_PG_HOST || pgDir,
-      port: Number(env.CTB_API_PG_PORT || ports.pg),
-      user: env.CTB_API_PG_USER || 'bench_reader',
-      database: env.CTB_API_PG_DATABASE || 'bench',
-    },
-    pollMs: Number(env.CTB_API_POLL_MS || 1000),
+    host: api.listen,
+    port: ports.api,
+    database: { host: api.database.host, port: api.database.port, user: api.database.user, database: api.database.name },
+    pollMs: api.pollMs,
   };
 }
 

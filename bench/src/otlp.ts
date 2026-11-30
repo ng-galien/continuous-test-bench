@@ -1,5 +1,6 @@
 import http from 'node:http';
 import type pg from 'pg';
+import { listen } from './config.ts';
 import { spansStored } from './step-trace.ts';
 
 type OtlpValue = { stringValue?: string; intValue?: string | number; doubleValue?: number; boolValue?: boolean };
@@ -39,7 +40,8 @@ export async function insertSpans(pool: pg.Pool, rows: SpanRow[]): Promise<void>
   );
 }
 
-export function startOtlpReceiver(pool: pg.Pool, port: number, onSpans: (rows: SpanRow[]) => void): http.Server {
+/** Récepteur OTLP/HTTP des traces ; écoute sur `host`, par défaut l'adresse `listen` de la configuration du banc. */
+export function startOtlpReceiver(pool: pg.Pool, port: number, onSpans: (rows: SpanRow[]) => void, host: string = listen): http.Server {
   const server = http.createServer(async (req, res) => {
     if (req.method !== 'POST' || !req.url?.startsWith('/v1/traces')) {
       res.writeHead(404);
@@ -81,6 +83,6 @@ export function startOtlpReceiver(pool: pg.Pool, port: number, onSpans: (rows: S
       res.end(JSON.stringify({ error: String(error) }));
     }
   });
-  server.listen(port, '127.0.0.1');
+  server.listen(port, host);
   return server;
 }

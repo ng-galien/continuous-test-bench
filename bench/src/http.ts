@@ -1,10 +1,10 @@
-import fs from 'node:fs';
 import type { HttpExchange, Measures, NetworkEntry, Variables } from './compare.ts';
 import type { Contract } from './config.ts';
 import type { Runner, StepOptions, StepResult } from './driver.ts';
 import { aliasMax, captureText, captureValue, check, type CheckResult, type HurlCapture, type HurlEntry, type Response } from './hurl.ts';
 import type { TakenCoverage } from './inspector.ts';
 import { insertSpans } from './otlp.ts';
+import { readSecrets } from './settings/secrets.ts';
 import { urlToSource } from './sources.ts';
 import { hex, mapCoverage, waitForServerSpans } from './step-trace.ts';
 
@@ -62,14 +62,9 @@ export function describeHttpAction(action: HttpAction): string {
   return `${action.alias} (${action.request.method} ${action.request.path})`;
 }
 
-/** Secrets du projet, lus du fichier que nomme son contrat ; aucun sans fichier. */
+/** Secrets du projet par readSecrets : le fichier que nomme son contrat, puis CTB_SECRET_<nom> ; fichier fautif : SettingsError. */
 export function loadSecrets(contract: Contract): Record<string, string> {
-  if (!contract.secrets) return {};
-  try {
-    return JSON.parse(fs.readFileSync(contract.secrets, 'utf8'));
-  } catch {
-    return {};
-  }
+  return readSecrets(contract).values;
 }
 
 /** Valeurs des secrets remplacées par {{nom}}. */
