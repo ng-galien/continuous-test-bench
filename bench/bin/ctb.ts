@@ -561,10 +561,31 @@ async function journeysCommand() {
   }
 }
 
+/** Demandeur enregistré d'une baseline lancée par la commande. */
+const baselineRequester = 'ctb baseline (ligne de commande)';
+const baselineOutcomes: Record<string, string> = { accepted: 'acceptée', refused: 'refusée', error: 'en erreur' };
+
 async function baselineCommand() {
   if (rest.length !== 1) throw new UsageError('Usage : ctb baseline <produit>');
-  const result = await callTool('product_baseline', { product: rest[0] }, 1_800_000);
-  console.log(`Baseline créée · ${rest[0]}
+  const product = rest[0];
+  const since = new Date();
+  let result: any;
+  try {
+    result = await callTool('product_baseline', { product, by: baselineRequester }, 1_800_000);
+  } catch (error) {
+    // La baseline refusée ou en erreur garde sa ligne : son numéro et son issue précèdent la raison.
+    const row = await withPool((pool) =>
+      one<{ id: number; outcome: string | null }>(
+        pool,
+        `select b.id, b.outcome from baseline b join product p on p.id = b.product_id
+          where p.name = $1 and b.requested_by = $2 and b.started_at >= $3 order by b.id desc limit 1`,
+        [product, baselineRequester, since],
+      ),
+    ).catch(() => undefined);
+    if (!row) throw error;
+    throw new UsageError(`Baseline ${row.id} ${baselineOutcomes[row.outcome ?? ''] ?? 'sans issue'} · ${product} : ${(error as Error).message}`);
+  }
+  console.log(`Baseline ${result.baseline} acceptée · ${product}
 ${result.references} références propres · ${result.projected} parcours projetés
 ${result.projection}`);
   for (const version of result.versions) console.log(`${version.project} · ${version.fingerprint} · PID ${version.pid}`);

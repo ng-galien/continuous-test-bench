@@ -574,7 +574,7 @@ La baseline rejoue toutes les références du produit sur le code courant. `ctb 
 tâche `POST /jobs/baseline` de l'API la lancent ; une seule tourne à la fois par produit. Chaque baseline est enregistrée
 et numérotée : demandeur, versions attestées, rejeux, issue `accepted`, `refused` ou `error` et sa raison ; le manifeste
 (version 3) porte son numéro. Pour un projet qui déclare `coverage.server`, un pas sans couverture serveur fait refuser
-la baseline, parcours et pas nommés. Le banc compare les scripts chargés par l’inspecteur et les fichiers publics servis aux sources déclarées. Il suit chaque instance et les écritures de sources jusqu’à la publication. Une version incertaine, une interruption ou un rejeu non propre conserve la projection précédente. La commande rend les empreintes des versions et les numéros des rejeux.
+la baseline, parcours et pas nommés. Le banc compare les scripts chargés par l’inspecteur et les fichiers publics servis aux sources déclarées. Il suit chaque instance et les écritures de sources jusqu’à la publication. Une version incertaine, une interruption ou un rejeu non propre conserve la projection précédente. La commande rend le numéro de la baseline et son issue, les empreintes des versions et les numéros des rejeux ; elle enregistre comme demandeur `ctb baseline (ligne de commande)`.
 
 Le manifeste donne une empreinte à chaque test Hurl ou Playwright et une raison aux parcours laissés au banc. Les tests navigateur reprennent les gestes et les observations de la référence. Le banc conserve ses mesures d’affichage et de couverture par pas. Commitez la projection avec le code testé. Corrigez les parcours au banc.
 

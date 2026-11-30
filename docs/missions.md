@@ -45,9 +45,10 @@ L'agent qui rappelle une session fermée par le gardien en lit la raison. Avec `
 **Demandeur d'une baseline.** La baseline enregistre son demandeur :
 - sous jeton de mission, c'est le nom de la mission, prouvé par son jeton ;
 - par l'API (`POST /jobs/baseline`), c'est le libellé du jeton de l'API ;
-- par l'outil `product_baseline` hors mission, c'est la valeur de `by` quand elle est donnée, sinon `mcp (mode déclaré)`.
+- par l'outil `product_baseline` hors mission, c'est la valeur de `by` quand elle est donnée, sinon `mcp (mode déclaré)` ;
+- par `ctb baseline`, c'est `ctb baseline (ligne de commande)`.
 
-Ces deux dernières valeurs désignent le canal, ou un nom déclaré, pas une identité prouvée.
+Ces trois dernières valeurs désignent le canal, ou un nom déclaré, pas une identité prouvée.
 
 **Migration.** Les tables se trouvent dans `bench/sql/migrations/0030-mission.sql`.
 
