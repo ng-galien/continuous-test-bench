@@ -2,18 +2,53 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseDisplayConfig, type DisplayConfig } from './display/config.ts';
+import {
+  BenchConfigError,
+  benchVersion,
+  findPackageDir,
+  loadBenchConfig,
+  pathsOf,
+  defaultStateDir,
+  type BenchConfig,
+  type LoadedBenchConfig,
+} from './settings/bench-config.ts';
 
-export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-export const dataDir = path.join(root, '.data');
-export const pgDir = path.join(dataDir, 'pg');
-export const runDir = path.join(root, '.run');
+/** Dossier du paquet du banc (le checkout, ou le paquet installé). */
+export const packageDir = findPackageDir(path.dirname(fileURLToPath(import.meta.url)));
+export const root = packageDir;
+export const version = benchVersion(packageDir);
 
-export const ports = {
-  pg: Number(process.env.CTB_PG_PORT || 5470),
-  mcp: Number(process.env.CTB_MCP_PORT || 4470),
-  otlp: Number(process.env.CTB_OTLP_PORT || 4471),
-  screen: Number(process.env.CTB_SCREEN_PORT || 4472),
-};
+function tryLoad(): { loaded: LoadedBenchConfig; fault: BenchConfigError | null } {
+  try {
+    return { loaded: loadBenchConfig({ packageDir }), fault: null };
+  } catch (error) {
+    if (!(error instanceof BenchConfigError)) throw error;
+    const stateDir = defaultStateDir(packageDir);
+    const config: BenchConfig = {
+      listen: '127.0.0.1',
+      ports: { pg: 5470, mcp: 4470, otlp: 4471, screen: 4472 },
+      stateDir,
+      database: { bin: null, maxConnections: 30 },
+      limits: { stopTimeoutMs: 10000, startTimeoutMs: 20000, sessionIdleMs: 300000 },
+    };
+    return { loaded: { config, origins: {}, file: null, packageDir, paths: pathsOf(stateDir) }, fault: error };
+  }
+}
+
+const { loaded, fault } = tryLoad();
+
+/** Configuration effective du banc ; `configFault` dit la faute qui interdit de démarrer, valeurs par défaut en place. */
+export const benchConfig = loaded;
+export const configFault = fault;
+
+export const stateDir = loaded.config.stateDir;
+export const dataDir = loaded.paths.data;
+export const pgDir = loaded.paths.pg;
+export const runDir = loaded.paths.run;
+export const reportsDir = loaded.paths.reports;
+export const listen = loaded.config.listen;
+export const limits = loaded.config.limits;
+export const ports = { ...loaded.config.ports };
 
 export type SourceDir = {
   dir: string;

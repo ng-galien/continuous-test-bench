@@ -7,9 +7,28 @@ import { parseArgs } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { clusterRunning, ensureDatabase, startCluster, stopCluster } from '../src/cluster.ts';
-import { appRunName, loadDisplay, loadProject, pgEnv, ports, root, runDir, type Contract } from '../src/config.ts';
+import { fileURLToPath } from 'node:url';
+import {
+  appRunName,
+  benchConfig,
+  configFault,
+  limits,
+  listen,
+  loadDisplay,
+  loadProject,
+  pgEnv,
+  ports,
+  root,
+  runDir,
+  stateDir,
+  version,
+  type Contract,
+} from '../src/config.ts';
+import { doctor } from '../src/doctor.ts';
+import { probeBench } from '../src/health.ts';
+import { describeConfig, flatConfig, servedHost } from '../src/settings/bench-config.ts';
 import { rulesInForce, rulesText } from '../src/display/config.ts';
-import { all, connect, migrate, one, readOnlyQuery } from '../src/db.ts';
+import { all, connect, expectedSchema, listMigrations, migrate, one, readOnlyQuery, schemaVersion } from '../src/db.ts';
 import { loadProductSpec, projectionDir } from '../src/product-spec.ts';
 import { registerProduct, retireProduct } from '../src/products.ts';
 import * as feedbackRecords from '../src/feedback.ts';
@@ -20,6 +39,12 @@ class UsageError extends Error {}
 const [command, ...rest] = process.argv.slice(2);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const pidFile = (name: string) => path.join(runDir, `${name}.pid`);
+const logOf = (name: string) => path.join(runDir, `${name}.log`);
+/** Fichiers du démon et de la commande, de même extension que ce module (source ou code construit). */
+const here = fileURLToPath(import.meta.url);
+const daemonFile = fileURLToPath(new URL(`../src/daemon${path.extname(here)}`, import.meta.url));
+const benchUrl = `http://${servedHost}:${ports.mcp}`;
+const screenUrl = `http://${servedHost}:${ports.screen}/`;
 
 function alive(name: string): number | undefined {
   if (!fs.existsSync(pidFile(name))) return undefined;
@@ -52,11 +77,23 @@ async function waitFor(url: string, init: RequestInit | undefined, timeoutMs: nu
   return false;
 }
 
-const serviceEnv = () => ({ ...pgEnv(), CTB_PG_PORT: String(ports.pg), OTLP_TRACES_ENDPOINT: `http://127.0.0.1:${ports.otlp}/v1/traces` });
+const serviceEnv = () => ({ ...pgEnv(), CTB_PG_PORT: String(ports.pg), OTLP_TRACES_ENDPOINT: `http://${servedHost}:${ports.otlp}/v1/traces` });
+
+/** Attend que le banc soit prêt (GET /ready), ou qu'un banc sans route de santé réponde. */
+async function waitBench(timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const p = await probeBench(benchUrl);
+    if (p.state === 'legacy' || (p.state === 'up' && p.readiness.ready)) return true;
+    if (!alive('bench')) return false;
+    await sleep(150);
+  }
+  return false;
+}
 
 async function launchBench(env: Record<string, string>) {
-  launch('bench', process.execPath, [path.join(root, 'bench/src/daemon.ts')], root, env);
-  if (!(await waitFor(`http://127.0.0.1:${ports.mcp}/mcp`, { method: 'GET' }, 20000))) throw new Error('le banc ne répond pas : voir .run/bench.log');
+  launch('bench', process.execPath, [daemonFile], root, env);
+  if (!(await waitBench(limits.startTimeoutMs))) throw new Error(`le banc n'est pas prêt : voir ${logOf('bench')}`);
 }
 
 async function stopProcess(name: string) {
@@ -67,7 +104,19 @@ async function stopProcess(name: string) {
     } catch {
       process.kill(pid, 'SIGTERM');
     }
-    for (let i = 0; i < 50 && alive(name); i++) await sleep(100);
+    const deadline = Date.now() + limits.stopTimeoutMs + 2000;
+    while (alive(name) && Date.now() < deadline) await sleep(100);
+    if (alive(name)) {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {}
+      }
+      for (let i = 0; i < 20 && alive(name); i++) await sleep(100);
+      console.error(`${name} (processus ${pid}) arrêté de force : pas d'arrêt en ${limits.stopTimeoutMs + 2000} ms`);
+    }
   }
   fs.rmSync(pidFile(name), { force: true });
 }
@@ -111,7 +160,7 @@ async function startApp(contract: Contract) {
     const [cmd, ...args] = contract.start.command;
     launch(name, cmd === 'node' ? process.execPath : cmd, args, contract.start.cwd, appEnv);
   }
-  if (!(await waitFor(contract.baseUrl + contract.health, undefined, 20000))) throw new Error(`${contract.name} ne répond pas : voir .run/${name}.log`);
+  if (!(await waitFor(contract.baseUrl + contract.health, undefined, limits.startTimeoutMs))) throw new Error(`${contract.name} ne répond pas : voir ${logOf(name)}`);
 }
 
 async function up() {
@@ -122,20 +171,21 @@ async function up() {
   await pool.end();
   const env = serviceEnv();
   if (!alive('bench')) await launchBench(env);
-  else if (!(await waitFor(`http://127.0.0.1:${ports.mcp}/mcp`, { method: 'GET' }, 20000))) throw new Error('le banc ne répond pas : voir .run/bench.log');
+  else if (!(await waitBench(limits.startTimeoutMs))) throw new Error(`le banc n'est pas prêt : voir ${logOf('bench')}`);
   const projects = await registered();
   for (const p of projects) {
     if (!p.contract) console.error(`${p.name} : ${p.error}`);
     else await startApp(p.contract);
   }
-  if (!alive('screen')) launch('screen', process.execPath, [path.join(root, 'bench/bin/ctb.ts'), 'screen'], root, env);
-  if (!(await waitFor(`http://127.0.0.1:${ports.screen}/`, undefined, 10000))) throw new Error("l'écran de suivi ne répond pas : voir .run/screen.log");
+  if (!alive('screen')) launch('screen', process.execPath, [here, 'screen'], root, env);
+  if (!(await waitFor(screenUrl, undefined, 10000))) throw new Error(`l'écran de suivi ne répond pas : voir ${logOf('screen')}`);
   console.log(`base, banc, applications et écran de suivi en marche (${Date.now() - t0} ms)`);
   for (const p of projects) if (p.contract) console.log(`  ${p.name.padEnd(16)} ${p.contract.baseUrl}`);
   if (!projects.length) console.log('  aucun projet : ctb project add <dossier>');
-  console.log(`  serveur MCP      http://127.0.0.1:${ports.mcp}/mcp`);
-  console.log(`  écran de suivi   http://127.0.0.1:${ports.screen}/`);
-  console.log(`  journaux         .run/`);
+  console.log(`  serveur MCP      ${benchUrl}/mcp`);
+  console.log(`  écran de suivi   ${screenUrl}`);
+  console.log(`  journaux         ${runDir}`);
+  if (listen !== servedHost) console.log(`  écoute           ${listen} configurée ; les serveurs écoutent encore sur ${servedHost}`);
 }
 
 async function down() {
@@ -179,7 +229,7 @@ async function project() {
         served = Boolean(row?.projects?.some((p) => p.project === contract.name));
         if (!served) await sleep(250);
       }
-      console.log(`${contract.name} inscrit : ${contract.dir}, ${contract.baseUrl}${served ? ', servi par le banc' : alive('bench') ? ', pas encore servi par le banc : voir .run/bench.log' : ', banc arrêté'}`);
+      console.log(`${contract.name} inscrit : ${contract.dir}, ${contract.baseUrl}${served ? ', servi par le banc' : alive('bench') ? `, pas encore servi par le banc : voir ${logOf('bench')}` : ', banc arrêté'}`);
     } finally {
       await pool.end();
     }
@@ -208,7 +258,7 @@ function activeSessions(sessions: { session: string; agent: string; journey: str
 async function restartBench() {
   if (!clusterRunning()) throw new UsageError('la base est arrêtée : ctb up démarre tout');
   const { values } = parseArgs({ args: rest, options: { force: { type: 'boolean' } } });
-  const idleMs = Number(process.env.CTB_SESSION_IDLE_MS || 300000);
+  const idleMs = limits.sessionIdleMs;
   if (!values.force && alive('bench')) {
     const pool = connect('bench_reader', 1);
     try {
@@ -233,8 +283,8 @@ async function restartBench() {
   await stopProcess('bench');
   if (alive('bench')) throw new Error(`le processus du banc ${before} ne s'arrête pas`);
   await launchBench(serviceEnv());
-  launch('screen', process.execPath, [path.join(root, 'bench/bin/ctb.ts'), 'screen'], root, serviceEnv());
-  if (!(await waitFor(`http://127.0.0.1:${ports.screen}/`, undefined, 10000))) throw new Error("l'écran de suivi ne répond pas : voir .run/screen.log");
+  launch('screen', process.execPath, [here, 'screen'], root, serviceEnv());
+  if (!(await waitFor(screenUrl, undefined, 10000))) throw new Error(`l'écran de suivi ne répond pas : voir ${logOf('screen')}`);
   console.log(
     `banc relancé (processus ${before ?? 'absent'} → ${alive('bench')}), écran relancé (processus ${screenBefore ?? 'absent'} → ${alive('screen')}), ${Date.now() - t0} ms ; base et applications inchangées`,
   );
@@ -252,10 +302,26 @@ async function responds(url: string, init?: RequestInit): Promise<boolean> {
 async function status() {
   const db = clusterRunning();
   const benchUp = Boolean(alive('bench'));
-  const benchResponds = benchUp && (await responds(`http://127.0.0.1:${ports.mcp}/mcp`, { method: 'GET' }));
+  const probe = benchUp ? await probeBench(benchUrl) : ({ state: 'down' } as const);
+  const benchResponds = probe.state !== 'down';
   const say = (up: boolean, ok: boolean, what: string) => (!up ? 'arrêté' : ok ? 'en marche' : `processus présent, ${what} ne répond pas`);
+  const expected = expectedSchema(listMigrations());
+  console.log(`version      ${version}, schéma attendu ${expected}`);
+  console.log(`état         ${stateDir}`);
   console.log(`base         ${db ? 'en marche' : 'arrêtée'}`);
-  console.log(`banc         ${say(benchUp, benchResponds, 'serveur MCP')}`);
+  if (probe.state === 'up') {
+    const r = probe.readiness;
+    console.log(`banc         ${r.ready ? 'prêt' : `en marche, pas prêt : ${r.reason}`} ; version ${probe.health.version}, schéma ${probe.health.schema ?? 'non versionné'}, processus ${probe.health.pid}`);
+    if (!r.ready) process.exitCode = 2;
+    const recorded = path.join(runDir, 'bench.config.json');
+    if (fs.existsSync(recorded)) {
+      const running = JSON.parse(fs.readFileSync(recorded, 'utf8')).config as Record<string, unknown>;
+      const mine = flatConfig(benchConfig.config);
+      const differ = Object.keys(mine).filter((k) => JSON.stringify(running[k] ?? null) !== JSON.stringify(mine[k]));
+      if (differ.length) console.log(`configuration du banc en marche différente de celle de la commande : ${differ.map((k) => `${k} ${running[k]} ≠ ${mine[k]}`).join(', ')}`);
+    }
+  } else if (probe.state === 'legacy') console.log('banc         en marche, sans route de santé (lancé avant cette version)');
+  else console.log(`banc         ${say(benchUp, false, 'GET /health')}`);
   for (const p of await registered()) {
     if (!p.contract) {
       console.log(`${p.name.padEnd(12)} ${p.error}`);
@@ -267,8 +333,8 @@ async function status() {
     if (appUp && !appResponds) process.exitCode = 2;
   }
   const screenUp = Boolean(alive('screen'));
-  const screenResponds = screenUp && (await responds(`http://127.0.0.1:${ports.screen}/`));
-  console.log(`écran        ${say(screenUp, screenResponds, 'la page')}${screenResponds ? `, http://127.0.0.1:${ports.screen}/` : ''}`);
+  const screenResponds = screenUp && (await responds(screenUrl));
+  console.log(`écran        ${say(screenUp, screenResponds, 'la page')}${screenResponds ? `, ${screenUrl}` : ''}`);
   if (db) {
     const pool = connect('bench_reader', 1);
     try {
@@ -291,6 +357,44 @@ async function status() {
   if (benchUp && !benchResponds) process.exitCode = 2;
 }
 
+/** ctb --version : version du banc, schéma attendu, schéma de la base quand elle est en marche. */
+async function versionCommand() {
+  const known = listMigrations();
+  const expected = expectedSchema(known);
+  console.log(`continuous-test-bench ${version}`);
+  console.log(`schéma attendu      ${expected} (${known.at(-1)?.name ?? 'aucune migration'})`);
+  if (!configFault && clusterRunning()) {
+    const pool = connect('bench_reader', 1);
+    try {
+      const v = await schemaVersion(pool);
+      console.log(`schéma de la base   ${v ?? 'non versionné (base antérieure aux migrations)'}`);
+    } catch (error) {
+      console.log(`schéma de la base   illisible : ${(error as Error).message}`);
+    } finally {
+      await pool.end();
+    }
+  } else console.log('schéma de la base   base arrêtée');
+}
+
+/** ctb config : chaque clé, sa valeur et son origine. */
+function configCommand() {
+  if (configFault) {
+    console.error(configFault.message);
+    process.exitCode = 78;
+    return;
+  }
+  console.log(`fichier : ${benchConfig.file ?? 'aucun'}`);
+  for (const line of describeConfig(benchConfig)) console.log(line);
+  if (listen !== servedHost) console.log(`écoute ${listen} configurée ; les serveurs écoutent encore sur ${servedHost}`);
+}
+
+/** ctb doctor : prérequis présents et absents. */
+async function doctorCommand() {
+  const checks = await doctor();
+  for (const c of checks) console.log(`${c.ok ? 'présent' : c.required ? 'ABSENT ' : 'absent '}  ${c.name.padEnd(42)} ${c.detail}${!c.ok && !c.required ? ' (facultatif)' : ''}`);
+  if (checks.some((c) => c.required && !c.ok)) process.exitCode = 1;
+}
+
 async function readStdin(): Promise<string> {
   if (process.stdin.isTTY) return '';
   const chunks: Buffer[] = [];
@@ -301,7 +405,7 @@ async function readStdin(): Promise<string> {
 /** Appelle un outil du banc et rend son JSON ; une erreur d'outil devient l'erreur de la commande. */
 async function callTool(name: string, args: Record<string, unknown>, timeout = 180000): Promise<any> {
   const client = new Client({ name: 'ctb-cli', version: '0.1.0' });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${ports.mcp}/mcp`)));
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${benchUrl}/mcp`)));
   try {
     const result: any = await client.callTool({ name, arguments: args }, undefined, { timeout });
     const text = (result.content || []).map((c: any) => c.text).join('\n');
@@ -619,7 +723,7 @@ async function withdrawFeedback() {
 
 async function mcpCall() {
   const client = new Client({ name: 'ctb-cli', version: '0.1.0' });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${ports.mcp}/mcp`)));
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${benchUrl}/mcp`)));
   try {
     if (!rest[0] || rest[0] === '--list') {
       const { tools } = await client.listTools();
@@ -747,6 +851,7 @@ async function sql() {
 }
 
 const usage = `ctb up | down | status
+ctb --version | config | doctor   version du banc et du schéma ; configuration effective et origine de chaque valeur ; prérequis
 ctb project add <dossier>   inscrit le projet du dossier (bench/contract.json) et lance son application
 ctb project remove <nom>    retire le projet ; son historique reste en base
 ctb product add <fichier> | remove <nom>
@@ -769,8 +874,13 @@ ctb display-rules [--project <nom>] [--json]  règles d'affichage en vigueur pou
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
 ctb sql "<requête en lecture seule>"`;
 
+const withoutConfig = new Set(['--version', 'version', 'config', 'doctor', undefined, 'help', '--help']);
 try {
-  if (command === 'up') await up();
+  if (configFault && !withoutConfig.has(command)) throw new UsageError(configFault.message);
+  if (command === '--version' || command === 'version') await versionCommand();
+  else if (command === 'config') configCommand();
+  else if (command === 'doctor') await doctorCommand();
+  else if (command === 'up') await up();
   else if (command === 'down') await down();
   else if (command === 'status') await status();
   else if (command === 'restart-bench') await restartBench();

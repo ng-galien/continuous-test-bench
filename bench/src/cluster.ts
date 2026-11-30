@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { dataDir, pgDir, ports, runDir } from './config.ts';
+import { benchConfig, dataDir, pgDir, ports, runDir } from './config.ts';
 
 function candidateDirs(): string[] {
   const dirs: string[] = [];
-  if (process.env.CTB_PG_BIN) dirs.push(process.env.CTB_PG_BIN);
+  if (benchConfig.config.database.bin) dirs.push(benchConfig.config.database.bin);
   dirs.push(...(process.env.PATH || '').split(path.delimiter));
   for (const base of ['/opt/homebrew/opt', '/usr/local/opt']) {
     if (fs.existsSync(base)) {
@@ -24,7 +24,7 @@ export function pgBin(): string {
   for (const dir of candidateDirs()) {
     if (['initdb', 'pg_ctl', 'postgres'].every((b) => fs.existsSync(path.join(dir, b)))) return dir;
   }
-  throw new Error('Aucun serveur PostgreSQL trouvé (initdb, pg_ctl et postgres). Indiquez son répertoire par CTB_PG_BIN.');
+  throw new Error('Aucun serveur PostgreSQL trouvé (initdb, pg_ctl et postgres). Indiquez son répertoire par CTB_PG_BIN ou la clé database.bin de la configuration du banc.');
 }
 
 const logFile = () => path.join(runDir, 'postgres.log');
@@ -49,7 +49,7 @@ export function startCluster(): void {
     });
     fs.appendFileSync(
       path.join(pgDir, 'postgresql.conf'),
-      `\nlisten_addresses = ''\nunix_socket_directories = '${pgDir}'\nport = ${ports.pg}\nmax_connections = 30\nshared_buffers = 32MB\n`,
+      `\nlisten_addresses = ''\nunix_socket_directories = '${pgDir}'\nport = ${ports.pg}\nmax_connections = ${benchConfig.config.database.maxConnections}\nshared_buffers = 32MB\n`,
     );
   }
   if (!clusterRunning()) {

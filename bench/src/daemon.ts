@@ -1,11 +1,22 @@
-import { ports } from './config.ts';
-import { connect, migrate } from './db.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import { benchConfig, configFault, limits, ports, runDir, stateDir, version } from './config.ts';
+import { connect, expectedSchema, listMigrations, migrate, schemaVersion } from './db.ts';
 import { Bench } from './engine.ts';
+import { mountHealth } from './health.ts';
 import { startMcpHttp } from './mcp.ts';
 import { startOtlpReceiver } from './otlp.ts';
+import { flatConfig, servedHost } from './settings/bench-config.ts';
+
+if (configFault) {
+  console.error(configFault.message);
+  process.exit(78);
+}
 
 const pool = connect('bench', 10);
 await migrate(pool);
+const expected = expectedSchema(listMigrations());
+const schema = await schemaVersion(pool);
 const reader = connect('bench_reader', 3);
 const bench = new Bench(pool, reader);
 await bench.shared.live.seed(pool).catch((error) => console.error(`exécutions récentes non relues : ${error.message}`));
@@ -13,6 +24,27 @@ await bench.reconcile();
 
 const otlp = startOtlpReceiver(pool, ports.otlp, (rows) => bench.shared.live.spans(rows));
 const mcp = startMcpHttp(bench, ports.mcp);
+const startedAt = new Date().toISOString();
+let stopping = false;
+mountHealth(mcp, {
+  info: () => ({ status: 'ok', version, schema, pid: process.pid, stateDir, startedAt }),
+  ready: async () => {
+    if (stopping) return { ready: false, reason: 'arrêt en cours' };
+    try {
+      const now = await schemaVersion(pool);
+      if (now !== expected) return { ready: false, reason: `schéma de la base ${now ?? 'non versionné'}, attendu ${expected}`, schema: now, expectedSchema: expected };
+      return { ready: true, schema: now, expectedSchema: expected };
+    } catch (error) {
+      return { ready: false, reason: `base sans réponse : ${(error as Error).message}`, expectedSchema: expected };
+    }
+  },
+});
+
+fs.mkdirSync(runDir, { recursive: true });
+fs.writeFileSync(
+  path.join(runDir, 'bench.config.json'),
+  JSON.stringify({ version, schema, pid: process.pid, startedAt, file: benchConfig.file, config: flatConfig(benchConfig.config), origins: benchConfig.origins }, null, 1),
+);
 
 await bench.publish();
 let monitoring = false;
@@ -22,9 +54,18 @@ const monitor = setInterval(() => {
   void bench.monitor().catch(() => {}).finally(() => (monitoring = false));
 }, 1000);
 
-console.log(`banc prêt : projets ${bench.names()} ; MCP http://127.0.0.1:${ports.mcp}/mcp, OTLP http://127.0.0.1:${ports.otlp}/v1/traces`);
+console.log(
+  `banc ${version} prêt, schéma ${schema} : projets ${bench.names()} ; MCP http://${servedHost}:${ports.mcp}/mcp, OTLP http://${servedHost}:${ports.otlp}/v1/traces, santé http://${servedHost}:${ports.mcp}/health`,
+);
 
 async function stop() {
+  if (stopping) return;
+  stopping = true;
+  const timer = setTimeout(() => {
+    console.error(`arrêt du banc non terminé en ${limits.stopTimeoutMs} ms : sortie forcée`);
+    process.exit(1);
+  }, limits.stopTimeoutMs);
+  timer.unref();
   clearInterval(monitor);
   otlp.close();
   mcp.close();
