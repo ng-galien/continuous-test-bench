@@ -1,0 +1,37 @@
+name: Code du banc
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  porte:
+    runs-on: ubuntu-24.04
+    env:
+      CODE_MONIKER_VERSION: 0.13.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Installer code-moniker
+        run: |
+          curl --proto '=https' --tlsv1.2 -LsSf "https://github.com/ng-galien/code-moniker/releases/download/v$CODE_MONIKER_VERSION/code-moniker-installer.sh" | sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Typage
+        run: node scripts/gate.ts typecheck
+      - name: Tests du banc
+        run: node scripts/gate.ts tests
+      - name: Règles d'architecture
+        run: node scripts/gate.ts architecture
+      - name: Construction du paquet
+        run: node scripts/gate.ts build
+      - name: Fichiers du paquet
+        run: node scripts/gate.ts package

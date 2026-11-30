@@ -1,0 +1,16 @@
+.git
+.github
+.data
+.run
+.env
+.mcp.json
+.DS_Store
+node_modules
+dist
+test-results
+playwright-report
+sample-app
+notes-app
+idp-app
+**/secrets.json
+**/.DS_Store

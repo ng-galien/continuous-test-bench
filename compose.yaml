@@ -1,0 +1,19 @@
+# Banc seul, avec sa grappe PostgreSQL dans le volume d'état.
+# Aucun port publié : le banc écoute sur la boucle locale du conteneur et n'est joignable que de l'intérieur.
+services:
+  bench:
+    build: .
+    image: continuous-test-bench:local
+    init: true
+    stop_grace_period: 40s
+    volumes:
+      - ctb-state:/var/lib/ctb
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.CTB_MCP_PORT || 4470) + '/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+volumes:
+  ctb-state:
