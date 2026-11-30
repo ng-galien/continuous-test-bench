@@ -9,10 +9,10 @@ test("notes-compte@navigateur", async ({ page, browser }) => {
   test.setTimeout(60000);
   const runner = await browserProjection(page, browser, {"variables":{"carnet":{"kind":"unique","prefix":"carnet"}},"rules":[]});
   await runner.login(async (page) => {
-    await page.goto("http://127.0.0.1:4461" + runner.value("/connexion"));
-    await page.getByLabel(runner.value("Identifiant"), { exact: true }).fill(runner.value("alice"));
-    await page.getByLabel(runner.value("Mot de passe"), { exact: true }).fill(runner.value("{{alice_password}}"));
-    await page.getByRole("button", { name: runner.value("Se connecter"), exact: true }).click();
+    await page.goto("http://127.0.0.1:4461" + runner.secret("/connexion"));
+    await page.getByLabel(runner.secret("Identifiant"), { exact: true }).fill(runner.secret("alice"));
+    await page.getByLabel(runner.secret("Mot de passe"), { exact: true }).fill(runner.secret("{{alice_password}}"));
+    await page.getByRole("button", { name: runner.secret("Se connecter"), exact: true }).click();
   });
   await runner.step(1, () => page.goto("http://127.0.0.1:4461" + runner.value("/compte")),
     {

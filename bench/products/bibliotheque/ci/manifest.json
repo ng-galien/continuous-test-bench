@@ -1,5 +1,6 @@
 {
-  "version": 2,
+  "version": 3,
+  "baseline": 1,
   "product": "bibliotheque",
   "units": [
     {
@@ -192,5 +193,5 @@
       ]
     }
   ],
-  "browserRuntime": "ec44a002ea2c8b64a4ede9f54082836abb8c0b3ae08b16260ed5c18567121194"
+  "browserRuntime": "4770a6e726491e04916952c2f487274885b5067e719c60d37b97478f1c1a664d"
 }

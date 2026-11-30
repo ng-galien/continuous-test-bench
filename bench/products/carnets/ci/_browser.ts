@@ -30,9 +30,11 @@ function compare(actual: unknown, expected: unknown, label: string) {
 
 export async function browserProjection(page: Page, browser: Browser, settings: Settings) {
   const variables = Object.fromEntries(Object.entries(settings.variables).map(([name, spec]) => [name, spec.prefix + '-' + crypto.randomBytes(6).toString('hex')]));
-  const value = (text: string) => text.replace(/\$\{(\w+)\}|\{\{(\w+)\}\}/g, (_match, variable: string | undefined, secret: string | undefined) => {
-    const resolved = variable ? variables[variable] : process.env['CTB_SECRET_' + secret];
-    if (!resolved) throw new Error('Valeur requise · ' + (variable ?? secret));
+  // Comme au banc : un pas du parcours ne remplace que ${variable}, une action de connexion que {{ secret }}.
+  const value = (text: string) => text.replace(/\$\{(\w+)\}/g, (match, name: string) => variables[name] ?? match);
+  const secret = (text: string) => text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_match, name: string) => {
+    const resolved = process.env['CTB_SECRET_' + name];
+    if (!resolved) throw new Error('Secret requis · ' + name);
     return resolved;
   });
   const masked = (text: string, measure: Measure) => {
@@ -80,8 +82,8 @@ export async function browserProjection(page: Page, browser: Browser, settings: 
         const cookies = await context.cookies();
         if (!cookies.length) throw new Error('Connexion refusée');
         await page.context().addCookies(cookies);
-      } catch {
-        throw new Error('Connexion du compte en échec.');
+      } catch (error) {
+        throw new Error('Connexion du compte · ' + (error instanceof Error && error.message.startsWith('Secret requis · ') ? error.message : 'connexion en échec.'));
       } finally {
         await context.close();
       }
@@ -97,12 +99,12 @@ export async function browserProjection(page: Page, browser: Browser, settings: 
         await perform();
         await page.waitForLoadState('load', { timeout: 5000 });
       } catch {
-        throw new Error('Geste en échec.');
+        throw new Error('Pas ' + ordinal + ' · Geste en échec.');
       }
       const deadline = Date.now() + 5000;
       const endOfAction = Date.now();
       while (Date.now() - Math.max(activity, endOfAction) < 60 || [...requests.values()].some((entry) => !entry.done)) {
-        if (Date.now() >= deadline) throw new Error('Réseau encore actif.');
+        if (Date.now() >= deadline) throw new Error('Pas ' + ordinal + ' · Réseau encore actif.');
         await sleep(15);
       }
 
@@ -125,9 +127,9 @@ export async function browserProjection(page: Page, browser: Browser, settings: 
       } catch (error) {
         // Aucun contenu de la page ni argument d'action dans un rapport d'échec.
         const messages = new Set(['Requête sans réponse.', 'Adresse différente.', 'Arbre d’accessibilité différent.', 'Texte affiché différent.', 'Requêtes différentes.', 'Erreur de navigateur.']);
-        throw new Error(error instanceof Error && messages.has(error.message) ? error.message : 'Observation en échec.');
+        throw new Error('Pas ' + ordinal + ' · ' + (error instanceof Error && messages.has(error.message) ? error.message : 'Observation en échec.'));
       }
     });
   }
-  return { value, login, step, visited: (ordinal: number) => urls[ordinal - 1] };
+  return { value, secret, login, step, visited: (ordinal: number) => urls[ordinal - 1] };
 }
