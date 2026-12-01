@@ -14,6 +14,7 @@ import { accountView, type AccountView } from './account-view.ts';
 import { all, connect, one } from './db.ts';
 import { BenchError, withTimeout } from './common.ts';
 import { feedback, settleFeedback } from './feedback.ts';
+import { enqueueJob } from './job-queue.ts';
 import { coverageMap } from './readings.ts';
 import { products } from './products.ts';
 import { decide, proposalDetail } from './review.ts';
@@ -232,6 +233,7 @@ export class Screen {
         `select (select coalesce(max(id), 0) from loop_event) as e, (select updated_at from bench_state where id = 1) as s,
                 (select coalesce(max(id), 0) || '/' || count(*) || '/' || coalesce(max(settled_at)::text, '') || '/' || count(*) filter (where status = 'ouvert') from feedback) as f, (select count(*) from capture_step) as c,
                 (select coalesce(string_agg(id || ':' || dir || ':' || coalesce(retired_at::text, ''), ',' order by id), '') from project) as p,
+                (select coalesce(max(id), 0) || '/' || count(*) filter (where state in ('queued', 'running')) || '/' || coalesce(max(started_at)::text, '') || '/' || coalesce(max(finished_at)::text, '') from job) as j,
                 (select md5(jsonb_build_array(
                   (select jsonb_agg(to_jsonb(p) order by id) from product p),
                   (select jsonb_agg(to_jsonb(u) order by id) from product_unit u),
@@ -241,7 +243,7 @@ export class Screen {
       this.verifiedAt = new Date();
       this.readingSince = null;
       this.setBase('en marche');
-      return `${probes}|${row.e}|${row.s?.toISOString?.() ?? ''}|${row.f}|${row.c}|${row.p}|${row.products}`;
+      return `${probes}|${row.e}|${row.s?.toISOString?.() ?? ''}|${row.f}|${row.c}|${row.p}|${row.j}|${row.products}`;
     } catch (error) {
       this.readingSince = null;
       this.setBase(baseStateOf(error));
@@ -401,6 +403,13 @@ export class Screen {
     const loop = [...changeItems, ...agentRuns, ...referenceProposals].sort((a: any, b: any) => new Date(b.at).getTime() - new Date(a.at).getTime());
 
     const activeRuns = (bench?.active_runs || []) as any[];
+    const screenJobs = await all<any>(
+      this.reader,
+      `select distinct on (j.project_id, j.journey, coalesce(j.account, '')) j.id, x.name as project, j.journey, j.account, j.state, j.error, j.run_id, r.outcome as run_outcome, r.error as run_error
+         from job j join project x on x.id = j.project_id left join run r on r.id = j.run_id
+        where j.kind = 'replay' and j.requested_by = $1 order by j.project_id, j.journey, coalesce(j.account, ''), j.id desc`,
+      [screenRequester],
+    );
     const journeyItems = journeys.map((j) => {
       const own = runs.filter((r) => r.journey_id === j.id);
       const last = own.find((r) => r.finished_at) ?? null;
@@ -415,6 +424,7 @@ export class Screen {
         steps: j.steps,
         state: active ? 'référence' : 'sans référence',
         running: activeRuns.find((r) => r.journey === j.name && (!r.project || r.project === j.project)) ?? null,
+        request: screenRequest(screenJobs.find((x) => x.project === j.project && coupleOf(x.journey, x.account) === j.name)),
         lastRun: last ? { id: last.id, at: last.finished_at, outcome: last.outcome, trigger: last.trigger, by: last.requested_by, deviations: last.deviations, error: last.error } : null,
         history: own.slice(0, 40).reverse().map((r) => ({ id: r.id, outcome: r.outcome, at: r.started_at, trigger: r.trigger })),
         account: j.account ?? null,
@@ -445,6 +455,7 @@ export class Screen {
         steps: null,
         state: 'candidat',
         running: null,
+        request: null,
         lastRun: null,
         history: [],
         counts: {},
@@ -757,6 +768,35 @@ export class Screen {
     };
   }
 
+  /**
+   * Demande au banc le rejeu d'un parcours par la file des tâches, au nom de l'écran ; le banc l'exécute avec ses règles
+   * et ses plafonds. Refuse un projet non inscrit, un parcours inconnu ou sans référence active, ou un rejeu déjà demandé.
+   */
+  async requestReplay(projectName: string, name: string) {
+    const project = await one<{ id: number }>(this.reader, 'select id from project where name = $1 and dir is not null and retired_at is null', [projectName]);
+    if (!project) throw new BenchError(`Projet non inscrit : ${projectName || 'aucun'}.`);
+    const journey = await one<{ reference: number | null }>(
+      this.reader,
+      'select (select r.id from reference r where r.journey_id = j.id and r.replaced_at is null) as reference from journey j where j.project_id = $1 and j.name = $2',
+      [project.id, name],
+    );
+    if (!journey) throw new BenchError(`Parcours inconnu dans ${projectName} : ${name}.`);
+    if (!journey.reference) throw new BenchError(`Le parcours ${name} n'a pas de référence validée.`);
+    const split = name.indexOf('@');
+    const base = split < 0 ? name : name.slice(0, split);
+    const account = split < 0 ? null : name.slice(split + 1);
+    const pending = await one<{ id: number }>(
+      this.reader,
+      `select id from job where kind = 'replay' and project_id = $1 and journey = $2 and account is not distinct from $3 and state in ('queued', 'running') order by id limit 1`,
+      [project.id, base, account],
+    );
+    if (pending) throw new BenchError(`Rejeu de ${name} déjà demandé (tâche ${pending.id}).`);
+    const bench = await one<{ active_runs: { journey: string; project?: string }[] }>(this.reader, 'select active_runs from bench_state where id = 1');
+    if ((bench?.active_runs ?? []).some((r) => r.journey === name && (!r.project || r.project === projectName))) throw new BenchError(`Rejeu de ${name} en cours.`);
+    const { job } = await enqueueJob(this.pool, { kind: 'replay', projectId: project.id, journey: base, account }, { label: screenRequester, tokenId: null, key: null });
+    return { job: job.id, state: job.state };
+  }
+
   handle = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     const url = new URL(req.url || '/', 'http://localhost');
     try {
@@ -841,6 +881,13 @@ export class Screen {
         void this.tick();
         return json(res, 200, result);
       }
+      m = url.pathname.match(/^\/api\/journey\/([a-z0-9-]+(?:(?:@|%40)[a-z0-9-]+)?)\/replay$/);
+      if (req.method === 'POST' && m) {
+        const body = JSON.parse(await readBody(req));
+        const result = await this.requestReplay(String(body.project || ''), decodeURIComponent(m[1]));
+        void this.tick();
+        return json(res, 202, result);
+      }
       m = url.pathname.match(/^\/api\/proposal\/(\d+)\/decision$/);
       if (req.method === 'POST' && m) {
         const body = JSON.parse(await readBody(req));
@@ -856,6 +903,17 @@ export class Screen {
       json(res, error instanceof BenchError ? 400 : 500, { error: (error as Error).message });
     }
   };
+}
+
+/** Demandeur des rejeux demandés depuis l'écran. */
+const screenRequester = 'écran';
+
+const coupleOf = (journey: string, account: string | null) => (account ? `${journey}@${account}` : journey);
+
+/** Dernière tâche de rejeu demandée par l'écran pour un parcours : état, raison d'un échec, rejeu produit. */
+function screenRequest(row: any) {
+  if (!row) return null;
+  return { job: row.id, state: row.state, error: row.error, run: row.run_id, outcome: row.run_outcome, runError: row.run_error };
 }
 
 function slimProposal(p: any) {

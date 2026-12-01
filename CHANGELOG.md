@@ -18,6 +18,7 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 - Schémas publiés du contrat, des règles, des invariants, de l'affichage, des comptes et du produit ; `ctb config check` et `ctb project init` ; secrets lus par une seule fonction.
 - Missions d'agents : rôle, objectif, limites, jeton ; outils par rôle, `mission_brief`, `mission_end`, kit de lancement ; `ctb mission`.
 - Plafonds des sessions et des rejeux d'agents, pour le banc et par mission.
+- Rejeu à la main : `ctb replay <parcours>` et `ctb replay --product <produit>` ; « Rejouer » sur la ligne et la page d'un parcours à l'écran, demande inscrite comme tâche du banc sous le demandeur `écran`.
 - API d'intégration `/api/v1`, démarrée par `ctb up` : lectures, flux d'événements avec reprise, rapports, couverture, baselines, tâches de rejeu et de baseline exécutées par le banc, missions ; jetons à portées, lecture seule par défaut ; `ctb api`.
 - Rapports `ctb-report/1` d'une exécution, d'un changement, d'une baseline et d'un produit, en JSON, JUnit, LCOV et Cobertura ; `ctb report` et l'outil `report`.
 - Baselines enregistrées et numérotées, avec demandeur, versions attestées et rejeux ; manifeste en version 3.

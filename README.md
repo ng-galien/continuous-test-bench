@@ -105,8 +105,8 @@ de chaque rejeu, les sessions ouvertes et l'heure de démarrage du banc.
 ### Écran de suivi
 
 `ctb up` sert l'écran de suivi sur `http://<listen>:4472/` (`listen`, `ports.screen`) ; `ctb screen` le sert au premier plan.
-Il lit la base du banc et se met à jour en direct. Il porte les gestes de l'humain : la validation et les retours
-d'expérience.
+Il lit la base du banc et se met à jour en direct. Il porte les gestes de l'humain : la validation, les retours
+d'expérience et le rejeu d'un parcours.
 
 - Menu latéral : les projets en tête (« Tous les projets », puis chaque projet avec le point de son instance et son
   nombre de parcours en écart) ; Synthèse, Direct, Boucle, Parcours, Couverture, qui suivent le projet choisi ; le
@@ -117,6 +117,7 @@ d'expérience.
   « 12 propres », « 4 en écart sur 10 », ou « repris au changement 532 » quand un rejeu propre a suivi), Rejeux
   demandés et Propositions : cartes en attente avec Valider et Refuser, puis les décisions.
 - Parcours : choix du produit, unités fonctionnelles, une ligne par parcours. Les écarts et propositions passent en tête dans leur unité.
+  « Rejouer », sur la ligne et la page d'un parcours, demande son rejeu au banc ([rejeu à la main](docs/exploitation.md#rejeu-à-la-main)).
 - Bandeau d'une ligne : banc, instances, rejeu en cours et son pas, dernier changement.
 
 Un glyphe dit la sorte d'un parcours, navigateur ou HTTP, dans toutes les rubriques ; une étiquette dit son compte
@@ -596,6 +597,18 @@ La CI requiert Node, PostgreSQL, Hurl 8 et Chromium (`npx playwright install chr
 | Carnets | `CTB_SECRET_notes_client_secret`, `CTB_SECRET_alice_password`, `CTB_SECRET_bruno_password`, `CTB_SECRET_signing_seed` |
 
 Carnets vérifie la clé publique du fournisseur d'identité. Fournissez la même graine de test au banc et à la CI.
+
+### Rejeu à la main
+
+```sh
+ctb replay creation-livre                 # un parcours, contre sa référence active
+ctb replay lecture-compte@lecteur --project sample-app
+ctb replay --product bibliotheque         # chaque parcours à référence active du produit
+```
+
+La commande rejoue par l'outil `replay` du banc, sans baseline ni projection, et rend l'issue, le numéro du rejeu, sa
+durée et les écarts regroupés ; code 0 quand tout est propre. Sur l'écran, « Rejouer » fait la même demande pour un
+parcours. Le détail est dans [Exploitation](docs/exploitation.md#rejeu-à-la-main).
 
 ## Couverture
 

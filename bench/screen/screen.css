@@ -945,8 +945,13 @@ html[data-menu='gouttière'] .nav-projects .count { position: absolute; top: 0; 
   display: grid; grid-template-columns: 18px minmax(0, 1fr) auto 218px 152px; align-items: center; gap: 4px 14px;
   padding: 0 14px; min-height: 38px; color: inherit; text-decoration: none;
 }
-.jr-head:hover { background: var(--surface-2); }
-.jr.open > .jr-head { background: var(--surface-2); box-shadow: inset 2px 0 0 var(--blue); }
+.jr-headrow { display: flex; align-items: center; }
+.jr-headrow > .jr-head { flex: 1; min-width: 0; }
+.jr-headrow:hover { background: var(--surface-2); }
+.jr.open > .jr-headrow { background: var(--surface-2); box-shadow: inset 2px 0 0 var(--blue); }
+.jr-replay { flex: none; margin-right: 14px; white-space: nowrap; }
+.jr-replay svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; flex: none; }
+.jr-refusal { padding: 4px 14px 8px 46px; font-size: 12.5px; color: var(--red); }
 .jr-name { display: flex; align-items: baseline; gap: 10px; min-width: 0; white-space: nowrap; }
 .jr-name .mono { font-size: 13px; font-weight: 500; }
 .jr-name .tag.acct { align-self: center; flex: none; }
@@ -972,6 +977,8 @@ html[data-menu='gouttière'] .nav-projects .count { position: absolute; top: 0; 
   .jr-last { grid-column: 3; grid-row: 1; }
   .jr-last .num { display: none; }
   .jr-body { padding: 4px 12px 12px; }
+  .jr-replay { margin-right: 12px; }
+  .jr-refusal { padding: 4px 12px 8px; }
 }
 
 /* Boucle */
@@ -1239,7 +1246,7 @@ a.bd-inst:hover .bd-inst-name, a.bd-inst:hover .bd-inst-init { color: var(--blue
 .figure-value { font-size: 18px; }
 .figure-name { font-size: 12px; }
 .empty { background: none; border: 0; padding: 6px 0; text-align: left; color: var(--ink-3); font-size: 13px; }
-.row.open > .row-head, .jr.open > .jr-head { box-shadow: inset 2px 0 0 var(--blue); }
+.row.open > .row-head, .jr.open > .jr-headrow { box-shadow: inset 2px 0 0 var(--blue); }
 .row.open > .row-body, .jr.open > .jr-body { box-shadow: inset 2px 0 0 var(--blue); }
 .nature-lent, .nature-pénible, .nature-manquant, .nature-ambigu, .nature-utile { background: var(--surface-2); color: var(--ink-2); border-color: var(--line); }
 .filters { margin: -4px 0 12px; }

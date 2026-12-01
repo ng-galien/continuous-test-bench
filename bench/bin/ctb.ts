@@ -39,6 +39,7 @@ import { products as listProducts, registerProduct, retireProduct } from '../src
 import * as states from '../src/states.ts';
 import * as feedbackRecords from '../src/feedback.ts';
 import * as review from '../src/review.ts';
+import * as manual from '../src/manual-replay.ts';
 
 class UsageError extends Error {}
 
@@ -823,23 +824,7 @@ function printExchange(s: any) {
 }
 
 function printZone(d: any, indent: string) {
-  const byFile = new Map<string, string[]>();
-  for (const f of d.changedFunctions || []) {
-    const file = `${f.file}${f.movedIdenticalContentFrom ? ` (déplacé de ${f.movedIdenticalContentFrom}, contenu identique)` : ''}`;
-    byFile.set(file, [...(byFile.get(file) ?? []), `${f.function}${f.inEarlierStep ? ` (pas ${f.inEarlierStep})` : ''}`]);
-  }
-  const fns = [...byFile].map(([file, names]) => `${file} : ${names.join(', ')}`);
-  const where = `${d.ids ? `écart${d.ids.length > 1 ? 's' : ''} ${d.ids.join(', ')}, ` : ''}pas ${d.steps.join(', ')}`;
-  if (d.zone) {
-    console.log(`${indent}${where} : ${d.measure}, ${d.class}, zone de ${Object.entries(d.kinds).map(([k, n]) => `${n} ${k}`).join(', ')}`);
-    for (const x of d.sample) console.log(`${indent}   ${x.kind === 'changed' ? `« ${show(x.reference)} » → « ${show(x.observed)} »` : `${x.kind === 'removed' ? '−' : '+'} ${show(x.reference ?? x.observed)}`}`);
-    if (d.moreAtSameDepth) console.log(`${indent}   … ${d.moreAtSameDepth} autres nœuds de même profondeur`);
-  } else {
-    console.log(`${indent}${where} : ${d.measure}, ${d.class}, ${d.kind}`);
-    console.log(`${indent}   avant : ${show(d.reference)}`);
-    console.log(`${indent}   après : ${show(d.observed)}`);
-  }
-  if (fns.length) console.log(`${indent}   fonctions modifiées exécutées : ${fns.join(' ; ')}`);
+  for (const line of manual.zoneLines(d, indent)) console.log(line);
 }
 
 /** Variable d'une vue : sa valeur, ou « masquée » pour une valeur sensible. */
@@ -983,6 +968,79 @@ async function screen() {
   console.log(`écran de suivi : ${url}`);
 }
 
+/** Rejeu par l'outil replay au nom de la commande : réponse de l'outil, ou refus du banc. */
+async function replayOnce(journey: string, project: string): Promise<{ reply?: any; refused?: string; ms: number }> {
+  const t0 = Date.now();
+  try {
+    const reply = await callTool('replay', { journey, project, agent: manual.manualRequester }, 600000);
+    return { reply, ms: Date.now() - t0 };
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    return { refused: error.message, ms: Date.now() - t0 };
+  }
+}
+
+/** ctb replay <parcours | parcours@compte> [--project <nom>] | --product <produit> ; rejoue par l'outil replay du banc. */
+async function replayCommand() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' }, product: { type: 'string' }, json: { type: 'boolean' } } });
+  if (values.product ? positionals.length || values.project : positionals.length !== 1) {
+    throw new UsageError('Usage : ctb replay <parcours | parcours@compte> [--project <nom>] [--json] | ctb replay --product <produit> [--json]');
+  }
+  if (!clusterRunning()) throw new UsageError('la base est arrêtée : ctb up démarre tout');
+  if (values.product) return replayProduct(values.product, Boolean(values.json));
+  const name = positionals[0];
+  const journeys = await withReader((db) => manual.registeredJourneys(db));
+  const inProject = values.project ? journeys.filter((j) => j.project === values.project) : journeys;
+  if (values.project && !journeys.some((j) => j.project === values.project) && !(await registered()).some((p) => p.name === values.project)) {
+    throw new UsageError(`Projet inconnu : ${values.project}. Projets inscrits : ${(await registered()).map((p) => p.name).join(', ') || 'aucun'}.`);
+  }
+  const found = inProject.filter((j) => j.name === name);
+  if (!found.length) throw new UsageError(manual.unknownJourney(name, inProject, values.project));
+  if (found.length > 1) throw new UsageError(`Parcours ${name} présent dans plusieurs projets : --project parmi ${found.map((j) => j.project).join(', ')}.`);
+  const { project } = found[0];
+  const r = await replayOnce(name, project);
+  if (r.refused) throw new UsageError(`Rejeu refusé · ${name} · ${project} : ${r.refused}`);
+  if (values.json) print(r.reply);
+  else for (const line of manual.replayText(r.reply, project, r.ms)) console.log(line);
+  if (r.reply.outcome !== 'clean') process.exitCode = 1;
+}
+
+/** Rejoue chaque parcours à référence active d'un produit, un à la fois ; au plafond de rejeux, attend une place. */
+async function replayProduct(name: string, json: boolean) {
+  const product = (await withReader((db) => listProducts(db))).find((p) => p.name === name);
+  if (!product) throw new UsageError(`Produit inconnu : ${name}.`);
+  const journeys = await withReader((db) => manual.productJourneys(db, product.id));
+  if (!journeys.length) throw new UsageError(`Aucun parcours à référence active dans le produit ${name}.`);
+  const results: manual.ProductReplay[] = [];
+  for (const j of journeys) {
+    const t0 = Date.now();
+    let r = await replayOnce(j.name, j.project);
+    let said = false;
+    while (r.refused && manual.waitsForPlace(r.refused)) {
+      if (!said && !json) console.error(`${j.name} : ${r.refused} Attente d'une place.`);
+      said = true;
+      await sleep(2000);
+      r = await replayOnce(j.name, j.project);
+    }
+    const result = { journey: j.name, project: j.project, ms: r.ms, waitedMs: said ? Date.now() - t0 - r.ms : 0, reply: r.reply, refused: r.refused };
+    results.push(result);
+    if (!json) console.log(manual.productLine(result));
+  }
+  if (json) print({ product: name, results });
+  else console.log(manual.productSummary(name, results));
+  process.exitCode = manual.exitCodeOf(results);
+}
+
+/** Base du banc en lecture seule, le temps d'une commande. */
+async function withReader<T>(fn: (pool: ReturnType<typeof connect>) => Promise<T>): Promise<T> {
+  const pool = connect('bench_reader', 1);
+  try {
+    return await fn(pool);
+  } finally {
+    await pool.end();
+  }
+}
+
 /** Passage complet : chaque parcours de navigateur nommé, ou tous, rejoué ; l'affichage est mesuré à chaque pas et à toutes les largeurs. */
 async function displayCheck() {
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' } } });
@@ -1095,6 +1153,8 @@ ctb report …                rapports d'exécution (ctb report pour l'aide)
 ctb product add <fichier> | remove <nom>
 ctb journeys [--product <nom>] [--project <nom>] [--json]
 ctb baseline <produit>
+ctb replay <parcours | parcours@compte> [--project <nom>] [--json]   rejoue le parcours contre sa référence active ; code 0 si propre
+ctb replay --product <produit> [--json]   rejoue chaque parcours à référence active du produit, un à la fois, en attendant une place au plafond ; aucune baseline
 ctb commit <projet | produit> <commit> [--json]   ce que le banc sait de l'état que livre ce commit ; lecture seule
 ctb state <projet> [état [autre état]] [--json]   état courant, fichiers d'un état, ou fichiers qui diffèrent entre deux états
 ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend la fin des sessions d'enregistrement actives (action depuis moins de 5 min), sauf --force
@@ -1144,6 +1204,7 @@ try {
   else if (command === 'product') await productCommand();
   else if (command === 'journeys') await journeysCommand();
   else if (command === 'baseline') await baselineCommand();
+  else if (command === 'replay') await replayCommand();
   else if (command === 'commit') await commitCommand();
   else if (command === 'state') await stateCommand();
   else if (command === 'display-check') await displayCheck();

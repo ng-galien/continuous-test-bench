@@ -45,6 +45,7 @@ const state: { [k: string]: any; open: Set<string>; runs: Map<number, any>; runs
   drafts: new Map(),
   busy: new Set(),
   formErrors: new Map(),
+  replays: new Map(),
   agentRange: 0,
   loopLimit: 40,
   feedbackNature: '',
@@ -310,6 +311,7 @@ const ICON: Record<string, any> = {
   menuGutter: '<rect x="2.5" y="3.5" width="15" height="13" rx="1.5"/><path d="M5.5 3.5v13"/>',
   drawer: '<path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13"/>',
   close: '<path d="m5 5 10 10M15 5 5 15"/>',
+  rejouer: '<circle cx="10" cy="10" r="7"/><path d="m8.5 7 4.5 3-4.5 3z"/>',
 };
 const svg = (name: any) => `<svg viewBox="0 0 20 20" aria-hidden="true">${ICON[name]}</svg>`;
 
@@ -1118,6 +1120,45 @@ const VOIR: Record<string, [string, (j: any) => boolean]> = {
   jamais: ['jamais rejoués', (j) => !j.lastRun],
 };
 
+/** Demande de rejeu faite depuis cette page : envoi en cours, tâche inscrite, refus de l'écran. */
+type ReplayAsk = { busy: boolean; job?: number; error?: string };
+const replayKey = (j: any) => `${j.project || ''}|${j.name}`;
+
+/** Raison d'un refus du banc pour la dernière demande faite depuis cette page. */
+function replayRefusal(j: any): string {
+  const ask: ReplayAsk | undefined = state.replays.get(replayKey(j));
+  if (!ask) return '';
+  if (ask.error) return ask.error;
+  const r = j.request;
+  if (!r || r.job !== ask.job) return '';
+  if (r.state === 'failed') return r.error || 'Rejeu refusé.';
+  if (r.state === 'succeeded' && r.outcome === 'error' && r.runError) return `Rejeu ${r.run} en erreur : ${r.runError}`;
+  return '';
+}
+
+function replayButton(j: any) {
+  if (j.state === 'candidat') return '';
+  const ask: ReplayAsk | undefined = state.replays.get(replayKey(j));
+  const waiting = Boolean(ask?.busy || j.running || ['queued', 'running'].includes(j.request?.state));
+  return `<button type="button" class="btn sm jr-replay" data-replay="${esc(j.name)}" data-project="${esc(j.project || '')}" ${waiting ? 'disabled' : ''}>${svg('rejouer')}<span>Rejouer</span></button>`;
+}
+
+async function requestReplay(project: string, name: string) {
+  const key = `${project}|${name}`;
+  state.replays.set(key, { busy: true });
+  render();
+  try {
+    const res = await fetch(`/api/journey/${encodeURIComponent(name)}/replay`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ project }) });
+    const body = await res.json();
+    if (!res.ok) state.replays.set(key, { busy: false, error: res.status >= 500 ? 'Base du banc injoignable : rejeu non demandé.' : body.error || 'Rejeu refusé.' });
+    else state.replays.set(key, { busy: false, job: body.job });
+  } catch {
+    state.replays.set(key, { busy: false, error: 'Écran de suivi injoignable : rejeu non demandé.' });
+  } finally {
+    render();
+  }
+}
+
 function journeyRow(j: any, scope: string | null) {
   const open = route().view === 'parcours' && route().obj === j.name;
   const hist = j.history.slice(-20);
@@ -1136,7 +1177,9 @@ function journeyRow(j: any, scope: string | null) {
     body += j.kind === 'http' ? threadSection(j) : accountLine(threadData(j).data?.account, j.name, j.account) + displaySection(j);
     body += `<div class="block-title">Historique des références</div>${j.references.length ? j.references.map((r: any) => `<div class="ref"><div>${r.state === 'référence' ? okMark('référence') : tag(r.state)}</div><div><b>Référence ${r.id}</b> <span class="muted">du ${time(r.since)}${r.until ? ` au ${time(r.until)}, remplacée par la référence ${r.replacedBy}` : ''}</span><br><span class="muted">proposition ${r.proposal} (${esc(KINDP[r.kind])}) par ${agentHtml(r.proposedBy)}, validée par ${agentHtml(r.validatedBy)}</span></div><div class="why ${state.open.has(`reason-${r.id}`) ? '' : 'one-line'}" role="button" tabindex="0" aria-expanded="${state.open.has(`reason-${r.id}`)}" data-toggle="reason-${r.id}" data-tip="${state.open.has(`reason-${r.id}`) ? '' : esc(r.reason)}">${esc(r.reason)}</div></div>`).join('') : '<div class="faint">aucune référence validée</div>'}`;
   }
+  const refusal = replayRefusal(j);
   return `<div class="jr ${open ? 'open' : ''}" id="parcours-${esc(j.name)}">
+    <div class="jr-headrow">
     <a class="jr-head" href="${esc(href('parcours', open ? '' : j.name, scope, route().q.toString()))}" aria-expanded="${open}">
       <span class="jr-kind">${kindGlyph(j.kind)}</span>
       <span class="jr-name"><span class="mono" data-card="parcours|${esc(j.project || '')}|${esc(j.name)}">${esc(baseName(j.name))}</span>${accountTag(j.name, j.account)}${j.title ? `<span class="jr-title">${esc(j.title)}</span>` : ''}</span>
@@ -1144,6 +1187,9 @@ function journeyRow(j: any, scope: string | null) {
       <span class="strip jr-strip" data-strip role="group" aria-label="20 dernières exécutions">${strip}</span>
       <span class="jr-last">${last}</span>
     </a>
+    ${replayButton(j)}
+    </div>
+    ${refusal ? `<div class="jr-refusal" role="status">${esc(refusal)}</div>` : ''}
     ${open ? `<div class="jr-body">${body}</div>` : ''}
   </div>`;
 }
@@ -2845,9 +2891,11 @@ document.addEventListener('click', (ev) => {
     render();
     return;
   }
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-toggle],[data-decide],[data-range],[data-nature],[data-more],[data-fb-status],[data-fb-send],[data-fb-settle]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-replay],[data-toggle],[data-decide],[data-range],[data-nature],[data-more],[data-fb-status],[data-fb-send],[data-fb-settle]');
   if (!t || (ev.target as HTMLElement).closest<HTMLElement>('a')) return;
-  if (t.dataset.more !== undefined) {
+  if (t.dataset.replay !== undefined) {
+    if (!(t as HTMLButtonElement).disabled) requestReplay(t.dataset.project || '', t.dataset.replay);
+  } else if (t.dataset.more !== undefined) {
     state.loopLimit += 40;
     render();
   } else if (t.dataset.toggle) {

@@ -85,10 +85,12 @@ dist/src/health.js
 dist/src/http.js
 dist/src/hurl.js
 dist/src/inspector.js
+dist/src/job-queue.js
 dist/src/jobs.js
 dist/src/launch-kit.js
 dist/src/limits.js
 dist/src/live.js
+dist/src/manual-replay.js
 dist/src/mcp.js
 dist/src/mission-tools.js
 dist/src/missions.js
