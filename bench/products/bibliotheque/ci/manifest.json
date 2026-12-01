@@ -1,7 +1,183 @@
 {
-  "version": 3,
-  "baseline": 1,
+  "version": 4,
+  "baseline": 3,
   "product": "bibliotheque",
+  "states": [
+    {
+      "project": "sample-app",
+      "state": "f25d24363e1cf6245683037f165199f56af6837e",
+      "algorithm": "sha1",
+      "prefix": "",
+      "files": [
+        {
+          "path": "README.md",
+          "mode": "100644",
+          "blob": "69a17b1c13e6abd341d9028be6bbd8c88085845f"
+        },
+        {
+          "path": "db.js",
+          "mode": "100644",
+          "blob": "124121eb80ca74a7be5c305b63437730bb354377"
+        },
+        {
+          "path": "features/api/routes.js",
+          "mode": "100644",
+          "blob": "30fcb518acc44d535685c86af47063e3e789d8f6"
+        },
+        {
+          "path": "features/api/store.js",
+          "mode": "100644",
+          "blob": "2752204e8685c8f1118c684244cefe9f36d61ff8"
+        },
+        {
+          "path": "features/book-edit/routes.js",
+          "mode": "100644",
+          "blob": "38d4afd18efee736b6702a9ee9358f40b8b2faee"
+        },
+        {
+          "path": "features/books/routes.js",
+          "mode": "100644",
+          "blob": "4ceee744e0330749d24a6d051d9e297064ff7648"
+        },
+        {
+          "path": "features/loans/routes.js",
+          "mode": "100644",
+          "blob": "c3af505379b6f80aa33aaa2fe62949893ae966c9"
+        },
+        {
+          "path": "features/loans/schema.sql",
+          "mode": "100644",
+          "blob": "460637aeeb4086747395226c3a253b42ab41fa62"
+        },
+        {
+          "path": "features/loans/store.js",
+          "mode": "100644",
+          "blob": "143b0caaaed26487c4e8d28b73fb35966b61bcf4"
+        },
+        {
+          "path": "features/notes/routes.js",
+          "mode": "100644",
+          "blob": "6ee0b361908670c30d8881e2323b0c4cc3b3edc5"
+        },
+        {
+          "path": "features/notes/schema.sql",
+          "mode": "100644",
+          "blob": "3b95330f88c25e5d522f27e66dc2571f4fab060e"
+        },
+        {
+          "path": "features/notes/store.js",
+          "mode": "100644",
+          "blob": "108d15ab4ea0ff8770d4019fabbec2e63002868b"
+        },
+        {
+          "path": "features/reading/routes.js",
+          "mode": "100644",
+          "blob": "7d3652c550a36777890aa7714b4a1caba83d2dbb"
+        },
+        {
+          "path": "features/shelf/routes.js",
+          "mode": "100644",
+          "blob": "0f8e5e34535eb868e2d51f25bb355a40b7bc5c05"
+        },
+        {
+          "path": "features/tags/routes.js",
+          "mode": "100644",
+          "blob": "88c81e2e3e705d49cd79814af8043bf3ecee0020"
+        },
+        {
+          "path": "features/tags/schema.sql",
+          "mode": "100644",
+          "blob": "5bafb9e687d4f049be182de5d19934d2a39c7572"
+        },
+        {
+          "path": "features/tags/store.js",
+          "mode": "100644",
+          "blob": "81f4c7b836f031a97cdcd398566ba79f712917ec"
+        },
+        {
+          "path": "lib/features.js",
+          "mode": "100644",
+          "blob": "df5be29f62df865984711a6bffb7b5af9bd3a8cf"
+        },
+        {
+          "path": "lib/http.js",
+          "mode": "100644",
+          "blob": "3de10c4ee1f4de54369d79efb4b3b526b0d9a109"
+        },
+        {
+          "path": "lib/page.js",
+          "mode": "100644",
+          "blob": "b43d13f9beec19a70cb1d4b89b1751d40f7b24d4"
+        },
+        {
+          "path": "otel.js",
+          "mode": "100644",
+          "blob": "7fd337c2d4ee90f7b86082189c7458a4f882f3e7"
+        },
+        {
+          "path": "public/book-edit/delete.js",
+          "mode": "100644",
+          "blob": "d01cd1221ea67c12c795275cb1d2c3d90a644d7b"
+        },
+        {
+          "path": "public/book-edit/edit.js",
+          "mode": "100644",
+          "blob": "e10cd360325c03edad949e127485672056de7e41"
+        },
+        {
+          "path": "public/books/detail.js",
+          "mode": "100644",
+          "blob": "d3b40b02130435aed7d5492d9d1940a773c858d3"
+        },
+        {
+          "path": "public/books/form.js",
+          "mode": "100644",
+          "blob": "b7ee642a7450e268be67e57e547189e3afb8c26a"
+        },
+        {
+          "path": "public/loans/loan-status.js",
+          "mode": "100644",
+          "blob": "5d9ed8fc7de75fa4d5cd47a300446424bd21e22d"
+        },
+        {
+          "path": "public/notes/notes.js",
+          "mode": "100644",
+          "blob": "4a98a6bc9bdf26fe5f562702b26c2156c62facb4"
+        },
+        {
+          "path": "public/shelf/list.js",
+          "mode": "100644",
+          "blob": "7a1f04f328c6b75df006f96cfbf1a38654851f83"
+        },
+        {
+          "path": "public/shelf/shelf.css",
+          "mode": "100644",
+          "blob": "a2c84eb1323e2df38e87e87741e845270d348108"
+        },
+        {
+          "path": "public/style.css",
+          "mode": "100644",
+          "blob": "9bec7f31d1a0fe819f9f63520671a95f6ba913ff"
+        },
+        {
+          "path": "public/tags/tags.js",
+          "mode": "100644",
+          "blob": "4bc78ac13f8e80d841fd0a00e478600d2afdffb4"
+        },
+        {
+          "path": "schema.sql",
+          "mode": "100644",
+          "blob": "24bab37ead72977a2d1265ee83fac0dd0dd8ee80"
+        },
+        {
+          "path": "server.js",
+          "mode": "100644",
+          "blob": "c043deb3b984d01d4efa0615e18244e289ac5f3f"
+        }
+      ],
+      "untracked": []
+    }
+  ],
   "units": [
     {
       "name": "catalogue",

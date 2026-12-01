@@ -1,7 +1,69 @@
 {
-  "version": 3,
-  "baseline": 2,
+  "version": 4,
+  "baseline": 4,
   "product": "carnets",
+  "states": [
+    {
+      "project": "notes-app",
+      "state": "855f0d24fe3e72ff1b7041883fc62f14cf6b63ff",
+      "algorithm": "sha1",
+      "prefix": "",
+      "files": [
+        {
+          "path": "otel.js",
+          "mode": "100644",
+          "blob": "712c38c802b7bb70ca74de320b36788da7c966c9"
+        },
+        {
+          "path": "public/notes.css",
+          "mode": "100644",
+          "blob": "a0beef777711f96df3b366726a4d7490da19651c"
+        },
+        {
+          "path": "schema.sql",
+          "mode": "100644",
+          "blob": "3536dd68130b004e3f45a30127a5967aedf304bb"
+        },
+        {
+          "path": "server.js",
+          "mode": "100644",
+          "blob": "650de1f6078f92e3b105852a91441f961373e7bc"
+        },
+        {
+          "path": "tests/health.test.js",
+          "mode": "100644",
+          "blob": "15cadc4c9d28d3ddb45eb084eb565c853999e073"
+        }
+      ],
+      "untracked": [
+        "tests/health.test.js"
+      ]
+    },
+    {
+      "project": "idp-app",
+      "state": "5b2eebd75e1237bf2a7ea646dc103453902526b4",
+      "algorithm": "sha1",
+      "prefix": "",
+      "files": [
+        {
+          "path": "identities.json",
+          "mode": "100644",
+          "blob": "3d5ade8f6c32f4c9bc9fbf261a11937fec86e676"
+        },
+        {
+          "path": "otel.js",
+          "mode": "100644",
+          "blob": "4aed465a6673373e710c3aa6e049114070f42231"
+        },
+        {
+          "path": "server.js",
+          "mode": "100644",
+          "blob": "ace27dddce844a829b22edd72e88be29da89d167"
+        }
+      ],
+      "untracked": []
+    }
+  ],
   "units": [
     {
       "name": "connexion",
