@@ -74,20 +74,10 @@ const runSelect = `select r.id, r.trigger, r.requested_by, r.change_id, r.refere
   from run r join journey j on j.id = r.journey_id join project x on x.id = coalesce(r.project_id, j.project_id)
   left join product_unit u on u.id = j.unit_id`;
 
-async function rulesOf(ctx: ReportContext, capture: number): Promise<Rules | undefined> {
-  const { rows } = await ctx.pool.query('select g.content from capture c join ruleset g on g.hash = c.rules_hash where c.id = $1', [capture]);
-  return rows[0]?.content ?? undefined;
-}
+type StepRow = { ordinal: number; action: unknown; outcome: string; error: string | null; duration_ms: number; volatile_ignored: any[]; display_defects: number | string };
 
-async function stepsOf(ctx: ReportContext, capture: number, run: number | null) {
-  const { rows } = await ctx.pool.query(
-    `select s.ordinal, s.action, s.outcome, s.error, s.duration_ms, coalesce(x.volatile_ignored, '[]') as volatile_ignored,
-            case when jsonb_typeof(s.display->'defects') = 'array' then jsonb_array_length(s.display->'defects') else 0 end as display_defects
-       from capture_step s left join run_step x on x.run_id = $2 and x.ordinal = s.ordinal
-      where s.capture_id = $1 and s.ordinal > 0 order by s.ordinal`,
-    [capture, run],
-  );
-  return rows.map((s) => ({
+function stepOut(s: StepRow) {
+  return {
     ordinal: s.ordinal as number,
     action: describeAction(s.action as Action),
     outcome: s.outcome as 'done' | 'failed',
@@ -95,62 +85,97 @@ async function stepsOf(ctx: ReportContext, capture: number, run: number | null) 
     error: (s.error as string | null) ?? null,
     volatileIgnored: (s.volatile_ignored as any[]).map((v) => ({ measure: v.measure, rules: v.rules ?? [], reference: v.reference, observed: v.observed })),
     ...(Number(s.display_defects) > 0 ? { displayDefects: Number(s.display_defects) } : {}),
-  }));
+  };
 }
 
-async function deviationGroups(ctx: ReportContext, run: RunRow) {
-  const { rows } = await ctx.pool.query(
-    `select d.id, d.ordinal as step, d.measure, d.class, d.kind, d.reference, d.observed, d.trace_id, d.changed_functions, s.action
-       from deviation d left join capture_step s on s.capture_id = $2 and s.ordinal = d.ordinal where d.run_id = $1 order by d.id`,
-    [run.id, run.capture_id],
+/** Pas de plusieurs captures, chacune avec les pas comparés de son exécution (nulle : aucune), d'une seule requête. */
+async function stepsOfMany(ctx: ReportContext, pairs: { capture: number; run: number | null }[]) {
+  const out: ReturnType<typeof stepOut>[][] = pairs.map(() => []);
+  if (!pairs.length) return out;
+  const { rows } = await ctx.pool.query<StepRow & { i: string }>(
+    `select p.i, s.ordinal, s.action, s.outcome, s.error, s.duration_ms, coalesce(x.volatile_ignored, '[]') as volatile_ignored,
+            case when jsonb_typeof(s.display->'defects') = 'array' then jsonb_array_length(s.display->'defects') else 0 end as display_defects
+       from unnest($1::int[], $2::int[]) with ordinality as p(capture, run, i)
+       join capture_step s on s.capture_id = p.capture
+       left join run_step x on x.run_id = p.run and x.ordinal = s.ordinal
+      where s.ordinal > 0 order by p.i, s.ordinal`,
+    [pairs.map((p) => p.capture), pairs.map((p) => p.run)],
   );
-  const deviations = rows.map((r) => ({
-    id: r.id,
-    step: r.step,
-    action: r.action ? describeAction(r.action as Action) : '',
-    measure: r.measure,
-    class: r.class,
-    kind: r.kind,
-    reference: r.reference,
-    observed: r.observed,
-    traceId: r.trace_id,
-    changedFunctions: r.changed_functions ?? [],
-  }));
-  return groupDeviations(deviations, await rulesOf(ctx, run.capture_id));
+  for (const r of rows) out[Number(r.i) - 1].push(stepOut(r));
+  return out;
+}
+
+/** Groupes d'écarts de plusieurs exécutions, chacune avec les règles de sa capture ; trois requêtes en tout. */
+async function deviationGroupsOf(ctx: ReportContext, runs: RunRow[]) {
+  if (!runs.length) return [];
+  const [{ rows }, { rows: rules }] = await Promise.all([
+    ctx.pool.query(
+      `select d.run_id, d.id, d.ordinal as step, d.measure, d.class, d.kind, d.reference, d.observed, d.trace_id, d.changed_functions, s.action
+         from deviation d join run r on r.id = d.run_id left join capture_step s on s.capture_id = r.capture_id and s.ordinal = d.ordinal
+        where d.run_id = any($1::int[]) order by d.id`,
+      [runs.map((r) => r.id)],
+    ),
+    ctx.pool.query<{ id: number; content: Rules }>('select c.id, g.content from capture c join ruleset g on g.hash = c.rules_hash where c.id = any($1::int[])', [
+      runs.map((r) => r.capture_id),
+    ]),
+  ]);
+  const ruleOf = new Map(rules.map((r) => [r.id, r.content]));
+  const byRun = new Map<number, any[]>();
+  for (const r of rows) {
+    const list = byRun.get(r.run_id) ?? [];
+    list.push({
+      id: r.id,
+      step: r.step,
+      action: r.action ? describeAction(r.action as Action) : '',
+      measure: r.measure,
+      class: r.class,
+      kind: r.kind,
+      reference: r.reference,
+      observed: r.observed,
+      traceId: r.trace_id,
+      changedFunctions: r.changed_functions ?? [],
+    });
+    byRun.set(r.run_id, list);
+  }
+  return runs.map((run) => groupDeviations(byRun.get(run.id) ?? [], ruleOf.get(run.capture_id) ?? undefined));
 }
 
 const unitOf = (r: JourneyRow) => (r.unit_name ? { name: r.unit_name, label: r.unit_label ?? r.unit_name, ci: Boolean(r.unit_ci) } : null);
 
-async function journeyFromRun(ctx: ReportContext, run: RunRow): Promise<{ journey: ReportJourney; groups: any[] }> {
-  const steps = await stepsOf(ctx, run.capture_id, run.id);
-  const shown = steps.filter((s) => s.displayDefects);
-  return {
-    groups: await deviationGroups(ctx, run),
-    journey: {
-      project: run.project,
-      name: run.name,
-      title: run.title,
-      unit: unitOf(run),
-      outcome: (outcomes.includes(run.outcome as JourneyOutcome) ? run.outcome : 'error') as JourneyOutcome,
-      run: {
-        id: run.id,
-        trigger: run.trigger,
-        by: run.requested_by,
-        change: run.change_id,
+/** Parcours du rapport tirés d'exécutions closes : pas, écarts groupés, affichage ; lus par lot. */
+async function journeysFromRuns(ctx: ReportContext, runs: RunRow[]): Promise<{ journey: ReportJourney; groups: any[] }[]> {
+  const [stepsByRun, groupsByRun] = await Promise.all([stepsOfMany(ctx, runs.map((r) => ({ capture: r.capture_id, run: r.id }))), deviationGroupsOf(ctx, runs)]);
+  return runs.map((run, i) => {
+    const steps = stepsByRun[i];
+    const shown = steps.filter((s) => s.displayDefects);
+    return {
+      groups: groupsByRun[i],
+      journey: {
+        project: run.project,
+        name: run.name,
+        title: run.title,
+        unit: unitOf(run),
+        outcome: (outcomes.includes(run.outcome as JourneyOutcome) ? run.outcome : 'error') as JourneyOutcome,
+        run: {
+          id: run.id,
+          trigger: run.trigger,
+          by: run.requested_by,
+          change: run.change_id,
+          reference: run.reference_id,
+          startedAt: iso(run.started_at)!,
+          finishedAt: iso(run.finished_at),
+          error: run.error,
+        },
         reference: run.reference_id,
-        startedAt: iso(run.started_at)!,
-        finishedAt: iso(run.finished_at),
-        error: run.error,
+        capture: run.capture_id,
+        durationMs: steps.reduce((n, s) => n + s.durationMs, 0),
+        steps,
+        deviations: [],
+        ...(shown.length ? { display: { defects: shown.reduce((n, s) => n + s.displayDefects!, 0), steps: shown.map((s) => s.ordinal) } } : {}),
+        link: journeyLink(ctx.publicUrl, run.project, run.name),
       },
-      reference: run.reference_id,
-      capture: run.capture_id,
-      durationMs: steps.reduce((n, s) => n + s.durationMs, 0),
-      steps,
-      deviations: [],
-      ...(shown.length ? { display: { defects: shown.reduce((n, s) => n + s.displayDefects!, 0), steps: shown.map((s) => s.ordinal) } } : {}),
-      link: journeyLink(ctx.publicUrl, run.project, run.name),
-    },
-  };
+    };
+  });
 }
 
 /** Groupes d'écarts posés sur leurs parcours, causes communes mises à part. */
@@ -266,7 +291,7 @@ export async function runReport(ctx: ReportContext, runId: number): Promise<Repo
     ctx,
     { kind: 'run', run: run.id, project: run.project, journey: run.name },
     runLink(ctx.publicUrl, run.project, run.id),
-    [await journeyFromRun(ctx, run)],
+    await journeysFromRuns(ctx, [run]),
     [run.project],
   );
 }
@@ -280,8 +305,7 @@ export async function changeReport(ctx: ReportContext, changeId: number): Promis
   );
   if (!c) throw new BenchError(`Changement inconnu : ${changeId}.`);
   const { rows: runs } = await ctx.pool.query<RunRow>(`${runSelect} where r.change_id = $1 and r.finished_at is not null order by r.id`, [changeId]);
-  const entries = [];
-  for (const run of runs) entries.push(await journeyFromRun(ctx, run));
+  const entries = await journeysFromRuns(ctx, runs);
   const files = (c.body?.change?.files ?? (Array.isArray(c.files) ? c.files : [])).map((f: any) => ({
     path: f.path,
     functions: f.functions ?? [],
@@ -322,15 +346,22 @@ export async function productReport(ctx: ReportContext, productName: string): Pr
       order by u.position nulls last, x.name, j.name`,
     [p.id],
   );
-  const entries = [];
-  for (const j of journeys) {
-    const { rows: [run] } = await ctx.pool.query<RunRow>(`${runSelect} where r.journey_id = $1 and r.finished_at is not null order by r.id desc limit 1`, [j.id]);
-    if (run) {
-      entries.push(await journeyFromRun(ctx, run));
-      continue;
-    }
-    const steps = j.selection ? await stepsOf(ctx, j.selection, null) : [];
-    entries.push({
+  const { rows: lastRuns } = await ctx.pool.query<RunRow & { journey_id: number }>(
+    `select k.id as journey_id, l.* from unnest($1::int[]) as k(id)
+       cross join lateral (${runSelect} where r.journey_id = k.id and r.finished_at is not null order by r.id desc limit 1) l`,
+    [journeys.map((j) => j.id)],
+  );
+  const lastOf = new Map(lastRuns.map((r) => [r.journey_id, r]));
+  const replayed = journeys.filter((j) => lastOf.has(j.id));
+  const fromRuns = new Map(replayed.map((j, i) => [j.id, i]));
+  const runEntries = await journeysFromRuns(ctx, replayed.map((j) => lastOf.get(j.id)!));
+  const idle = journeys.filter((j) => !lastOf.has(j.id));
+  const idleSteps = await stepsOfMany(ctx, idle.filter((j) => j.selection).map((j) => ({ capture: j.selection!, run: null })));
+  const stepsOfIdle = new Map(idle.filter((j) => j.selection).map((j, i) => [j.id, idleSteps[i]]));
+  const entries = journeys.map((j) => {
+    if (fromRuns.has(j.id)) return runEntries[fromRuns.get(j.id)!];
+    const steps = stepsOfIdle.get(j.id) ?? [];
+    return {
       groups: [],
       journey: {
         project: j.project,
@@ -346,8 +377,8 @@ export async function productReport(ctx: ReportContext, productName: string): Pr
         deviations: [],
         link: journeyLink(ctx.publicUrl, j.project, j.name),
       },
-    });
-  }
+    };
+  });
   return assemble(ctx, { kind: 'product', product: p.name, label: p.label }, productLink(ctx.publicUrl), entries, projects.map((x) => x.name));
 }
 
@@ -363,8 +394,7 @@ export async function baselineReport(ctx: ReportContext, baselineId: number): Pr
     `${runSelect} join baseline_run br on br.run_id = r.id where br.baseline_id = $1 and r.finished_at is not null order by r.id`,
     [baselineId],
   );
-  const entries = [];
-  for (const run of runs) entries.push(await journeyFromRun(ctx, run));
+  const entries = await journeysFromRuns(ctx, runs);
   const { rows: projects } = await ctx.pool.query<{ name: string }>(
     'select x.name from product_project px join project x on x.id = px.project_id join product p on p.id = px.product_id where p.name = $1 order by x.name',
     [b.product],
