@@ -325,14 +325,31 @@ export async function replay(
       displayed.length = 0;
     }
     if (outcome === 'clean' && (deviations.length || displayed.length)) outcome = 'deviations';
-    for (const d of deviations) {
-      const row = await one<{ id: number }>(
+    if (deviations.length) {
+      // Un seul insert, lignes dans l'ordre des écarts : les numéros attribués croissent dans cet ordre.
+      const ids = await all<{ id: number }>(
         b.pool,
         `insert into deviation (run_id, ordinal, measure, class, kind, reference, observed, trace_id, changed_functions)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
-        [run!.id, d.step, d.measure, d.class, d.kind, JSON.stringify(d.reference), JSON.stringify(d.observed), d.traceId, JSON.stringify(d.changedFunctions)],
+         select $1, (e.v->>'ordinal')::int, e.v->>'measure', e.v->>'class', e.v->>'kind', e.v->'reference', e.v->'observed', e.v->>'trace_id', e.v->'changed_functions'
+           from jsonb_array_elements($2::jsonb) with ordinality as e(v, i) order by e.i returning id`,
+        [
+          run!.id,
+          JSON.stringify(
+            deviations.map((d) => ({
+              ordinal: d.step,
+              measure: d.measure,
+              class: d.class,
+              kind: d.kind,
+              reference: d.reference,
+              observed: d.observed,
+              trace_id: d.traceId,
+              changed_functions: d.changedFunctions,
+            })),
+          ),
+        ],
       );
-      d.id = row!.id;
+      const sorted = ids.map((r) => r.id).sort((a, b) => a - b);
+      deviations.forEach((d, i) => (d.id = sorted[i]));
     }
     await b.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1', [run!.id, outcome, error]);
     await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, hideIn(values, hiddenNow())]);
