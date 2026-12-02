@@ -231,7 +231,9 @@ export class Screen {
       const row = await one<any>(
         this.reader,
         `select (select coalesce(max(id), 0) from loop_event) as e, (select updated_at from bench_state where id = 1) as s,
-                (select coalesce(max(id), 0) || '/' || count(*) || '/' || coalesce(max(settled_at)::text, '') || '/' || count(*) filter (where status = 'ouvert') from feedback) as f, (select count(*) from capture_step) as c,
+                (select coalesce(max(id), 0) || '/' || count(*) || '/' || coalesce(max(settled_at)::text, '') || '/' || count(*) filter (where status = 'ouvert') from feedback) as f,
+                (select coalesce(max(id), 0) || '/' || coalesce((select string_agg(o.id || ':' || (select count(*) from capture_step s where s.capture_id = o.id), ',' order by o.id)
+                   from capture o where o.finished_at is null), '') from capture) as c,
                 (select coalesce(string_agg(id || ':' || dir || ':' || coalesce(retired_at::text, ''), ',' order by id), '') from project) as p,
                 (select coalesce(max(id), 0) || '/' || count(*) filter (where state in ('queued', 'running')) || '/' || coalesce(max(started_at)::text, '') || '/' || coalesce(max(finished_at)::text, '') from job) as j,
                 (select md5(jsonb_build_array(
@@ -284,19 +286,25 @@ export class Screen {
 
   async snapshot() {
     await this.refreshProjects();
-    const [activeProducts, state, changes, proposals, journeys, references, runs, feedback, events, decisions, changeCounts, outcomeCounts] = await Promise.all([
+    const [activeProducts, state, changes, proposals, journeys, references, runs, feedback, agentRows, recentEvents, decisions, changeCounts, outcomeCounts] = await Promise.all([
       products(this.reader),
       one<any>(this.reader, 'select to_jsonb(b) as s from bench_state b where id = 1'),
       all<any>(
         this.reader,
         `select c.id, x.name as project, c.detected_at, c.ready_at, c.origin, c.includes, c.files, r.delay_ms, r.ready_at as response_at, r.body
-           from code_change c left join project x on x.id = c.project_id left join response r on r.change_id = c.id order by c.id desc limit 120`,
+           from code_change c left join project x on x.id = c.project_id left join response r on r.change_id = c.id order by c.id desc limit ${changesShown}`,
       ),
       all<any>(
         this.reader,
         `select p.id, p.unit_id, x.name as project, p.journey_name, p.kind, p.run_id, p.definition->'actions'->0 ? 'request' as http, p.proposed_by, p.reason, p.status, p.created_at, p.withdrawn_by, p.withdrawn_at,
                 v.decision, v.validated_by, v.reason as decision_reason, v.at as decided_at
-           from proposal p left join project x on x.id = p.project_id left join validation v on v.proposal_id = p.id order by p.id`,
+           from proposal p left join project x on x.id = p.project_id left join validation v on v.proposal_id = p.id
+          where p.status = 'pending'
+             or p.id in (select id from proposal where kind = 'reference' order by created_at desc, id limit ${loopSize})
+             or p.run_id in (select id from run order by id desc limit ${runsShown})
+             or p.run_id in (select (x->>'run')::int from (select c.id from code_change c order by c.id desc limit ${changesShown}) c
+                               join response r on r.change_id = c.id cross join jsonb_array_elements(r.body->'runs') x where jsonb_typeof(r.body->'runs') = 'array')
+          order by p.id`,
       ),
       all<any>(this.reader, `select j.id, j.unit_id, x.name as project, j.name, j.account, j.title, jsonb_array_length(j.definition->'actions') as steps, j.definition->'actions'->0 ? 'request' as http, j.created_at from journey j left join project x on x.id = j.project_id order by j.name`),
       all<any>(
@@ -309,24 +317,29 @@ export class Screen {
         `select r.id, x.name as project, r.journey_id, j.name as journey, r.reference_id, r.change_id, r.trigger, r.requested_by, r.outcome, r.error, r.started_at, r.finished_at,
                 (select count(*) from deviation d where d.run_id = r.id)::int as deviations,
                 (select count(*) from capture_step s where s.capture_id = r.capture_id)::int as done_steps
-           from run r join journey j on j.id = r.journey_id left join project x on x.id = r.project_id order by r.id desc limit 600`,
+           from run r join journey j on j.id = r.journey_id left join project x on x.id = r.project_id order by r.id desc limit ${runsShown}`,
       ),
       all<any>(
         this.reader,
         `select f.id, x.name as project, f.at, f.agent, f.source, f.nature, f.text, f.about, f.delay_ms, f.status, f.fix_commit, f.reason, f.settled_by, f.settled_at,
                 coalesce((select jsonb_agg(jsonb_build_object('at', e.at, 'by', e.actor, 'status', e.detail->>'status', 'commit', e.detail->>'commit', 'reason', e.detail->>'reason') order by e.at)
-                            from loop_event e where e.kind = 'feedback-follow-up' and (e.detail->>'feedback')::int = f.id), '[]') as history
+                            from loop_event e where e.kind = 'feedback-follow-up' and e.detail->>'feedback' = f.id::text), '[]') as history
            from feedback f left join project x on x.id = f.project_id order by f.id desc`,
       ),
       all<any>(
         this.reader,
-        `select e.at, e.actor as agent, e.kind, e.journey_name as journey, x.name as project from loop_event e left join project x on x.id = e.project_id
-           where e.actor is not null and e.kind in ('session-opened', 'proposal', 'proposal-withdrawn', 'validation', 'rejection', 'feedback', 'replay-started')
-         union all
-         select s.started_at, c.agent, 'action', c.journey_name, x.name from capture_step s join capture c on c.id = s.capture_id left join project x on x.id = c.project_id
-           where c.origin = 'session' and c.agent is not null
-         order by 1`,
+        `with ev as (${agentEvents('')}),
+              first as (select agent, project, min(at) as at from ev where project is not null group by agent, project),
+              projects as (select agent, array_agg(project order by at) as projects from first group by agent)
+         select ev.agent, min(ev.at) as first, max(ev.at) as last,
+                count(*) filter (where kind = 'session-opened')::int as sessions, count(*) filter (where kind = 'action')::int as actions,
+                count(*) filter (where kind = 'proposal')::int as proposals, count(*) filter (where kind = 'replay-started')::int as replays,
+                count(*) filter (where kind = 'feedback')::int as feedback,
+                count(*) filter (where kind not in ('session-opened', 'action', 'proposal', 'replay-started', 'feedback'))::int as decisions,
+                coalesce(min(p.projects), '{}') as projects
+           from ev left join projects p on p.agent = ev.agent group by ev.agent order by min(ev.at)`,
       ),
+      all<any>(this.reader, `${agentEvents('$1')} order by 1`, [new Date(Date.now() - timelineMs - 60000)]),
       all<any>(
         this.reader,
         `select v.id, x.name as project, v.proposal_id, v.decision, v.validated_by, v.reason, v.at, p.journey_name, p.kind, p.proposed_by, p.run_id
@@ -464,23 +477,12 @@ export class Screen {
       } as any);
     }
 
-    const pending = [];
-    for (const p of proposals.filter((p) => p.status === 'pending')) pending.push(await this.pendingDetail(p.id));
+    const pending = await this.pendingDetails(proposals.filter((p) => p.status === 'pending').map((p) => p.id));
     for (const id of [...this.pendingCache.keys()]) if (!proposals.some((p) => p.id === id && p.status === 'pending')) this.pendingCache.delete(id);
 
     const agents = new Map<string, any>();
-    for (const e of events) {
-      const a = agents.get(e.agent) || { agent: e.agent, projects: [], sessions: 0, actions: 0, proposals: 0, replays: 0, decisions: 0, feedback: 0, first: e.at, last: e.at };
-      if (e.project && !a.projects.includes(e.project)) a.projects.push(e.project);
-      if (e.kind === 'session-opened') a.sessions++;
-      else if (e.kind === 'action') a.actions++;
-      else if (e.kind === 'proposal') a.proposals++;
-      else if (e.kind === 'replay-started') a.replays++;
-      else if (e.kind === 'feedback') a.feedback++;
-      else a.decisions++;
-      if (e.at < a.first) a.first = e.at;
-      if (e.at > a.last) a.last = e.at;
-      agents.set(e.agent, a);
+    for (const r of agentRows) {
+      agents.set(r.agent, { agent: r.agent, projects: r.projects, sessions: r.sessions, actions: r.actions, proposals: r.proposals, replays: r.replays, decisions: r.decisions, feedback: r.feedback, first: r.first, last: r.last });
     }
     const openSessions = (bench?.sessions || []) as any[];
     for (const a of agents.values()) a.open = openSessions.filter((s) => s.agent === a.agent);
@@ -503,7 +505,7 @@ export class Screen {
           return [name, { id: c.id, project: name, at: c.at, files: c.files.map((f: any) => f.path), responded: c.responded }];
         }),
       ),
-      loop: loop.slice(0, 150),
+      loop: loop.slice(0, loopSize),
       changeCounts: Object.fromEntries(changeCounts.map((c) => [c.project, c.n])),
       products: activeProducts.map((p) => ({
         name: p.name,
@@ -515,7 +517,7 @@ export class Screen {
       pending,
       decisions,
       agents: [...agents.values()].sort((a, b) => (a.last < b.last ? 1 : -1)),
-      timeline: events.filter((e) => Date.now() - new Date(e.at).getTime() < 7 * 24 * 3600 * 1000).map((e) => ({ at: e.at, agent: e.agent, kind: e.kind, project: e.project, journey: e.journey ?? null })),
+      timeline: recentEvents.filter((e) => Date.now() - new Date(e.at).getTime() < timelineMs).map((e) => ({ at: e.at, agent: e.agent, kind: e.kind, project: e.project, journey: e.journey ?? null })),
       feedback,
       delays,
       coverage: await this.coverage(changeItems),
@@ -609,18 +611,27 @@ export class Screen {
     return body;
   }
 
-  async pendingDetail(id: number) {
-    const cached: any = this.pendingCache.get(id) ?? (await this.proposalView(id));
-    this.pendingCache.set(id, cached);
-    let base = null;
-    if (cached.run) {
-      base = await one<any>(
-        this.reader,
-        `select r.reference_id, (select id from reference a where a.journey_id = r.journey_id and a.replaced_at is null) as active from run r where r.id = $1`,
-        [cached.run],
-      );
+  /** Propositions en attente telles que l'écran les montre ; la référence comparée de toutes se lit d'une requête. */
+  async pendingDetails(ids: number[]) {
+    const views: any[] = [];
+    for (const id of ids) {
+      const cached: any = this.pendingCache.get(id) ?? (await this.proposalView(id));
+      this.pendingCache.set(id, cached);
+      views.push(cached);
     }
-    return { ...cached, comparedTo: base ? { reference: base.reference_id, active: base.active } : null };
+    const runs = views.filter((v) => v.run).map((v) => v.run);
+    const bases = runs.length
+      ? await all<{ id: number; reference_id: number; active: number | null }>(
+          this.reader,
+          `select r.id, r.reference_id, (select id from reference a where a.journey_id = r.journey_id and a.replaced_at is null) as active from run r where r.id = any($1::int[])`,
+          [runs],
+        )
+      : [];
+    const byRun = new Map(bases.map((b) => [b.id, b]));
+    return views.map((cached) => {
+      const base = cached.run ? byRun.get(cached.run) : undefined;
+      return { ...cached, comparedTo: base ? { reference: base.reference_id, active: base.active } : null };
+    });
   }
 
   private async proposalView(id: number) {
@@ -903,6 +914,21 @@ export class Screen {
       json(res, error instanceof BenchError ? 400 : 500, { error: (error as Error).message });
     }
   };
+}
+
+/** Bornes de l'instantané : derniers changements, derniers rejeux, entrées de la boucle, durée de la frise. */
+const changesShown = 120;
+const runsShown = 600;
+const loopSize = 150;
+const timelineMs = 7 * 24 * 3600 * 1000;
+
+/** Actions des agents : événements nommés et pas de leurs sessions ; `since`, paramètre de date de début, borne la lecture. */
+function agentEvents(since: string): string {
+  return `select e.at, e.actor as agent, e.kind, e.journey_name as journey, x.name as project from loop_event e left join project x on x.id = e.project_id
+           where e.actor is not null and e.kind in ('session-opened', 'proposal', 'proposal-withdrawn', 'validation', 'rejection', 'feedback', 'replay-started')${since ? ` and e.at >= ${since}` : ''}
+         union all
+         select s.started_at, c.agent, 'action', c.journey_name, x.name from capture_step s join capture c on c.id = s.capture_id left join project x on x.id = c.project_id
+           where c.origin = 'session' and c.agent is not null${since ? ` and s.started_at >= ${since} and (c.finished_at is null or c.finished_at >= ${since})` : ''}`;
 }
 
 /** Demandeur des rejeux demandés depuis l'écran. */
