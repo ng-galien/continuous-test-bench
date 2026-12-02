@@ -48,6 +48,7 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 - `ctb doctor` vérifie la révision de Chromium qu'attend Playwright ; `ctb --version` dit une faute de configuration.
 - Les descriptions des outils des agents disent l'argument `project`.
 - Le workflow du code du banc installe Chromium avant les tests.
+- Quand la base change en continu, l'écran recalcule son instantané au plus une fois par seconde ; le dernier état est envoyé une fois l'activité retombée, une action à l'écran rafraîchit aussitôt.
 
 ## 0.1.0 — 2026-11-30
 

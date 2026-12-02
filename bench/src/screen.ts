@@ -110,6 +110,14 @@ type Probe = { process: 'en marche' | 'ne répond pas' | 'arrêté'; state: 'en 
 type BaseState = 'en marche' | 'injoignable' | 'lecture trop lente' | 'lecture en erreur';
 type LoopState = 'en marche' | 'lecture de la base trop lente' | 'lecture de la base en erreur';
 
+/** Écart minimal entre deux instantanés recalculés sans action à l'écran. */
+export const SNAPSHOT_SPACING_MS = 1000;
+
+/** Instantané à recalculer : action à l'écran, ou base changée depuis au moins `SNAPSHOT_SPACING_MS`. */
+export function snapshotDue(force: boolean, changed: boolean, lastAt: number, now: number): boolean {
+  return force || (changed && now - lastAt >= SNAPSHOT_SPACING_MS);
+}
+
 export function baseStateOf(error: any): BaseState {
   const text = String(error?.message || error);
   if (['ENOENT', 'ECONNREFUSED', 'ECONNRESET', '57P01', '57P02', '57P03'].includes(error?.code) || /ENOENT|ECONNREFUSED|terminat|shutting down|starting up|Connection terminated/i.test(text)) {
@@ -259,7 +267,7 @@ export class Screen {
 
   async tick(force = false) {
     const sig = await this.currentSignature();
-    if (!force && sig === this.signature) return;
+    if (!snapshotDue(force, sig !== this.signature, this.lastSnapshotAt, Date.now())) return;
     this.signature = sig;
     this.last = await this.snapshot().catch((error: Error) => {
       this.setBase(baseStateOf(error));
