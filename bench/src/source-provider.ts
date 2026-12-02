@@ -23,6 +23,19 @@ export type SourceContent = {
 export interface SourceProvider {
   list(): Promise<SourceFile[]>;
   read(path: string, version?: string): Promise<SourceContent | null>;
+  /** Versions courantes de plusieurs fichiers d'une seule lecture ; un fichier inconnu manque. */
+  readHeads?(paths: string[]): Promise<Map<string, SourceContent>>;
+}
+
+/** Versions courantes de fichiers : d'une lecture quand le fournisseur le permet, sinon fichier par fichier. */
+export async function headsOf(provider: SourceProvider, paths: string[]): Promise<Map<string, SourceContent>> {
+  if (provider.readHeads) return provider.readHeads(paths);
+  const out = new Map<string, SourceContent>();
+  for (const p of paths) {
+    const head = await provider.read(p);
+    if (head) out.set(p, head);
+  }
+  return out;
 }
 
 const languages: Record<string, string> = {
@@ -59,6 +72,17 @@ export class BenchSourceProvider implements SourceProvider {
     return rows
       .map((r) => ({ path: r.path, side: sourceDirOf(this.contract, r.path)?.side ?? 'server', version: r.hash, language: languageOf(r.path) }))
       .filter((f) => sourceDirOf(this.contract, f.path));
+  }
+
+  async readHeads(paths: string[]): Promise<Map<string, SourceContent>> {
+    const rows = paths.length
+      ? await all<{ path: string; hash: string; content: string }>(
+          this.pool,
+          'select h.path, b.hash, b.content from source_head h join source_blob b on b.hash = h.hash where h.path = any($1::text[])',
+          [paths],
+        )
+      : [];
+    return new Map(rows.map((r) => [r.path, { path: r.path, version: r.hash, content: r.content }]));
   }
 
   /** Une version se lit par son empreinte seule : un contenu vu d'abord sous un autre chemin (renommé, identique) se retrouve. */

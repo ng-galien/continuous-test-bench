@@ -70,13 +70,14 @@ export async function cumulatedCoverage(ctx: ReportContext, captureIds: number[]
       }
     }
     const loaded = await serverLoadedOf(ctx.pool, { name: project });
+    const headFiles = await sources.readHeads(list.filter((f) => isScript(f.path)).map((f) => f.path));
     for (const { path: rel } of list) {
       const side = sourceDirOf(contract, rel)?.side === 'server' ? 'server' : 'browser';
       if (!isScript(rel)) {
         otherFiles.push({ project, file: rel, side, link: fileLink(ctx.publicUrl, project, rel) });
         continue;
       }
-      const head = await sources.read(rel);
+      const head = headFiles.get(rel);
       if (!head) continue;
       const classes = classifyContent(head.content, side, executed.get(rel) ?? [], loadedAt(loaded, rel, head.version));
       const hit = new Set([...classes.byStep, ...classes.startupOnly]);

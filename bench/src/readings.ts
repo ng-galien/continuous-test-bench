@@ -3,6 +3,7 @@ import { all, one, readOnlyQuery } from './db.ts';
 import { functionIndex, innermostFunction, sourceDirOf, unchangedLineMap } from './sources.ts';
 import { BenchError, isScript, servedPath } from './common.ts';
 import type { Project } from './project.ts';
+import { headsOf } from './source-provider.ts';
 
 type Reading = Pick<Project, 'id' | 'pool' | 'contract' | 'sources'>;
 
@@ -156,6 +157,7 @@ export async function coverageMap(b: Reading) {
        join capture_step s on s.capture_id = r.selection_capture_id, jsonb_array_elements(s.measures->'network') n where j.project_id = $1`,
     [b.id],
   );
+  const headFiles = await headsOf(b.sources, list.filter((f) => isScript(f.path)).map((f) => f.path));
   for (const { path: rel } of list) {
     if (!isScript(rel)) {
       const url = servedPath(b.contract, rel);
@@ -168,7 +170,7 @@ export async function coverageMap(b: Reading) {
       });
       continue;
     }
-    const head = await b.sources.read(rel);
+    const head = headFiles.get(rel);
     if (!head) continue;
     const content = head.content;
     const index = functionIndex(content);
