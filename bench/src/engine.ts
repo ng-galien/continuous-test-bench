@@ -205,7 +205,22 @@ export class Bench {
     };
   }
 
-  async publish(): Promise<void> {
+  private publishing: Promise<void> = Promise.resolve();
+  private queued: Promise<void> | null = null;
+
+  /** Publie l'état ; une écriture à la fois, les demandes reçues pendant une écriture partagent la suivante. */
+  publish(): Promise<void> {
+    if (!this.queued) {
+      this.queued = this.publishing.then(() => {
+        this.queued = null;
+        return this.writeState();
+      });
+      this.publishing = this.queued;
+    }
+    return this.queued;
+  }
+
+  private async writeState(): Promise<void> {
     const s = this.state();
     const apps = s.projects.map((p) => p.app);
     await this.shared.pool
