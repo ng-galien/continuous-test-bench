@@ -36,6 +36,7 @@ dist/sql/migrations/0020-api.sql
 dist/sql/migrations/0030-mission.sql
 dist/sql/migrations/0040-jobs.sql
 dist/sql/migrations/0050-source-state.sql
+dist/sql/migrations/0060-access-paths.sql
 dist/src/account-view.js
 dist/src/accounts.js
 dist/src/api/auth.js
