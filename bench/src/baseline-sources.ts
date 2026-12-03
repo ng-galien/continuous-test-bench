@@ -31,8 +31,34 @@ function fail(project: Project, reason: string): never {
   throw new BenchError(`Baseline refusée · ${project.name} : ${reason}`);
 }
 
-async function inspectProject(project: Project, sources: Snapshot, checkBrowser: boolean) {
+type RuntimeAttestation =
+  | { v8: true; pid: number; generation: number }
+  | { v8: false; pid: null; generation: null };
+
+function isExternalWithoutServerCoverage(contract: Contract): boolean {
+  return !contract.start && !contract.coverage.server;
+}
+
+async function externalReachable(contract: Contract): Promise<boolean> {
+  try {
+    const res = await fetch(contract.baseUrl + contract.health, {
+      cache: 'no-store',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(2000),
+    });
+    await res.body?.cancel().catch(() => {});
+    return res.status >= 200 && res.status < 400;
+  } catch {
+    return false;
+  }
+}
+
+async function inspectProject(project: Project, sources: Snapshot, checkBrowser: boolean): Promise<RuntimeAttestation> {
   const { contract } = project;
+  if (isExternalWithoutServerCoverage(contract)) {
+    if (!await externalReachable(contract)) fail(project, 'application externe injoignable');
+    return { v8: false, pid: null, generation: null };
+  }
   if (contract.coverage.server?.adapter !== 'v8-inspector') fail(project, 'version servie non attestable sans inspecteur V8');
   const hashes = new Map(sources.map(({ path, hash }) => [path, hash]));
   const source = (url: string) => url.startsWith('file:') ? relOf(contract, fileURLToPath(url)) : null;
@@ -60,7 +86,7 @@ async function inspectProject(project: Project, sources: Snapshot, checkBrowser:
       }
     }));
   }
-  return { pid: runtime.pid, generation: runtime.generation };
+  return { v8: true, pid: runtime.pid, generation: runtime.generation };
 }
 
 export async function baselineSources(projects: Project[]) {
@@ -103,8 +129,11 @@ export async function baselineSources(projects: Project[]) {
       if (project.shared.projects.get(project.name) !== project || project.activitySeq !== revision) {
         return `sources modifiées pendant la baseline · ${project.name}`;
       }
-      if (project.lastDownAt !== lastDownAt || !project.server.connected
-        || project.server.generation !== runtime.generation || project.server.pid !== runtime.pid) {
+      if (project.lastDownAt !== lastDownAt) {
+        return `instance changée pendant la baseline · ${project.name}`;
+      }
+      if (runtime.v8 && (!project.server.connected
+        || project.server.generation !== runtime.generation || project.server.pid !== runtime.pid)) {
         return `instance changée pendant la baseline · ${project.name}`;
       }
     }

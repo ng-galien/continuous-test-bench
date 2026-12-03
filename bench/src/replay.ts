@@ -82,7 +82,7 @@ const httpOf = (action: Action) => (kindOf(action) === 'http' ? (action as HttpA
 export type ReplayVerification = {
   shouldAbort?: () => string | null;
   verify?: () => Promise<void>;
-  sourceState?: { project: string; fingerprint: string; pid: number; generation: number; state?: string; algorithm?: string; untracked?: string[] }[];
+  sourceState?: { project: string; fingerprint: string; pid: number | null; generation: number | null; state?: string; algorithm?: string; untracked?: string[] }[];
 };
 
 export async function replay(
