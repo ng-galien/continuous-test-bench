@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { coupleName } from './accounts.ts';
 import { baseline } from './baseline.ts';
-import { BenchError } from './common.ts';
+import { BenchError, insertEvent } from './common.ts';
 import { jobConcurrency, jobPollMs } from './config.ts';
 import { jobKinds, readJob, type JobKind, type JobRow } from './job-queue.ts';
 import type { Project } from './project.ts';
@@ -24,22 +24,72 @@ export async function claimJob(pool: Pick<pg.Pool, 'query'>, kinds: readonly Job
   return rows[0] ? readJob(pool, rows[0].id) : undefined;
 }
 
+type FailedJobRow = {
+  id: number;
+  kind: JobKind;
+  project_id: number | null;
+  project: string | null;
+  journey: string | null;
+  account: string | null;
+  product: string | null;
+  requested_by: string;
+  baseline_id: number | null;
+  error: string | null;
+};
+
+async function emitJobFailed(pool: Pick<pg.Pool, 'query'>, row: FailedJobRow) {
+  const journey = row.kind === 'replay' && row.journey ? coupleName(row.journey, row.account) : null;
+  await insertEvent(pool, row.project_id ?? null, 'job-failed', {
+    journey: journey ?? undefined,
+    actor: row.requested_by,
+    detail: {
+      job: row.id,
+      kind: row.kind,
+      product: row.product ?? null,
+      project: row.project ?? null,
+      journey,
+      baseline: row.baseline_id ?? null,
+      error: row.error,
+    },
+  });
+}
+
 export async function finishJob(pool: Pick<pg.Pool, 'query'>, id: number, outcome: { run?: number | null; baseline?: number | null; error?: string | null }) {
-  await pool.query(
-    `update job set state = $2, finished_at = now(), run_id = coalesce($3, run_id), baseline_id = coalesce($4, baseline_id), error = $5
-      where id = $1 and state = 'running'`,
-    [id, outcome.error ? 'failed' : 'succeeded', outcome.run ?? null, outcome.baseline ?? null, outcome.error ?? null],
+  const failed = Boolean(outcome.error);
+  const { rows } = await pool.query<FailedJobRow>(
+    `with updated as (
+       update job set state = $2, finished_at = now(), run_id = coalesce($3, run_id), baseline_id = coalesce($4, baseline_id), error = $5
+        where id = $1 and state = 'running'
+       returning id, kind, project_id, journey, account, product_id, requested_by, baseline_id, error
+     )
+     select u.id, u.kind, u.project_id, x.name as project, u.journey, u.account, d.name as product,
+            u.requested_by, u.baseline_id, u.error
+       from updated u
+       left join project x on x.id = u.project_id
+       left join product d on d.id = u.product_id`,
+    [id, failed ? 'failed' : 'succeeded', outcome.run ?? null, outcome.baseline ?? null, outcome.error ?? null],
   );
+  if (failed && rows[0]) await emitJobFailed(pool, rows[0]);
 }
 
 export const orphanReason = 'arrêt du banc pendant la tâche';
 
 /** Tâches laissées en cours par un banc arrêté : closes en échec. */
 export async function failOrphanJobs(pool: Pick<pg.Pool, 'query'>): Promise<number[]> {
-  const { rows } = await pool.query<{ id: number }>(
-    "update job set state = 'failed', finished_at = now(), error = $1 where state = 'running' returning id",
+  const { rows } = await pool.query<FailedJobRow>(
+    `with updated as (
+       update job set state = 'failed', finished_at = now(), error = $1 where state = 'running'
+       returning id, kind, project_id, journey, account, product_id, requested_by, baseline_id, error
+     )
+     select u.id, u.kind, u.project_id, x.name as project, u.journey, u.account, d.name as product,
+            u.requested_by, u.baseline_id, u.error
+       from updated u
+       left join project x on x.id = u.project_id
+       left join product d on d.id = u.product_id
+       order by u.id`,
     [orphanReason],
   );
+  for (const row of rows) await emitJobFailed(pool, row);
   return rows.map((r) => r.id);
 }
 

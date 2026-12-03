@@ -118,6 +118,8 @@ Le serveur d'intégration expose un canal bidirectionnel RFC 6455 sur `ws://<hô
 | `report.get` | `bench:read` | rapport (`run`, `change`, `baseline` ou `product`) au format `ctrf` (défaut), `coverage-summary`, `json`, `junit`, `lcov` ou `cobertura` |
 | `coverage.get` | `bench:read` | couverture d'un `project` ou `product` au format `coverage-summary` (défaut), `json`, `lcov` ou `cobertura` |
 | `commit.read` | `bench:read` | lecture d'un commit sur un `project` ou `product` |
+| `job.get` | `bench:read` | lecture d'une tâche par son identifiant (`id`) |
+| `proposals.list` | `bench:read` | liste des propositions (`project`, `journey`, `state`, `limit`, `cursor`) |
 | `job.replay` / `job.baseline` | `jobs:run` | inscription d'une tâche de rejeu ou de baseline (`idempotencyKey` facultative) |
 | `source.list` / `source.read` / `source.diff` | `sources:read` | fournisseur de sources en lecture seule (dépôt Git complet et versions CTB `source_blob`, diffs `staged`/`unstaged`) |
 
@@ -135,7 +137,7 @@ curl -X POST -H "Authorization: Bearer $JETON" -H 'Idempotency-Key: ci-1234' \
 - La réponse est `202`, avec la tâche (`state: queued`) et son adresse dans `Location`.
 - La même demande avec la même `Idempotency-Key` rend la même tâche, en `200`. La même clé avec une autre demande rend `409 idempotency_conflict`.
 - Une baseline du produit en attente ou en cours rend `409 baseline_running`, avec la tâche (`details.job`) ou la baseline (`details.baseline`).
-- La tâche passe à `running`, puis à `succeeded` ou à `failed` (`error` dit le refus du banc). Elle rend alors `run` ou `baseline`, et leurs adresses dans `links`.
+- La tâche passe à `running`, puis à `succeeded` ou à `failed` (`error` dit le refus du banc). Elle rend alors `run` ou `baseline`, et leurs adresses dans `links`. Toute transition vers `failed` publie aussi un événement `job-failed` dans le journal du banc (flux SSE et WebSocket/uplink).
 - Une tâche en cours quand le banc s'arrête est close en `failed`, « arrêt du banc pendant la tâche », au démarrage suivant.
 
 ## Missions

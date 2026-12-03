@@ -2,14 +2,17 @@ import { benchPackage } from '../report/collect.ts';
 import { coverageFormats, isCoverageFormat, isReportFormat, reportFormats, toCoverageSummary, toCtrf } from '../report/index.ts';
 import type { Report } from '../report/model.ts';
 import type { Scope, Token } from './auth.ts';
+import { proposalStates, type ProposalState } from './codes.ts';
 import type { ApiDb } from './db.ts';
 import { ApiError, invalidParameter, toApiError } from './errors.ts';
 import { isoOf } from './db.ts';
-import { postBaseline, postReplay } from './resources/jobs.ts';
+import { pageLimit } from './pagination.ts';
+import { getJob, postBaseline, postReplay } from './resources/jobs.ts';
+import { listProposals } from './resources/proposals.ts';
 import { coverageOfProduct, coverageOfProject, reportFor } from './resources/reports.ts';
 import { diffProjectSource, listProjectSources, readProjectSource } from './resources/sources.ts';
 import { productCommit, projectCommit } from './resources/states.ts';
-import { RawReply, Reply, type Context } from './router.ts';
+import { enumFilter, RawReply, Reply, type Context } from './router.ts';
 import type { WsConnection } from './ws.ts';
 
 /** Protocole JSON-RPC 2.0 exposé sur WebSocket (serveur /api/v1/ws et connecteur sortant uplink). */
@@ -27,6 +30,8 @@ const methodScopes: Record<string, Scope | null> = {
   'report.get': 'bench:read',
   'coverage.get': 'bench:read',
   'commit.read': 'bench:read',
+  'job.get': 'bench:read',
+  'proposals.list': 'bench:read',
   'job.replay': 'jobs:run',
   'job.baseline': 'jobs:run',
   'source.list': 'sources:read',
@@ -279,6 +284,37 @@ export class JsonRpcSession {
       const product = asOptionalString(params, 'product');
       if (Boolean(project) === Boolean(product)) throw invalidParameter('Donnez exactement un de project ou product.');
       return project ? projectCommit(this.db, project, commit) : productCommit(this.db, product!, commit);
+    }
+
+    if (method === 'job.get') {
+      const id = asOptionalInt(params, 'id');
+      if (!id || id < 1) throw invalidParameter('id : entier strictement positif attendu.');
+      return getJob(this.db, id);
+    }
+
+    if (method === 'proposals.list') {
+      const project = asOptionalString(params, 'project');
+      const journey = asOptionalString(params, 'journey');
+      if (journey && !project) throw invalidParameter('journey : un parcours se désigne par son projet et son nom ; donnez aussi project.');
+      let states: ProposalState[] | null = null;
+      if (params.state !== undefined && params.state !== null && params.state !== '') {
+        if (typeof params.state === 'string') {
+          states = enumFilter('state', params.state, proposalStates);
+        } else if (Array.isArray(params.state) && params.state.every((v) => typeof v === 'string')) {
+          states = enumFilter('state', (params.state as string[]).join(','), proposalStates);
+        } else {
+          throw invalidParameter('state : texte ou tableau de textes attendu.');
+        }
+      }
+      let limit = pageLimit.default;
+      if (params.limit !== undefined && params.limit !== null) {
+        if (typeof params.limit !== 'number' || !Number.isInteger(params.limit) || params.limit < 1 || params.limit > pageLimit.max) {
+          throw invalidParameter(`limit : entier de 1 à ${pageLimit.max}.`);
+        }
+        limit = params.limit;
+      }
+      const cursor = asOptionalString(params, 'cursor');
+      return listProposals(this.db, { project, journey, states }, cursor, limit);
     }
 
     if (method === 'job.replay') {

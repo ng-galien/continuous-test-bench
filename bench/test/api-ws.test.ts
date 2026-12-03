@@ -126,6 +126,42 @@ function makeMockDb(projectDir: string) {
     { id: 11, at: new Date('2026-12-03T00:00:01Z'), kind: 'run-finished', change_id: 1, run_id: 42, proposal_id: null, journey_name: 'accueil', actor: null, detail: {}, project: 'demo' },
   ];
   const jobs: any[] = [];
+  const proposals: any[] = [
+    {
+      id: 21,
+      journey_name: 'paiement',
+      kind: 'replacement',
+      status: 'pending',
+      run_id: 43,
+      proposed_by: 'agent-a',
+      reason: 'nouveau flux',
+      created_at: new Date('2026-12-03T00:00:05Z'),
+      withdrawn_by: null,
+      withdrawn_at: null,
+      project: 'demo',
+      decision: null,
+      validated_by: null,
+      decision_reason: null,
+      decided_at: null,
+    },
+    {
+      id: 20,
+      journey_name: 'accueil',
+      kind: 'reference',
+      status: 'validated',
+      run_id: 42,
+      proposed_by: 'agent-a',
+      reason: 'initial',
+      created_at: new Date('2026-12-03T00:00:01Z'),
+      withdrawn_by: null,
+      withdrawn_at: null,
+      project: 'demo',
+      decision: 'validated',
+      validated_by: 'humain',
+      decision_reason: 'ok',
+      decided_at: new Date('2026-12-03T00:00:02Z'),
+    },
+  ];
   const report = sampleReport();
 
   const pool = {
@@ -139,6 +175,18 @@ function makeMockDb(projectDir: string) {
         const kinds = params[1] as string[] | null;
         const proj = params[2] as string | null;
         const filtered = events.filter((e) => e.id > after && (!kinds || kinds.includes(e.kind)) && (!proj || e.project === proj));
+        return { rows: filtered };
+      }
+      if (sql.includes('from job j') && sql.includes('where j.id = $1')) {
+        const found = jobs.find((j) => j.id === params[0]);
+        return { rows: found ? [found] : [] };
+      }
+      if (sql.includes('from proposal p')) {
+        const [proj, journey, states, before, limit] = params as [string | null, string | null, string[] | null, number | null, number];
+        const filtered = proposals
+          .filter((p) => (!proj || p.project === proj) && (!journey || p.journey_name === journey) && (!states || states.includes(p.status)) && (before === null || p.id < before))
+          .sort((a, b) => b.id - a.id)
+          .slice(0, limit);
         return { rows: filtered };
       }
       if (sql.includes('select finished_at from run where id = $1')) {
@@ -258,6 +306,7 @@ test('serveur WebSocket JSON-RPC 2.0 : handshake, portées, abonnement temps ré
     const { db, events } = makeMockDb(dir);
     const tokens: Record<string, Token> = {
       [tokenHash('ctb_read')]: { id: 1, label: 'read', scopes: ['bench:read'], revokedAt: null },
+      [tokenHash('ctb_events_only')]: { id: 4, label: 'events', scopes: ['events:read'], revokedAt: null },
       [tokenHash('ctb_full')]: { id: 2, label: 'full', scopes: ['bench:read', 'events:read', 'jobs:run', 'sources:read'], revokedAt: null },
       [tokenHash('ctb_revoked')]: { id: 3, label: 'old', scopes: ['bench:read'], revokedAt: new Date() },
     };
@@ -276,6 +325,9 @@ test('serveur WebSocket JSON-RPC 2.0 : handshake, portées, abonnement temps ré
       assert.ok(schemasRes.items.includes('jsonrpc'));
       const ctrfSchemaRes = await fetch(`http://127.0.0.1:${port}/api/v1/schemas/ctrf`).then((r) => r.json() as Promise<any>);
       assert.equal(ctrfSchemaRes.title, 'ctrf');
+      const rpcSchemaRes = await fetch(`http://127.0.0.1:${port}/api/v1/schemas/jsonrpc`).then((r) => r.json() as Promise<any>);
+      assert.ok(rpcSchemaRes.properties.method.enum.includes('job.get'));
+      assert.ok(rpcSchemaRes.properties.method.enum.includes('proposals.list'));
 
       // Refus handshake sans jeton ou jeton révoqué (HTTP 401)
       await assert.rejects(() => connectWebSocket(wsUrl), /HTTP 401/);
@@ -349,6 +401,47 @@ test('serveur WebSocket JSON-RPC 2.0 : handshake, portées, abonnement temps ré
       assert.equal(job1.error, undefined, JSON.stringify(job1.error));
       assert.equal(job1.result.state, 'queued');
       assert.equal(job1.result.request.journey, 'accueil');
+
+      // Lecture d'une tâche via job.get (valide, inconnue, invalide)
+      const gotJob = await fullQ.rpc(16, 'job.get', { id: job1.result.id });
+      assert.equal(gotJob.error, undefined, JSON.stringify(gotJob.error));
+      assert.equal(gotJob.result.id, job1.result.id);
+      assert.equal(gotJob.result.state, 'queued');
+      assert.equal(gotJob.result.links.self, `/api/v1/jobs/${job1.result.id}`);
+      const missingJob = await fullQ.rpc(17, 'job.get', { id: 9999 });
+      assert.equal(missingJob.error.code, -32004);
+      const badJobId = await fullQ.rpc(18, 'job.get', { id: 0 });
+      assert.equal(badJobId.error.code, -32602);
+
+      // Liste des propositions via proposals.list (filtres, limite, validation)
+      const allProps = await fullQ.rpc(19, 'proposals.list', { project: 'demo', limit: 1 });
+      assert.equal(allProps.error, undefined, JSON.stringify(allProps.error));
+      assert.equal(allProps.result.items.length, 1);
+      assert.equal(allProps.result.items[0].id, 21);
+      assert.equal(allProps.result.items[0].state, 'pending');
+      assert.ok(allProps.result.next);
+
+      const pendingProps = await fullQ.rpc(20, 'proposals.list', { project: 'demo', journey: 'accueil', state: 'validated' });
+      assert.equal(pendingProps.error, undefined, JSON.stringify(pendingProps.error));
+      assert.equal(pendingProps.result.items.length, 1);
+      assert.equal(pendingProps.result.items[0].id, 20);
+      assert.equal(pendingProps.result.next, null);
+
+      const badPropJourney = await fullQ.rpc(21, 'proposals.list', { journey: 'accueil' });
+      assert.equal(badPropJourney.error.code, -32602);
+      const badPropState = await fullQ.rpc(22, 'proposals.list', { state: 'unknown' });
+      assert.equal(badPropState.error.code, -32602);
+
+      // Vérification portée bench:read exigée pour job.get et proposals.list
+      const evOnlyConn = await connectWebSocket(wsUrl, { headers: { Authorization: 'Bearer ctb_events_only' } });
+      const evOnlyQ = makeMessageQueue(evOnlyConn);
+      const noJobGet = await evOnlyQ.rpc(1, 'job.get', { id: job1.result.id });
+      assert.equal(noJobGet.error.code, -32003);
+      assert.match(noJobGet.error.message, /bench:read/);
+      const noPropsList = await evOnlyQ.rpc(2, 'proposals.list', {});
+      assert.equal(noPropsList.error.code, -32003);
+      assert.match(noPropsList.error.message, /bench:read/);
+      evOnlyConn.close();
 
       // Désabonnement
       const unsub = await fullQ.rpc(14, 'events.unsubscribe');

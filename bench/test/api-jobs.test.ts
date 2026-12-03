@@ -167,12 +167,49 @@ test('le banc prend les tâches et clôt celles qu un arrêt a laissées', async
   const done = await call('GET', `/jobs/${job.id}`, 'ci');
   assert.equal(done.body.state, 'failed');
   assert.match(done.body.error, /Projet non observé par le banc : notes/);
+
+  const replayEvents = await pool.query<{ kind: string; project_id: number | null; journey_name: string | null; actor: string | null; detail: any }>(
+    "select kind, project_id, journey_name, actor, detail from loop_event where kind = 'job-failed' and (detail->>'job')::int = $1",
+    [job.id],
+  );
+  assert.equal(replayEvents.rows.length, 1);
+  assert.equal(replayEvents.rows[0].project_id, ids.project);
+  assert.equal(replayEvents.rows[0].journey_name, 'creation');
+  assert.equal(replayEvents.rows[0].actor, 'ci');
+  assert.deepEqual(replayEvents.rows[0].detail, {
+    job: job.id,
+    kind: 'replay',
+    product: null,
+    project: 'notes',
+    journey: 'creation',
+    baseline: null,
+    error: done.body.error,
+  });
+
   const baselineJob = await claimJob(pool, ['baseline']);
   assert.ok(baselineJob);
   assert.deepEqual(await failOrphanJobs(pool), [baselineJob.id]);
   const orphan = await call('GET', `/jobs/${baselineJob.id}`, 'ci');
   assert.equal(orphan.body.state, 'failed');
   assert.equal(orphan.body.error, orphanReason);
+
+  const orphanEvents = await pool.query<{ kind: string; project_id: number | null; journey_name: string | null; actor: string | null; detail: any }>(
+    "select kind, project_id, journey_name, actor, detail from loop_event where kind = 'job-failed' and (detail->>'job')::int = $1",
+    [baselineJob.id],
+  );
+  assert.equal(orphanEvents.rows.length, 1);
+  assert.equal(orphanEvents.rows[0].project_id, null);
+  assert.equal(orphanEvents.rows[0].journey_name, null);
+  assert.equal(orphanEvents.rows[0].actor, 'ci');
+  assert.deepEqual(orphanEvents.rows[0].detail, {
+    job: baselineJob.id,
+    kind: 'baseline',
+    product: 'carnets',
+    project: null,
+    journey: null,
+    baseline: null,
+    error: orphanReason,
+  });
 });
 
 test('rapports par l API : exécution, baseline, produit, formats et couverture', async () => {
@@ -269,4 +306,44 @@ test('le document OpenAPI décrit les routes d écriture et leurs portées', asy
   assert.ok(doc.paths['/api/v1/jobs/replay'].post.requestBody);
   assert.deepEqual(doc.paths['/api/v1/missions'].get.security, [{ bearer: ['missions:manage'] }]);
   assert.equal((await (await fetch(base + '/schemas/ctb-report')).json()).title, 'ctb-report/1');
+});
+
+test('une baseline refusée via executeJob publie un événement job-failed avec son baseline_id', async () => {
+  const queuedBaseline = await call('POST', '/jobs/baseline', 'ci', { product: 'carnets' });
+  assert.equal(queuedBaseline.status, 202);
+  const claimedBaseline = await claimJob(pool, ['baseline']);
+  assert.ok(claimedBaseline);
+  await executeJob({ shared: { pool }, projects: new Map() }, claimedBaseline);
+  const failedBaseline = await call('GET', `/jobs/${claimedBaseline.id}`, 'ci');
+  assert.equal(failedBaseline.body.state, 'failed');
+  assert.equal(typeof failedBaseline.body.baseline, 'number');
+  assert.match(failedBaseline.body.error, /Version servie non attestable/);
+
+  const baselineEvents = await pool.query<{ kind: string; project_id: number | null; journey_name: string | null; actor: string | null; detail: any }>(
+    "select kind, project_id, journey_name, actor, detail from loop_event where kind = 'job-failed' and (detail->>'job')::int = $1",
+    [claimedBaseline.id],
+  );
+  assert.equal(baselineEvents.rows.length, 1);
+  assert.equal(baselineEvents.rows[0].project_id, null);
+  assert.equal(baselineEvents.rows[0].journey_name, null);
+  assert.equal(baselineEvents.rows[0].actor, 'ci');
+  assert.deepEqual(baselineEvents.rows[0].detail, {
+    job: claimedBaseline.id,
+    kind: 'baseline',
+    product: 'carnets',
+    project: null,
+    journey: null,
+    baseline: failedBaseline.body.baseline,
+    error: failedBaseline.body.error,
+  });
+
+  const viaApi = await call('GET', '/events?kind=job-failed', 'lecture');
+  assert.equal(viaApi.status, 200);
+  const hit = viaApi.body.items.find((e: any) => e.detail?.job === claimedBaseline.id);
+  assert.ok(hit);
+  assert.equal(hit.kind, 'job-failed');
+  assert.equal(hit.project, null);
+  assert.equal(hit.journey, null);
+  assert.equal(hit.actor, 'ci');
+  assert.equal(hit.detail.baseline, failedBaseline.body.baseline);
 });
