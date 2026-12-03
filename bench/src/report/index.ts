@@ -7,4 +7,6 @@ export { cumulatedCoverage } from './coverage.ts';
 export { toJUnit } from './junit.ts';
 export { toLcov } from './lcov.ts';
 export { toCobertura } from './cobertura.ts';
+export { toCtrf, ctrfSchema, validateCtrf, ctrfSpecVersion, type CtrfReport, type CtrfTest, type CtrfTestStatus } from './ctrf.ts';
+export { toCoverageSummary, coverageSummarySchema, type CoverageSummary, type CoverageSummaryEntry, type SummaryMetric, type CtbCoverageClasses } from './coverage-summary.ts';
 export { runLink, changeLink, journeyLink, deviationLink, fileLink, productLink } from './links.ts';

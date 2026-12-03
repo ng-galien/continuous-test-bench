@@ -1,9 +1,12 @@
 import http from 'node:http';
-import { authorize, type TokenStore } from './auth.ts';
+import type { Duplex } from 'node:stream';
+import { authorize, scopes, type TokenStore } from './auth.ts';
 import type { ApiDb } from './db.ts';
 import { ApiError, toApiError } from './errors.ts';
+import { JsonRpcSession } from './jsonrpc.ts';
 import { basePath, compile, match, RawReply, Reply, type Route } from './router.ts';
 import { streaming } from './routes.ts';
+import { rejectUpgrade, upgradeWebSocket } from './ws.ts';
 
 function send(res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
   if (res.headersSent) return res.end();
@@ -64,6 +67,64 @@ export function apiHandler(routes: Route<ApiDb>[], db: ApiDb, tokens: TokenStore
   };
 }
 
-export function apiServer(routes: Route<ApiDb>[], db: ApiDb, tokens: TokenStore, log?: (line: string) => void): http.Server {
-  return http.createServer(apiHandler(routes, db, tokens, log));
+export function apiServer(
+  routes: Route<ApiDb>[],
+  db: ApiDb,
+  tokens: TokenStore,
+  log: (line: string) => void = () => {},
+  options: { pollMs?: number } = {},
+): http.Server {
+  const server = http.createServer(apiHandler(routes, db, tokens, log));
+  const sessions = new Set<{ rpc: JsonRpcSession; conn: ReturnType<typeof upgradeWebSocket> & {} }>();
+  const wsPath = `${basePath}/ws`;
+
+  server.on('upgrade', (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
+    void (async () => {
+      let url: URL;
+      try {
+        url = new URL(req.url || '/', 'http://localhost');
+      } catch {
+        return rejectUpgrade(socket, 400, new ApiError('invalid_parameter', 'Adresse illisible.').body());
+      }
+      if (url.pathname !== wsPath) {
+        return rejectUpgrade(socket, 404, new ApiError('not_found', `Canal WebSocket attendu sur ${wsPath}.`).body());
+      }
+      let token;
+      try {
+        token = await authorize(tokens, req.headers.authorization, scopes);
+      } catch (error) {
+        const failure = toApiError(error);
+        return rejectUpgrade(socket, failure.status, failure.body());
+      }
+      const conn = upgradeWebSocket(req, socket, head);
+      if (!conn) return;
+      const rpc = new JsonRpcSession(conn, { db, token, pollMs: options.pollMs ?? 1000 });
+      const entry = { rpc, conn };
+      sessions.add(entry);
+      conn.on('close', () => sessions.delete(entry));
+    })().catch((error) => {
+      log(`WS ${req.url} : ${(error as Error)?.stack ?? error}`);
+      rejectUpgrade(socket, 500, new ApiError('internal', 'Erreur interne du canal WebSocket.').body());
+    });
+  });
+
+  const closeAll = server.closeAllConnections.bind(server);
+  server.closeAllConnections = () => {
+    for (const { rpc, conn } of sessions) {
+      rpc.stop();
+      conn.destroy();
+    }
+    sessions.clear();
+    closeAll();
+  };
+
+  server.on('close', () => {
+    for (const { rpc, conn } of sessions) {
+      rpc.stop();
+      conn.destroy();
+    }
+    sessions.clear();
+  });
+
+  return server;
 }

@@ -4,9 +4,10 @@ import { ApiError } from './errors.ts';
 
 /**
  * Portées d'un jeton ; une route en exige une, ou l'une de plusieurs. bench:read et events:read lisent ; jobs:run inscrit
- * une tâche de rejeu ou de baseline ; missions:manage crée, lit et arrête les missions d'agents.
+ * une tâche de rejeu ou de baseline ; missions:manage crée, lit et arrête les missions d'agents ; sources:read lit les
+ * fichiers sources et leurs diffs en lecture seule.
  */
-export const scopes = ['bench:read', 'events:read', 'jobs:run', 'missions:manage'] as const;
+export const scopes = ['bench:read', 'events:read', 'jobs:run', 'missions:manage', 'sources:read'] as const;
 export type Scope = (typeof scopes)[number];
 
 /** Portées d'un jeton créé sans portée nommée : la lecture seule. */

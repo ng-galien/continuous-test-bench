@@ -21,7 +21,12 @@ export type BenchConfig = {
   replay: { parallel: number; runTimeoutMs: number; stepTimeoutMs: number; restartWaitMs: number };
   sessions: { restartWaitMs: number; headless: boolean };
   browser: { quietMs: number; minWaitMs: number; actionTimeoutAfterCauseMs: number };
-  api: { listen: string; pollMs: number; database: { host: string; port: number; user: string; name: string; writerUser: string; adminUser: string } };
+  api: {
+    listen: string;
+    pollMs: number;
+    database: { host: string; port: number; user: string; name: string; writerUser: string; adminUser: string };
+    uplink: { url: string | null; tokenEnv: string | null; scopes: string; reconnectMaxMs: number };
+  };
   jobs: { pollMs: number; concurrency: number };
   reports: { publicUrl: string };
 };
@@ -111,6 +116,10 @@ const keys: KeySpec[] = [
   { key: 'api.database.name', env: 'CTB_API_PG_DATABASE', kind: 'text', def: 'bench' },
   { key: 'api.database.writerUser', env: 'CTB_API_PG_WRITER_USER', kind: 'text', def: 'bench' },
   { key: 'api.database.adminUser', env: 'CTB_API_PG_ADMIN_USER', kind: 'text', def: 'bench' },
+  { key: 'api.uplink.url', env: 'CTB_UPLINK_URL', kind: 'text', def: null },
+  { key: 'api.uplink.tokenEnv', env: 'CTB_UPLINK_TOKEN_ENV', kind: 'text', def: null },
+  { key: 'api.uplink.scopes', env: 'CTB_UPLINK_SCOPES', kind: 'text', def: 'bench:read,events:read,sources:read' },
+  { key: 'api.uplink.reconnectMaxMs', env: 'CTB_UPLINK_RECONNECT_MAX_MS', kind: 'ms50', def: 30000 },
   { key: 'jobs.pollMs', env: 'CTB_JOB_POLL_MS', kind: 'ms50', def: 1000 },
   { key: 'jobs.concurrency', env: 'CTB_JOB_CONCURRENCY', kind: 'count', def: 2 },
   { key: 'reports.publicUrl', env: 'CTB_PUBLIC_URL', kind: 'text', def: null },

@@ -124,7 +124,12 @@ test('réglages du moteur, des missions et de l\'API : valeurs d\'aujourd\'hui, 
   assert.equal(d.limits.maxAgentSessions, 8);
   assert.equal(d.limits.maxAgentReplays, 4);
   assert.equal(d.missions.required, false);
-  assert.deepEqual(d.api, { listen: '127.0.0.1', pollMs: 1000, database: { host: path.join(pkg, '.data', 'pg'), port: 5470, user: 'bench_reader', name: 'bench', writerUser: 'bench', adminUser: 'bench' } });
+  assert.deepEqual(d.api, {
+    listen: '127.0.0.1',
+    pollMs: 1000,
+    database: { host: path.join(pkg, '.data', 'pg'), port: 5470, user: 'bench_reader', name: 'bench', writerUser: 'bench', adminUser: 'bench' },
+    uplink: { url: null, tokenEnv: null, scopes: 'bench:read,events:read,sources:read', reconnectMaxMs: 30000 },
+  });
   assert.deepEqual(d.jobs, { pollMs: 1000, concurrency: 2 });
   assert.equal(d.reports.publicUrl, 'http://127.0.0.1:4472/');
 

@@ -209,9 +209,15 @@ test('rapports par l API : exécution, baseline, produit, formats et couverture'
   const cobertura = await call('GET', '/products/carnets/coverage?format=cobertura', 'ci');
   assert.match(cobertura.type, /application\/xml/);
   assert.match(cobertura.text, /<coverage line-rate=/);
+  const ctrf = await call('GET', '/products/carnets/report?format=ctrf', 'ci');
+  assert.equal(ctrf.status, 200);
+  assert.equal(ctrf.body.reportFormat, 'CTRF');
+  const covSummary = await call('GET', '/projects/notes/coverage?format=coverage-summary', 'ci');
+  assert.equal(covSummary.status, 200);
+  assert.ok(covSummary.body.total);
   const junitCoverage = await call('GET', '/projects/notes/coverage?format=junit', 'ci');
   assert.equal(junitCoverage.status, 400);
-  assert.match(junitCoverage.body.error.message, /json, lcov, cobertura/);
+  assert.match(junitCoverage.body.error.message, /json, coverage-summary, lcov, cobertura/);
   const openapi = await call('GET', '/openapi.json', 'ci');
   const params = openapi.body.paths['/api/v1/projects/{project}/coverage'].get.parameters.map((x: any) => x.name);
   assert.ok(params.includes('format'), params.join(','));

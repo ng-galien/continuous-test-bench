@@ -50,9 +50,10 @@ Sans `--scopes`, un jeton reçoit `bench:read` et `events:read`, et rien d'autre
 | Portée | Ouvre |
 |---|---|
 | `bench:read` | produits, projets, parcours, références, exécutions, écarts, changements, propositions, rapports, couverture, baselines, lecture des tâches |
-| `events:read` | `/events`, `/events/stream` |
-| `jobs:run` | `POST /jobs/replay`, `POST /jobs/baseline` (une ligne `job`), lecture des tâches |
+| `events:read` | `/events`, `/events/stream`, `events.subscribe` / `events.unsubscribe` |
+| `jobs:run` | `POST /jobs/replay`, `POST /jobs/baseline` (une ligne `job`), `job.replay`, `job.baseline`, lecture des tâches |
 | `missions:manage` | `/missions` : création, lecture, arrêt, kit |
+| `sources:read` | `/projects/{project}/sources`, `/projects/{project}/sources/diff`, `source.list`, `source.read`, `source.diff` |
 
 `jobs:run` n'inscrit qu'une tâche : le banc seul rejoue ou lance la baseline, avec ses règles (une baseline à la fois par produit, plafonds de rejeux). Le libellé du jeton est le demandeur de la tâche, du rejeu et de la baseline.
 
@@ -92,6 +93,9 @@ La lecture des missions exige aussi `missions:manage`. Une mission dit quel agen
 | `POST /missions/{id}/stop` `{reason?}`, `POST /missions/{id}/kit` | arrêt, kit neuf |
 | `GET /events?after=&kind=&project=` | événements du banc |
 | `GET /events/stream?after=&kind=&project=` | flux `text/event-stream` |
+| `GET /projects/{project}/sources?path=&version=&prefix=` | listage ou lecture texte en lecture seule d'un fichier du projet (`sources:read`) |
+| `GET /projects/{project}/sources/diff?path=&from=&to=` | diffs Git (`staged` / `unstaged`) ou entre deux versions CTB (`sources:read`) |
+| `WS /api/v1/ws` | canal bidirectionnel WebSocket JSON-RPC 2.0 (`ctb-jsonrpc/1`), authentifié par `Authorization: Bearer` |
 
 Exécutions, changements, produits, baselines et tâches portent `links.report`, l'adresse de leur rapport ; projets et produits portent `links.coverage`. Une exécution porte `displayDefectCount`, ses défauts d'affichage : une exécution en écart peut n'avoir que ceux-là, sans ligne d'écart.
 
@@ -99,9 +103,27 @@ Un parcours se désigne par son projet et son nom. Toute ressource qui nomme un 
 
 ## Rapports
 
-`format` vaut `json` (défaut : rapport `ctb-report/1`, schéma à `/schemas/ctb-report`), `junit` ou `cobertura` (`application/xml`), `lcov` (`text/plain`). Le contrat est décrit dans [rapports.md](rapports.md). Une exécution en cours rend `409 run_in_progress`.
+`format` vaut `json` (défaut : rapport `ctb-report/1`, schéma à `/schemas/ctb-report`), `ctrf` (standard JSON CTRF, schéma à `/schemas/ctrf`), `coverage-summary` (résumé JSON compatible Istanbul + classes CTB, schéma à `/schemas/coverage-summary`), `junit` ou `cobertura` (`application/xml`), `lcov` (`text/plain`). Le contrat est décrit dans [rapports.md](rapports.md). Une exécution en cours rend `409 run_in_progress`.
 
-La couverture d'un projet ou d'un produit prend `format` : `json` (défaut), `lcov` (`text/plain`) ou `cobertura` (`application/xml`). `junit` y est refusé par `400 invalid_parameter` : une couverture ne porte pas de résultats de tests.
+La couverture d'un projet ou d'un produit prend `format` : `json` (défaut), `coverage-summary`, `lcov` (`text/plain`) ou `cobertura` (`application/xml`). `junit` et `ctrf` y sont refusés par `400 invalid_parameter` : une couverture ne porte pas de résultats de tests.
+
+## Transport WebSocket JSON-RPC 2.0 et uplink
+
+Le serveur d'intégration expose un canal bidirectionnel RFC 6455 sur `ws://<hôte>:<port>/api/v1/ws` parlant JSON-RPC 2.0 (`ctb-jsonrpc/1`, schéma à `/api/v1/schemas/jsonrpc`). Le handshake exige `Authorization: Bearer <jeton>` (HTTP 401 en cas de jeton absent, inconnu ou révoqué). Chaque méthode vérifie sa portée et rend `-32003` (`forbidden`) si elle manque :
+
+| Méthode | Portée | Effet |
+|---|---|---|
+| `session.info` | tout jeton actif | protocole, version du banc, portées du jeton, méthodes et formats |
+| `events.subscribe` / `events.unsubscribe` | `events:read` | abonnement aux notifications `bench.event` par `id` croissant (`after`, `project`, `kind`, `includeSummary`) |
+| `report.get` | `bench:read` | rapport (`run`, `change`, `baseline` ou `product`) au format `ctrf` (défaut), `coverage-summary`, `json`, `junit`, `lcov` ou `cobertura` |
+| `coverage.get` | `bench:read` | couverture d'un `project` ou `product` au format `coverage-summary` (défaut), `json`, `lcov` ou `cobertura` |
+| `commit.read` | `bench:read` | lecture d'un commit sur un `project` ou `product` |
+| `job.replay` / `job.baseline` | `jobs:run` | inscription d'une tâche de rejeu ou de baseline (`idempotencyKey` facultative) |
+| `source.list` / `source.read` / `source.diff` | `sources:read` | fournisseur de sources en lecture seule (dépôt Git complet et versions CTB `source_blob`, diffs `staged`/`unstaged`) |
+
+En mode **uplink** (utile quand le banc tourne en local derrière un NAT), CTB initie lui-même la connexion WebSocket sortante vers un pair distant en parlant exactement le même protocole JSON-RPC 2.0 : il pousse `uplink.hello` et les notifications `bench.event` (avec reconnexion à backoff borné et reprise après le dernier `id` livré) tout en répondant aux requêtes JSON-RPC entrantes du pair distant. Configuration par `api.uplink.*` (`CTB_UPLINK_URL`, `CTB_UPLINK_TOKEN_ENV`, `CTB_UPLINK_SCOPES`, `CTB_UPLINK_RECONNECT_MAX_MS`) ou lancement à la demande par `ctb ws connect <ws://…|wss://…>`.
+
+Le fournisseur de sources est strictement en lecture seule : il refuse tout lien symbolique, toute traversée hors du dossier projet, `.git`, le fichier `secrets` déclaré dans le contrat, tout fichier binaire et tout fichier dépassant 1 Mio.
 
 ## Tâches
 

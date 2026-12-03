@@ -5,6 +5,7 @@ import { apiDb } from '../src/api/db.ts';
 import { routes } from '../src/api/routes.ts';
 import { apiServer } from '../src/api/server.ts';
 import { apiSettings, isLoopback } from '../src/api/settings.ts';
+import { startUplink, type UplinkHandle } from '../src/api/uplink.ts';
 import { apiWriterPool } from '../src/api/write.ts';
 
 /** Serveur de l'API d'intégration : processus à part qui lit la base du banc et n'y écrit que tâches et missions. */
@@ -28,19 +29,36 @@ if (!isLoopback(settings.host)) {
   }
 }
 
-const server = apiServer(routes({ pollMs: settings.pollMs }), apiDb(pool, 60000, { writer }), tokens, (line) => console.error(line));
+const db = apiDb(pool, 60000, { writer });
+const server = apiServer(routes({ pollMs: settings.pollMs }), db, tokens, (line) => console.error(line), { pollMs: settings.pollMs });
 server.on('error', (error) => {
   console.error(`API : écoute impossible sur ${settings.host}:${settings.port} (${error.message}).`);
   process.exit(1);
 });
+
+let uplink: UplinkHandle | null = null;
+if (settings.uplink.url) {
+  const token = settings.uplink.tokenEnv ? (process.env[settings.uplink.tokenEnv]?.trim() || null) : null;
+  uplink = startUplink({
+    url: settings.uplink.url,
+    token,
+    db,
+    scopes: settings.uplink.scopes,
+    pollMs: settings.pollMs,
+    reconnectMaxMs: settings.uplink.reconnectMaxMs,
+    log: (line) => console.error(line),
+  });
+}
+
 server.listen(settings.port, settings.host, () => {
   const where = settings.host.includes(':') ? `[${settings.host}]` : settings.host;
-  console.log(`API du banc : http://${where}:${settings.port}/api/v1`);
+  console.log(`API du banc : http://${where}:${settings.port}/api/v1 (WebSocket : ws://${where}:${settings.port}/api/v1/ws)`);
+  if (settings.uplink.url) console.log(`Uplink WebSocket : ${settings.uplink.url}`);
 });
 
 const stop = () => {
   server.closeAllConnections();
-  server.close(() => void Promise.allSettled([pool.end(), writer.end()]).finally(() => process.exit(0)));
+  server.close(() => void Promise.allSettled([uplink?.stop(), pool.end(), writer.end()]).finally(() => process.exit(0)));
 };
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);

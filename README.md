@@ -79,7 +79,7 @@ Dans la suite, `ctb` désigne `node bench/bin/ctb.ts`.
 | Produits | `product add`, `product remove`, `journeys`, `baseline` |
 | Validation | `proposals`, `proposal`, `validate`, `reject`, `withdraw` |
 | Agents | `mcp`, `mission` ([missions](docs/missions.md)), `feedbacks`, `follow-up`, `feedback-withdraw` |
-| Intégration | `api` ([API](docs/api.md)), `report` ([rapports](docs/rapports.md)) |
+| Intégration | `api` ([API](docs/api.md)), `ws` (uplink WebSocket JSON-RPC 2.0), `report` ([rapports](docs/rapports.md)) |
 | Affichage | `display-rules`, `display-check` |
 | Lecture | `query`, `sql`, `hurl`, `screen` |
 

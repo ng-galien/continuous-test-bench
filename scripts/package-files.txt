@@ -14,6 +14,7 @@ dist/bin/ctb.js
 dist/bin/mission.js
 dist/bin/project-init.js
 dist/bin/report.js
+dist/bin/ws.js
 dist/schemas/accounts.schema.json
 dist/schemas/contract.schema.json
 dist/schemas/display.schema.json
@@ -44,6 +45,7 @@ dist/src/api/codes.js
 dist/src/api/db.js
 dist/src/api/errors.js
 dist/src/api/events.js
+dist/src/api/jsonrpc.js
 dist/src/api/openapi.js
 dist/src/api/pagination.js
 dist/src/api/resources/baselines.js
@@ -55,13 +57,16 @@ dist/src/api/resources/missions.js
 dist/src/api/resources/proposals.js
 dist/src/api/resources/reports.js
 dist/src/api/resources/runs.js
+dist/src/api/resources/sources.js
 dist/src/api/resources/states.js
 dist/src/api/router.js
 dist/src/api/routes.js
 dist/src/api/schemas.js
 dist/src/api/server.js
 dist/src/api/settings.js
+dist/src/api/uplink.js
 dist/src/api/write.js
+dist/src/api/ws.js
 dist/src/baseline-sources.js
 dist/src/baseline.js
 dist/src/browser.js
@@ -107,7 +112,9 @@ dist/src/replay.js
 dist/src/report/cobertura.js
 dist/src/report/collect.js
 dist/src/report/context.js
+dist/src/report/coverage-summary.js
 dist/src/report/coverage.js
+dist/src/report/ctrf.js
 dist/src/report/index.js
 dist/src/report/junit.js
 dist/src/report/lcov.js

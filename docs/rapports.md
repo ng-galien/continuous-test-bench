@@ -1,6 +1,6 @@
 # Rapports de test et de couverture
 
-Le banc assemble ses rapports depuis sa base, en lecture seule, dans un contrat JSON versionné, `ctb-report/1`, et les convertit en JUnit XML, LCOV et Cobertura XML. Le code est dans `bench/src/report/`, avec un point d'entrée unique : `bench/src/report/index.ts`.
+Le banc assemble ses rapports depuis sa base, en lecture seule, dans un contrat JSON versionné, `ctb-report/1`, et les convertit en formats standards du marché : **CTRF** (JSON de tests), **coverage-summary** (résumé JSON compatible Istanbul + classes CTB), **JUnit XML**, **LCOV** et **Cobertura XML**. Le code est dans `bench/src/report/`, avec un point d'entrée unique : `bench/src/report/index.ts`.
 
 ## Fonctions
 
@@ -57,6 +57,8 @@ Chaque ligne significative d'un script entre dans une des trois classes suivante
 
 ## Conversions
 
+- **CTRF** (`ctrf`, `application/json`, schéma `/api/v1/schemas/ctrf`) : format JSON standard ouvert (*Common Test Report Format*). `results.tool` identifie le banc, `results.summary` agrège les comptes `passed`, `failed`, `skipped`, `other`, `results.tests[]` porte chaque parcours (durée, suite `[projet, unité]`, message d'écart ou défaut d'affichage), et `results.extra` transporte le sujet, l'identité des sources (`git-tree-sha1`), la couverture totale et les liens écran.
+- **Résumé de couverture JSON** (`coverage-summary`, `application/json`, schéma `/api/v1/schemas/coverage-summary`) : compatible Istanbul `coverage-summary.json` (`total` et une entrée par fichier avec `lines` et `functions`), complété sur chaque entrée par `ctb` (`byStep`, `startupOnly`, `notAttested`, `byStepPct`).
 - **JUnit XML** : une `testsuite` par unité du produit (par projet pour un parcours sans unité) et un `testcase` par parcours.
   - Chaque groupe d'écarts produit un `failure` : son `type` est la classe, son `message` le résumé du groupe.
   - Les écarts d'une cause commune produisent un `failure` de type `cause`.

@@ -421,6 +421,48 @@ export const MissionRequest = named('mission-request', 'Demande de mission : rô
 
 export const StopRequest = named('stop-request', 'Arrêt d\'une mission : raison facultative.', z.object({ reason: z.string().optional() }));
 
+export const SourceList = named('source-list', 'Fichiers accessibles d\'un projet inscrit en lecture seule.', z.object({
+  project: z.string(),
+  origin: z.enum(['repository', 'database']),
+  items: z.array(z.object({
+    path: z.string(),
+    language: z.string(),
+    origin: z.enum(['repository', 'database']),
+    version: z.string().nullable(),
+  })),
+}));
+
+export const SourceRead = named('source-read', 'Contenu texte d\'un fichier du projet (dépôt courant ou version CTB).', z.object({
+  project: z.string(),
+  path: z.string(),
+  language: z.string(),
+  origin: z.enum(['repository', 'database']),
+  version: z.string(),
+  content: z.string(),
+  bytes: z.number().int(),
+  observedAt: date,
+}));
+
+export const SourceDiff = named('source-diff', 'Comparaisons avant/après d\'un fichier du projet (staged/unstaged Git ou versions CTB).', z.object({
+  project: z.string(),
+  path: z.string(),
+  mode: z.enum(['git', 'versions', 'database']),
+  changed: z.boolean(),
+  unmerged: z.boolean(),
+  comparisons: z.array(z.object({
+    id: z.string(),
+    label: z.string(),
+    status: z.enum(['added', 'modified', 'deleted', 'unchanged']),
+    before: z.string().nullable(),
+    after: z.string().nullable(),
+    beforeVersion: z.string().nullable().optional(),
+    afterVersion: z.string().nullable().optional(),
+    beforeMode: z.string().nullable().optional(),
+    afterMode: z.string().nullable().optional(),
+  })),
+  observedAt: date,
+}));
+
 /** Page d'une liste : éléments et curseur suivant (null en fin de liste). */
 export function pageSchema<T extends z.ZodType>(item: T) {
   return z.object({ items: z.array(item), next: z.string().nullable() });
@@ -437,6 +479,7 @@ export function registeredSchemas(): z.ZodType[] {
   return [
     ErrorBody, JourneyRef, Health, Product, Project, Journey, Reference, JourneyDetail, Run, RunDetail, Deviation, DeviationDetail, Change, ChangeDetail, Proposal,
     ProposalDetail, Event, Baseline, BaselineDetail, Coverage, Report, Job, ReplayRequest, BaselineRequest, Mission, MissionDetail, LaunchKit, MissionRequest, StopRequest,
+    SourceList, SourceRead, SourceDiff,
   ];
 }
 

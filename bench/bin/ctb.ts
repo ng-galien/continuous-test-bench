@@ -1149,6 +1149,7 @@ ctb project remove <nom>    retire le projet ; son historique reste en base
 ctb project init <dossier> [--name <nom>] [--port <port>]   écrit un contrat, des règles et des invariants conformes
 ctb mission create | list | show | stop | kit …   missions d'agents (ctb mission pour l'aide)
 ctb api create --label <nom> [--scopes …] | list | revoke <id>   jetons de l'API d'intégration
+ctb ws connect <ws://…|wss://…> [--token-env <VAR>] [--scopes …]   connecteur WebSocket JSON-RPC 2.0 sortant (uplink)
 ctb report …                rapports d'exécution (ctb report pour l'aide)
 ctb product add <fichier> | remove <nom>
 ctb journeys [--product <nom>] [--project <nom>] [--json]
@@ -1181,6 +1182,7 @@ try {
   else if (command === 'config') await configCommand();
   else if (command === 'mission') await delegate('mission', rest);
   else if (command === 'api') await delegate('api-token', rest);
+  else if (command === 'ws') await delegate('ws', rest);
   else if (command === 'report') await delegate('report', rest);
   else if (command === 'doctor') await doctorCommand();
   else if (command === 'up') await up();

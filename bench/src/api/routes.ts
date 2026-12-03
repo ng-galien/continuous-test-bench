@@ -12,8 +12,10 @@ import { latestBaseline, listBaselines, readBaseline } from './resources/baselin
 import { getJob, jobKinds, jobStates, listJobs, postBaseline, postReplay } from './resources/jobs.ts';
 import { createMission, listMissions, readMission, renewKit, stopMission } from './resources/missions.ts';
 import { coverageFormatOf, coverageOfProduct, coverageOfProject, formatOf, reportFor } from './resources/reports.ts';
-import { coverageFormats, reportFormats, reportSchema } from '../report/index.ts';
+import { diffProjectSource, listProjectSources, readProjectSource } from './resources/sources.ts';
+import { coverageFormats, coverageSummarySchema, ctrfSchema, reportFormats, reportSchema } from '../report/index.ts';
 import type { Scope } from './auth.ts';
+import { jsonRpcContractSchema } from './jsonrpc.ts';
 import { listDeviations, listRuns, readDeviation, readRun } from './resources/runs.ts';
 import { productCommit, projectCommit, projectState } from './resources/states.ts';
 import { enumFilter, intParam, journeyFilter, optionalInt, type Context, type Route } from './router.ts';
@@ -26,9 +28,9 @@ export type RouteOptions = { pollMs: number };
 const page = (ctx: Context<ApiDb>) => ({ cursor: ctx.query.get('cursor'), limit: parseLimit(ctx.query.get('limit')) });
 
 const projectParam = { name: 'project', description: 'Nom du projet.' };
-const formatParam = { name: 'format', description: 'json (ctb-report/1, défaut), junit, lcov ou cobertura.', enum: reportFormats };
+const formatParam = { name: 'format', description: 'json (ctb-report/1, défaut), ctrf, coverage-summary, junit, lcov ou cobertura.', enum: reportFormats };
 const reportTypes = ['application/json', 'application/xml', 'text/plain'];
-const coverageFormatParam = { name: 'format', description: 'json (défaut), lcov ou cobertura ; junit est refusé : une couverture ne porte pas de résultats de tests.', enum: coverageFormats };
+const coverageFormatParam = { name: 'format', description: 'json (défaut), coverage-summary, lcov ou cobertura ; junit et ctrf sont refusés : une couverture ne porte pas de résultats de tests.', enum: coverageFormats };
 const idempotency = [{ name: 'Idempotency-Key', description: 'Clé d\'idempotence : la même demande avec la même clé rend la même tâche.' }];
 const jobRead: readonly Scope[] = ['bench:read', 'jobs:run'];
 const journeyParam = { name: 'journey', description: 'Nom du parcours ; s\'emploie avec project.' };
@@ -69,7 +71,7 @@ export function routes(options: RouteOptions): Route<ApiDb>[] {
       tag: 'service',
       summary: 'Noms des schémas de ressource.',
       async handle() {
-        return { items: [...s.schemaNames(), 'ctb-report'].sort(), next: null };
+        return { items: [...s.schemaNames(), 'ctb-report', 'ctrf', 'coverage-summary', 'jsonrpc'].sort(), next: null };
       },
     },
     {
@@ -80,6 +82,9 @@ export function routes(options: RouteOptions): Route<ApiDb>[] {
       summary: 'Schéma JSON d\'une ressource.',
       async handle(ctx) {
         if (ctx.params.name === 'ctb-report') return reportSchema;
+        if (ctx.params.name === 'ctrf') return ctrfSchema;
+        if (ctx.params.name === 'coverage-summary') return coverageSummarySchema;
+        if (ctx.params.name === 'jsonrpc') return jsonRpcContractSchema;
         const all = s.jsonSchemas('/api/v1/schemas/');
         const found = all[ctx.params.name];
         if (!found) throw notFound(`Schéma inconnu : ${ctx.params.name}.`);
@@ -110,6 +115,28 @@ export function routes(options: RouteOptions): Route<ApiDb>[] {
       method: 'GET', path: '/projects/{project}/states/{state}', scope: 'bench:read', tag: 'states', summary: 'Fichiers d\'un état des sources, ou sa comparaison à un autre état (against).', response: s.StateReading,
       query: [{ name: 'against', description: 'État à comparer : fichiers ajoutés, retirés, modifiés pour aller de lui à l\'état demandé.' }],
       handle: (ctx) => projectState(ctx.db, ctx.params.project, ctx.params.state, ctx.query.get('against')),
+    },
+    {
+      method: 'GET', path: '/projects/{project}/sources', scope: 'sources:read', tag: 'sources', summary: 'Liste les fichiers d\'un projet en lecture seule, ou lit le contenu texte d\'un fichier (?path=, optionnel &version=).', response: s.SourceList,
+      query: [
+        { name: 'path', description: 'Chemin relatif du fichier à lire ; omis : liste les fichiers du projet.' },
+        { name: 'version', description: 'Empreinte CTB (source_blob) à lire au lieu du fichier courant.' },
+        { name: 'prefix', description: 'Filtre de dossier lors du listage.' },
+      ],
+      handle: (ctx) => {
+        const filePath = ctx.query.get('path');
+        if (filePath !== null) return readProjectSource(ctx.db, ctx.params.project, filePath, ctx.query.get('version'));
+        return listProjectSources(ctx.db, ctx.params.project, ctx.query.get('prefix'));
+      },
+    },
+    {
+      method: 'GET', path: '/projects/{project}/sources/diff', scope: 'sources:read', tag: 'sources', summary: 'Comparaisons avant/après d\'un fichier du projet (staged/unstaged Git ou entre deux versions CTB).', response: s.SourceDiff,
+      query: [
+        { name: 'path', description: 'Chemin relatif du fichier.' },
+        { name: 'from', description: 'Version CTB de départ (optionnelle).' },
+        { name: 'to', description: 'Version CTB cible (optionnelle ; défaut : fichier courant).' },
+      ],
+      handle: (ctx) => diffProjectSource(ctx.db, ctx.params.project, ctx.query.get('path'), { from: ctx.query.get('from'), to: ctx.query.get('to') }),
     },
     {
       method: 'GET', path: '/products/{name}/commits/{commit}', scope: 'bench:read', tag: 'states', summary: 'Lecture d\'un commit du dépôt du produit : état de chaque projet et baselines qui les portent ; lecture seule.', response: s.ProductCommitReading,
