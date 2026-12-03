@@ -210,3 +210,57 @@ test('cible avec start ou coverage.server conserve l attestation stricte V8', as
   await assert.rejects(baselineSources([extWithV8.project]), /version servie non attestable \(inspecteur non connecté\)/);
   assert.equal(extWithV8.inspectCalled(), true);
 });
+
+test('baselineSources : une cible externe V8 lancée depuis un répertoire parent atteste ses scripts par empreinte', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-ext-v8-cwd-'));
+  const sub = path.join(dir, 'service');
+  fs.mkdirSync(path.join(sub, 'bench'), { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const scriptContent = 'export const port = 4891;\n';
+  const scriptFile = path.join(sub, 'serveur.mjs');
+  fs.writeFileSync(scriptFile, scriptContent);
+  fs.writeFileSync(path.join(sub, 'bench', 'rules.json'), '{}');
+  fs.writeFileSync(path.join(sub, 'bench', 'invariants.json'), '{}');
+  fs.writeFileSync(path.join(sub, 'bench', 'contract.json'), JSON.stringify({
+    version: 1,
+    name: 'ext-v8-parent-cwd',
+    baseUrl: 'http://127.0.0.1:1',
+    health: '/',
+    traces: { protocol: 'otlp-http-json', propagation: 'w3c-traceparent', serviceName: 'ext-v8-parent-cwd' },
+    coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9291' } },
+    sources: [{ dir: '.', side: 'server', extensions: ['.mjs'], exclude: ['bench'] }],
+    rules: 'bench/rules.json',
+    invariants: 'bench/invariants.json',
+  }, null, 2));
+  const contract = loadProject(sub);
+  const shared = { projects: new Map<string, Project>() };
+  const project = {
+    name: contract.name,
+    contract,
+    shared,
+    changeRunning: false,
+    queuedPaths: [] as string[],
+    activitySeq: 1,
+    lastDownAt: 0,
+    server: {
+      connected: true,
+      pid: 4242,
+      generation: 1,
+      async inspectSources(accept: (url: string) => boolean) {
+        const url = `file://${scriptFile}`;
+        return {
+          pid: 4242,
+          generation: 1,
+          cwd: dir, // parent monorepo directory, different from contract.dir (sub)
+          scripts: accept(url) ? [{ url, source: scriptContent }] : [],
+        };
+      },
+    },
+  } as unknown as Project;
+  shared.projects.set(project.name, project);
+
+  const baseline = await baselineSources([project]);
+  assert.equal(baseline.versions[0]?.pid, 4242);
+  assert.equal(baseline.versions[0]?.generation, 1);
+  await baseline.verify(false);
+});

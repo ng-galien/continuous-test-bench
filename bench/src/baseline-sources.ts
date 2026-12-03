@@ -66,8 +66,10 @@ async function inspectProject(project: Project, sources: Snapshot, checkBrowser:
     const path = source(url);
     return path !== null && sourceDirOf(contract, path)?.side === 'server';
   });
-  const expectedCwd = contract.start?.cwd ?? contract.dir;
-  if (fs.realpathSync(runtime.cwd) !== fs.realpathSync(expectedCwd) || !runtime.scripts.length) {
+  const cwdMismatch = contract.start
+    ? fs.realpathSync(runtime.cwd) !== fs.realpathSync(contract.start.cwd ?? contract.dir)
+    : false;
+  if (cwdMismatch || !runtime.scripts.length) {
     fail(project, 'l’inspecteur ne montre aucun script du projet dans le processus attendu');
   }
   for (const { url, source: content } of runtime.scripts) {
