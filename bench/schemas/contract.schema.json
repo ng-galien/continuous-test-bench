@@ -68,6 +68,10 @@
         "propagation": {
           "type": "string",
           "minLength": 1
+        },
+        "serviceName": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -187,7 +191,6 @@
     "name",
     "baseUrl",
     "health",
-    "start",
     "traces",
     "coverage",
     "sources",

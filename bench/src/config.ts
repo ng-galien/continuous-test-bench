@@ -82,10 +82,11 @@ export type ContractFile = {
   name: string;
   baseUrl: string;
   health: string;
-  start: { cwd: string; command: string[]; env: Record<string, string> };
+  /** Absent lorsque l'application est gérée hors de CTB (cible externe / sidecar). */
+  start?: { cwd: string; command: string[]; env: Record<string, string> };
   /** Base de l'application dans la grappe du banc ; aucune sans elle. */
   database?: string;
-  traces: { protocol: string; propagation: string };
+  traces: { protocol: string; propagation: string; serviceName?: string };
   coverage: { server?: { adapter: string; address: string }; browser?: { adapter: string } };
   sources: SourceDir[];
   rules: string;
@@ -145,7 +146,7 @@ export function loadProject(dir: string): Contract {
     ...raw,
     dir: abs,
     file,
-    start: { ...raw.start, cwd: path.join(abs, inside(raw.start.cwd)) },
+    ...(raw.start ? { start: { ...raw.start, cwd: path.join(abs, inside(raw.start.cwd)) } } : {}),
     sources: raw.sources.map((s) => ({ ...s, dir: [raw.name, inside(s.dir)].filter(Boolean).join('/') })),
     rules: path.join(abs, inside(raw.rules)),
     invariants: path.join(abs, inside(raw.invariants)),

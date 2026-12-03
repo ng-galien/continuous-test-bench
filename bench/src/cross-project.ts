@@ -1,5 +1,6 @@
 import { all } from './db.ts';
 import type { Project } from './project.ts';
+import { otelServiceName } from './settings/contract.ts';
 
 export type RelatedJourney = { journey: string; owner: Project; why: string; renewAccount?: string };
 
@@ -7,7 +8,7 @@ export type RelatedJourney = { journey: string; owner: Project; why: string; ren
 export async function relatedJourneys(changed: Project): Promise<RelatedJourney[]> {
   if (changed.shared.projects.size < 2) return [];
   const origin = new URL(changed.contract.baseUrl).origin;
-  const service = changed.contract.start.env.OTEL_SERVICE_NAME || changed.name;
+  const service = otelServiceName(changed.contract);
   const dependencies = await all<{ journey: string; project: string; account: string | null; login: boolean }>(
     changed.pool,
     `select j.name as journey, pr.name as project, j.account, evidence.login

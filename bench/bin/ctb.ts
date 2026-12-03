@@ -181,17 +181,48 @@ async function pickProject(name?: string): Promise<Registered & { contract: Cont
   return p as Registered & { contract: Contract };
 }
 
-/** Lance l'application d'un projet (sa base créée au besoin) et attend sa route de santé. */
-async function startApp(contract: Contract) {
-  if (contract.database) ensureDatabase(contract.database);
+export type StartAppDeps = {
+  ensureDatabase?: typeof ensureDatabase;
+  alive?: typeof alive;
+  serviceEnv?: typeof serviceEnv;
+  launch?: typeof launch;
+  waitFor?: typeof waitFor;
+  startTimeoutMs?: number;
+};
+
+/** Lance l'application d'un projet (ou vérifie sa route de santé pour une cible externe) et attend sa disponibilité. */
+export async function startApp(contract: Contract, deps: StartAppDeps = {}) {
+  if (contract.database) (deps.ensureDatabase ?? ensureDatabase)(contract.database);
+  const wait = deps.waitFor ?? waitFor;
+  const timeoutMs = deps.startTimeoutMs ?? limits.startTimeoutMs;
+  if (!contract.start) {
+    if (!(await wait(contract.baseUrl + contract.health, undefined, timeoutMs))) {
+      throw new Error(`${contract.name} (cible externe) ne répond pas sur ${contract.baseUrl + contract.health}`);
+    }
+    return;
+  }
   const name = appRunName(contract.name);
-  if (!alive(name)) {
-    const env = serviceEnv() as Record<string, string>;
+  if (!(deps.alive ?? alive)(name)) {
+    const env = (deps.serviceEnv ?? serviceEnv)() as Record<string, string>;
     const appEnv = Object.fromEntries(Object.entries(contract.start.env).map(([k, v]) => [k, v.replace(/\$\{(\w+)\}/g, (_m: string, n: string) => env[n] ?? '')]));
     const [cmd, ...args] = contract.start.command;
-    launch(name, cmd === 'node' ? process.execPath : cmd, args, contract.start.cwd, appEnv);
+    (deps.launch ?? launch)(name, cmd === 'node' ? process.execPath : cmd, args, contract.start.cwd, appEnv);
   }
-  if (!(await waitFor(contract.baseUrl + contract.health, undefined, limits.startTimeoutMs))) throw new Error(`${contract.name} ne répond pas : voir ${logOf(name)}`);
+  if (!(await wait(contract.baseUrl + contract.health, undefined, timeoutMs))) throw new Error(`${contract.name} ne répond pas : voir ${logOf(name)}`);
+}
+
+/** Formate la ligne d'état d'un projet pour `ctb status` et indique s'il est en défaut. */
+export function projectStatus(
+  contract: Pick<Contract, 'name' | 'baseUrl' | 'health' | 'start'>,
+  appUp: boolean,
+  appResponds: boolean,
+): { line: string; unhealthy: boolean } {
+  if (!contract.start) {
+    const state = appResponds ? 'externe, en marche' : `externe, injoignable (${contract.health})`;
+    return { line: `${contract.name.padEnd(12)} ${state}, ${contract.baseUrl}`, unhealthy: !appResponds };
+  }
+  const state = !appUp ? 'arrêté' : appResponds ? 'en marche' : `processus présent, ${contract.health} ne répond pas`;
+  return { line: `${contract.name.padEnd(12)} ${state}, ${contract.baseUrl}`, unhealthy: appUp && !appResponds };
 }
 
 async function up() {
@@ -212,7 +243,7 @@ async function up() {
   if (!alive('screen')) launch('screen', process.execPath, [here, 'screen'], root, env);
   if (!(await waitFor(screenUrl, undefined, 10000))) throw new Error(`l'écran de suivi ne répond pas : voir ${logOf('screen')}`);
   console.log(`base, banc, API, applications et écran de suivi en marche (${Date.now() - t0} ms)`);
-  for (const p of projects) if (p.contract) console.log(`  ${p.name.padEnd(16)} ${p.contract.baseUrl}`);
+  for (const p of projects) if (p.contract) console.log(`  ${p.name.padEnd(16)} ${p.contract.baseUrl}${p.contract.start ? '' : ' (externe)'}`);
   if (!projects.length) console.log('  aucun projet : ctb project add <dossier>');
   console.log(`  serveur MCP      ${benchUrl}/mcp`);
   console.log(`  API              ${apiUrl}`);
@@ -223,7 +254,9 @@ async function up() {
 
 async function down() {
   await stopProcess('screen');
-  for (const p of await registered()) await stopProcess(appRunName(p.name));
+  for (const p of await registered()) {
+    if (!p.contract || p.contract.start) await stopProcess(appRunName(p.name));
+  }
   await stopProcess('api');
   await stopProcess('bench');
   stopCluster();
@@ -282,7 +315,7 @@ async function project() {
         'select dir, registered_at, retired_at from project where name = $1',
         [contract.name],
       );
-      const wasRunning = alive(appRunName(contract.name));
+      const wasRunning = contract.start ? alive(appRunName(contract.name)) : false;
       await pool.query(
         `insert into project (name, dir, registered_at) values ($1, $2, now())
          on conflict (name) do update set dir = excluded.dir, registered_at = case when project.retired_at is null and project.dir = excluded.dir then project.registered_at else now() end, retired_at = null`,
@@ -291,7 +324,7 @@ async function project() {
       try {
         await startApp(contract);
       } catch (error) {
-        if (!wasRunning) await stopProcess(appRunName(contract.name));
+        if (contract.start && !wasRunning) await stopProcess(appRunName(contract.name));
         if (before) await pool.query('update project set dir = $2, registered_at = $3, retired_at = $4 where name = $1', [contract.name, before.dir, before.registered_at, before.retired_at]);
         else await forgetNewProject(pool, contract.name);
         throw error;
@@ -312,9 +345,17 @@ async function project() {
   if (verb === 'remove' && target) {
     const pool = connect('bench', 1);
     try {
-      const row = await one<{ id: number }>(pool, 'update project set retired_at = now() where name = $1 and dir is not null and retired_at is null returning id', [target]);
+      const row = await one<{ id: number; dir: string | null }>(pool, 'update project set retired_at = now() where name = $1 and dir is not null and retired_at is null returning id, dir', [target]);
       if (!row) throw new UsageError(`Projet non inscrit : ${target}.`);
-      await stopProcess(appRunName(target));
+      let managed = true;
+      if (row.dir) {
+        try {
+          managed = Boolean(loadProject(row.dir).start);
+        } catch {
+          managed = true;
+        }
+      }
+      if (managed) await stopProcess(appRunName(target));
       console.log(`${target} retiré ; son historique reste en base`);
     } finally {
       await pool.end();
@@ -401,11 +442,12 @@ async function status() {
       console.log(`${p.name.padEnd(12)} ${p.error}`);
       continue;
     }
-    const appUp = Boolean(alive(appRunName(p.name)));
+    const appUp = p.contract.start ? Boolean(alive(appRunName(p.name))) : false;
     const appResponds = await responds(p.contract.baseUrl + p.contract.health);
-    console.log(`${p.name.padEnd(12)} ${say(appUp, appResponds, p.contract.health)}, ${p.contract.baseUrl}`);
-    for (const line of await repositoryLines(p.contract)) console.log(`             ${line}`);
-    if (appUp && !appResponds) process.exitCode = 2;
+    const { line, unhealthy } = projectStatus(p.contract, appUp, appResponds);
+    console.log(line);
+    for (const repoLine of await repositoryLines(p.contract)) console.log(`             ${repoLine}`);
+    if (unhealthy) process.exitCode = 2;
   }
   const apiUp = Boolean(alive('api'));
   const apiResponds = apiUp && (await responds(`${apiUrl}/health`));
@@ -1176,43 +1218,45 @@ ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, 
 ctb sql "<requête en lecture seule>"`;
 
 const withoutConfig = new Set(['--version', 'version', 'config', 'doctor', undefined, 'help', '--help']);
-try {
-  if (configFault && !withoutConfig.has(command) && !(command === 'project' && rest[0] === 'init')) throw new UsageError(configFault.message);
-  if (command === '--version' || command === 'version') await versionCommand();
-  else if (command === 'config') await configCommand();
-  else if (command === 'mission') await delegate('mission', rest);
-  else if (command === 'api') await delegate('api-token', rest);
-  else if (command === 'ws') await delegate('ws', rest);
-  else if (command === 'report') await delegate('report', rest);
-  else if (command === 'doctor') await doctorCommand();
-  else if (command === 'up') await up();
-  else if (command === 'down') await down();
-  else if (command === 'status') await status();
-  else if (command === 'restart-bench') await restartBench();
-  else if (command === 'validate') await decide('validated');
-  else if (command === 'reject') await decide('rejected');
-  else if (command === 'withdraw') await withdrawProposal();
-  else if (command === 'proposals') await proposal();
-  else if (command === 'proposal') await proposal();
-  else if (command === 'mcp') await mcpCall();
-  else if (command === 'feedbacks') await feedbacks();
-  else if (command === 'feedback-withdraw') await withdrawFeedback();
-  else if (command === 'follow-up') await followUp();
-  else if (command === 'sql') await sql();
-  else if (command === 'query') await query();
-  else if (command === 'screen') await screen();
-  else if (command === 'display-rules') await displayRules();
-  else if (command === 'project') await project();
-  else if (command === 'product') await productCommand();
-  else if (command === 'journeys') await journeysCommand();
-  else if (command === 'baseline') await baselineCommand();
-  else if (command === 'replay') await replayCommand();
-  else if (command === 'commit') await commitCommand();
-  else if (command === 'state') await stateCommand();
-  else if (command === 'display-check') await displayCheck();
-  else if (command === 'hurl') await hurlText();
-  else console.log(usage);
-} catch (error) {
-  console.error((error as Error).message);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    if (configFault && !withoutConfig.has(command) && !(command === 'project' && rest[0] === 'init')) throw new UsageError(configFault.message);
+    if (command === '--version' || command === 'version') await versionCommand();
+    else if (command === 'config') await configCommand();
+    else if (command === 'mission') await delegate('mission', rest);
+    else if (command === 'api') await delegate('api-token', rest);
+    else if (command === 'ws') await delegate('ws', rest);
+    else if (command === 'report') await delegate('report', rest);
+    else if (command === 'doctor') await doctorCommand();
+    else if (command === 'up') await up();
+    else if (command === 'down') await down();
+    else if (command === 'status') await status();
+    else if (command === 'restart-bench') await restartBench();
+    else if (command === 'validate') await decide('validated');
+    else if (command === 'reject') await decide('rejected');
+    else if (command === 'withdraw') await withdrawProposal();
+    else if (command === 'proposals') await proposal();
+    else if (command === 'proposal') await proposal();
+    else if (command === 'mcp') await mcpCall();
+    else if (command === 'feedbacks') await feedbacks();
+    else if (command === 'feedback-withdraw') await withdrawFeedback();
+    else if (command === 'follow-up') await followUp();
+    else if (command === 'sql') await sql();
+    else if (command === 'query') await query();
+    else if (command === 'screen') await screen();
+    else if (command === 'display-rules') await displayRules();
+    else if (command === 'project') await project();
+    else if (command === 'product') await productCommand();
+    else if (command === 'journeys') await journeysCommand();
+    else if (command === 'baseline') await baselineCommand();
+    else if (command === 'replay') await replayCommand();
+    else if (command === 'commit') await commitCommand();
+    else if (command === 'state') await stateCommand();
+    else if (command === 'display-check') await displayCheck();
+    else if (command === 'hurl') await hurlText();
+    else console.log(usage);
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exitCode = 1;
+  }
 }

@@ -1,0 +1,42 @@
+# Topologie sidecar de référence : l'application tourne dans son propre conteneur ;
+# CTB partage son espace réseau (network_mode: "service:app") et le montage /workspace,
+# observe l'application sans la démarrer (contrat sans bloc `start`), et se connecte
+# au consommateur distant via l'uplink WebSocket sortant (CTB_UPLINK_URL).
+services:
+  app:
+    image: ${APP_IMAGE:-node:24-bookworm-slim}
+    working_dir: /workspace
+    command: ["node", "--inspect=127.0.0.1:9229", "server.js"]
+    environment:
+      APP_PORT: ${APP_PORT:-4500}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://127.0.0.1:4471/v1/traces
+      OTEL_SERVICE_NAME: ${APP_SERVICE_NAME:-app}
+    volumes:
+      - ${PROJECT_DIR:-.}:/workspace
+
+  ctb:
+    build: .
+    image: continuous-test-bench:local
+    init: true
+    network_mode: "service:app"
+    depends_on:
+      - app
+    stop_grace_period: 40s
+    environment:
+      CTB_STATE_DIR: /var/lib/ctb
+      CTB_UPLINK_URL: ${CTB_UPLINK_URL:-}
+      CTB_UPLINK_TOKEN_ENV: ${CTB_UPLINK_TOKEN_ENV:-CTB_UPLINK_TOKEN}
+      CTB_UPLINK_TOKEN: ${CTB_UPLINK_TOKEN:-}
+      CTB_UPLINK_SCOPES: ${CTB_UPLINK_SCOPES:-bench:read,events:read,sources:read}
+    volumes:
+      - ctb-state:/var/lib/ctb
+      - ${PROJECT_DIR:-.}:/workspace:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.CTB_MCP_PORT || 4470) + '/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+volumes:
+  ctb-state:

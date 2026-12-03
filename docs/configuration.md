@@ -17,15 +17,30 @@ Un fichier désigne son schéma par la clé `$schema`, sans effet sur la lecture
 
 ## Contrat
 
-Chemins relatifs au dossier du projet, sans en sortir. Les fichiers et dossiers nommés existent : `start.cwd`, `sources[].dir`,
-`rules`, `invariants`, `display`, `accounts`. Les gabarits `${NOM}` de `start.env` se limitent aux noms que fournit le banc :
-`PGHOST`, `PGPORT`, `PGUSER`, `CTB_PG_PORT`, `OTLP_TRACES_ENDPOINT`.
+Chemins relatifs au dossier du projet, sans en sortir. Les fichiers et dossiers nommés existent : `start.cwd` (lorsque `start`
+est présent), `sources[].dir`, `rules`, `invariants`, `display`, `accounts`. Les gabarits `${NOM}` de `start.env` se limitent
+aux noms que fournit le banc : `PGHOST`, `PGPORT`, `PGUSER`, `CTB_PG_PORT`, `OTLP_TRACES_ENDPOINT`.
 
-Ports : le port de `baseUrl` est celui de `start.env.APP_PORT` quand il est donné ; le port de `--inspect=`, `--inspect-brk=`
-ou `--inspect-wait=` dans `start.command` est celui de `coverage.server.address`. Un port n'est employé que par un projet et jamais par le banc (base 5470, MCP 4470,
-OTLP 4471, écran 4472, API 4473, ou les ports de la configuration du banc).
+### Cible gérée et cible externe
 
-`traces.protocol`, `traces.propagation` et `coverage.browser.adapter` sont admis et sans effet.
+Le bloc `start` est facultatif :
+
+- **Avec `start` (cible gérée)** : `ctb up`, `ctb project add` et `bench/bin/ci.ts` lancent et arrêtent le processus
+  applicatif localement. Le port de `baseUrl` doit concorder avec `start.env.APP_PORT` quand il est donné, et le port de
+  `--inspect=`, `--inspect-brk=` ou `--inspect-wait=` dans `start.command` doit concorder avec `coverage.server.address`.
+- **Sans `start` (cible externe / sidecar)** : l'application est démarrée et gérée hors de CTB (autre conteneur du même pod,
+  serveur déjà en marche, environnement CI). `ctb up` et `ctb project add` vérifient `baseUrl + health` sans lancer de
+  processus ; `ctb down` et `ctb project remove` laissent le processus externe intact ; `ctb status` indique l'état
+  `externe, en marche` ou `externe, injoignable`. Pour l'attestation de baseline V8, `runtime.cwd` est comparé au dossier du
+  projet (`contract.dir`). Les ports de `baseUrl` et de `coverage.server.address` (s'il est renseigné) participent toujours à
+  la détection de collisions.
+
+Un port n'est employé que par un projet et jamais par le banc (base 5470, MCP 4470, OTLP 4471, écran 4472, API 4473, ou les
+ports de la configuration du banc).
+
+`traces.serviceName` (facultatif) nomme le service OTLP utilisé pour la corrélation inter-projets (ordre de priorité :
+`traces.serviceName`, sinon `start.env.OTEL_SERVICE_NAME`, sinon `name`). `traces.protocol`, `traces.propagation` et
+`coverage.browser.adapter` sont admis et sans effet.
 
 ## Mesure du démarrage
 

@@ -66,13 +66,16 @@ async function assertPortFree(url: URL, name: string) {
   });
 }
 
-async function waitHealthy(contract: Contract, processDone: Promise<number>) {
-  const deadline = Date.now() + 15000;
+async function waitHealthy(contract: Contract, processDone?: Promise<number>, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const closed = await Promise.race([processDone.then(() => true), sleep(100, false)]);
-    if (closed) break;
+    if (processDone) {
+      const closed = await Promise.race([processDone.then(() => true), sleep(100, false)]);
+      if (closed) break;
+    }
     const response = await fetch(contract.baseUrl + contract.health, { signal: AbortSignal.timeout(700) }).catch(() => null);
     if (response?.ok) return;
+    if (!processDone) await sleep(100);
   }
   throw new Error(`Application indisponible · ${contract.name}`);
 }
@@ -238,16 +241,41 @@ async function reportSourceStates(manifest: ReturnType<typeof readManifest>, con
   }
 }
 
-async function run() {
-  if (process.argv.length !== 3) throw new Error('Usage : node bench/bin/ci.ts <déclaration du produit>');
-  const product = loadProductSpec(process.argv[2]);
-  const dir = projectionDir(root, product.projection);
-  const report = path.join(reportsDir, product.name);
+const ciUsage = 'Usage : node bench/bin/ci.ts [--external] <déclaration du produit>';
+
+/** Parse les arguments CLI de la CI (`--external` + chemin de déclaration du produit). */
+export function parseCiArgs(argv: string[]): { external: boolean; productFile: string } {
+  let external = false;
+  const positional: string[] = [];
+  for (const arg of argv) {
+    if (arg === '--external') external = true;
+    else if (arg.startsWith('-')) throw new Error(ciUsage);
+    else positional.push(arg);
+  }
+  if (positional.length !== 1) throw new Error(ciUsage);
+  return { external, productFile: positional[0] };
+}
+
+export type RunCiOptions = {
+  external?: boolean;
+  rootDir?: string;
+  reportsDir?: string;
+  healthTimeoutMs?: number;
+};
+
+export async function runCi(productFile: string, options: RunCiOptions = {}) {
+  const external = Boolean(options.external);
+  const baseRoot = options.rootDir ?? root;
+  const baseReports = options.reportsDir ?? reportsDir;
+  const healthTimeoutMs = options.healthTimeoutMs ?? 15000;
+  const product = loadProductSpec(productFile);
+  const dir = projectionDir(baseRoot, product.projection);
+  const report = path.join(baseReports, product.name);
   for (const file of ['junit.xml', 'lcov.info']) fs.rmSync(path.join(report, file), { force: true });
   const tests = verifiedProjection(dir, product.name);
   if (tests.some((test) => !product.projects.includes(test.project))) throw new Error('Projet hors produit.');
   const contracts = product.projects.map((name) => {
-    const contract = loadProject(path.join(root, name));
+    const contract = loadProject(path.join(baseRoot, name));
     if (contract.name !== name) throw new Error(`Contrat de projet invalide · ${name}`);
     return contract;
   });
@@ -262,15 +290,20 @@ async function run() {
   } catch {
     throw new Error('Hurl introuvable.');
   }
-  for (const contract of contracts) await assertPortFree(new URL(contract.baseUrl), contract.name);
+  if (!external) {
+    for (const contract of contracts) {
+      if (!contract.start) throw new Error(`Contrat sans bloc start · ${contract.name} : utilisez --external pour une cible déjà démarrée.`);
+      await assertPortFree(new URL(contract.baseUrl), contract.name);
+    }
+  }
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-ci-'));
   const coverageDir = path.join(work, 'coverage');
-  const postgres = startPostgres(work, contracts);
+  const postgres = external ? null : startPostgres(work, contracts);
   const apps: { child: ChildProcess; done: Promise<number> }[] = [];
   const results: TestResult[] = [];
   const stop = async () => {
     await Promise.all(apps.splice(0).map(stopApp));
-    postgres.stop();
+    postgres?.stop();
   };
   const interrupt = () => {
     void stop().then(() => fs.rmSync(work, { recursive: true, force: true })).finally(() => process.exit(130));
@@ -278,28 +311,32 @@ async function run() {
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
   try {
-    fs.mkdirSync(coverageDir);
-    await postgres.start();
-    for (const contract of contracts) {
-      const [command, ...args] = contract.start.command;
-      if (command !== 'node') throw new Error(`Démarrage Node requis · ${contract.name}`);
-      const declared = Object.fromEntries(Object.entries(contract.start.env).map(([key, value]) =>
-        [key, value.replace(/\$\{(\w+)\}/g, (_, variable: string) => postgres.env[variable] ?? '')],
-      ));
-      const app = spawn(process.execPath, [
-        '--import', 'data:text/javascript,process.on("SIGTERM"%2C()=>process.exit(0))',
-        ...args.filter((arg) => arg !== '--watch' && !arg.startsWith('--inspect')),
-      ], {
-        cwd: contract.start.cwd,
-        env: {
-          ...postgres.env, ...declared, NODE_V8_COVERAGE: coverageDir,
-          CTB_SECRETS_JSON: JSON.stringify(secrets), OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: '',
-        },
-        stdio: 'ignore',
-      });
-      apps.push({ child: app, done: completed(app) });
+    if (external) {
+      await Promise.all(contracts.map((contract) => waitHealthy(contract, undefined, healthTimeoutMs)));
+    } else {
+      fs.mkdirSync(coverageDir);
+      await postgres!.start();
+      for (const contract of contracts) {
+        const [command, ...args] = contract.start!.command;
+        if (command !== 'node') throw new Error(`Démarrage Node requis · ${contract.name}`);
+        const declared = Object.fromEntries(Object.entries(contract.start!.env).map(([key, value]) =>
+          [key, value.replace(/\$\{(\w+)\}/g, (_, variable: string) => postgres!.env[variable] ?? '')],
+        ));
+        const app = spawn(process.execPath, [
+          '--import', 'data:text/javascript,process.on("SIGTERM"%2C()=>process.exit(0))',
+          ...args.filter((arg) => arg !== '--watch' && !arg.startsWith('--inspect')),
+        ], {
+          cwd: contract.start!.cwd,
+          env: {
+            ...postgres!.env, ...declared, NODE_V8_COVERAGE: coverageDir,
+            CTB_SECRETS_JSON: JSON.stringify(secrets), OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: '',
+          },
+          stdio: 'ignore',
+        });
+        apps.push({ child: app, done: completed(app) });
+      }
+      await Promise.all(contracts.map((contract, index) => waitHealthy(contract, apps[index].done, healthTimeoutMs)));
     }
-    await Promise.all(contracts.map((contract, index) => waitHealthy(contract, apps[index].done)));
     const playwrightConfig = path.join(work, 'playwright.config.mjs');
     if (tests.some(isBrowserProjection)) {
       fs.writeFileSync(playwrightConfig, 'export default ' + JSON.stringify({
@@ -314,17 +351,29 @@ async function run() {
     for (const test of tests) results.push(await replay(dir, test, secrets, playwrightConfig, reports));
     await stop();
     fs.mkdirSync(report, { recursive: true });
-    fs.writeFileSync(path.join(report, 'junit.xml'), junit(product.name, results));
-    const coverage = lcov(contracts, coverageDir);
-    if (!/^DA:\d+,1$/m.test(coverage)) throw new Error('Couverture serveur absente.');
-    fs.writeFileSync(path.join(report, 'lcov.info'), coverage);
-    if (results.some((result) => !result.ok)) process.exitCode = 1;
+    const junitFile = path.join(report, 'junit.xml');
+    fs.writeFileSync(junitFile, junit(product.name, results));
+    let lcovFile: string | null = null;
+    if (!external) {
+      const coverage = lcov(contracts, coverageDir);
+      if (!/^DA:\d+,1$/m.test(coverage)) throw new Error('Couverture serveur absente.');
+      lcovFile = path.join(report, 'lcov.info');
+      fs.writeFileSync(lcovFile, coverage);
+    }
+    const ok = results.every((result) => result.ok);
+    return { ok, results, junitFile, lcovFile };
   } finally {
     process.removeListener('SIGINT', interrupt);
     process.removeListener('SIGTERM', interrupt);
     await stop();
     fs.rmSync(work, { recursive: true, force: true });
   }
+}
+
+async function run() {
+  const { external, productFile } = parseCiArgs(process.argv.slice(2));
+  const { ok } = await runCi(productFile, { external });
+  if (!ok) process.exitCode = 1;
 }
 
 if (import.meta.main) {

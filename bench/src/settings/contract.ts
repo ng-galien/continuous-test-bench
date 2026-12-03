@@ -27,13 +27,19 @@ export const contractSchema = z
     name: slug,
     baseUrl: z.string().regex(/^https?:\/\/[^/\s]+$/, { error: 'adresse http(s)://hôte:port sans chemin attendue' }),
     health: z.string().regex(/^\/\S*$/, { error: 'chemin commençant par / attendu' }),
-    start: z.strictObject({
-      cwd: relPath,
-      command: z.array(z.string().min(1)).min(1),
-      env: z.record(z.string(), z.string()),
-    }),
+    start: z
+      .strictObject({
+        cwd: relPath,
+        command: z.array(z.string().min(1)).min(1),
+        env: z.record(z.string(), z.string()),
+      })
+      .optional(),
     database: slug.optional(),
-    traces: z.strictObject({ protocol: z.string().min(1), propagation: z.string().min(1) }),
+    traces: z.strictObject({
+      protocol: z.string().min(1),
+      propagation: z.string().min(1),
+      serviceName: z.string().min(1).optional(),
+    }),
     coverage: z.strictObject({
       server: z.strictObject({ adapter: z.string().min(1), address: z.string().regex(/^[^\s:]+:\d+$/, { error: 'hôte:port attendu' }) }).optional(),
       browser: z.strictObject({ adapter: z.string().min(1) }).optional(),
@@ -49,6 +55,16 @@ export const contractSchema = z
   .meta({ title: "Contrat d'un projet du banc", description: 'bench/contract.json' });
 
 export type ContractSettings = z.infer<typeof contractSchema>;
+
+/** Vrai lorsque l'application cible est gérée hors de CTB (aucun bloc `start`). */
+export function isExternalTarget(c: Pick<ContractSettings, 'start'>): boolean {
+  return c.start === undefined;
+}
+
+/** Nom de service OTLP d'un projet : `traces.serviceName`, sinon `start.env.OTEL_SERVICE_NAME`, sinon `name`. */
+export function otelServiceName(c: Pick<ContractSettings, 'name' | 'traces' | 'start'>): string {
+  return c.traces.serviceName || c.start?.env.OTEL_SERVICE_NAME || c.name;
+}
 
 /** Noms que le banc fournit aux gabarits ${NOM} de start.env. */
 export const benchTemplateNames = ['PGHOST', 'PGPORT', 'PGUSER', 'CTB_PG_PORT', 'OTLP_TRACES_ENDPOINT'] as const;
@@ -78,6 +94,14 @@ export function contractPorts(c: ContractSettings, file: string): { uses: PortUs
   const faults: Fault[] = [];
   const app = portOf(c.baseUrl);
   if (app !== null) uses.push({ port: app, role: 'application', key: 'baseUrl' });
+  const address = c.coverage.server?.address;
+  if (!c.start) {
+    if (address) {
+      const port = Number(address.slice(address.lastIndexOf(':') + 1));
+      uses.push({ port, role: 'inspecteur', key: 'coverage.server.address' });
+    }
+    return { uses, faults };
+  }
   const appPort = c.start.env.APP_PORT;
   if (appPort !== undefined && !/\$\{/.test(appPort)) {
     if (!/^\d+$/.test(appPort)) faults.push({ file, key: 'start.env.APP_PORT', message: 'numéro de port attendu' });
@@ -91,7 +115,6 @@ export function contractPorts(c: ContractSettings, file: string): { uses: PortUs
       uses.push({ port: inspect, role: 'inspecteur', key: `start.command[${i}]` });
     }
   });
-  const address = c.coverage.server?.address;
   if (address) {
     const port = Number(address.slice(address.lastIndexOf(':') + 1));
     if (inspect === null) faults.push({ file, key: 'coverage.server.address', message: `port ${port} sans --inspect=${address} dans start.command` });
@@ -126,17 +149,19 @@ export function checkContract(dir: string, shown = path.basename(dir)): Contract
     if (!stat) faults.push({ file, key, message: `${kind === 'dir' ? 'dossier' : 'fichier'} absent : ${rel}` });
     else if (kind === 'dir' ? !stat.isDirectory() : !stat.isFile()) faults.push({ file, key, message: `${kind === 'dir' ? 'dossier' : 'fichier'} attendu : ${rel}` });
   };
-  named('start.cwd', c.start.cwd, 'dir');
+  if (c.start) named('start.cwd', c.start.cwd, 'dir');
   c.sources.forEach((s, i) => named(`sources[${i}].dir`, s.dir, 'dir'));
   named('rules', c.rules, 'file');
   named('invariants', c.invariants, 'file');
   if (c.display) named('display', c.display, 'file');
   if (c.accounts) named('accounts', c.accounts, 'file');
   if (c.secrets) named('secrets', c.secrets, 'any');
-  for (const [k, v] of Object.entries(c.start.env)) {
-    for (const m of v.matchAll(/\$\{([^}]*)\}/g)) {
-      if (!(benchTemplateNames as readonly string[]).includes(m[1])) {
-        faults.push({ file, key: `start.env.${k}`, message: `gabarit \${${m[1]}} inconnu ; gabarits du banc : ${benchTemplateNames.join(', ')}` });
+  if (c.start) {
+    for (const [k, v] of Object.entries(c.start.env)) {
+      for (const m of v.matchAll(/\$\{([^}]*)\}/g)) {
+        if (!(benchTemplateNames as readonly string[]).includes(m[1])) {
+          faults.push({ file, key: `start.env.${k}`, message: `gabarit \${${m[1]}} inconnu ; gabarits du banc : ${benchTemplateNames.join(', ')}` });
+        }
       }
     }
   }
