@@ -44,7 +44,7 @@ export function startUplink(options: UplinkOptions): UplinkHandle {
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
   const scheduleReconnect = () => {
-    if (stopped) return;
+    if (stopped || retryTimer) return;
     const delay = backoffMs;
     backoffMs = Math.min(maxMs, Math.round(backoffMs * 2));
     retryTimer = setTimeout(() => {
@@ -57,10 +57,12 @@ export function startUplink(options: UplinkOptions): UplinkHandle {
   const connectOnce = async () => {
     if (stopped) return;
     attempts++;
+    let ws: WsConnection | null = null;
+    let rpc: JsonRpcSession | null = null;
     try {
       const headers: Record<string, string> = {};
       if (options.token) headers.Authorization = `Bearer ${options.token}`;
-      const ws = await connectWebSocket(options.url, { headers });
+      ws = await connectWebSocket(options.url, { headers });
       if (stopped) {
         ws.close(1000, 'shutdown');
         return;
@@ -69,9 +71,9 @@ export function startUplink(options: UplinkOptions): UplinkHandle {
       connected = true;
       backoffMs = minMs;
 
-      const rpc = new JsonRpcSession(ws, {
+      rpc = new JsonRpcSession(ws, {
         db: options.db,
-        token: { id: 0, label, scopes: [...options.scopes], revokedAt: null },
+        token: { id: null, label, scopes: [...options.scopes], revokedAt: null },
         pollMs: options.pollMs,
         onEventDelivered: (id) => {
           lastEventId = id;
@@ -79,32 +81,44 @@ export function startUplink(options: UplinkOptions): UplinkHandle {
       });
       session = rpc;
 
-      ws.on('close', () => {
+      const currentWs = ws;
+      const currentRpc = rpc;
+      currentWs.on('close', () => {
         connected = false;
-        rpc.stop();
-        if (conn === ws) conn = null;
-        if (session === rpc) session = null;
+        currentRpc.stop();
+        if (conn === currentWs) conn = null;
+        if (session === currentRpc) session = null;
         scheduleReconnect();
       });
-      ws.on('error', (err: Error) => {
+      currentWs.on('error', (err: Error) => {
         log(`uplink erreur : ${err.message}`);
       });
 
-      const sub = await rpc.subscribe({
-        after: lastEventId,
-        project: options.project ?? null,
-        kinds: options.kinds ?? null,
-        includeSummary: true,
-      });
-      if (lastEventId === null) lastEventId = sub.after;
-      rpc.notify('uplink.hello', {
+      let helloAfter = lastEventId;
+      if (options.scopes.includes('events:read')) {
+        const sub = await currentRpc.subscribe({
+          after: lastEventId,
+          project: options.project ?? null,
+          kinds: options.kinds ?? null,
+          includeSummary: true,
+        });
+        if (lastEventId === null) lastEventId = sub.after;
+        helloAfter = sub.after;
+      }
+      currentRpc.notify('uplink.hello', {
         protocol: jsonRpcProtocol,
         label,
         scopes: [...options.scopes],
-        after: sub.after,
+        after: helloAfter,
       });
     } catch (error) {
       connected = false;
+      rpc?.stop();
+      if (ws) {
+        if (conn === ws) conn = null;
+        if (session === rpc) session = null;
+        ws.destroy();
+      }
       log(`uplink connexion refusée (${options.url}) : ${(error as Error).message}`);
       scheduleReconnect();
     }

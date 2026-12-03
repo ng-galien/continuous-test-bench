@@ -150,6 +150,8 @@ test('réglages du moteur, des missions et de l\'API : valeurs d\'aujourd\'hui, 
   assert.equal(fault(() => loadBenchConfig({ env: { CTB_MISSION_REQUIRED: 'oui' }, packageDir: pkg })).key, 'missions.required');
   assert.equal(fault(() => loadBenchConfig({ env: { CTB_PARALLEL_REPLAYS: '0' }, packageDir: pkg })).key, 'replay.parallel');
   assert.equal(fault(() => loadBenchConfig({ env: { CTB_API_PORT: '4470' }, packageDir: pkg })).key, 'ports.api');
+  assert.equal(fault(() => loadBenchConfig({ env: { CTB_UPLINK_URL: 'http://not-ws.example' }, packageDir: pkg })).key, 'api.uplink.url');
+  assert.equal(fault(() => loadBenchConfig({ env: { CTB_UPLINK_SCOPES: 'bench:read,unknown:scope' }, packageDir: pkg })).key, 'api.uplink.scopes');
   fs.writeFileSync(path.join(pkg, 'ctb.config.json'), JSON.stringify({ missions: { required: 'oui' } }));
   assert.equal(fault(() => loadBenchConfig({ env: {}, packageDir: pkg })).key, 'missions.required');
 });

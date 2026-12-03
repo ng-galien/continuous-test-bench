@@ -117,7 +117,7 @@ export function routes(options: RouteOptions): Route<ApiDb>[] {
       handle: (ctx) => projectState(ctx.db, ctx.params.project, ctx.params.state, ctx.query.get('against')),
     },
     {
-      method: 'GET', path: '/projects/{project}/sources', scope: 'sources:read', tag: 'sources', summary: 'Liste les fichiers d\'un projet en lecture seule, ou lit le contenu texte d\'un fichier (?path=, optionnel &version=).', response: s.SourceList,
+      method: 'GET', path: '/projects/{project}/sources', scope: 'sources:read', tag: 'sources', summary: 'Liste les fichiers d\'un projet en lecture seule (SourceList), ou lit le contenu texte d\'un fichier (SourceRead, avec ?path= et optionnel &version=).', response: s.SourceList,
       query: [
         { name: 'path', description: 'Chemin relatif du fichier à lire ; omis : liste les fichiers du projet.' },
         { name: 'version', description: 'Empreinte CTB (source_blob) à lire au lieu du fichier courant.' },

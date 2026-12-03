@@ -32,7 +32,7 @@ export function formatOf(raw: string | null): ReportFormat {
 
 export function coverageFormatOf(raw: string | null): CoverageFormat {
   if (raw == null || raw === '') return 'json';
-  if (!isCoverageFormat(raw)) throw invalidParameter(`format : valeurs attendues parmi ${coverageFormats.join(', ')} ; une couverture n'a pas de forme JUnit.`);
+  if (!isCoverageFormat(raw)) throw invalidParameter(`format : valeurs attendues parmi ${coverageFormats.join(', ')} ; une couverture n'a pas de forme JUnit ni CTRF.`);
   return raw;
 }
 

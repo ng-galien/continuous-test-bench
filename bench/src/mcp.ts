@@ -272,8 +272,8 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     {
       title: 'Rapport',
       description:
-        'Rapport de test et de couverture ctb-report/1 d\'une exécution close (run), d\'un changement (change), d\'une baseline (baseline) ou d\'un produit (product), ' +
-        'le même que celui de l\'API et de la commande report. format : json (défaut), junit, lcov ou cobertura. Arguments : un seul de run, change, baseline, product ; format.',
+        'Rapport de test et de couverture d\'une exécution close (run), d\'un changement (change), d\'une baseline (baseline) ou d\'un produit (product), ' +
+        'le même que celui de l\'API et de la commande report. format : json (ctb-report/1, défaut), ctrf, coverage-summary, junit, lcov ou cobertura. Arguments : un seul de run, change, baseline, product ; format.',
       inputSchema: {
         run: z.number().int().optional(),
         change: z.number().int().optional(),

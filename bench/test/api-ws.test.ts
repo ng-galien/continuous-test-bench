@@ -294,6 +294,21 @@ test('serveur WebSocket JSON-RPC 2.0 : handshake, portées, abonnement temps ré
       const noSrc = await readQ.rpc(3, 'source.read', { project: 'demo', path: 'app.js' });
       assert.equal(noSrc.error.code, -32003);
       assert.match(noSrc.error.message, /sources:read/);
+      // Objet JSON-RPC invalide sans champ id -> erreur -32600 avec id: null
+      const badRespPromise = new Promise<any>((resolve) => {
+        const handler = (raw: string) => {
+          const parsed = JSON.parse(raw);
+          if (parsed.id === null && parsed.error?.code === -32600) {
+            readConn.off('message', handler);
+            resolve(parsed);
+          }
+        };
+        readConn.on('message', handler);
+      });
+      readConn.sendText(JSON.stringify({ foo: 1 }));
+      const badResp = await badRespPromise;
+      assert.equal(badResp.error.code, -32600);
+      assert.equal(badResp.id, null);
       readConn.close();
 
       // Session complète : abonnement avec curseur, diffusion temps réel, source.read, report.get, coverage.get

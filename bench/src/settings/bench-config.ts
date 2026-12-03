@@ -75,7 +75,7 @@ export function isLoopback(address: string): boolean {
 /** Hôte d'une adresse dans une URL : entre crochets pour IPv6. */
 export const urlHost = (address: string) => (address.includes(':') ? `[${address}]` : address);
 
-type Kind = 'port' | 'ms' | 'ms0' | 'ms50' | 'count' | 'count0' | 'connections' | 'listen' | 'host' | 'text' | 'dir' | 'bool';
+type Kind = 'port' | 'ms' | 'ms0' | 'ms50' | 'count' | 'count0' | 'connections' | 'listen' | 'host' | 'text' | 'wsUrl' | 'scopes' | 'dir' | 'bool';
 
 type Value = string | number | boolean | null;
 
@@ -116,9 +116,9 @@ const keys: KeySpec[] = [
   { key: 'api.database.name', env: 'CTB_API_PG_DATABASE', kind: 'text', def: 'bench' },
   { key: 'api.database.writerUser', env: 'CTB_API_PG_WRITER_USER', kind: 'text', def: 'bench' },
   { key: 'api.database.adminUser', env: 'CTB_API_PG_ADMIN_USER', kind: 'text', def: 'bench' },
-  { key: 'api.uplink.url', env: 'CTB_UPLINK_URL', kind: 'text', def: null },
+  { key: 'api.uplink.url', env: 'CTB_UPLINK_URL', kind: 'wsUrl', def: null },
   { key: 'api.uplink.tokenEnv', env: 'CTB_UPLINK_TOKEN_ENV', kind: 'text', def: null },
-  { key: 'api.uplink.scopes', env: 'CTB_UPLINK_SCOPES', kind: 'text', def: 'bench:read,events:read,sources:read' },
+  { key: 'api.uplink.scopes', env: 'CTB_UPLINK_SCOPES', kind: 'scopes', def: 'bench:read,events:read,sources:read' },
   { key: 'api.uplink.reconnectMaxMs', env: 'CTB_UPLINK_RECONNECT_MAX_MS', kind: 'ms50', def: 30000 },
   { key: 'jobs.pollMs', env: 'CTB_JOB_POLL_MS', kind: 'ms50', def: 1000 },
   { key: 'jobs.concurrency', env: 'CTB_JOB_CONCURRENCY', kind: 'count', def: 2 },
@@ -129,6 +129,8 @@ const keys: KeySpec[] = [
 export const benchConfigKeys = keys.map(({ key, env }) => ({ key, env: env ?? null }));
 
 const portKeys = keys.filter((k) => k.key.startsWith('ports.')).map((k) => k.key);
+
+const validApiScopes = new Set(['bench:read', 'events:read', 'jobs:run', 'missions:manage', 'sources:read']);
 
 const expectedOf: Record<Kind, string> = {
   port: 'entier de 1 à 65535',
@@ -141,6 +143,8 @@ const expectedOf: Record<Kind, string> = {
   listen: loopbackExpected,
   host: 'adresse ou nom d\'hôte non vide',
   text: 'texte non vide',
+  wsUrl: 'adresse WebSocket ws:// ou wss:// valide',
+  scopes: 'liste de portées séparées par des virgules parmi bench:read, events:read, jobs:run, missions:manage, sources:read',
   dir: 'chemin de dossier non vide',
   bool: 'true ou false (variable : 1, 0, true ou false)',
 };
@@ -159,10 +163,23 @@ function check(spec: KeySpec, value: unknown, source: string, fromText: boolean)
     }
     return fail();
   }
-  if (spec.kind === 'listen' || spec.kind === 'dir' || spec.kind === 'host' || spec.kind === 'text') {
+  if (spec.kind === 'listen' || spec.kind === 'dir' || spec.kind === 'host' || spec.kind === 'text' || spec.kind === 'wsUrl' || spec.kind === 'scopes') {
     if (typeof value !== 'string' || !value.trim()) fail();
     const text = (value as string).trim();
     if (spec.kind === 'listen' && !isLoopback(text)) fail();
+    if (spec.kind === 'wsUrl') {
+      try {
+        const parsed = new URL(text);
+        if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') fail();
+      } catch {
+        fail();
+      }
+    }
+    if (spec.kind === 'scopes') {
+      const parts = text.split(',').map((s) => s.trim()).filter(Boolean);
+      if (!parts.length || parts.some((s) => !validApiScopes.has(s))) fail();
+      return [...new Set(parts)].join(',');
+    }
     return text;
   }
   const n = fromText ? (/^\d+$/.test(String(value).trim()) ? Number(value) : NaN) : value;

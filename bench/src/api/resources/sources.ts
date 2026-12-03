@@ -72,7 +72,7 @@ export function normalizeSourcePath(raw: string | null | undefined): string {
   const segments = trimmed.split('/');
   for (const seg of segments) {
     if (!seg || seg === '.' || seg === '..') throw invalidParameter(`path : chemin hors dossier interdit (${trimmed}).`);
-    if (seg === '.git') throw new ApiError('forbidden', 'Accès aux métadonnées .git interdit.');
+    if (seg.toLowerCase() === '.git') throw new ApiError('forbidden', 'Accès aux métadonnées .git interdit.');
   }
   return segments.join('/');
 }
@@ -82,7 +82,7 @@ function declaredSecretsPath(dir: string): string | null {
   try {
     const contract = loadProject(dir);
     if (!contract.secrets) return null;
-    return path.relative(dir, contract.secrets).split(path.sep).join('/');
+    return path.relative(contract.dir, contract.secrets).split(path.sep).join('/');
   } catch {
     try {
       const file = path.join(dir, 'bench', 'contract.json');
@@ -98,10 +98,24 @@ function declaredSecretsPath(dir: string): string | null {
   }
 }
 
+function matchesSecretsPath(rel: string, secretsRel: string | null): boolean {
+  return Boolean(secretsRel && rel.toLowerCase() === secretsRel.toLowerCase());
+}
+
+function secretsInode(dir: string, secretsRel: string | null): { dev: number; ino: number } | null {
+  if (!secretsRel) return null;
+  try {
+    const st = fs.lstatSync(path.join(fs.realpathSync(dir), secretsRel));
+    return { dev: st.dev, ino: st.ino };
+  } catch {
+    return null;
+  }
+}
+
 function assertNotSecrets(dir: string | null, rel: string) {
   if (!dir) return;
   const secretsRel = declaredSecretsPath(dir);
-  if (secretsRel && rel === secretsRel) {
+  if (matchesSecretsPath(rel, secretsRel)) {
     throw new ApiError('forbidden', 'Accès au fichier de secrets du projet interdit.');
   }
 }
@@ -154,6 +168,10 @@ function readWorkingFile(rootDir: string, rel: string): { content: string; mode:
   const { abs, stat } = inspectSafeFile(rootDir, rel);
   if (!stat) return null;
   if (!stat.isFile()) throw invalidParameter(`Fichier ordinaire attendu : ${rel}.`);
+  const secId = secretsInode(rootDir, declaredSecretsPath(rootDir));
+  if (secId && stat.dev === secId.dev && stat.ino === secId.ino) {
+    throw new ApiError('forbidden', 'Accès au fichier de secrets du projet interdit.');
+  }
   if (stat.size > maxSourceBytes) throw new ApiError('payload_too_large', `${rel} : fichier au-delà de ${maxSourceBytes} octets.`);
   const buf = fs.readFileSync(abs);
   const content = decodeUtf8Text(buf, rel);
@@ -161,7 +179,7 @@ function readWorkingFile(rootDir: string, rel: string): { content: string; mode:
   return { content, mode, bytes: buf.length };
 }
 
-function runGit(cwd: string, args: string[]): { ok: boolean; stdout: Buffer; stderr: string } {
+function runGit(cwd: string, args: string[]): { ok: boolean; stdout: Buffer; stderr: string; code?: string } {
   try {
     const stdout = execFileSync('git', args, {
       cwd,
@@ -171,8 +189,8 @@ function runGit(cwd: string, args: string[]): { ok: boolean; stdout: Buffer; std
     });
     return { ok: true, stdout, stderr: '' };
   } catch (error) {
-    const e = error as { stdout?: Buffer; stderr?: Buffer; message?: string };
-    return { ok: false, stdout: e.stdout ?? Buffer.alloc(0), stderr: e.stderr?.toString('utf8') ?? e.message ?? '' };
+    const e = error as { stdout?: Buffer; stderr?: Buffer; message?: string; code?: string };
+    return { ok: false, stdout: e.stdout ?? Buffer.alloc(0), stderr: e.stderr?.toString('utf8') ?? e.message ?? '', code: e.code };
   }
 }
 
@@ -186,9 +204,27 @@ function gitRepoInfo(dir: string): { toplevel: string; prefix: string } | null {
   };
 }
 
+function assertRegularGitMode(mode: string | null, rel: string): void {
+  if (!mode) return;
+  if (mode === '120000') throw new ApiError('forbidden', `Lien symbolique interdit : ${rel}.`);
+  if (mode !== '100644' && mode !== '100755') throw invalidParameter(`Fichier ordinaire attendu : ${rel} (mode Git ${mode}).`);
+}
+
 function gitBlob(dir: string, spec: string, label: string): string | null {
+  const sizeRes = runGit(dir, ['cat-file', '-s', spec]);
+  if (sizeRes.ok) {
+    const size = Number(sizeRes.stdout.toString('utf8').trim());
+    if (Number.isFinite(size) && size > maxSourceBytes) {
+      throw new ApiError('payload_too_large', `${label} : fichier au-delà de ${maxSourceBytes} octets.`);
+    }
+  }
   const res = runGit(dir, ['show', spec]);
-  if (!res.ok) return null;
+  if (!res.ok) {
+    if (res.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      throw new ApiError('payload_too_large', `${label} : fichier au-delà de ${maxSourceBytes} octets.`);
+    }
+    return null;
+  }
   return decodeUtf8Text(res.stdout, label);
 }
 
@@ -246,6 +282,7 @@ export async function listProjectSources(db: ApiDb, project: string, prefix?: st
   for (const r of heads) headVersions.set(r.path.slice(project.length + 1), r.hash);
 
   if (p.dir && fs.existsSync(p.dir)) {
+    const secId = secretsInode(p.dir, secretsRel);
     const repo = gitRepoInfo(p.dir);
     if (repo) {
       const listed = runGit(p.dir, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']);
@@ -259,11 +296,12 @@ export async function listProjectSources(db: ApiDb, project: string, prefix?: st
           } catch {
             continue;
           }
-          if (secretsRel && norm === secretsRel) continue;
+          if (matchesSecretsPath(norm, secretsRel)) continue;
           if (cleanPrefix && norm !== cleanPrefix && !norm.startsWith(cleanPrefix + '/')) continue;
           try {
             const { stat } = inspectSafeFile(p.dir, norm);
             if (!stat || !stat.isFile() || stat.size > maxSourceBytes) continue;
+            if (secId && stat.dev === secId.dev && stat.ino === secId.ino) continue;
           } catch {
             continue;
           }
@@ -282,7 +320,7 @@ export async function listProjectSources(db: ApiDb, project: string, prefix?: st
 
   const items: SourceListEntry[] = [];
   for (const [rel, hash] of headVersions) {
-    if (secretsRel && rel === secretsRel) continue;
+    if (matchesSecretsPath(rel, secretsRel)) continue;
     if (cleanPrefix && rel !== cleanPrefix && !rel.startsWith(cleanPrefix + '/')) continue;
     items.push({ path: rel, language: languageOf(rel), origin: 'database', version: hash });
   }
@@ -369,12 +407,14 @@ export async function diffProjectSource(
     if (!versionPattern.test(from)) throw invalidParameter(`from : empreinte hexadécimale attendue (${from}).`);
     const beforeEntry = await readFromDatabase(db, project, rel, from);
     if (!beforeEntry) throw notFound(`Version de départ inconnue pour ${project}/${rel} : ${from}.`);
+    decodeUtf8Text(Buffer.from(beforeEntry.content, 'utf8'), `${rel} (${from})`);
     let afterContent: string | null;
     let afterVersion: string | null;
     if (to) {
       if (!versionPattern.test(to)) throw invalidParameter(`to : empreinte hexadécimale attendue (${to}).`);
       const afterEntry = await readFromDatabase(db, project, rel, to);
       if (!afterEntry) throw notFound(`Version cible inconnue pour ${project}/${rel} : ${to}.`);
+      decodeUtf8Text(Buffer.from(afterEntry.content, 'utf8'), `${rel} (${to})`);
       afterContent = afterEntry.content;
       afterVersion = afterEntry.version;
     } else {
@@ -411,6 +451,8 @@ export async function diffProjectSource(
       const gitPath = repo.prefix ? `${repo.prefix}${rel}` : rel;
       const headMode = gitHeadMode(p.dir, rel);
       const { mode: indexMode, unmerged } = gitIndexInfo(p.dir, rel);
+      assertRegularGitMode(headMode, rel);
+      assertRegularGitMode(indexMode, rel);
       const headText = headMode ? gitBlob(p.dir, `HEAD:${gitPath}`, `${rel} (HEAD)`) : null;
       const indexText = indexMode && !unmerged ? gitBlob(p.dir, `:${gitPath}`, `${rel} (index)`) : null;
       const workText = working?.content ?? null;
@@ -456,6 +498,7 @@ export async function diffProjectSource(
 
     const headDb = await readFromDatabase(db, project, rel);
     if (!working && !headDb) throw notFound(`Fichier introuvable dans ${project} : ${rel}.`);
+    if (headDb) decodeUtf8Text(Buffer.from(headDb.content, 'utf8'), rel);
     const before = headDb?.content ?? null;
     const after = working?.content ?? null;
     const status = comparisonStatus(before, after);
@@ -475,5 +518,6 @@ export async function diffProjectSource(
 
   const headDb = await readFromDatabase(db, project, rel);
   if (!headDb) throw notFound(`Fichier introuvable dans ${project} : ${rel}.`);
+  decodeUtf8Text(Buffer.from(headDb.content, 'utf8'), rel);
   return { project, path: rel, mode: 'database', changed: false, unmerged: false, comparisons: [], observedAt };
 }

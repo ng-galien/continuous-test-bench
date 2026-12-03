@@ -223,6 +223,7 @@ export class WsConnection extends EventEmitter {
       return;
     }
     if (opcode === 0x08) {
+      if (payload.length === 1) return this.failProtocol(1002, 'Trame de fermeture invalide.');
       const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1005;
       const reason = payload.length > 2 ? payload.subarray(2).toString('utf8') : '';
       this.closeCode = code;

@@ -215,6 +215,11 @@ test('rapports par l API : exécution, baseline, produit, formats et couverture'
   const covSummary = await call('GET', '/projects/notes/coverage?format=coverage-summary', 'ci');
   assert.equal(covSummary.status, 200);
   assert.ok(covSummary.body.total);
+  const { rows: srcTok } = await pool.query<{ id: number }>(
+    "insert into api_token (label, token_hash, scopes) values ('src-check', $1, array['sources:read']) returning id",
+    [tokenHash('ctb_src_check')],
+  );
+  assert.ok(srcTok[0]!.id > 0);
   const junitCoverage = await call('GET', '/projects/notes/coverage?format=junit', 'ci');
   assert.equal(junitCoverage.status, 400);
   assert.match(junitCoverage.body.error.message, /json, coverage-summary, lcov, cobertura/);

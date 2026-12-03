@@ -13,7 +13,7 @@ export type Scope = (typeof scopes)[number];
 /** Portées d'un jeton créé sans portée nommée : la lecture seule. */
 export const defaultScopes: readonly Scope[] = ['bench:read', 'events:read'];
 
-export type Token = { id: number; label: string; scopes: string[]; revokedAt: Date | null };
+export type Token = { id: number | null; label: string; scopes: string[]; revokedAt: Date | null };
 
 /** Magasin des jetons : trouve un jeton par l'empreinte de son secret. */
 export type TokenStore = {

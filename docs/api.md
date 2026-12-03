@@ -32,7 +32,7 @@ Chaque variable a sa clé dans la configuration du banc (`api.*`, `reports.publi
 
 Hors de `127.0.0.1`, `::1` et `localhost`, le serveur refuse de démarrer tant qu'aucun jeton actif n'existe.
 
-La table des jetons est créée par la migration `bench/sql/migrations/0020-api.sql`. Sans elle, les routes protégées rendent `503 token_store_missing`. La table des tâches et les portées `jobs:run` et `missions:manage` viennent de `0040-jobs.sql`.
+La table des jetons est créée par la migration `bench/sql/migrations/0020-api.sql`. Sans elle, les routes protégées rendent `503 token_store_missing`. La table des tâches et les portées `jobs:run` et `missions:manage` viennent de `0040-jobs.sql` ; la portée `sources:read` vient de `0070-sources-scope.sql`.
 
 ## Jetons
 
@@ -45,7 +45,7 @@ node bench/bin/api-token.ts revoke <id>
 
 Le jeton s'affiche une seule fois, à sa création ; la base n'en garde que l'empreinte SHA-256. On l'envoie dans l'en-tête `Authorization: Bearer <jeton>`.
 
-Sans `--scopes`, un jeton reçoit `bench:read` et `events:read`, et rien d'autre. `jobs:run` et `missions:manage` se demandent en les nommant.
+Sans `--scopes`, un jeton reçoit `bench:read` et `events:read`, et rien d'autre. `jobs:run`, `missions:manage` et `sources:read` se demandent en les nommant.
 
 | Portée | Ouvre |
 |---|---|

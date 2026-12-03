@@ -134,12 +134,17 @@ test('fournisseur de sources : listage, lecture, diffs staged/unstaged, versions
     assert.equal(vdiff.comparisons[0]!.before, 'const old = 1;\n');
     assert.equal(vdiff.comparisons[0]!.after, 'const old = 2;\n');
 
-    // Refus de sécurité (AC-10.1)
+    // Refus de sécurité (AC-10.1), variantes de casse (FS insensible à la casse) et lien dur vers secrets
+    fs.linkSync(path.join(root, 'bench/secrets.json'), path.join(root, 'hardlink-secret.json'));
     const refusedCases: [string, string][] = [
       ['../outside/secret.txt', 'invalid_parameter'],
       ['link.txt', 'forbidden'],
       ['.git/config', 'forbidden'],
+      ['.GIT/config', 'forbidden'],
       ['bench/secrets.json', 'forbidden'],
+      ['bench/Secrets.json', 'forbidden'],
+      ['BENCH/SECRETS.JSON', 'forbidden'],
+      ['hardlink-secret.json', 'forbidden'],
       ['binary.dat', 'invalid_parameter'],
       ['big.txt', 'payload_too_large'],
     ];

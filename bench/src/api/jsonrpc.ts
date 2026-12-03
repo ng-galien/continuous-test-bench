@@ -147,6 +147,7 @@ export class JsonRpcSession {
       const { rows } = await this.db.pool.query<{ id: number | null }>('select max(id) as id from loop_event');
       after = rows[0]?.id ?? 0;
     }
+    if (this.closed || this.conn.readyState !== 'open') return { subscribed: true, after };
     const sub: Subscription = {
       after,
       project: params.project ?? null,
@@ -190,10 +191,14 @@ export class JsonRpcSession {
     }
     const msg = parsed as Record<string, unknown>;
     const hasId = Object.prototype.hasOwnProperty.call(msg, 'id');
-    const id = hasId ? (msg.id as JsonRpcId) : null;
+    const rawId = hasId ? msg.id : null;
+    const validId = rawId === null || typeof rawId === 'string' || (typeof rawId === 'number' && Number.isFinite(rawId));
+    if (hasId && !validId) {
+      return this.sendResponse({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Champ id invalide : texte, nombre ou null attendu.' } });
+    }
+    const id = hasId ? (rawId as JsonRpcId) : null;
     if (msg.jsonrpc !== '2.0' || typeof msg.method !== 'string' || !msg.method.trim()) {
-      if (hasId) this.sendResponse({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Champs jsonrpc: "2.0" et method requis.' } });
-      return;
+      return this.sendResponse({ jsonrpc: '2.0', id: hasId ? id : null, error: { code: -32600, message: 'Champs jsonrpc: "2.0" et method requis.' } });
     }
     const method = msg.method;
     if (!(method in methodScopes)) {
@@ -315,7 +320,7 @@ export class JsonRpcSession {
         target = { kind: 'baseline', id: detail.baseline };
       } else if (typeof row.run_id === 'number' && /^(run-finished|replay-finished|run-clean|run-deviations)$/.test(String(row.kind))) {
         target = { kind: 'run', id: row.run_id };
-      } else if (typeof row.change_id === 'number' && row.kind === 'change-response') {
+      } else if (typeof row.change_id === 'number' && (row.kind === 'response' || row.kind === 'change-response')) {
         target = { kind: 'change', id: row.change_id };
       }
       if (!target) return undefined;

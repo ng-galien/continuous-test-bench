@@ -127,7 +127,7 @@ export function toCtrf(report: Report): CtrfReport {
   });
 
   const start = starts.length ? Math.min(...starts) : generatedMs;
-  const stop = stops.length ? Math.max(...stops) : Math.max(start, generatedMs);
+  const stop = stops.length ? Math.max(start, ...stops) : Math.max(start, generatedMs);
 
   return {
     reportFormat: 'CTRF',

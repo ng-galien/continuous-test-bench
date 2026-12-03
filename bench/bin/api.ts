@@ -38,7 +38,12 @@ server.on('error', (error) => {
 
 let uplink: UplinkHandle | null = null;
 if (settings.uplink.url) {
-  const token = settings.uplink.tokenEnv ? (process.env[settings.uplink.tokenEnv]?.trim() || null) : null;
+  const tokenEnv = settings.uplink.tokenEnv;
+  const token = tokenEnv ? (process.env[tokenEnv]?.trim() || null) : null;
+  if (tokenEnv && !token) {
+    console.error(`API : uplink refusé : variable d'environnement ${tokenEnv} absente ou vide.`);
+    process.exit(1);
+  }
   uplink = startUplink({
     url: settings.uplink.url,
     token,

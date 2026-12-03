@@ -79,6 +79,7 @@ export function apiServer(
   const wsPath = `${basePath}/ws`;
 
   server.on('upgrade', (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
+    socket.on('error', () => {});
     void (async () => {
       let url: URL;
       try {
@@ -93,9 +94,11 @@ export function apiServer(
       try {
         token = await authorize(tokens, req.headers.authorization, scopes);
       } catch (error) {
+        if (socket.destroyed) return;
         const failure = toApiError(error);
         return rejectUpgrade(socket, failure.status, failure.body());
       }
+      if (socket.destroyed) return;
       const conn = upgradeWebSocket(req, socket, head);
       if (!conn) return;
       const rpc = new JsonRpcSession(conn, { db, token, pollMs: options.pollMs ?? 1000 });

@@ -57,7 +57,7 @@ try {
     fail(usage);
   }
 } catch (error) {
-  if ((error as { code?: string }).code === '23514') fail('Portée refusée par la base : appliquez bench/sql/migrations/0040-jobs.sql à la base du banc.');
+  if ((error as { code?: string }).code === '23514') fail('Portée refusée par la base : appliquez les migrations de la base du banc (0040-jobs.sql, 0070-sources-scope.sql).');
   if ((error as { code?: string }).code === '42P01') fail('Table des jetons absente : appliquez bench/sql/migrations/0020-api.sql à la base du banc.');
   fail(`Base du banc : ${(error as Error).message}`);
 } finally {

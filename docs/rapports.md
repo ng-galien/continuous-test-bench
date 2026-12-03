@@ -14,15 +14,19 @@ baselineReport(ctx, baselineId: number): Promise<Report> // les rejeux d'une bas
 cumulatedCoverage(ctx, captureIds: number[]): Promise<ReportCoverage>
 projectCoverage(ctx, project) / productCoverage(ctx, product)   // captures de sélection des références actives
 
-render(report, format)              // json | junit | lcov | cobertura : {contentType, extension, body}
+render(report, format)              // json | ctrf | coverage-summary | junit | lcov | cobertura : {contentType, extension, body}
+renderCoverage(value, kind, format) // json | coverage-summary | lcov | cobertura
 dbReportContext(pool)               // contexte bâti depuis la base : contrats des projets inscrits, adresse de l'écran
 
+toCtrf(report): CtrfReport
+toCoverageSummary(coverage): CoverageSummary
 toJUnit(report): string
 toLcov(report): string
 toCobertura(report): string
 
-reportSchema                       // schéma JSON de ctb-report/1
-validateReport(report): string[]   // erreurs ; vide pour un rapport valide
+reportSchema / ctrfSchema / coverageSummarySchema
+validateReport(report): string[]    // erreurs ; vide pour un rapport valide
+validateCtrf(document): string[]    // erreurs ; vide pour un document CTRF valide
 ```
 
 `pool` peut être celui du rôle `bench_reader`. `publicUrl` est l'adresse publique de l'écran : toutes les adresses du rapport sont bâties sur elle. `contractOf` rend le contrat d'un projet, dont les sources déclarées délimitent sa couverture.
@@ -85,8 +89,9 @@ Chaque ligne significative d'un script entre dans une des trois classes suivante
 ## Lire un rapport
 
 Le même rapport se lit de trois façons, en lecture sur la base du banc :
-- par l'API : `GET /api/v1/runs/{id}/report`, `/changes/{id}/report`, `/baselines/{id}/report` et `/products/{name}/report`, avec `?format=json|junit|lcov|cobertura` ([api.md](api.md)) ;
+- par l'API : `GET /api/v1/runs/{id}/report`, `/changes/{id}/report`, `/baselines/{id}/report` et `/products/{name}/report`, avec `?format=json|ctrf|coverage-summary|junit|lcov|cobertura` ([api.md](api.md)) ;
+- par le transport WebSocket JSON-RPC 2.0 (`report.get`, `coverage.get`) ;
 - par l'outil des agents `report`, avec un seul de `run`, `change`, `baseline` et `product`, et `format` ;
-- par la commande `node bench/bin/report.ts <run|change|baseline|product> <numéro ou nom> [--format …] [--out <fichier>]`, ou `ctb report`.
+- par la commande `node bench/bin/report.ts <run|change|baseline|product> <numéro ou nom> [--format json|ctrf|coverage-summary|junit|lcov|cobertura] [--out <fichier>]`, ou `ctb report`.
 
 Les adresses d'écran partent de `CTB_PUBLIC_URL`, sinon de l'écran à l'adresse d'écoute du banc.
