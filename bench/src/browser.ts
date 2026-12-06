@@ -455,6 +455,27 @@ export class Tab implements Runner {
     };
   }
 
+  private tracedOrigin: string | null = null;
+
+  /**
+   * L'en-tête traceparent ne part que vers l'origine de l'application : une ressource d'une autre origine (police, script
+   * d'un CDN) le recevrait dans une requête CORS que son serveur refuse au contrôle préalable.
+   */
+  private async traceOwnOrigin(baseUrl: string) {
+    const origin = new URL(baseUrl).origin;
+    if (this.tracedOrigin === origin) return;
+    if (this.tracedOrigin === null) {
+      await this.page.route(
+        (url) => /^https?:$/.test(url.protocol) && url.origin !== this.tracedOrigin,
+        (route) => {
+          const { traceparent: _, ...headers } = route.request().headers();
+          return route.continue({ headers });
+        },
+      );
+    }
+    this.tracedOrigin = origin;
+  }
+
   async shot(): Promise<{ jpeg: Uint8Array; width: number; height: number }> {
     const size = this.page.viewportSize() ?? (await this.page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })));
     const jpeg = await this.page.screenshot({ type: 'jpeg', quality: 70, timeout: 5000 });
@@ -476,6 +497,7 @@ export class Tab implements Runner {
     const { action: anyAction, contract, pool, server, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace } = options;
     const action = anyAction as BrowserAction;
     await this.requests.use(server, pool, contract);
+    await this.traceOwnOrigin(contract.baseUrl);
     const traceId = hex(16);
     onTrace?.(traceId);
     const actionSpanId = hex(8);
