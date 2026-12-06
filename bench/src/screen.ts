@@ -314,7 +314,7 @@ export class Screen {
                                join response r on r.change_id = c.id cross join jsonb_array_elements(r.body->'runs') x where jsonb_typeof(r.body->'runs') = 'array')
           order by p.id`,
       ),
-      all<any>(this.reader, `select j.id, j.unit_id, x.name as project, j.name, j.account, j.title, jsonb_array_length(j.definition->'actions') as steps, j.definition->'actions'->0 ? 'request' as http, j.created_at from journey j left join project x on x.id = j.project_id order by j.name`),
+      all<any>(this.reader, `select j.id, j.unit_id, x.name as project, j.name, j.account, j.title, j.nature, j.intent, j.step_labels, jsonb_array_length(j.definition->'actions') as steps, j.definition->'actions'->0 ? 'request' as http, j.created_at from journey j left join project x on x.id = j.project_id order by j.name`),
       all<any>(
         this.reader,
         `select r.id, r.journey_id, r.created_at, r.replaced_at, r.replaced_by, r.proposal_id, p.kind, p.proposed_by, v.validated_by, v.reason
@@ -443,6 +443,9 @@ export class Screen {
         unit: j.unit_id,
         kind: j.http ? 'http' : 'browser',
         steps: j.steps,
+        nature: j.nature,
+        intent: j.intent ?? null,
+        labels: j.step_labels ?? [],
         state: active ? 'référence' : 'sans référence',
         running: activeRuns.find((r) => r.journey === j.name && (!r.project || r.project === j.project)) ?? null,
         request: screenRequest(screenJobs.find((x) => x.project === j.project && coupleOf(x.journey, x.account) === j.name)),

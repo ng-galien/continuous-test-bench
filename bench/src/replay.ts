@@ -8,6 +8,7 @@ import { actionTimeoutAfterCauseMs } from './browser.ts';
 import { describeAction, kindOf, openRunner, type Action } from './driver.ts';
 import { hiddenValues, hideIn, loadSecrets, sensitiveNames, type HttpAction } from './http.ts';
 export { withTimeout } from './common.ts';
+import { keepScreens, saveScreen } from './journey-description.ts';
 import { activeReference, BenchError, withTimeout, capturedNames, generateValues, journeyByName, saveDisplay, saveStep, sleep, substitute, type ChangedFile, type RunDefect } from './common.ts';
 import type { DisplayConfig } from './display/config.ts';
 import { httpStepView, plumbing, serverFunctions } from './thread.ts';
@@ -123,6 +124,7 @@ export async function replay(
     const initialAbort = options.shouldAbort?.();
     let startError: string | null = null;
     const kind = kindOf(refSteps[0]?.action);
+    const nominal = (journey as { nature?: string }).nature === 'nominal' && kind === 'browser';
     const account = journey.definition.account ?? null;
     let accountState: AccountSession | null = null;
     if (account && !initialAbort) {
@@ -263,6 +265,10 @@ export async function replay(
         if (step.measures.http) Object.assign(values, step.measures.http.captured);
         const measured = display && tab.display ? await tab.display(display) : undefined;
         const defects = await saveDisplay(b.pool, capture!.id, ref.ordinal, measured);
+        if (nominal && tab.shot) {
+          const shot = await withTimeout(tab.shot(), 8000).catch(() => null);
+          if (shot) await saveScreen(b.pool, capture!.id, ref.ordinal, shot);
+        }
         const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured, ref.action as HttpAction);
         for (const d of hideIn([...comparison.deviations, ...breaches], hidden)) deviations.push({ ...base, ...d });
         const stepDeviations = comparison.deviations.length + breaches.length;
@@ -353,6 +359,7 @@ export async function replay(
     }
     await b.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1', [run!.id, outcome, error]);
     await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, hideIn(values, hiddenNow())]);
+    if ((journey as { nature?: string }).nature === 'nominal') await keepScreens(b.pool, journey.id, capture!.id, outcome === 'clean');
     if (outcome === 'clean' && !coverageMissing.length) await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
     await event(b, 'replay-finished', {
       run: run!.id, change: options.change?.id, journey: journeyName,

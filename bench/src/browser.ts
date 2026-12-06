@@ -455,6 +455,12 @@ export class Tab implements Runner {
     };
   }
 
+  async shot(): Promise<{ jpeg: Uint8Array; width: number; height: number }> {
+    const size = this.page.viewportSize() ?? (await this.page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })));
+    const jpeg = await this.page.screenshot({ type: 'jpeg', quality: 70, timeout: 5000 });
+    return { jpeg, width: size.width, height: size.height };
+  }
+
   async measure(): Promise<Omit<Measures, 'network' | 'console' | 'durationMs'>> {
     const page = this.page;
     const aria = (await page.locator('body').ariaSnapshot({ timeout: 3000 }).catch(() => '')).split('\n').filter((l) => l.trim());

@@ -12,6 +12,7 @@ import { feedback, settleFeedback } from './feedback.ts';
 import * as proposals from './proposals.ts';
 import { products } from './products.ts';
 import { coverage, deviationDetail, listJourneys, query } from './readings.ts';
+import { natures } from './journey-description.ts';
 import { awaitResponse, replayReply } from './response.ts';
 import { rehearse } from './replay.ts';
 import * as review from './review.ts';
@@ -242,10 +243,25 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       title: 'Proposer une référence',
       description:
         'Propose les pas enregistrés de la session comme référence du parcours, avec une raison, puis ferme la session. La validation se fait hors des outils des agents. ' +
-        'hurl : le texte rendu par session_act, corrigé ; mêmes requêtes, captures et options ; ses assertions et valeurs ignorées remplacent celles des pas une fois vérifiées par un passage neuf. Arguments : session, agent (votre nom), reason, unit (unité fonctionnelle), hurl (facultatif).',
-      inputSchema: { session: z.string(), agent: z.string(), reason: z.string(), unit: z.string().optional().describe('Unité fonctionnelle requise'), hurl: z.string().optional().describe('Texte Hurl corrigé du parcours HTTP') },
+        'hurl : le texte rendu par session_act, corrigé ; mêmes requêtes, captures et options ; ses assertions et valeurs ignorées remplacent celles des pas une fois vérifiées par un passage neuf. ' +
+        'nature : nominal pour un parcours qui documente comment l\'utilisateur accomplit une action du produit (spec vivante), other pour une variante, un cas limite ou une non-régression ; ' +
+        'un nominal porte intent, l\'action de l\'utilisateur en une phrase (« Pour retrouver une opération, l\'utilisateur cherche son libellé dans le journal »), et steps, un libellé lisible par pas dans l\'ordre (« Ouvrir le journal des opérations »). ' +
+        'Sans nature : other pour un parcours nouveau, description reprise pour un parcours existant au même nombre de pas. Le validateur confirme la description avec la référence. ' +
+        'Arguments : session, agent (votre nom), reason, unit (unité fonctionnelle), hurl, nature, intent, steps (facultatifs).',
+      inputSchema: {
+        session: z.string(),
+        agent: z.string(),
+        reason: z.string(),
+        unit: z.string().optional().describe('Unité fonctionnelle requise'),
+        hurl: z.string().optional().describe('Texte Hurl corrigé du parcours HTTP'),
+        nature: z.enum(natures).optional().describe('nominal ou other'),
+        intent: z.string().optional().describe('Action de l\'utilisateur en une phrase : « Pour …, l\'utilisateur … »'),
+        steps: z.array(z.string()).optional().describe('Libellé lisible de chaque pas, dans l\'ordre'),
+      },
     },
-    guarded((a: any) => proposals.proposeReference(bench.ofSession(a.session, a.project), a.session, a.agent, a.reason, a.hurl, a.unit ?? m?.unit ?? undefined, mission)),
+    guarded((a: any) =>
+      proposals.proposeReference(bench.ofSession(a.session, a.project), a.session, a.agent, a.reason, a.hurl, a.unit ?? m?.unit ?? undefined, mission, { nature: a.nature, intent: a.intent, labels: a.steps }),
+    ),
   );
 
   register(

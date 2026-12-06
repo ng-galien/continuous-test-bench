@@ -8,6 +8,7 @@ import { ApiError, invalidParameter, toApiError } from './errors.ts';
 import { isoOf } from './db.ts';
 import { pageLimit } from './pagination.ts';
 import { getJob, postBaseline, postReplay } from './resources/jobs.ts';
+import { describeJourney, journeyScreen, journeysIn, readJourney } from './resources/journeys.ts';
 import { listProposals } from './resources/proposals.ts';
 import { coverageOfProduct, coverageOfProject, reportFor } from './resources/reports.ts';
 import { diffProjectSource, listProjectSources, readProjectSource } from './resources/sources.ts';
@@ -37,6 +38,10 @@ const methodScopes: Record<string, Scope | null> = {
   'source.list': 'sources:read',
   'source.read': 'sources:read',
   'source.diff': 'sources:read',
+  'journeys.list': 'bench:read',
+  'journeys.get': 'bench:read',
+  'journeys.screen': 'bench:read',
+  'journeys.describe': 'journeys:write',
 };
 
 const eventSelect = `
@@ -87,6 +92,7 @@ function asOptionalInt(obj: Record<string, unknown>, key: string): number | null
 
 function unwrapReply(value: unknown): unknown {
   if (value instanceof RawReply) {
+    if (typeof value.text !== 'string') return { contentType: value.contentType, encoding: 'base64', body: Buffer.from(value.text).toString('base64') };
     if (value.contentType.includes('application/json')) return JSON.parse(value.text);
     return { contentType: value.contentType, body: value.text };
   }
@@ -284,6 +290,30 @@ export class JsonRpcSession {
       const product = asOptionalString(params, 'product');
       if (Boolean(project) === Boolean(product)) throw invalidParameter('Donnez exactement un de project ou product.');
       return project ? projectCommit(this.db, project, commit) : productCommit(this.db, product!, commit);
+    }
+
+    if (method === 'journeys.list') {
+      const project = asOptionalString(params, 'project');
+      const product = asOptionalString(params, 'product');
+      return { items: await journeysIn(this.db, { project, product }) };
+    }
+
+    if (method === 'journeys.get') {
+      return readJourney(this.db, asRequiredString(params, 'project'), asRequiredString(params, 'journey'));
+    }
+
+    if (method === 'journeys.screen') {
+      const ordinal = asOptionalInt(params, 'ordinal');
+      if (!ordinal || ordinal < 1) throw invalidParameter('ordinal : rang du pas, entier dès 1.');
+      const shot = await journeyScreen(this.db, asRequiredString(params, 'project'), asRequiredString(params, 'journey'), ordinal);
+      return { contentType: 'image/jpeg', encoding: 'base64', width: shot.width, height: shot.height, capture: shot.capture, body: shot.jpeg.toString('base64') };
+    }
+
+    if (method === 'journeys.describe') {
+      const project = asRequiredString(params, 'project');
+      const journey = asRequiredString(params, 'journey');
+      const { project: _p, journey: _j, ...body } = params;
+      return describeJourney(this.db, project, journey, body, this.token, 'jsonrpc');
     }
 
     if (method === 'job.get') {

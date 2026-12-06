@@ -39,6 +39,7 @@ import { products as listProducts, registerProduct, retireProduct } from '../src
 import * as states from '../src/states.ts';
 import * as feedbackRecords from '../src/feedback.ts';
 import * as review from '../src/review.ts';
+import * as description from '../src/journey-description.ts';
 import * as manual from '../src/manual-replay.ts';
 
 class UsageError extends Error {}
@@ -591,6 +592,13 @@ async function productCommand() {
   console.log(`Produit inscrit · ${spec.name}`);
 }
 
+/** Résultat du dernier rejeu d'un parcours, en clair. */
+function lastReplayText(j: any): string {
+  if (!j.reference) return 'sans référence';
+  if (!j.replays) return 'jamais rejoué';
+  return `${j.replays} rejeu${j.replays > 1 ? 'x' : ''}, ${j.clean_share ?? 0} % propres`;
+}
+
 async function journeysCommand() {
   const { values } = parseArgs({ args: rest, options: { product: { type: 'string' }, project: { type: 'string' }, json: { type: 'boolean' } } });
   const { products } = await callTool('journeys', { product: values.product, project: values.project });
@@ -599,11 +607,52 @@ async function journeysCommand() {
   for (const product of products) {
     console.log(product.label);
     for (const unit of product.units) {
-      console.log(`  ${unit.label}`);
-      for (const journey of unit.journeys) console.log(`    ${journey.name} · ${journey.project}`);
-      for (const proposal of unit.pendingProposals) console.log(`    ${proposal.journey_name} · proposition ${proposal.id}`);
+      console.log(`\n  ${unit.label}`);
+      const nominal = unit.journeys.filter((j: any) => j.nature === 'nominal');
+      const other = unit.journeys.filter((j: any) => j.nature !== 'nominal');
+      if (nominal.length) console.log('    Parcours nominaux');
+      for (const j of nominal) {
+        console.log(`      ${j.intent}`);
+        console.log(`        ${j.name} · ${j.project} · ${lastReplayText(j)}`);
+        for (const step of j.walkthrough) console.log(`        ${step.ordinal}. ${step.label ?? step.action}${step.screen ? ' · écran' : ''}`);
+      }
+      if (other.length) console.log('    Autres parcours');
+      for (const j of other) console.log(`      ${j.name} · ${j.project} · ${j.title} · ${lastReplayText(j)}`);
+      for (const proposal of unit.pendingProposals) console.log(`    ${proposal.journey_name} · proposition ${proposal.id} en attente`);
     }
   }
+}
+
+/** Change la description d'un parcours : nature, phrase, libellés ; un --step absent garde le libellé courant. */
+async function describeCommand() {
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: { project: { type: 'string' }, nature: { type: 'string' }, intent: { type: 'string' }, step: { type: 'string', multiple: true }, by: { type: 'string' }, json: { type: 'boolean' } },
+  });
+  if (positionals.length !== 1 || !values.nature || !values.by) {
+    throw new UsageError('Usage : ctb describe <parcours> [--project <nom>] --nature nominal|other [--intent "Pour …, l\'utilisateur …"] [--step "<n>=<libellé>"]… --by "<nom>"');
+  }
+  const name = positionals[0];
+  const p = values.project
+    ? await pickProject(values.project)
+    : await withPool((pool) => one<{ id: number; name: string }>(pool, 'select x.id, x.name from journey j join project x on x.id = j.project_id where j.name = $1', [name]));
+  if (!p) throw new UsageError(`Parcours inconnu : ${name}.`);
+  const result = await withPool(async (pool) => {
+    const current = await description.currentDescription(pool, p.id, name);
+    if (!current) throw new UsageError(`Parcours inconnu dans ${p.name} : ${name}.`);
+    const labels: (string | null)[] = Array.from({ length: current.steps }, (_, i) => current.step_labels[i] ?? null);
+    for (const entry of values.step ?? []) {
+      const m = /^(\d+)=(.*)$/s.exec(entry);
+      if (!m || Number(m[1]) < 1 || Number(m[1]) > current.steps) throw new UsageError(`--step "<n>=<libellé>", n de 1 à ${current.steps} : ${entry}`);
+      labels[Number(m[1]) - 1] = m[2];
+    }
+    await description.applyDescription(pool, p.id, name, { nature: values.nature, intent: values.intent, labels }, values.by!, 'cli');
+    return description.readingOf(pool, p.name, name);
+  });
+  if (values.json) return print(result);
+  console.log(`${name} · ${p.name} · ${result!.nature === 'nominal' ? 'parcours nominal' : 'autre parcours'}${result!.intent ? ` · ${result!.intent}` : ''}`);
+  for (const step of result!.walkthrough) console.log(`  ${step.ordinal}. ${step.label ?? step.action}`);
 }
 
 /** Lignes du dépôt et de l'état des sources d'un projet, pour ctb status ; lecture seule. */
@@ -809,6 +858,7 @@ async function proposal() {
   const p = detail.proposal;
   console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}${p.project ? ` (${p.project})` : ''}, état ${p.status}`);
   console.log(`Proposée par ${p.proposedBy} : ${p.reason}`);
+  for (const line of descriptionLines(p.description)) console.log(line);
   if (p.account) console.log(`Compte : ${accountLine(p.account, p.login)}`);
   console.log(`Variables de cette exécution : ${Object.entries(detail.variables).map(([k, v]) => shownVariable(k, v)).join(', ') || 'aucune'}`);
   if (detail.deviations.length) {
@@ -872,10 +922,19 @@ function printZone(d: any, indent: string) {
 /** Variable d'une vue : sa valeur, ou « masquée » pour une valeur sensible. */
 const shownVariable = (k: string, v: unknown) => (v === `{{${k}}}` ? `\${${k}} masquée` : `\${${k}} = ${v}`);
 
+/** Description déclarée d'une proposition de référence, confirmée par sa validation. */
+function descriptionLines(d: { nature: string; intent: string | null; steps: (string | null)[] } | undefined): string[] {
+  if (!d) return [];
+  const lines = [`Description déclarée, appliquée au parcours à la validation : ${d.nature === 'nominal' ? 'parcours nominal' : 'autre parcours'}${d.intent ? ` · ${d.intent}` : ''}`];
+  d.steps.forEach((label, i) => label && lines.push(`  ${i + 1}. ${label}`));
+  return lines;
+}
+
 function printProposalView(v: any) {
   const p = v.proposal;
   console.log(`Proposition ${p.id} : ${p.kind === 'reference' ? 'référence' : 'remplacement'} du parcours ${p.journey}${p.project ? ` (${p.project})` : ''}, état ${p.status}`);
   console.log(`Proposée par ${p.proposedBy} : ${p.reason}`);
+  for (const line of descriptionLines(p.description)) console.log(line);
   if (p.account) console.log(`Compte : ${accountLine(p.account, p.login)}`);
   if (v.checks) {
     const c = v.checks;
@@ -1194,7 +1253,8 @@ ctb api create --label <nom> [--scopes …] | list | revoke <id>   jetons de l'A
 ctb ws connect <ws://…|wss://…> [--token-env <VAR>] [--scopes …]   connecteur WebSocket JSON-RPC 2.0 sortant (uplink)
 ctb report …                rapports d'exécution (ctb report pour l'aide)
 ctb product add <fichier> | remove <nom>
-ctb journeys [--product <nom>] [--project <nom>] [--json]
+ctb journeys [--product <nom>] [--project <nom>] [--json]   parcours par unité : nominaux (action de l'utilisateur, pas lisibles), puis autres
+ctb describe <parcours> [--project <nom>] --nature nominal|other [--intent "Pour …, l'utilisateur …"] [--step "<n>=<libellé>"]… --by "<nom>"   change la description d'un parcours
 ctb baseline <produit>
 ctb replay <parcours | parcours@compte> [--project <nom>] [--json]   rejoue le parcours contre sa référence active ; code 0 si propre
 ctb replay --product <produit> [--json]   rejoue chaque parcours à référence active du produit, un à la fois, en attendant une place au plafond ; aucune baseline
@@ -1248,6 +1308,7 @@ if (import.meta.main) {
     else if (command === 'project') await project();
     else if (command === 'product') await productCommand();
     else if (command === 'journeys') await journeysCommand();
+    else if (command === 'describe') await describeCommand();
     else if (command === 'baseline') await baselineCommand();
     else if (command === 'replay') await replayCommand();
     else if (command === 'commit') await commitCommand();

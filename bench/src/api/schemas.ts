@@ -89,7 +89,14 @@ const ActiveReference = z.object({
   seenBy: z.object({ capture: id, run: id.nullable(), at: date.nullable() }).nullable(),
 });
 
-export const Journey = named('journey', 'Parcours enregistré et sa référence active.', z.object({
+export const WalkthroughStep = named('walkthrough-step', 'Pas lisible d\'un parcours : libellé, action résumée par le banc, écran quand le banc en détient une copie.', z.object({
+  ordinal: z.number().int(),
+  label: z.string().nullable(),
+  action: z.string(),
+  screen: z.object({ capture: id, width: z.number().int(), height: z.number().int(), link: z.string() }).nullable(),
+}));
+
+export const Journey = named('journey', 'Parcours enregistré, sa référence active et sa description (nature, action de l\'utilisateur, pas lisibles).', z.object({
   journey: JourneyRef,
   title: z.string(),
   account: z.string().nullable(),
@@ -97,6 +104,16 @@ export const Journey = named('journey', 'Parcours enregistré et sa référence 
   steps: z.number().int().nullable(),
   reference: ActiveReference.nullable(),
   pendingProposals: z.number().int(),
+  nature: z.enum(['nominal', 'other']),
+  intent: z.string().nullable(),
+  walkthrough: z.array(WalkthroughStep),
+}));
+
+export const DescriptionRequest = named('description-request', 'Description d\'un parcours : nominal exige intent et un libellé par pas ; intent et steps absents gardent les valeurs courantes.', z.object({
+  nature: z.enum(['nominal', 'other']),
+  intent: z.string().nullable().optional(),
+  steps: z.array(z.string().nullable()).optional(),
+  by: z.string(),
 }));
 
 export const Reference = named('reference', 'Référence d\'un parcours : enregistrement validé auquel chaque rejeu est comparé.', z.object({
@@ -477,7 +494,7 @@ export function schemaNames(): string[] {
 
 export function registeredSchemas(): z.ZodType[] {
   return [
-    ErrorBody, JourneyRef, Health, Product, Project, Journey, Reference, JourneyDetail, Run, RunDetail, Deviation, DeviationDetail, Change, ChangeDetail, Proposal,
+    ErrorBody, JourneyRef, Health, Product, Project, WalkthroughStep, Journey, DescriptionRequest, Reference, JourneyDetail, Run, RunDetail, Deviation, DeviationDetail, Change, ChangeDetail, Proposal,
     ProposalDetail, Event, Baseline, BaselineDetail, Coverage, Report, Job, ReplayRequest, BaselineRequest, Mission, MissionDetail, LaunchKit, MissionRequest, StopRequest,
     SourceList, SourceRead, SourceDiff,
   ];

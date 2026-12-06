@@ -1173,6 +1173,7 @@ function journeyRow(j: any, scope: string | null) {
     const total = Object.entries(j.counts as Record<string, number>).filter(([, n]) => n);
     const totals = total.map(([o, n]) => `<span class="${deviant(o) ? 'warn' : ''}"><b class="num">${n}</b> ${esc(o === 'clean' ? (n > 1 ? 'propres' : 'propre') : o === 'deviations' ? 'en écart' : o === 'failed' ? 'pas impossible' : o === 'error' ? 'en erreur' : n > 1 ? 'interrompues' : 'interrompue')}</span>`);
     body += `<div class="jr-facts">${j.title ? `<span class="muted">${esc(j.title)}</span>` : ''}${j.steps ? `<span><b class="num">${j.steps}</b> pas</span>` : ''}${totals.join('')}${j.lastRun ? `<span class="faint">dernière exécution ${j.lastRun.id}</span>` : ''}</div>`;
+    if (j.nature === 'nominal' && (j.labels || []).length) body += `<div class="block-title">Parcours nominal</div>${j.intent ? `<p class="jr-intent">${esc(j.intent)}</p>` : ''}<ol class="jr-walk">${j.labels.map((l: string | null) => `<li>${esc(l ?? '')}</li>`).join('')}</ol>`;
     if (j.pending.length) body += `<div class="block-title">Propositions en attente</div><div class="runs">${j.pending.map((id: number) => `<a class="tag blue" href="${esc(propHref(String(id), scope))}">proposition ${id}</a>`).join('')}</div>`;
     body += j.kind === 'http' ? threadSection(j) : accountLine(threadData(j).data?.account, j.name, j.account) + displaySection(j);
     body += `<div class="block-title">Historique des références</div>${j.references.length ? j.references.map((r: any) => `<div class="ref"><div>${r.state === 'référence' ? okMark('référence') : tag(r.state)}</div><div><b>Référence ${r.id}</b> <span class="muted">du ${time(r.since)}${r.until ? ` au ${time(r.until)}, remplacée par la référence ${r.replacedBy}` : ''}</span><br><span class="muted">proposition ${r.proposal} (${esc(KINDP[r.kind])}) par ${agentHtml(r.proposedBy)}, validée par ${agentHtml(r.validatedBy)}</span></div><div class="why ${state.open.has(`reason-${r.id}`) ? '' : 'one-line'}" role="button" tabindex="0" aria-expanded="${state.open.has(`reason-${r.id}`)}" data-toggle="reason-${r.id}" data-tip="${state.open.has(`reason-${r.id}`) ? '' : esc(r.reason)}">${esc(r.reason)}</div></div>`).join('') : '<div class="faint">aucune référence validée</div>'}`;
@@ -1182,7 +1183,7 @@ function journeyRow(j: any, scope: string | null) {
     <div class="jr-headrow">
     <a class="jr-head" href="${esc(href('parcours', open ? '' : j.name, scope, route().q.toString()))}" aria-expanded="${open}">
       <span class="jr-kind">${kindGlyph(j.kind)}</span>
-      <span class="jr-name"><span class="mono" data-card="parcours|${esc(j.project || '')}|${esc(j.name)}">${esc(baseName(j.name))}</span>${accountTag(j.name, j.account)}${j.title ? `<span class="jr-title">${esc(j.title)}</span>` : ''}</span>
+      <span class="jr-name"><span class="mono" data-card="parcours|${esc(j.project || '')}|${esc(j.name)}">${esc(baseName(j.name))}</span>${accountTag(j.name, j.account)}${j.nature === 'nominal' && j.intent ? `<span class="jr-title">${esc(j.intent)}</span>` : j.title ? `<span class="jr-title">${esc(j.title)}</span>` : ''}</span>
       <span class="jr-marks">${marks.join('')}</span>
       <span class="strip jr-strip" data-strip role="group" aria-label="20 dernières exécutions">${strip}</span>
       <span class="jr-last">${last}</span>
@@ -1227,7 +1228,10 @@ function viewParcours(s: any) {
     const units = product.units.map((unit) => {
       const rows = shown.filter((j: any) => j.unit === unit.id).sort(order);
       if (!rows.length && (sorte || voir)) return '';
-      return `<div class="jr-group"><strong>${esc(unit.label)}</strong><span class="faint num">${rows.length}</span></div>${rows.map((j: any) => journeyRow(j, null)).join('')}`;
+      const nominal = rows.filter((j: any) => j.nature === 'nominal');
+      const other = rows.filter((j: any) => j.nature !== 'nominal');
+      const part = (label: string, list: any[]) => (list.length ? `<div class="jr-nature">${esc(label)}<span class="faint num">${list.length}</span></div>${list.map((j: any) => journeyRow(j, null)).join('')}` : '');
+      return `<div class="jr-group"><strong>${esc(unit.label)}</strong><span class="faint num">${rows.length}</span></div>${part('Parcours nominaux', nominal)}${part('Autres parcours', other)}`;
     }).join('');
     return units ? `${selected ? '' : `<h2 class="jr-group">${esc(product.label)}</h2>`}${units}` : '';
   }).join('');

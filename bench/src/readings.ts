@@ -4,13 +4,15 @@ import { functionIndex, innermostFunction, sourceDirOf, unchangedLineMap } from 
 import { BenchError, isScript, servedPath } from './common.ts';
 import type { Project } from './project.ts';
 import { headsOf } from './source-provider.ts';
+import { readings } from './journey-description.ts';
 
 type Reading = Pick<Project, 'id' | 'pool' | 'contract' | 'sources'>;
 
+/** Parcours d'un projet : référence active, rejeux, et description (nature, phrase, pas lisibles avec leur écran). */
 export async function listJourneys(b: Reading) {
-  return all<{ unit_id: number; name: string }>(
+  const rows = await all<{ id: number; unit_id: number; name: string }>(
     b.pool,
-    `select j.unit_id, j.name, j.account, j.title, jsonb_array_length(j.definition->'actions') as steps, r.id as reference, r.created_at as reference_since,
+    `select j.id, j.unit_id, j.name, j.account, j.title, jsonb_array_length(j.definition->'actions') as steps, r.id as reference, r.created_at as reference_since,
             v.validated_by, (select count(*) from proposal p where p.journey_name = j.name and p.project_id = j.project_id and p.status = 'pending')::int as pending_proposals,
             case when r.id is null then null else jsonb_build_object('capture', c.id, 'run', run.id, 'at', c.finished_at) end as seen_by_reference,
             x.replays, x.clean_share, x.last_replay_at, (select max(a.created_at) from reference a where a.journey_id = j.id) as last_reference_at
@@ -23,6 +25,8 @@ export async function listJourneys(b: Reading) {
        left join run on run.capture_id = c.id where j.project_id = $1 order by j.name`,
     [b.id],
   );
+  const described = await readings(b.pool, rows.map((r) => r.id));
+  return rows.map(({ id, ...r }) => ({ ...r, ...(described.get(id) ?? { nature: 'other' as const, intent: null, walkthrough: [] }) }));
 }
 
 export async function deviationDetail(b: Reading, id: number) {

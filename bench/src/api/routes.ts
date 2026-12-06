@@ -6,7 +6,7 @@ import { openApiDocument } from './openapi.ts';
 import { parseLimit } from './pagination.ts';
 import { listChanges, readChange } from './resources/changes.ts';
 import { listProducts, listProjects, readProduct, readProject } from './resources/catalog.ts';
-import { listProjectJourneys, readJourney, referencesOf } from './resources/journeys.ts';
+import { describeJourney, journeyScreenReply, listProjectJourneys, readJourney, referencesOf } from './resources/journeys.ts';
 import { listProposals, readProposal } from './resources/proposals.ts';
 import { latestBaseline, listBaselines, readBaseline } from './resources/baselines.ts';
 import { getJob, jobKinds, jobStates, listJobs, postBaseline, postReplay } from './resources/jobs.ts';
@@ -149,6 +149,17 @@ export function routes(options: RouteOptions): Route<ApiDb>[] {
     {
       method: 'GET', path: '/projects/{project}/journeys/{name}', scope: 'bench:read', tag: 'journeys', summary: 'Un parcours et ses références.', response: s.JourneyDetail,
       handle: (ctx) => readJourney(ctx.db, ctx.params.project, ctx.params.name),
+    },
+    {
+      method: 'POST', path: '/projects/{project}/journeys/{name}/description', scope: 'journeys:write', tag: 'journeys',
+      summary: 'Change la description d\'un parcours : nature (nominal ou other), action de l\'utilisateur (intent), libellé de chaque pas (steps), auteur (by) ; publie journey-described.',
+      body: s.DescriptionRequest, response: s.JourneyDetail,
+      handle: (ctx) => describeJourney(ctx.db, ctx.params.project, ctx.params.name, ctx.body, ctx.token, 'api'),
+    },
+    {
+      method: 'GET', path: '/projects/{project}/journeys/{name}/steps/{ordinal}/screen', scope: 'bench:read', tag: 'journeys',
+      summary: 'Écran d\'un pas (image/jpeg), copie du dernier rejeu propre d\'un parcours nominal de navigateur.', produces: ['image/jpeg'],
+      handle: (ctx) => journeyScreenReply(ctx.db, ctx.params.project, ctx.params.name, intParam('ordinal', ctx.params.ordinal)),
     },
     {
       method: 'GET', path: '/projects/{project}/journeys/{name}/references', scope: 'bench:read', tag: 'journeys', summary: 'Références d\'un parcours, la plus récente d\'abord.', response: s.Reference, list: true,

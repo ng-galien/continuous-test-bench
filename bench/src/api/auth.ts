@@ -7,7 +7,7 @@ import { ApiError } from './errors.ts';
  * une tâche de rejeu ou de baseline ; missions:manage crée, lit et arrête les missions d'agents ; sources:read lit les
  * fichiers sources et leurs diffs en lecture seule.
  */
-export const scopes = ['bench:read', 'events:read', 'jobs:run', 'missions:manage', 'sources:read'] as const;
+export const scopes = ['bench:read', 'events:read', 'jobs:run', 'missions:manage', 'sources:read', 'journeys:write'] as const;
 export type Scope = (typeof scopes)[number];
 
 /** Portées d'un jeton créé sans portée nommée : la lecture seule. */

@@ -53,6 +53,8 @@ export async function decide(pool: pg.Pool, proposalId: number, decision: 'valid
     ).rows[0];
     await client.query('update proposal set status = $2 where id = $1', [proposalId, decision]);
     let referenceId: number | null = null;
+    let described: Record<string, unknown> | null = null;
+    let nature: string | null = null;
     if (decision === 'validated' && proposal.kind === 'replacement') {
       const base = (
         await client.query(
@@ -79,6 +81,12 @@ export async function decide(pool: pg.Pool, proposalId: number, decision: 'valid
         )
       ).rows[0];
       if (!journey) throw new BenchError(`Le nom de parcours ${def.name} est pris par un autre projet.`);
+      if (proposal.kind === 'reference') {
+        const previous = (await client.query('select nature, intent from journey where id = $1', [journey.id])).rows[0];
+        await client.query('update journey set nature = $2, intent = $3, step_labels = $4 where id = $1', [journey.id, proposal.nature, proposal.intent, JSON.stringify(proposal.step_labels)]);
+        described = { nature: proposal.nature, intent: proposal.intent, steps: def.actions.length, previous, via: 'validation' };
+      }
+      nature = (await client.query('select nature from journey where id = $1', [journey.id])).rows[0].nature;
       await client.query('update capture set journey_id = $2 where id = $1', [proposal.capture_id, journey.id]);
       const previous = (await client.query('select id from reference where journey_id = $1 and replaced_at is null', [journey.id])).rows[0];
       if (previous) await client.query('update reference set replaced_at = now() where id = $1', [previous.id]);
@@ -92,10 +100,15 @@ export async function decide(pool: pg.Pool, proposalId: number, decision: 'valid
     }
     await client.query(
       'insert into loop_event (kind, proposal_id, run_id, journey_name, actor, detail, project_id) values ($1, $2, $3, $4, $5, $6, $7)',
-      [decision === 'validated' ? 'validation' : 'rejection', proposalId, proposal.run_id, proposal.journey_name, by, { reason, reference: referenceId }, proposal.project_id],
+      [decision === 'validated' ? 'validation' : 'rejection', proposalId, proposal.run_id, proposal.journey_name, by, { reason, reference: referenceId, ...(nature ? { nature } : {}) }, proposal.project_id],
     );
+    if (described) {
+      await client.query('insert into loop_event (kind, proposal_id, journey_name, actor, detail, project_id) values ($1, $2, $3, $4, $5, $6)', [
+        'journey-described', proposalId, proposal.journey_name, by, described, proposal.project_id,
+      ]);
+    }
     await client.query('commit');
-    return { proposal: proposalId, decision, by, reason, reference: referenceId };
+    return { proposal: proposalId, decision, by, reason, reference: referenceId, ...(described ? { nature: described.nature, ...(described.intent ? { intent: described.intent } : {}) } : {}) };
   } catch (error) {
     await client.query('rollback');
     throw error;
@@ -193,12 +206,18 @@ export async function proposalDetail(pool: pg.Pool, rules: Rules, id: number) {
       proposedBy: proposal.proposed_by,
       reason: proposal.reason,
       createdAt: proposal.created_at,
+      ...(proposal.kind === 'reference' ? { description: proposalDescription(proposal) } : {}),
     },
     variables,
     deviations,
     steps,
     validation,
   };
+}
+
+/** Description déclarée par une proposition de référence, appliquée au parcours à sa validation. */
+export function proposalDescription(p: { nature: string; intent: string | null; step_labels: (string | null)[] }) {
+  return { nature: p.nature, intent: p.intent ?? null, steps: p.step_labels ?? [] };
 }
 
 /** Propositions en attente, d'un projet ou de tous (project nul). */

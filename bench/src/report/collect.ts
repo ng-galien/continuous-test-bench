@@ -1,3 +1,4 @@
+import { readings } from '../journey-description.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { groupDeviations } from '../compare.ts';
@@ -173,6 +174,7 @@ async function journeysFromRuns(ctx: ReportContext, runs: RunRow[]): Promise<{ j
         deviations: [],
         ...(shown.length ? { display: { defects: shown.reduce((n, s) => n + s.displayDefects!, 0), steps: shown.map((s) => s.ordinal) } } : {}),
         link: journeyLink(ctx.publicUrl, run.project, run.name),
+        ...undescribed,
       },
     };
   });
@@ -256,6 +258,26 @@ export async function reportIdentity(ctx: ReportContext, projects: string[], cap
   };
 }
 
+/** Description d'attente, remplacée par describeAll avant la sortie du rapport. */
+const undescribed = { nature: 'other' as const, intent: null, walkthrough: [] };
+
+/** Pose sur chaque parcours du rapport sa nature, sa phrase et ses pas lisibles. */
+async function describeAll(ctx: ReportContext, journeys: ReportJourney[]) {
+  const { rows } = await ctx.pool.query<{ id: number; project: string; name: string }>(
+    `select j.id, x.name as project, j.name from journey j join project x on x.id = j.project_id
+      where (x.name, j.name) in (select * from unnest($1::text[], $2::text[]))`,
+    [journeys.map((j) => j.project), journeys.map((j) => j.name)],
+  );
+  const read = await readings(ctx.pool, rows.map((r) => r.id));
+  const byKey = new Map(rows.map((r) => [`${r.project}\u0000${r.name}`, read.get(r.id)]));
+  for (const j of journeys) {
+    const d = byKey.get(`${j.project}\u0000${j.name}`);
+    j.nature = d?.nature ?? 'other';
+    j.intent = d?.intent ?? null;
+    j.walkthrough = d?.walkthrough ?? [];
+  }
+}
+
 async function assemble(
   ctx: ReportContext,
   subject: ReportSubject,
@@ -267,6 +289,7 @@ async function assemble(
 ): Promise<Report> {
   const causes = settle(ctx, entries);
   const journeys = entries.map((e) => e.journey);
+  await describeAll(ctx, journeys);
   const captures = journeys.map((j) => j.capture).filter((c): c is number => c !== null);
   return {
     format: reportFormat,
@@ -376,6 +399,7 @@ export async function productReport(ctx: ReportContext, productName: string): Pr
         steps,
         deviations: [],
         link: journeyLink(ctx.publicUrl, j.project, j.name),
+        ...undescribed,
       },
     };
   });

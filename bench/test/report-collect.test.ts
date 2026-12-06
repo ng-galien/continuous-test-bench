@@ -6,13 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 import { pgBin } from '../src/cluster.ts';
-import { packageDir } from '../src/config.ts';
+import { listMigrations } from '../src/db.ts';
 import { coverageMap } from '../src/readings.ts';
 import { BenchSourceProvider } from '../src/source-provider.ts';
 import { hashOf } from '../src/sources.ts';
 import { changeReport, cumulatedCoverage, productReport, runReport, toLcov, validateReport, type ReportContext } from '../src/report/index.ts';
 
-const schemaFile = ['migrations/0001-initial.sql', 'schema.sql'].map((f) => path.join(packageDir, 'bench', 'sql', f)).find((f) => fs.existsSync(f))!;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-report-'));
 const data = path.join(dir, 'pg');
 const port = 56000 + Math.floor(Math.random() * 2000);
@@ -102,7 +101,7 @@ before(async () => {
   execFileSync(path.join(bin, 'pg_ctl'), ['start', '-D', data, '-l', path.join(dir, 'log'), '-w', '-s', '-o', `-p ${port} -k ${dir} -c listen_addresses=''`], { stdio: 'ignore', env });
   execFileSync(path.join(bin, 'createdb'), ['-h', dir, '-p', String(port), '-U', 'bench', 'bench'], { stdio: 'ignore', env });
   pool = new pg.Pool({ host: dir, port, user: 'bench', database: 'bench', max: 4 });
-  await pool.query(fs.readFileSync(schemaFile, 'utf8'));
+  for (const m of listMigrations()) await pool.query(fs.readFileSync(m.file, 'utf8'));
   ids = await seed();
 });
 
@@ -143,6 +142,20 @@ test('les rapports d un changement et d un produit sont valides ; le produit ren
   assert.deepEqual([p.summary.journeys, p.summary.deviations, p.summary.notReplayed], [2, 1, 1]);
   const liste = p.journeys.find((j) => j.name === 'liste')!;
   assert.deepEqual([liste.outcome, liste.run, liste.capture], ['notReplayed', null, ids.references[1]]);
+  assert.deepEqual([liste.nature, liste.intent, liste.walkthrough.map((w) => w.label)], ['other', null, [null, null]]);
+});
+
+test('un parcours nominal porte dans le rapport son action et ses pas lisibles, avec l écran d un pas', async () => {
+  const intent = "Pour ajouter une note, l'utilisateur ouvre le carnet puis choisit Ajouter";
+  await pool.query("update journey set nature = 'nominal', intent = $1, step_labels = $2 where name = 'creation-note'", [intent, JSON.stringify(['Ouvrir le carnet', 'Ajouter une note'])]);
+  await pool.query("insert into step_screen (capture_id, ordinal, jpeg, width, height) select r.capture_id, 2, '\\xffd8'::bytea, 1100, 800 from run r where r.id = $1", [ids.run]);
+  const r = await runReport(ctx(), ids.run);
+  assert.deepEqual(validateReport(r), []);
+  const j = r.journeys[0];
+  assert.deepEqual([j.nature, j.intent], ['nominal', intent]);
+  assert.deepEqual(j.walkthrough.map((w) => [w.ordinal, w.label, w.action]), [[1, 'Ouvrir le carnet', 'aller à /'], [2, 'Ajouter une note', 'cliquer sur button « Ajouter »']]);
+  assert.equal(j.walkthrough[0].screen, null);
+  assert.equal(j.walkthrough[1].screen?.link, '/api/v1/projects/notes/journeys/creation-note/steps/2/screen');
 });
 
 test('couverture cumulée : trois classes, script jamais chargé compté, ligne d une version antérieure reportée', async () => {

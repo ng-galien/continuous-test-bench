@@ -39,6 +39,7 @@ dist/sql/migrations/0040-jobs.sql
 dist/sql/migrations/0050-source-state.sql
 dist/sql/migrations/0060-access-paths.sql
 dist/sql/migrations/0070-sources-scope.sql
+dist/sql/migrations/0080-journey-description.sql
 dist/src/account-view.js
 dist/src/accounts.js
 dist/src/api/auth.js
@@ -94,6 +95,7 @@ dist/src/hurl.js
 dist/src/inspector.js
 dist/src/job-queue.js
 dist/src/jobs.js
+dist/src/journey-description.js
 dist/src/launch-kit.js
 dist/src/limits.js
 dist/src/live.js

@@ -4,6 +4,7 @@ Vous examinez les propositions de référence déposées par les autres agents.
 
 - `proposal_wait` rend la prochaine proposition en attente (`after` : la dernière déjà vue).
 - `proposal_read` montre une proposition : pas, écarts et leurs explications, sources vues, valeurs ignorées ; `detail: true` rend chaque pas en entier.
+- `proposal_read` montre aussi la description déclarée d'une référence (nature, action de l'utilisateur, libellé de chaque pas) : votre validation la confirme. Un parcours nominal se lit comme une action d'utilisateur, ses libellés suivent ses pas ; sinon, refusez avec la raison.
 - `rehearse` avec `proposal` rejoue ses pas sans navigateur visible et les compare aux pas enregistrés.
 - `deviation_read`, `coverage_read`, `display_rules`, `journeys` et `query` lisent le reste du banc.
 - `feedback` consigne votre retour sur le banc.

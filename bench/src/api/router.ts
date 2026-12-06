@@ -35,8 +35,8 @@ export class Reply {
 /** Réponse en texte d'un type de contenu donné (XML, LCOV). */
 export class RawReply {
   contentType: string;
-  text: string;
-  constructor(contentType: string, text: string) {
+  text: string | Uint8Array;
+  constructor(contentType: string, text: string | Uint8Array) {
     this.contentType = contentType;
     this.text = text;
   }

@@ -1,7 +1,11 @@
+import { BenchError } from '../../common.ts';
+import { applyDescription, screenOf, type DescriptionVia } from '../../journey-description.ts';
 import { listJourneys } from '../../readings.ts';
 import { iso, isoOf, type ApiDb } from '../db.ts';
-import { notFound } from '../errors.ts';
+import { ApiError, notFound } from '../errors.ts';
 import { decodeCursor, pageOf } from '../pagination.ts';
+import { RawReply } from '../router.ts';
+import { requireWriter } from '../write.ts';
 import { projectId } from './catalog.ts';
 
 /** Parcours d'un projet, désignés par (projet, nom), et leurs références. */
@@ -27,7 +31,60 @@ async function journeysOf(db: ApiDb, project: string) {
             seenBy: r.seen_by_reference ? { capture: r.seen_by_reference.capture, run: r.seen_by_reference.run ?? null, at: iso(r.seen_by_reference.at) } : null,
           },
     pendingProposals: Number(r.pending_proposals ?? 0),
+    nature: r.nature,
+    intent: r.intent ?? null,
+    walkthrough: r.walkthrough,
   }));
+}
+
+/** Parcours de plusieurs projets, ceux d'un produit quand il est nommé. */
+export async function journeysIn(db: ApiDb, filter: { product: string | null; project: string | null }) {
+  const { rows } = await db.pool.query<{ name: string }>(
+    `select x.name from project x where x.retired_at is null and ($2::text is null or x.name = $2)
+        and ($1::text is null or exists (select 1 from product_project px join product p on p.id = px.product_id where px.project_id = x.id and p.name = $1 and p.retired_at is null))
+      order by x.name`,
+    [filter.product, filter.project],
+  );
+  if (filter.project && !rows.length) throw notFound(`Projet inconnu : ${filter.project}.`);
+  if (filter.product) {
+    const { rows: found } = await db.pool.query('select 1 from product where name = $1 and retired_at is null', [filter.product]);
+    if (!found.length) throw notFound(`Produit inconnu : ${filter.product}.`);
+  }
+  return (await Promise.all(rows.map((r) => journeysOf(db, r.name)))).flat();
+}
+
+const admitted = ['nature', 'intent', 'steps', 'by'];
+
+/** Change la description d'un parcours (nature, phrase, libellés) ; mêmes contrôles que ctb describe ; rend le parcours décrit. */
+export async function describeJourney(db: ApiDb, project: string, name: string, body: unknown, token: { label: string; id: number | null } | null, via: DescriptionVia) {
+  if (body === undefined || body === null || typeof body !== 'object' || Array.isArray(body)) throw new ApiError('invalid_body', `Corps JSON attendu : ${admitted.join(', ')}.`);
+  const unknown = Object.keys(body).filter((k) => !admitted.includes(k));
+  if (unknown.length) throw new ApiError('invalid_body', `Champs inconnus : ${unknown.join(', ')}. Champs admis : ${admitted.join(', ')}.`, { unknown });
+  const b = body as Record<string, unknown>;
+  if (typeof b.by !== 'string' || !b.by.trim()) throw new ApiError('invalid_body', 'by : nom de qui change la description, obligatoire.');
+  const id = await projectId(db, project);
+  const writer = requireWriter(db.writer);
+  try {
+    await applyDescription(writer, id, name, { nature: b.nature, intent: b.intent, labels: b.steps }, b.by, via, token ? { token: token.label } : {});
+  } catch (error) {
+    if (error instanceof BenchError) {
+      if (/^Parcours inconnu/.test(error.message)) throw notFound(`Parcours inconnu : ${name} dans ${project}.`);
+      throw new ApiError('invalid_body', error.message);
+    }
+    throw error;
+  }
+  return readJourney({ ...db, pool: writer }, project, name);
+}
+
+/** Écran d'un pas, copie du dernier rejeu propre d'un parcours nominal de navigateur. */
+export async function journeyScreen(db: ApiDb, project: string, name: string, ordinal: number) {
+  const shot = await screenOf(db.pool, project, name, ordinal);
+  if (!shot) throw notFound(`Aucun écran du pas ${ordinal} du parcours ${name} dans ${project}.`);
+  return shot;
+}
+
+export async function journeyScreenReply(db: ApiDb, project: string, name: string, ordinal: number) {
+  return new RawReply('image/jpeg', (await journeyScreen(db, project, name, ordinal)).jpeg);
 }
 
 export async function listProjectJourneys(db: ApiDb, project: string, cursor: string | null, limit: number) {

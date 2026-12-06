@@ -75,8 +75,14 @@ const journey = obj(
     fromCause: obj({ files: strs, deviationCount: int, steps: ints, byMeasure: { type: 'object' }, first: { type: 'object' }, ids: ints }),
     display: obj({ defects: int, steps: ints }),
     link: str,
+    nature: { enum: ['nominal', 'other'] },
+    intent: nullable(str),
+    walkthrough: {
+      type: 'array',
+      items: obj({ ordinal: int, label: nullable(str), action: str, screen: nullable(obj({ capture: int, width: int, height: int, link: str })) }),
+    },
   },
-  ['project', 'name', 'title', 'unit', 'outcome', 'run', 'reference', 'capture', 'durationMs', 'steps', 'deviations', 'link'],
+  ['project', 'name', 'title', 'unit', 'outcome', 'run', 'reference', 'capture', 'durationMs', 'steps', 'deviations', 'link', 'nature', 'intent', 'walkthrough'],
 );
 
 const coverageFile = obj({

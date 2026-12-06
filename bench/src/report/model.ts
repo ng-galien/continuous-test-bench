@@ -1,3 +1,4 @@
+import type { Nature, WalkthroughStep } from '../journey-description.ts';
 /** Contrat du rapport de test et de couverture du banc, format « ctb-report/1 ». */
 
 export const reportFormat = 'ctb-report/1';
@@ -93,6 +94,12 @@ export type ReportJourney = {
   /** Défauts d'affichage mesurés pendant l'exécution et pas qui en portent ; absent sans défaut. */
   display?: { defects: number; steps: number[] };
   link: string;
+  /** nominal : le parcours documente comment l'utilisateur accomplit une action ; other : variante, cas limite. */
+  nature: Nature;
+  /** Action de l'utilisateur en une phrase ; null pour un parcours sans phrase. */
+  intent: string | null;
+  /** Pas lisibles : libellé, action résumée, écran du dernier rejeu propre quand le banc en a une copie. */
+  walkthrough: WalkthroughStep[];
 };
 
 export type CoverageCounts = { lines: number; byStep: number; startupOnly: number; notAttested: number; exercised: number };

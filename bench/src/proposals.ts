@@ -13,12 +13,13 @@ import { accountOfText, HurlError, parseHurl, requestBlock, stripComment } from 
 import { accountSession, operatorHurl, withAccount } from './accounts.ts';
 import { journeyText, textCheck } from './thread.ts';
 import { accountLogin } from './account-view.ts';
-import { noRules, writtenIn } from './review.ts';
+import { noRules, proposalDescription, writtenIn } from './review.ts';
 import { hiddenValues, hideIn, loadSecrets, sensitiveNames } from './http.ts';
 export { awaitDecision, awaitProposal, capNote, decisionOf, maxWaitMs, writtenIn } from './review.ts';
 import { urlToSource } from './sources.ts';
 import { recordingVersions } from './sessions.ts';
 import { proposalUnit } from './products.ts';
+import { currentDescription, declaredDescription, type Description } from './journey-description.ts';
 
 /** Propositions en attente sur un parcours, pour prévenir un second proposant. */
 export async function pendingOn(b: Project, journey: string, except?: number) {
@@ -90,19 +91,24 @@ async function applyText(b: Project, s: ReturnType<typeof session>, text: string
   }
 }
 
-export async function proposeReference(b: Project, sessionId: string, agent: string, reason: string, text?: string, unit?: string, mission: number | null = null) {
+/** Description déclarée par le proposant d'une référence : nature, action de l'utilisateur, libellé de chaque pas. */
+export type Declared = { nature?: unknown; intent?: unknown; labels?: unknown };
+
+export async function proposeReference(b: Project, sessionId: string, agent: string, reason: string, text?: string, unit?: string, mission: number | null = null, declared: Declared = {}) {
   const s = session(b, sessionId);
   if (mission !== null) agent = s.agent;
   const assigned = await proposalUnit(b.pool, b.id, s.journey, unit);
   if (!reason?.trim()) throw new BenchError('Une raison est obligatoire.');
   if (!s.steps.length) throw new BenchError('La session ne contient aucun pas réussi.');
+  const description: Description = declaredDescription(declared, await currentDescription(b.pool, b.id, s.journey), s.steps.length);
   if (text !== undefined) await applyText(b, s, text);
   const definition: JourneyDefinition = { name: s.journey, title: s.title, variables: s.variables, ...(s.account ? { account: s.account } : {}), actions: s.steps.map((st) => st.action) };
   if (!validateJourney(definition)) throw new BenchError(`Parcours invalide : ${ajv.errorsText(validateJourney.errors)}`);
   const proposal = await one<{ id: number }>(
     b.pool,
-    `insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition, project_id, unit_id) values ($1, 'reference', $2, $3, $4, $5, $6, $7) returning id`,
-    [s.journey, s.captureId, agent || s.agent, reason, definition, b.id, assigned.id],
+    `insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition, project_id, unit_id, nature, intent, step_labels)
+     values ($1, 'reference', $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id`,
+    [s.journey, s.captureId, agent || s.agent, reason, definition, b.id, assigned.id, description.nature, description.intent, JSON.stringify(description.labels)],
   );
   if (mission !== null) await b.pool.query('update proposal set mission_id = $2 where id = $1', [proposal!.id, mission]);
   await event(b, 'proposal', { proposal: proposal!.id, journey: s.journey, actor: agent || s.agent, mission, detail: { kind: 'reference', steps: s.steps.length } });
@@ -112,9 +118,11 @@ export async function proposeReference(b: Project, sessionId: string, agent: str
     proposal: proposal!.id,
     status: 'pending',
     unit: assigned.name,
+    nature: description.nature,
+    ...(description.intent ? { intent: description.intent } : {}),
     ...(versions.mixed ? { codeVersions: versions.groups, warning: versions.note } : {}),
     ...pendingWarning(s.journey, await pendingOn(b, s.journey, proposal!.id)),
-    steps: definition.actions.map(describeAction),
+    steps: definition.actions.map((a, i) => (description.labels[i] ? `${description.labels[i]} · ${describeAction(a)}` : describeAction(a))),
     validation: `En attente de l'autorité : ctb validate ${proposal!.id} --by "<nom>" --reason "<raison>" (geste hors des outils des agents).`,
   };
 }
@@ -459,7 +467,7 @@ export async function proposalView(b: Project, id: number) {
   };
   const explainedCount = proposal.run_id ? deviations.filter((e) => e.explanation).reduce((n, e) => n + e.ids.length, 0) : 0;
   return {
-    proposal: { id: proposal.id, project: proposal.project, journey: proposal.journey_name, ...(proposal.definition?.account ? { account: proposal.definition.account, login: accountLogin(b.contract, proposal.definition.account) } : {}), kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at },
+    proposal: { id: proposal.id, project: proposal.project, journey: proposal.journey_name, ...(proposal.definition?.account ? { account: proposal.definition.account, login: accountLogin(b.contract, proposal.definition.account) } : {}), kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at, ...(proposal.kind === 'reference' ? { description: proposalDescription(proposal) } : {}) },
     ...(proposal.run_id ? { deviationCount: deviationIds.length, allExplained: explainedCount === deviationIds.length } : {}),
     checks,
     comparedTo: base,

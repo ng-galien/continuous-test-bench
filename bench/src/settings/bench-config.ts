@@ -130,7 +130,7 @@ export const benchConfigKeys = keys.map(({ key, env }) => ({ key, env: env ?? nu
 
 const portKeys = keys.filter((k) => k.key.startsWith('ports.')).map((k) => k.key);
 
-const validApiScopes = new Set(['bench:read', 'events:read', 'jobs:run', 'missions:manage', 'sources:read']);
+const validApiScopes = new Set(['bench:read', 'events:read', 'jobs:run', 'missions:manage', 'sources:read', 'journeys:write']);
 
 const expectedOf: Record<Kind, string> = {
   port: 'entier de 1 à 65535',

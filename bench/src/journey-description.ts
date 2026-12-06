@@ -1,0 +1,178 @@
+import type pg from 'pg';
+import { BenchError, insertEvent } from './common.ts';
+import { describeAction, type Action } from './driver.ts';
+
+/** Nature d'un parcours : nominal documente comment l'utilisateur accomplit une action ; other couvre variantes et cas limites. */
+export const natures = ['nominal', 'other'] as const;
+export type Nature = (typeof natures)[number];
+
+/** Description d'un parcours : nature, action de l'utilisateur en une phrase, libellé de chaque pas (null : sans libellé). */
+export type Description = { nature: Nature; intent: string | null; labels: (string | null)[] };
+
+/** Pas lisible d'un parcours, transmis partout où le banc transmet un parcours. */
+export type WalkthroughStep = {
+  ordinal: number;
+  label: string | null;
+  action: string;
+  screen: { capture: number; width: number; height: number; link: string } | null;
+};
+
+export type JourneyReading = { nature: Nature; intent: string | null; walkthrough: WalkthroughStep[] };
+
+/** Origine d'un changement de description, portée par l'événement journey-described. */
+export type DescriptionVia = 'validation' | 'cli' | 'api' | 'jsonrpc';
+
+const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+
+/**
+ * Contrôle une description pour un parcours de `steps` pas. nominal : phrase non vide et un libellé non vide par pas ;
+ * other : phrase et libellés facultatifs. Un libellé en trop est refusé ; des libellés manquants sont complétés de null pour other.
+ */
+export function checkDescription(input: { nature?: unknown; intent?: unknown; labels?: unknown }, steps: number): Description {
+  if (!natures.includes(input.nature as Nature)) throw new BenchError(`nature : nominal ou other, pas ${JSON.stringify(input.nature ?? null)}.`);
+  const nature = input.nature as Nature;
+  if (input.intent !== undefined && input.intent !== null && typeof input.intent !== 'string') throw new BenchError('intent : une phrase.');
+  const intent = text(input.intent);
+  const given = input.labels ?? [];
+  if (!Array.isArray(given) || given.some((l) => l !== null && typeof l !== 'string')) throw new BenchError('steps : liste de libellés, un par pas, dans l\'ordre.');
+  if (given.length > steps) throw new BenchError(`steps : ${given.length} libellés pour un parcours de ${steps} pas.`);
+  const labels = Array.from({ length: steps }, (_, i) => text(given[i]));
+  if (nature === 'nominal') {
+    if (!intent) throw new BenchError('Un parcours nominal porte l\'action de l\'utilisateur en une phrase (intent), par exemple « Pour retrouver une opération, l\'utilisateur cherche son libellé dans le journal ».');
+    const missing = labels.flatMap((l, i) => (l ? [] : [i + 1]));
+    if (missing.length) throw new BenchError(`Un parcours nominal porte un libellé lisible pour chacun de ses ${steps} pas (steps) ; sans libellé : pas ${missing.join(', ')}.`);
+  }
+  return { nature, intent, labels };
+}
+
+type Current = { nature: Nature; intent: string | null; step_labels: (string | null)[]; steps: number };
+
+/**
+ * Description déclarée par une proposition de référence de `steps` pas. Sans nature : un parcours nouveau est other, un
+ * parcours existant garde sa description quand son nombre de pas ne change pas. Une phrase ou des libellés absents
+ * reprennent ceux du parcours existant au même nombre de pas.
+ */
+export function declaredDescription(input: { nature?: unknown; intent?: unknown; labels?: unknown }, existing: Current | null, steps: number): Description {
+  const same = existing && existing.steps === steps ? existing : null;
+  const nature = input.nature ?? existing?.nature ?? 'other';
+  const intent = input.intent ?? existing?.intent ?? null;
+  const labels = input.labels ?? same?.step_labels;
+  try {
+    return checkDescription({ nature, intent, labels }, steps);
+  } catch (error) {
+    if (existing?.nature === 'nominal' && input.labels === undefined && existing.steps !== steps) {
+      throw new BenchError(`Le parcours est nominal et passe de ${existing.steps} à ${steps} pas : déclarez les libellés des ${steps} pas (steps), ou nature other.`);
+    }
+    throw error;
+  }
+}
+
+/** Description courante d'un parcours et son nombre de pas ; null pour un parcours inconnu. */
+export async function currentDescription(pool: Pick<pg.Pool, 'query'>, project: number, name: string): Promise<(Current & { id: number }) | null> {
+  const { rows } = await pool.query(
+    `select id, nature, intent, step_labels, jsonb_array_length(definition->'actions') as steps from journey where project_id = $1 and name = $2`,
+    [project, name],
+  );
+  return rows[0] ? { ...rows[0], steps: Number(rows[0].steps) } : null;
+}
+
+/** Adresse de l'écran d'un pas dans l'API d'intégration. */
+export const screenLink = (project: string, journey: string, ordinal: number) =>
+  `/api/v1/projects/${encodeURIComponent(project)}/journeys/${encodeURIComponent(journey)}/steps/${ordinal}/screen`;
+
+/** Nature, phrase et pas lisibles de parcours désignés par leur identifiant, avec l'écran de chaque pas quand le banc en a une copie. */
+export async function readings(pool: Pick<pg.Pool, 'query'>, journeyIds: number[]): Promise<Map<number, JourneyReading>> {
+  const out = new Map<number, JourneyReading>();
+  if (!journeyIds.length) return out;
+  const [{ rows: steps }, { rows: screens }] = await Promise.all([
+    pool.query(
+      `select j.id, j.name, x.name as project, j.nature, j.intent, j.step_labels, a.ordinal::int as ordinal, a.action
+         from journey j join project x on x.id = j.project_id
+         cross join lateral jsonb_array_elements(j.definition->'actions') with ordinality as a(action, ordinal)
+        where j.id = any($1::int[]) order by j.id, a.ordinal`,
+      [journeyIds],
+    ),
+    pool.query(
+      `select c.journey_id, s.capture_id, s.ordinal, s.width, s.height from step_screen s join capture c on c.id = s.capture_id
+        where c.journey_id = any($1::int[]) and s.capture_id = (select max(t.capture_id) from step_screen t join capture d on d.id = t.capture_id where d.journey_id = c.journey_id)`,
+      [journeyIds],
+    ),
+  ]);
+  const shot = new Map(screens.map((s: any) => [`${s.journey_id}:${s.ordinal}`, s]));
+  for (const r of steps as any[]) {
+    let entry = out.get(r.id);
+    if (!entry) {
+      entry = { nature: r.nature, intent: r.intent ?? null, walkthrough: [] };
+      out.set(r.id, entry);
+    }
+    const s: any = shot.get(`${r.id}:${r.ordinal}`);
+    entry.walkthrough.push({
+      ordinal: r.ordinal,
+      label: (r.step_labels as (string | null)[])[r.ordinal - 1] ?? null,
+      action: describeAction(r.action as Action),
+      screen: s ? { capture: s.capture_id, width: s.width, height: s.height, link: screenLink(r.project, r.name, r.ordinal) } : null,
+    });
+  }
+  return out;
+}
+
+/** Lecture d'un parcours désigné par projet et nom ; null pour un parcours inconnu. */
+export async function readingOf(pool: Pick<pg.Pool, 'query'>, project: string, name: string): Promise<(JourneyReading & { id: number }) | null> {
+  const { rows } = await pool.query('select j.id from journey j join project x on x.id = j.project_id where x.name = $1 and j.name = $2', [project, name]);
+  if (!rows[0]) return null;
+  const r = (await readings(pool, [rows[0].id])).get(rows[0].id);
+  return r ? { id: rows[0].id, ...r } : null;
+}
+
+/** Applique une description à un parcours et publie journey-described ; même contrôle pour chaque voie. */
+export async function applyDescription(
+  pool: Pick<pg.Pool, 'query'>,
+  project: number,
+  name: string,
+  input: { nature?: unknown; intent?: unknown; labels?: unknown },
+  by: string,
+  via: DescriptionVia,
+  extra: Record<string, unknown> = {},
+): Promise<Description> {
+  if (!by?.trim()) throw new BenchError('by : le nom de qui change la description est obligatoire.');
+  const current = await currentDescription(pool, project, name);
+  if (!current) throw new BenchError(`Parcours inconnu : ${name}.`);
+  const description = checkDescription(
+    { nature: input.nature, intent: input.intent === undefined ? current.intent : input.intent, labels: input.labels === undefined ? current.step_labels : input.labels },
+    current.steps,
+  );
+  await pool.query('update journey set nature = $2, intent = $3, step_labels = $4 where id = $1', [current.id, description.nature, description.intent, JSON.stringify(description.labels)]);
+  await insertEvent(pool, project, 'journey-described', {
+    journey: name,
+    actor: by.trim(),
+    detail: { nature: description.nature, intent: description.intent, steps: current.steps, previous: { nature: current.nature, intent: current.intent }, via, ...extra },
+  });
+  return description;
+}
+
+/** Garde les écrans de pas du dernier rejeu propre d'un parcours : ceux de `capture` s'il est propre, sinon les précédents. */
+export async function keepScreens(pool: Pick<pg.Pool, 'query'>, journeyId: number, capture: number, clean: boolean) {
+  if (clean) {
+    await pool.query('delete from step_screen s using capture c where c.id = s.capture_id and c.journey_id = $1 and s.capture_id <> $2', [journeyId, capture]);
+  } else {
+    await pool.query('delete from step_screen where capture_id = $1', [capture]);
+  }
+}
+
+export async function saveScreen(pool: Pick<pg.Pool, 'query'>, capture: number, ordinal: number, shot: { jpeg: Uint8Array; width: number; height: number }) {
+  await pool.query(
+    'insert into step_screen (capture_id, ordinal, jpeg, width, height) values ($1, $2, $3, $4, $5) on conflict (capture_id, ordinal) do update set jpeg = excluded.jpeg, width = excluded.width, height = excluded.height',
+    [capture, ordinal, Buffer.from(shot.jpeg), shot.width, shot.height],
+  );
+}
+
+/** Écran d'un pas d'un parcours, du dernier rejeu propre qui en a ; null sans copie. */
+export async function screenOf(pool: Pick<pg.Pool, 'query'>, project: string, name: string, ordinal: number) {
+  const { rows } = await pool.query(
+    `select s.capture_id, s.jpeg, s.width, s.height from step_screen s join capture c on c.id = s.capture_id
+       join journey j on j.id = c.journey_id join project x on x.id = j.project_id
+      where x.name = $1 and j.name = $2 and s.ordinal = $3 order by s.capture_id desc limit 1`,
+    [project, name, ordinal],
+  );
+  return rows[0] ? { capture: rows[0].capture_id as number, jpeg: rows[0].jpeg as Buffer, width: rows[0].width as number, height: rows[0].height as number } : null;
+}

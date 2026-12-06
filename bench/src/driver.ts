@@ -47,6 +47,8 @@ export interface Runner {
   step(options: StepOptions): Promise<StepResult>;
   /** Mesure l'affichage de la page pilotée ; absent pour un pilote sans page. */
   display?(config: DisplayConfig): Promise<DisplayResult>;
+  /** Copie de la fenêtre pilotée (jpeg) ; absent pour un pilote sans page. */
+  shot?(): Promise<{ jpeg: Uint8Array; width: number; height: number }>;
   /** Images de la page pilotée ; null pour un pilote sans page. */
   frames(): FrameSource | null;
   observe(): Promise<unknown>;
