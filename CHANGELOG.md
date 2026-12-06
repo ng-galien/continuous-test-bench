@@ -6,6 +6,7 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 
 ### Ajouté
 
+- Parcours nominaux : nature `nominal` ou `other`, action de l'utilisateur en une phrase et libellé de chaque pas, déclarés à la proposition d'une référence et confirmés à sa validation ; écran de chaque pas du dernier rejeu propre d'un nominal de navigateur ; `ctb describe`, `POST /projects/{project}/journeys/{name}/description`, méthodes JSON-RPC `journeys.list`, `journeys.get`, `journeys.screen`, `journeys.describe`, portée `journeys:write`, événement `journey-described` ; champs `nature`, `intent`, `walkthrough` dans la liste des parcours, l'API et `ctb-report/1` ; séparation des nominaux à l'écran de suivi.
 - Paquet construit : `npm run build` produit `dist/` en JavaScript avec ses ressources (migrations SQL, page de l'écran, schémas, rôles) ; le binaire `ctb` du paquet est `dist/bin/ctb.js`.
 - Liste exacte des fichiers du paquet contrôlée par `npm run package:files` contre `scripts/package-files.txt`.
 - Porte du code du banc (typage, tests du banc fichier par fichier, règles d'architecture, construction, fichiers du paquet) : `node scripts/gate.ts` en local, workflow « Code du banc » en CI.

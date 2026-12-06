@@ -33,6 +33,8 @@ Son état est `created`, `running` (dès son premier appel), `ended` (acte de fi
 | `responder` | `change_response`, `replay`, `propose_replacement`, sessions, `rehearse`, `proposal_read`, `proposal_withdraw`, lectures, `feedback` |
 | `maintainer` | `feedback_follow_up`, `product_baseline`, `change_response`, `proposal_read`, lectures, `feedback` |
 
+Un proposant déclare la nature du parcours dans `session_propose` (`nominal` avec `intent` et `steps`, ou `other`) ; le validateur la confirme en validant la référence. La description se change ensuite par `ctb describe` ou par l'API ([api.md](api.md#parcours-nominaux-et-description-dun-parcours)).
+
 Les lectures sont `journeys`, `deviation_read`, `coverage_read`, `display_rules`, `query` et `report` (rapport d'une exécution, d'un changement, d'une baseline ou d'un produit, le même que celui de l'API). La consigne de chaque rôle se trouve dans `bench/agent/roles/<rôle>.md` ; `mission_brief` et l'instruction du serveur rendent ce même texte.
 
 **Gardien.** Le banc passe toutes les 5 s :

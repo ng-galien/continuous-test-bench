@@ -32,7 +32,7 @@ Chaque variable a sa clé dans la configuration du banc (`api.*`, `reports.publi
 
 Hors de `127.0.0.1`, `::1` et `localhost`, le serveur refuse de démarrer tant qu'aucun jeton actif n'existe.
 
-La table des jetons est créée par la migration `bench/sql/migrations/0020-api.sql`. Sans elle, les routes protégées rendent `503 token_store_missing`. La table des tâches et les portées `jobs:run` et `missions:manage` viennent de `0040-jobs.sql` ; la portée `sources:read` vient de `0070-sources-scope.sql`.
+La table des jetons est créée par la migration `bench/sql/migrations/0020-api.sql`. Sans elle, les routes protégées rendent `503 token_store_missing`. La table des tâches et les portées `jobs:run` et `missions:manage` viennent de `0040-jobs.sql` ; la portée `sources:read` vient de `0070-sources-scope.sql` ; la portée `journeys:write` vient de `0080-journey-description.sql`.
 
 ## Jetons
 
@@ -45,7 +45,7 @@ node bench/bin/api-token.ts revoke <id>
 
 Le jeton s'affiche une seule fois, à sa création ; la base n'en garde que l'empreinte SHA-256. On l'envoie dans l'en-tête `Authorization: Bearer <jeton>`.
 
-Sans `--scopes`, un jeton reçoit `bench:read` et `events:read`, et rien d'autre. `jobs:run`, `missions:manage` et `sources:read` se demandent en les nommant.
+Sans `--scopes`, un jeton reçoit `bench:read` et `events:read`, et rien d'autre. `jobs:run`, `missions:manage`, `sources:read` et `journeys:write` se demandent en les nommant.
 
 | Portée | Ouvre |
 |---|---|
@@ -54,6 +54,7 @@ Sans `--scopes`, un jeton reçoit `bench:read` et `events:read`, et rien d'autre
 | `jobs:run` | `POST /jobs/replay`, `POST /jobs/baseline` (une ligne `job`), `job.replay`, `job.baseline`, lecture des tâches |
 | `missions:manage` | `/missions` : création, lecture, arrêt, kit |
 | `sources:read` | `/projects/{project}/sources`, `/projects/{project}/sources/diff`, `source.list`, `source.read`, `source.diff` |
+| `journeys:write` | `POST /projects/{project}/journeys/{name}/description`, `journeys.describe` : description d'un parcours |
 
 `jobs:run` n'inscrit qu'une tâche : le banc seul rejoue ou lance la baseline, avec ses règles (une baseline à la fois par produit, plafonds de rejeux). Le libellé du jeton est le demandeur de la tâche, du rejeu et de la baseline.
 
@@ -75,6 +76,8 @@ La lecture des missions exige aussi `missions:manage`. Une mission dit quel agen
 | `GET /projects/{project}/journeys` | parcours d'un projet |
 | `GET /projects/{project}/journeys/{name}` | un parcours et ses références |
 | `GET /projects/{project}/journeys/{name}/references` | références d'un parcours |
+| `GET /projects/{project}/journeys/{name}/steps/{ordinal}/screen` | écran d'un pas (`image/jpeg`) ; `404` sans copie |
+| `POST /projects/{project}/journeys/{name}/description` `{nature, intent?, steps?, by}` | change la description d'un parcours (`journeys:write`) |
 | `GET /runs?project=&journey=&state=&change=` | exécutions |
 | `GET /runs/{id}` | une exécution, ses écarts groupés, ses propositions |
 | `GET /deviations?run=`, `/deviations/{id}` | écarts ; détail avec pas de référence, pas observé et trace |
@@ -101,6 +104,62 @@ Exécutions, changements, produits, baselines et tâches portent `links.report`,
 
 Un parcours se désigne par son projet et son nom. Toute ressource qui nomme un parcours le rend sous la forme `journey: {project, name}`. Le filtre `journey` s'emploie donc toujours avec `project`.
 
+## Parcours nominaux et description d'un parcours
+
+Chaque parcours a une **nature** : `nominal` quand il documente comment l'utilisateur accomplit une action du produit
+(une spec vivante, rejouée par le banc), `other` pour une variante, un cas limite ou une non-régression. Un parcours
+nominal porte l'action de l'utilisateur en une phrase (`intent`, « Pour retrouver une opération, l'utilisateur cherche son
+libellé dans le journal ») et un libellé lisible pour chacun de ses pas.
+
+Partout où le banc transmet un parcours — `GET /projects/{project}/journeys`, `/journeys/{name}`, `journeys.list`,
+`journeys.get`, chaque entrée `journeys` d'un rapport `ctb-report/1`, l'outil MCP `journeys` et `ctb journeys --json` —
+il ajoute trois champs ; les champs existants ne changent pas (`steps` reste le nombre de pas dans l'API, le tableau des
+résultats par pas dans le rapport) :
+
+| Champ | Valeur |
+|---|---|
+| `nature` | `"nominal"` ou `"other"` |
+| `intent` | phrase de l'action de l'utilisateur ; toujours présente pour un nominal, `null` ou une phrase pour un autre |
+| `walkthrough` | `[{ordinal, label, action, screen}]`, un élément par pas, dans l'ordre |
+| `walkthrough[].ordinal` | rang du pas, dès 1 ; même rang que `steps[].ordinal` du rapport |
+| `walkthrough[].label` | libellé lisible du pas ; toujours présent pour un nominal, `null` possible pour un autre |
+| `walkthrough[].action` | action résumée par le banc (« cliquer sur link « Autres » », « GET /api/budget ») |
+| `walkthrough[].screen` | `{capture, width, height, link}` ou `null` ; `link` est le chemin de la route d'écran sous `/api/v1` |
+
+```json
+{
+  "journey": { "project": "budget-operations", "name": "rechercher-une-operation" },
+  "nature": "nominal",
+  "intent": "Pour retrouver une opération, l'utilisateur cherche son libellé dans le journal",
+  "walkthrough": [
+    { "ordinal": 1, "label": "Ouvrir le journal des opérations", "action": "aller à /",
+      "screen": { "capture": 412, "width": 1100, "height": 800,
+                  "link": "/api/v1/projects/budget-operations/journeys/rechercher-une-operation/steps/1/screen" } }
+  ]
+}
+```
+
+**Écrans.** Le banc prend une copie de la fenêtre (`image/jpeg`, taille de la fenêtre de rejeu) après chaque pas d'un
+rejeu d'un parcours nominal de navigateur, et garde celles du dernier rejeu propre. Un parcours HTTP, un parcours
+`other` et un nominal jamais rejoué propre ont `screen: null`. Par l'uplink, l'image se lit par `journeys.screen`.
+
+**Qui fixe la description.** L'agent qui propose une référence la déclare (`session_propose` : `nature`, `intent`,
+`steps`) ; l'agent validateur la confirme en validant la proposition (`ctb validate`, nom distinct du proposant) : elle
+devient alors celle du parcours. Une proposition de remplacement rejoue les mêmes pas et ne change pas la description.
+Ensuite, une personne ou un outil la change sans autre validation : `ctb describe`, `POST …/description` ou
+`journeys.describe`. Les trois voies font les mêmes contrôles et rendent `400 invalid_body` (`-32602`) sur un refus :
+
+- `nature` obligatoire, `nominal` ou `other` ;
+- `intent` et `steps` absents gardent les valeurs courantes ; `steps` est la liste complète des libellés, dans l'ordre
+  (`null` : sans libellé) ; un libellé en trop est refusé ;
+- un `nominal` exige une phrase non vide et un libellé non vide pour chaque pas ;
+- `by`, le nom de qui change la description, est obligatoire ; il est l'acteur de l'événement, avec le libellé du jeton.
+
+**Événement `journey-described`.** Publié à chaque changement de description, à la validation d'une référence comprise :
+`journey: {project, name}`, `actor` (le `by` ou le validateur), `detail: {nature, intent, steps (nombre de pas),
+previous: {nature, intent}, via: "validation" | "cli" | "api" | "jsonrpc", token?}`. L'événement `validation` porte
+aussi `detail.nature`, la nature du parcours après la validation.
+
 ## Rapports
 
 `format` vaut `json` (défaut : rapport `ctb-report/1`, schéma à `/schemas/ctb-report`), `ctrf` (standard JSON CTRF, schéma à `/schemas/ctrf`), `coverage-summary` (résumé JSON compatible Istanbul + classes CTB, schéma à `/schemas/coverage-summary`), `junit` ou `cobertura` (`application/xml`), `lcov` (`text/plain`). Le contrat est décrit dans [rapports.md](rapports.md). Une exécution en cours rend `409 run_in_progress`.
@@ -120,6 +179,10 @@ Le serveur d'intégration expose un canal bidirectionnel RFC 6455 sur `ws://<hô
 | `commit.read` | `bench:read` | lecture d'un commit sur un `project` ou `product` |
 | `job.get` | `bench:read` | lecture d'une tâche par son identifiant (`id`) |
 | `proposals.list` | `bench:read` | liste des propositions (`project`, `journey`, `state`, `limit`, `cursor`) |
+| `journeys.list` | `bench:read` | parcours d'un `product` ou d'un `project` (ou de tous), forme `journey` : `{items: [...]}` |
+| `journeys.get` | `bench:read` | un parcours (`project`, `journey`) et ses références, forme `journey-detail` |
+| `journeys.screen` | `bench:read` | écran d'un pas (`project`, `journey`, `ordinal`) : `{contentType: "image/jpeg", encoding: "base64", width, height, capture, body}` ; `-32004` sans copie |
+| `journeys.describe` | `journeys:write` | change la description (`project`, `journey`, `nature`, `intent?`, `steps?`, `by`) ; rend le parcours décrit |
 | `job.replay` / `job.baseline` | `jobs:run` | inscription d'une tâche de rejeu ou de baseline (`idempotencyKey` facultative) |
 | `source.list` / `source.read` / `source.diff` | `sources:read` | fournisseur de sources en lecture seule (dépôt Git complet et versions CTB `source_blob`, diffs `staged`/`unstaged`) |
 
