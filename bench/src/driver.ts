@@ -40,6 +40,12 @@ export type StepOptions = {
   variables?: Record<string, string>;
   /** Reçoit l'identifiant de trace du pas avant l'action. */
   onTrace?: (traceId: string) => void;
+  /**
+   * Écran attendu après l'action (rejeu d'une référence) : le pilote de navigateur attend, au plus `screenWaitMs`, que
+   * l'adresse, l'arbre d'accessibilité et le texte de la page le satisfassent avant de mesurer le pas.
+   */
+  expectScreen?: (screen: { url: string; aria: string[]; text: string[] }) => boolean;
+  screenWaitMs?: number;
 };
 
 export interface Runner {

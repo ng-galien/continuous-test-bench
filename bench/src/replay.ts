@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { appLogOf, loadDisplay, restartWaitMs as restartWaitSetting, runTimeoutMs as runTimeoutSetting, stepTimeoutMs as stepTimeoutSetting } from './config.ts';
-import { checkInvariants, compareStep, type Deviation, type Measures, type Variables } from './compare.ts';
+import { appLogOf, browserScreenWaitMs, loadDisplay, restartWaitMs as restartWaitSetting, runTimeoutMs as runTimeoutSetting, stepTimeoutMs as stepTimeoutSetting } from './config.ts';
+import { checkInvariants, compareStep, screenMatches, type Deviation, type Measures, type Variables } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { actionTimeoutAfterCauseMs } from './browser.ts';
@@ -209,6 +209,7 @@ export async function replay(
               variables: { ...values, ...accountVars },
               hidden: hiddenNow(),
               onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
+              ...(kind === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, refCapture!.variables, values), screenWaitMs: browserScreenWaitMs() } : {}),
               ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
             }),
             Math.min(remaining, stepTimeoutMs),
@@ -623,6 +624,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
           variables: { ...values, ...accountVars },
           hidden: { ...hiddenValues(sensitive, values), ...accountVars },
           onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
+          ...(tab.kind === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, recordedVars, values), screenWaitMs: browserScreenWaitMs() } : {}),
         }),
         stepTimeoutMs,
       ).catch((e: Error) => {

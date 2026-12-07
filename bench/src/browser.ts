@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import type { Browser, BrowserContext, CDPSession, Page, Request } from 'playwright';
-import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, headlessSessions, type Contract } from './config.ts';
+import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserScreenWaitMs, headlessSessions, type Contract } from './config.ts';
 import type { Measures, NetworkEntry } from './compare.ts';
 import type { V8Script } from './coverage.ts';
 import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspector.ts';
@@ -96,6 +96,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const quietMs = browserQuietMs();
 const minWaitMs = browserMinWaitMs();
 export const actionTimeoutDefaultMs = 5000;
+/** Durée sans changement d'écran qui clôt un pas enregistré. */
+const stableScreenMs = 400;
 export const actionTimeoutAfterCauseMs = actionTimeoutAfterCauseSetting();
 
 type Tracked = { entry: NetworkEntry; started: number; request: Request };
@@ -122,6 +124,10 @@ class AppRequests {
   private releasing: Promise<void> | null = null;
   private turn: Promise<void> = Promise.resolve();
   private closed = false;
+  /** Requêtes retenues, pas encore rendues au réseau : la page attend encore leur réponse. */
+  waiting = 0;
+  /** Instant où la dernière requête retenue est partie. */
+  admittedAt = 0;
   private current: Holder = { traceId: null, keep: false, scripts: [] };
 
   constructor(cdp: CDPSession) {
@@ -136,7 +142,11 @@ class AppRequests {
     if (this.started) return;
     this.started = true;
     this.cdp.on('Fetch.requestPaused', (e: { requestId: string; networkId?: string }) => {
-      this.turn = this.turn.then(() => this.admit(e.requestId, e.networkId ?? e.requestId));
+      this.waiting++;
+      this.turn = this.turn.then(() => this.admit(e.requestId, e.networkId ?? e.requestId)).finally(() => {
+        this.waiting = Math.max(0, this.waiting - 1);
+        this.admittedAt = Date.now();
+      });
     });
     const done = (ok: boolean) => (e: { requestId: string }) => {
       if (!this.open.has(e.requestId)) return;
@@ -378,8 +388,8 @@ export class Tab implements Runner {
     const actionEnd = Date.now();
     await this.page.waitForLoadState('load', { timeout: 10000 }).catch(() => {});
     while (Date.now() < deadline) {
-      const quiet = Date.now() - this.lastActivity;
-      if (this.inflight === 0 && quiet >= quietMs && Date.now() - actionEnd >= minWaitMs) return;
+      const quiet = Date.now() - Math.max(this.lastActivity, this.requests.admittedAt);
+      if (this.inflight === 0 && this.requests.waiting === 0 && quiet >= quietMs && Date.now() - actionEnd >= minWaitMs) return;
       await sleep(10);
     }
   }
@@ -476,6 +486,39 @@ export class Tab implements Runner {
     this.tracedOrigin = origin;
   }
 
+  /**
+   * Attend, au plus `waitMs`, que l'écran de la page satisfasse `expected` : une application qui charge lentement (écran
+   * de chargement, requêtes encore à venir) est mesurée une fois son écran affiché, ses requêtes restant dans le pas.
+   */
+  private async awaitScreen(expected: (screen: { url: string; aria: string[]; text: string[] }) => boolean, waitMs: number): Promise<void> {
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline) {
+      if (expected(await this.measure())) return;
+      await sleep(Math.min(150, Math.max(0, deadline - Date.now())));
+      await this.settle();
+    }
+  }
+
+  /**
+   * Sans écran attendu (enregistrement) : attend, au plus `waitMs`, que l'écran ne change plus pendant `stableScreenMs`.
+   * Un écran de chargement suivi d'une requête que l'application n'a pas encore envoyée n'est pas pris pour l'écran du pas.
+   */
+  private async awaitStableScreen(waitMs: number): Promise<void> {
+    const deadline = Date.now() + waitMs;
+    const key = (m: { url: string; aria: string[]; text: string[] }) => JSON.stringify([m.url, m.aria, m.text]);
+    let last = key(await this.measure());
+    let since = Date.now();
+    while (Date.now() < deadline && Date.now() - since < stableScreenMs) {
+      await sleep(Math.min(100, Math.max(0, deadline - Date.now())));
+      await this.settle();
+      const now = key(await this.measure());
+      if (now !== last) {
+        last = now;
+        since = Date.now();
+      }
+    }
+  }
+
   async shot(): Promise<{ jpeg: Uint8Array; width: number; height: number }> {
     const size = this.page.viewportSize() ?? (await this.page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })));
     const jpeg = await this.page.screenshot({ type: 'jpeg', quality: 70, timeout: 5000 });
@@ -494,7 +537,7 @@ export class Tab implements Runner {
   }
 
   async step(options: StepOptions): Promise<StepResult> {
-    const { action: anyAction, contract, pool, server, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace } = options;
+    const { action: anyAction, contract, pool, server, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace, expectScreen, screenWaitMs = browserScreenWaitMs() } = options;
     const action = anyAction as BrowserAction;
     await this.requests.use(server, pool, contract);
     await this.traceOwnOrigin(contract.baseUrl);
@@ -517,6 +560,7 @@ export class Tab implements Runner {
       error = String((e as Error).message || e).split('\n')[0];
     }
     await this.settle();
+    if (!error && screenWaitMs > 0) await (expectScreen ? this.awaitScreen(expectScreen, screenWaitMs) : this.awaitStableScreen(screenWaitMs));
     const durationMs = Math.round(performance.now() - t0);
     const network = this.tracked.map((t) => ({ ...t.entry }));
     const appOrigin = new URL(contract.baseUrl).origin;

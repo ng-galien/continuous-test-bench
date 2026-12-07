@@ -119,7 +119,7 @@ test('réglages du moteur, des missions et de l\'API : valeurs d\'aujourd\'hui, 
   const d = loadBenchConfig({ env: {}, packageDir: pkg }).config;
   assert.deepEqual(d.replay, { parallel: 4, runTimeoutMs: 60000, stepTimeoutMs: 20000, restartWaitMs: 60000 });
   assert.deepEqual(d.sessions, { restartWaitMs: 15000, headless: false });
-  assert.deepEqual(d.browser, { quietMs: 60, minWaitMs: 40, actionTimeoutAfterCauseMs: 400 });
+  assert.deepEqual(d.browser, { quietMs: 60, minWaitMs: 40, actionTimeoutAfterCauseMs: 400, screenWaitMs: 5000 });
   assert.equal(d.limits.sessionCloseIdleMs, 1800000);
   assert.equal(d.limits.maxAgentSessions, 8);
   assert.equal(d.limits.maxAgentReplays, 4);

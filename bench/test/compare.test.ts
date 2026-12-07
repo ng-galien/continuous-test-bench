@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkInvariants, compareStep, type Measures } from '../src/compare.ts';
+import { checkInvariants, compareStep, screenMatches, type Measures } from '../src/compare.ts';
 import type { Invariants, Rules } from '../src/config.ts';
 
 const rules: Rules = {
@@ -164,4 +164,11 @@ test('un nœud sans rôle ni nom commun est retiré puis ajouté, pas apparié',
     deviations.map((d) => d.kind),
     ['removed', 'added'],
   );
+});
+
+test("écran attendu d'un pas : adresse, arbre et texte conformes, règles volatiles appliquées, réseau et durée ignorés", () => {
+  const ref = measures();
+  assert.equal(screenMatches(ref, measures({ aria: ref.aria.map((l) => l.replace('11:00:00', '12:34:56')), text: ref.text.map((l) => l.replace('11:00:00', '12:34:56')), network: [], durationMs: 9000 }), rules, {}, {}), true);
+  assert.equal(screenMatches(ref, measures({ aria: ['- paragraph: Ouverture du budget…'], text: ['Ouverture du budget…'] }), rules, {}, {}), false);
+  assert.equal(screenMatches(ref, measures({ url: 'http://127.0.0.1:4460/' }), rules, {}, {}), false);
 });

@@ -57,6 +57,8 @@ export const headlessSessions = () => c.sessions.headless;
 export const browserQuietMs = () => c.browser.quietMs;
 export const browserMinWaitMs = () => c.browser.minWaitMs;
 export const actionTimeoutAfterCauseMs = () => c.browser.actionTimeoutAfterCauseMs;
+/** Attente bornée de l'écran attendu d'un pas rejoué avant sa comparaison ; 0 la désactive. */
+export const browserScreenWaitMs = () => c.browser.screenWaitMs;
 /** Fermeture des sessions sans action depuis ce délai ; 0 la désactive. */
 export const sessionCloseIdleMs = () => c.limits.sessionCloseIdleMs;
 export const maxAgentSessions = () => c.limits.maxAgentSessions;

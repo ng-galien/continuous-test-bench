@@ -109,7 +109,7 @@ export const Journey = named('journey', 'Parcours enregistré, sa référence ac
   walkthrough: z.array(WalkthroughStep),
 }));
 
-export const DescriptionRequest = named('description-request', 'Description d\'un parcours : nominal exige intent et un libellé par pas ; intent et steps absents gardent les valeurs courantes.', z.object({
+export const DescriptionRequest = named('description-request', 'Description d\'un parcours : nominal exige intent et un libellé par pas ; intent et steps absents gardent les valeurs courantes ; intent null ou vide efface la phrase, un libellé null ou vide efface ce libellé.', z.object({
   nature: z.enum(['nominal', 'other']),
   intent: z.string().nullable().optional(),
   steps: z.array(z.string().nullable()).optional(),

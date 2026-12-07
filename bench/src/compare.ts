@@ -410,6 +410,15 @@ export function compareStep(ref: Measures, obs: Measures, rules: Rules, refVars:
   return out;
 }
 
+/** Écran d'un pas de navigateur conforme à la référence : adresse, arbre d'accessibilité et texte, règles volatiles appliquées. */
+export function screenMatches(ref: Pick<Measures, 'url' | 'aria' | 'text'>, obs: Pick<Measures, 'url' | 'aria' | 'text'>, rules: Rules, refVars: Variables, obsVars: Variables): boolean {
+  const out: StepComparison = { deviations: [], volatileIgnored: [] };
+  compareLines('url', [ref.url], [obs.url], rules, refVars, obsVars, out);
+  compareLines('aria', ref.aria, obs.aria, rules, refVars, obsVars, out);
+  compareLines('text', ref.text, obs.text, rules, refVars, obsVars, out);
+  return out.deviations.length === 0;
+}
+
 export function checkInvariants(m: Measures, inv: Invariants): Deviation[] {
   const breaches: Deviation[] = [];
   if (m.console.length > inv.consoleErrors.max) {

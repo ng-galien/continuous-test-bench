@@ -150,8 +150,11 @@ Ensuite, une personne ou un outil la change sans autre validation : `ctb describ
 `journeys.describe`. Les trois voies font les mêmes contrôles et rendent `400 invalid_body` (`-32602`) sur un refus :
 
 - `nature` obligatoire, `nominal` ou `other` ;
-- `intent` et `steps` absents gardent les valeurs courantes ; `steps` est la liste complète des libellés, dans l'ordre
-  (`null` : sans libellé) ; un libellé en trop est refusé ;
+- `intent` et `steps` absents gardent les valeurs courantes ; `steps` est la liste complète des libellés, dans l'ordre ;
+  un libellé en trop est refusé ;
+- `intent: null` ou `""` efface la phrase ; un libellé `null` ou `""` efface ce libellé. Pour repasser un parcours en
+  autre sans sa phrase, envoyer `{"nature": "other", "intent": null, "by": …}` ; avec `ctb describe`, `--intent ""` et
+  `--step "<n>="` ;
 - un `nominal` exige une phrase non vide et un libellé non vide pour chaque pas ;
 - `by`, le nom de qui change la description, est obligatoire ; il est l'acteur de l'événement, avec le libellé du jeton.
 
