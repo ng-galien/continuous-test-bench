@@ -7,6 +7,7 @@ import { describeAction } from './driver.ts';
 import type { HttpAction } from './http.ts';
 import { BenchError, capturedNames, insertEvent, type JourneyDefinition } from './common.ts';
 import { proposalUnit, unitsOf } from './products.ts';
+import { declaredDescription, type Description, type Nature } from './journey-description.ts';
 
 /** Geste de l'autorité et ses lectures : propositions en attente, attente d'une proposition ou d'une décision, validation, retrait. */
 
@@ -72,6 +73,10 @@ export async function decide(pool: pg.Pool, proposalId: number, decision: 'valid
       const def = proposal.definition as JourneyDefinition;
       const units = await unitsOf(client, proposal.project_id);
       const unit = await proposalUnit(client, proposal.project_id, def.name, units.find((u) => u.id === proposal.unit_id)?.name);
+      const found = (
+        await client.query(`select nature, intent, step_labels, jsonb_array_length(definition->'actions') as steps from journey where name = $1 and project_id = $2`, [def.name, proposal.project_id])
+      ).rows[0];
+      const prior = found ? { nature: found.nature as Nature, intent: found.intent as string | null, step_labels: found.step_labels as (string | null)[], steps: Number(found.steps) } : null;
       const journey = (
         await client.query(
           `insert into journey (name, title, definition, project_id, account, unit_id) values ($1, $2, $3, $4, $5, $6)
@@ -82,9 +87,13 @@ export async function decide(pool: pg.Pool, proposalId: number, decision: 'valid
       ).rows[0];
       if (!journey) throw new BenchError(`Le nom de parcours ${def.name} est pris par un autre projet.`);
       if (proposal.kind === 'reference') {
-        const previous = (await client.query('select nature, intent from journey where id = $1', [journey.id])).rows[0];
-        await client.query('update journey set nature = $2, intent = $3, step_labels = $4 where id = $1', [journey.id, proposal.nature, proposal.intent, JSON.stringify(proposal.step_labels)]);
-        described = { nature: proposal.nature, intent: proposal.intent, steps: def.actions.length, previous, via: 'validation' };
+        const previous = prior ? { nature: prior.nature, intent: prior.intent } : { nature: 'other', intent: null };
+        // Une proposition sans description déclarée laisse celle du parcours, selon la règle du nombre de pas.
+        const applied: Description = proposal.described
+          ? { nature: proposal.nature, intent: proposal.intent, labels: proposal.step_labels }
+          : declaredDescription({}, prior, def.actions.length);
+        await client.query('update journey set nature = $2, intent = $3, step_labels = $4 where id = $1', [journey.id, applied.nature, applied.intent, JSON.stringify(applied.labels)]);
+        described = { nature: applied.nature, intent: applied.intent, steps: def.actions.length, previous, via: 'validation' };
       }
       nature = (await client.query('select nature from journey where id = $1', [journey.id])).rows[0].nature;
       await client.query('update capture set journey_id = $2 where id = $1', [proposal.capture_id, journey.id]);
@@ -215,9 +224,9 @@ export async function proposalDetail(pool: pg.Pool, rules: Rules, id: number) {
   };
 }
 
-/** Description déclarée par une proposition de référence, appliquée au parcours à sa validation. */
-export function proposalDescription(p: { nature: string; intent: string | null; step_labels: (string | null)[] }) {
-  return { nature: p.nature, intent: p.intent ?? null, steps: p.step_labels ?? [] };
+/** Description déclarée par une proposition de référence, appliquée au parcours à sa validation ; null sans déclaration. */
+export function proposalDescription(p: { nature: string; intent: string | null; step_labels: (string | null)[]; described?: boolean }) {
+  return p.described ? { nature: p.nature, intent: p.intent ?? null, steps: p.step_labels ?? [] } : null;
 }
 
 /** Propositions en attente, d'un projet ou de tous (project nul). */

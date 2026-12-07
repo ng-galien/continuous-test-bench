@@ -164,6 +164,7 @@ export async function replay(
     const notExecuted: string[] = [];
     const coverageMissing: { step: number; action: string; reason: string }[] = [];
     const visited: string[] = [];
+    const screenWait = screenWaitBudget();
     try {
       if (initialAbort) {
         outcome = 'interrupted';
@@ -209,7 +210,7 @@ export async function replay(
               variables: { ...values, ...accountVars },
               hidden: hiddenNow(),
               onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
-              ...(kind === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, refCapture!.variables, values), screenWaitMs: browserScreenWaitMs() } : {}),
+              ...(kind === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, refCapture!.variables, values), screenWaitMs: screenWait.left() } : {}),
               ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
             }),
             Math.min(remaining, stepTimeoutMs),
@@ -224,6 +225,7 @@ export async function replay(
           return null;
         });
         b.downWaiters = b.downWaiters.filter((w) => w !== down);
+        if (step && step !== 'down') screenWait.spend(step.screen);
         if (!step) {
           outcome = 'error';
           b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error });
@@ -267,8 +269,9 @@ export async function replay(
         const measured = display && tab.display ? await tab.display(display) : undefined;
         const defects = await saveDisplay(b.pool, capture!.id, ref.ordinal, measured);
         if (nominal && tab.shot) {
+          // Une copie ou une écriture d'écran manquée laisse le rejeu aller à son résultat.
           const shot = await withTimeout(tab.shot(), 8000).catch(() => null);
-          if (shot) await saveScreen(b.pool, capture!.id, ref.ordinal, shot);
+          if (shot) await saveScreen(b.pool, capture!.id, ref.ordinal, shot).catch(() => {});
         }
         const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured, ref.action as HttpAction);
         for (const d of hideIn([...comparison.deviations, ...breaches], hidden)) deviations.push({ ...base, ...d });
@@ -360,7 +363,7 @@ export async function replay(
     }
     await b.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1', [run!.id, outcome, error]);
     await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, hideIn(values, hiddenNow())]);
-    if ((journey as { nature?: string }).nature === 'nominal') await keepScreens(b.pool, journey.id, capture!.id, outcome === 'clean');
+    if ((journey as { nature?: string }).nature === 'nominal') await keepScreens(b.pool, journey.id, capture!.id, outcome === 'clean').catch(() => {});
     if (outcome === 'clean' && !coverageMissing.length) await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
     await event(b, 'replay-finished', {
       run: run!.id, change: options.change?.id, journey: journeyName,
@@ -437,6 +440,23 @@ async function newTarget(b: Project): Promise<boolean> {
 const unreachableErrors = /ERR_CONNECTION_(REFUSED|RESET|CLOSED)|ERR_EMPTY_RESPONSE/;
 
 /** Signe, dans les mesures d'un pas, que l'application ne répondait pas : page d'erreur du navigateur ou connexion refusée. */
+/**
+ * Attente de l'écran attendu sur une exécution : `browser.screenWaitMs` au total pour tous ses pas ; après un pas dont
+ * l'écran n'a pas rejoint la référence, les pas suivants ne l'attendent plus et se comparent aussitôt.
+ */
+export function screenWaitBudget(total = browserScreenWaitMs()) {
+  let left = total;
+  let missed = false;
+  return {
+    left: () => (missed ? 0 : Math.max(0, left)),
+    spend(screen: { matched: boolean; waitedMs: number } | undefined) {
+      if (!screen) return;
+      left -= screen.waitedMs;
+      if (!screen.matched) missed = true;
+    },
+  };
+}
+
 export function unreachableIn(measures: Pick<Measures, 'url' | 'network'>, error: string | null): string | null {
   const failed = measures.network.find((n) => n.failure && unreachableErrors.test(n.failure));
   if (failed) return `${failed.method} ${failed.path} → ${failed.failure}`;
@@ -608,6 +628,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   const changedFiles = await designation.sinceCapture(b, captureId);
   const earlierChanged: { file: string; function: string; lines: number[]; step: number }[] = [];
   const visited: string[] = [];
+  const screenWait = screenWaitBudget();
   let outcome: 'clean' | 'deviations' | 'failed' | 'error' = 'clean';
   let error: string | null = null;
   try {
@@ -624,13 +645,14 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
           variables: { ...values, ...accountVars },
           hidden: { ...hiddenValues(sensitive, values), ...accountVars },
           onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
-          ...(tab.kind === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, recordedVars, values), screenWaitMs: browserScreenWaitMs() } : {}),
+          ...(tab.kind === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, recordedVars, values), screenWaitMs: screenWait.left() } : {}),
         }),
         stepTimeoutMs,
       ).catch((e: Error) => {
         error = `pas ${ref.ordinal} (${describeAction(ref.action)}) : ${e.message}`;
         return null;
       });
+      if (step) screenWait.spend(step.screen);
       if (!step) {
         outcome = 'error';
         b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error });

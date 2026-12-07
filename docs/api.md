@@ -140,12 +140,14 @@ résultats par pas dans le rapport) :
 ```
 
 **Écrans.** Le banc prend une copie de la fenêtre (`image/jpeg`, taille de la fenêtre de rejeu) après chaque pas d'un
-rejeu d'un parcours nominal de navigateur, et garde celles du dernier rejeu propre. Un parcours HTTP, un parcours
-`other` et un nominal jamais rejoué propre ont `screen: null`. Par l'uplink, l'image se lit par `journeys.screen`.
+rejeu d'un parcours nominal de navigateur ; seules celles du dernier rejeu propre de la référence active se montrent,
+jamais celles d'un rejeu en cours ou en écart. Un parcours HTTP, un parcours `other` et un nominal jamais rejoué
+propre sur sa référence active ont `screen: null`. Par l'uplink, l'image se lit par `journeys.screen`.
 
 **Qui fixe la description.** L'agent qui propose une référence la déclare (`session_propose` : `nature`, `intent`,
 `steps`) ; l'agent validateur la confirme en validant la proposition (`ctb validate`, nom distinct du proposant) : elle
-devient alors celle du parcours. Une proposition de remplacement rejoue les mêmes pas et ne change pas la description.
+devient alors celle du parcours. Une proposition qui ne déclare rien laisse à sa validation la description courante du
+parcours (gardée au même nombre de pas). Une proposition de remplacement rejoue les mêmes pas et ne change pas la description.
 Ensuite, une personne ou un outil la change sans autre validation : `ctb describe`, `POST …/description` ou
 `journeys.describe`. Les trois voies font les mêmes contrôles et rendent `400 invalid_body` (`-32602`) sur un refus :
 

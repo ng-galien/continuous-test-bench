@@ -158,7 +158,7 @@ export function routes(options: RouteOptions): Route<ApiDb>[] {
     },
     {
       method: 'GET', path: '/projects/{project}/journeys/{name}/steps/{ordinal}/screen', scope: 'bench:read', tag: 'journeys',
-      summary: 'Écran d\'un pas (image/jpeg), copie du dernier rejeu propre d\'un parcours nominal de navigateur.', produces: ['image/jpeg'],
+      summary: 'Écran d\'un pas (image/jpeg), copie du dernier rejeu propre, sur la référence active, d\'un parcours nominal de navigateur.', produces: ['image/jpeg'],
       handle: (ctx) => journeyScreenReply(ctx.db, ctx.params.project, ctx.params.name, intParam('ordinal', ctx.params.ordinal)),
     },
     {

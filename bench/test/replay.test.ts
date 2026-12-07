@@ -130,7 +130,7 @@ test('pendant l\'attente le banc ne se rejoint pas à l\'ancien processus, qui s
 });
 
 /** Projet simulé pour un rejeu HTTP : base en mémoire qui consigne ses requêtes, application locale, inspecteur réglé. */
-async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean }) {
+async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string }) {
   const { parseHurl } = await import('../src/hurl.ts');
   const { HttpClient } = await import('../src/http.ts');
   const app = http.createServer((_req, res) => {
@@ -155,7 +155,7 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
   const queries: { sql: string; params: unknown[] }[] = [];
   let refMeasures: unknown = null;
   const rows = (sql: string): unknown[] => {
-    if (/from journey where name/.test(sql)) return [{ id: 1, name: 'lire', definition: { variables: {} }, project_id: 1 }];
+    if (/from journey where name/.test(sql)) return [{ id: 1, name: 'lire', definition: { variables: {} }, project_id: 1, nature: options.nature ?? 'other' }];
     if (/from reference where journey_id/.test(sql)) return [{ id: 10, capture_id: 20, selection_capture_id: 20 }];
     if (/select variables from capture/.test(sql)) return [{ variables: {} }];
     if (/from capture_step where capture_id/.test(sql)) return [{ ordinal: 1, action: entry, measures: refMeasures, trace_id: 't' }];
@@ -310,4 +310,31 @@ test('une application qui attend l\'inspecteur est jointe dès que sa nouvelle c
     clearInterval(timer);
     close();
   }
+});
+
+test('une écriture des écrans de pas en échec laisse le rejeu aller à son résultat', async () => {
+  const { replay } = await import('../src/replay.ts');
+  const { b, queries, close } = await replayBench({ coverage: 'server', nature: 'nominal', failOn: /step_screen/ });
+  try {
+    const run = await replay(b, 'lire', 'agent');
+    assert.equal(run.outcome, 'clean', JSON.stringify(run.deviations));
+    assert.ok(queries.some((q) => /step_screen/.test(q.sql)), 'les écrans du rejeu ont été tenus');
+  } finally {
+    close();
+  }
+});
+
+test("l'attente de l'écran attendu se partage sur l'exécution et cesse après un pas resté en écart", async () => {
+  const { screenWaitBudget } = await import('../src/replay.ts');
+  const wait = screenWaitBudget(5000);
+  assert.equal(wait.left(), 5000);
+  wait.spend({ matched: true, waitedMs: 1200 });
+  assert.equal(wait.left(), 3800);
+  wait.spend(undefined);
+  assert.equal(wait.left(), 3800);
+  wait.spend({ matched: false, waitedMs: 400 });
+  assert.equal(wait.left(), 0, 'après un écran resté différent, les pas suivants se comparent sans attendre');
+  const spent = screenWaitBudget(1000);
+  spent.spend({ matched: true, waitedMs: 1500 });
+  assert.equal(spent.left(), 0);
 });

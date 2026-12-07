@@ -24,6 +24,8 @@ export type StepResult = {
   startedAt: Date;
   durationMs: number;
   warnings: string[];
+  /** Attente de l'écran attendu : atteint ou non, durée ajoutée par le banc (hors durée du pas). */
+  screen?: { matched: boolean; waitedMs: number };
 };
 
 export type StepOptions = {

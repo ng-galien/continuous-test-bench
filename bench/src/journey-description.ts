@@ -76,6 +76,14 @@ export async function currentDescription(pool: Pick<pg.Pool, 'query'>, project: 
   return rows[0] ? { ...rows[0], steps: Number(rows[0].steps) } : null;
 }
 
+/**
+ * Capture du dernier rejeu propre, comparé à la référence active, qui a des écrans de pas : seuls ses écrans se montrent,
+ * jamais ceux d'un rejeu en cours, en écart ou d'une référence remplacée.
+ */
+const lastCleanCapture = (journey: string) =>
+  `select max(q.capture_id) from run q join reference f on f.id = q.reference_id and f.replaced_at is null
+    where q.journey_id = ${journey} and q.outcome = 'clean' and exists (select 1 from step_screen t where t.capture_id = q.capture_id)`;
+
 /** Adresse de l'écran d'un pas dans l'API d'intégration. */
 export const screenLink = (project: string, journey: string, ordinal: number) =>
   `/api/v1/projects/${encodeURIComponent(project)}/journeys/${encodeURIComponent(journey)}/steps/${ordinal}/screen`;
@@ -93,8 +101,8 @@ export async function readings(pool: Pick<pg.Pool, 'query'>, journeyIds: number[
       [journeyIds],
     ),
     pool.query(
-      `select c.journey_id, s.capture_id, s.ordinal, s.width, s.height from step_screen s join capture c on c.id = s.capture_id
-        where c.journey_id = any($1::int[]) and s.capture_id = (select max(t.capture_id) from step_screen t join capture d on d.id = t.capture_id where d.journey_id = c.journey_id)`,
+      `select r.journey_id, s.capture_id, s.ordinal, s.width, s.height from step_screen s join run r on r.capture_id = s.capture_id
+        where r.journey_id = any($1::int[]) and s.capture_id = (${lastCleanCapture('r.journey_id')})`,
       [journeyIds],
     ),
   ]);
@@ -150,10 +158,18 @@ export async function applyDescription(
   return description;
 }
 
-/** Garde les écrans de pas du dernier rejeu propre d'un parcours : ceux de `capture` s'il est propre, sinon les précédents. */
+/**
+ * Rejeu fini : propre, ses écrans remplacent ceux des rejeux plus anciens du parcours et ceux d'une autre référence ; sinon
+ * ses écrans sont retirés. Les écrans d'un rejeu encore en cours restent.
+ */
 export async function keepScreens(pool: Pick<pg.Pool, 'query'>, journeyId: number, capture: number, clean: boolean) {
   if (clean) {
-    await pool.query('delete from step_screen s using capture c where c.id = s.capture_id and c.journey_id = $1 and s.capture_id <> $2', [journeyId, capture]);
+    await pool.query(
+      `delete from step_screen s using run r, run mine
+        where r.capture_id = s.capture_id and r.journey_id = $1 and mine.capture_id = $2 and s.capture_id <> $2
+          and r.outcome is not null and (s.capture_id < $2 or r.reference_id <> mine.reference_id)`,
+      [journeyId, capture],
+    );
   } else {
     await pool.query('delete from step_screen where capture_id = $1', [capture]);
   }
@@ -166,12 +182,12 @@ export async function saveScreen(pool: Pick<pg.Pool, 'query'>, capture: number, 
   );
 }
 
-/** Écran d'un pas d'un parcours, du dernier rejeu propre qui en a ; null sans copie. */
+/** Écran d'un pas d'un parcours, du dernier rejeu propre de la référence active qui en a ; null sans copie. */
 export async function screenOf(pool: Pick<pg.Pool, 'query'>, project: string, name: string, ordinal: number) {
   const { rows } = await pool.query(
-    `select s.capture_id, s.jpeg, s.width, s.height from step_screen s join capture c on c.id = s.capture_id
-       join journey j on j.id = c.journey_id join project x on x.id = j.project_id
-      where x.name = $1 and j.name = $2 and s.ordinal = $3 order by s.capture_id desc limit 1`,
+    `select s.capture_id, s.jpeg, s.width, s.height from journey j join project x on x.id = j.project_id
+       join step_screen s on s.capture_id = (${lastCleanCapture('j.id')}) and s.ordinal = $3
+      where x.name = $1 and j.name = $2`,
     [project, name, ordinal],
   );
   return rows[0] ? { capture: rows[0].capture_id as number, jpeg: rows[0].jpeg as Buffer, width: rows[0].width as number, height: rows[0].height as number } : null;

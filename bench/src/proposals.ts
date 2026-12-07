@@ -94,6 +94,9 @@ async function applyText(b: Project, s: ReturnType<typeof session>, text: string
 /** Description déclarée par le proposant d'une référence : nature, action de l'utilisateur, libellé de chaque pas. */
 export type Declared = { nature?: unknown; intent?: unknown; labels?: unknown };
 
+/** Le proposant a déclaré une description : nature, phrase ou libellés. */
+export const isDeclared = (d: Declared) => d.nature !== undefined || d.intent !== undefined || d.labels !== undefined;
+
 export async function proposeReference(b: Project, sessionId: string, agent: string, reason: string, text?: string, unit?: string, mission: number | null = null, declared: Declared = {}) {
   const s = session(b, sessionId);
   if (mission !== null) agent = s.agent;
@@ -106,9 +109,9 @@ export async function proposeReference(b: Project, sessionId: string, agent: str
   if (!validateJourney(definition)) throw new BenchError(`Parcours invalide : ${ajv.errorsText(validateJourney.errors)}`);
   const proposal = await one<{ id: number }>(
     b.pool,
-    `insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition, project_id, unit_id, nature, intent, step_labels)
-     values ($1, 'reference', $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id`,
-    [s.journey, s.captureId, agent || s.agent, reason, definition, b.id, assigned.id, description.nature, description.intent, JSON.stringify(description.labels)],
+    `insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition, project_id, unit_id, nature, intent, step_labels, described)
+     values ($1, 'reference', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id`,
+    [s.journey, s.captureId, agent || s.agent, reason, definition, b.id, assigned.id, description.nature, description.intent, JSON.stringify(description.labels), isDeclared(declared)],
   );
   if (mission !== null) await b.pool.query('update proposal set mission_id = $2 where id = $1', [proposal!.id, mission]);
   await event(b, 'proposal', { proposal: proposal!.id, journey: s.journey, actor: agent || s.agent, mission, detail: { kind: 'reference', steps: s.steps.length } });

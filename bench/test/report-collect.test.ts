@@ -148,7 +148,13 @@ test('les rapports d un changement et d un produit sont valides ; le produit ren
 test('un parcours nominal porte dans le rapport son action et ses pas lisibles, avec l écran d un pas', async () => {
   const intent = "Pour ajouter une note, l'utilisateur ouvre le carnet puis choisit Ajouter";
   await pool.query("update journey set nature = 'nominal', intent = $1, step_labels = $2 where name = 'creation-note'", [intent, JSON.stringify(['Ouvrir le carnet', 'Ajouter une note'])]);
-  await pool.query("insert into step_screen (capture_id, ordinal, jpeg, width, height) select r.capture_id, 2, '\\xffd8'::bytea, 1100, 800 from run r where r.id = $1", [ids.run]);
+  // Écran du rejeu en écart : jamais montré ; écran du dernier rejeu propre de la référence active : montré.
+  await pool.query("insert into step_screen (capture_id, ordinal, jpeg, width, height) select r.capture_id, 1, '\\xffd8'::bytea, 1100, 800 from run r where r.id = $1", [ids.run]);
+  const clean = (await pool.query(
+    "insert into capture (journey_id, journey_name, origin, rules_hash, project_id, finished_at) select journey_id, 'creation-note', 'run', 'r1', project_id, now() from run where id = $1 returning id", [ids.run],
+  )).rows[0].id;
+  await pool.query("insert into run (journey_id, reference_id, capture_id, trigger, outcome, finished_at, project_id) select journey_id, reference_id, $2, 'agent', 'clean', now(), project_id from run where id = $1", [ids.run, clean]);
+  await pool.query("insert into step_screen (capture_id, ordinal, jpeg, width, height) values ($1, 2, '\\xffd8'::bytea, 1100, 800)", [clean]);
   const r = await runReport(ctx(), ids.run);
   assert.deepEqual(validateReport(r), []);
   const j = r.journeys[0];

@@ -103,7 +103,7 @@ export const actionTimeoutAfterCauseMs = actionTimeoutAfterCauseSetting();
 type Tracked = { entry: NetworkEntry; started: number; request: Request };
 
 /** Détenteur de la fenêtre du serveur pour une page : un pas, ou la page hors de ses pas. */
-type Holder = { traceId: string | null; keep: boolean; scripts: ScriptWithSource[]; missed?: string };
+type Holder = { traceId: string | null; spanId: string | null; keep: boolean; scripts: ScriptWithSource[]; missed?: string };
 
 /**
  * Requêtes d'une page vers l'application, retenues par Chromium (CDP Fetch) jusqu'à ce que la page détienne la fenêtre
@@ -128,7 +128,7 @@ class AppRequests {
   waiting = 0;
   /** Instant où la dernière requête retenue est partie. */
   admittedAt = 0;
-  private current: Holder = { traceId: null, keep: false, scripts: [] };
+  private current: Holder = { traceId: null, spanId: null, keep: false, scripts: [] };
 
   constructor(cdp: CDPSession) {
     this.cdp = cdp;
@@ -141,9 +141,9 @@ class AppRequests {
     this.keepSource = (url) => Boolean(urlToSource(contract, url));
     if (this.started) return;
     this.started = true;
-    this.cdp.on('Fetch.requestPaused', (e: { requestId: string; networkId?: string }) => {
+    this.cdp.on('Fetch.requestPaused', (e: { requestId: string; networkId?: string; request: { headers: Record<string, string> } }) => {
       this.waiting++;
-      this.turn = this.turn.then(() => this.admit(e.requestId, e.networkId ?? e.requestId)).finally(() => {
+      this.turn = this.turn.then(() => this.admit(e.requestId, e.networkId ?? e.requestId, e.request.headers)).finally(() => {
         this.waiting = Math.max(0, this.waiting - 1);
         this.admittedAt = Date.now();
       });
@@ -161,7 +161,7 @@ class AppRequests {
     await this.cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${new URL(contract.baseUrl).origin}/*`, requestStage: 'Request' }] });
   }
 
-  private async admit(requestId: string, networkId: string): Promise<void> {
+  private async admit(requestId: string, networkId: string, headers: Record<string, string>): Promise<void> {
     const holder = this.current;
     while (!this.closed && (this.releasing || (this.holding && this.holding !== holder))) await this.drain();
     if (!this.closed && this.holding !== holder) {
@@ -171,7 +171,12 @@ class AppRequests {
     }
     if (this.closed) return;
     this.open.set(networkId, holder.traceId);
-    await this.cdp.send('Fetch.continueRequest', { requestId }).catch(() => {
+    // L'en-tête traceparent part avec les seules requêtes de l'application, retenues ici : ni route Playwright (cache
+    // du navigateur et contrôles CORS préalables intacts), ni en-tête vers une autre origine.
+    const traced = holder.traceId
+      ? { headers: [...Object.entries(headers).filter(([k]) => k.toLowerCase() !== 'traceparent').map(([name, value]) => ({ name, value })), { name: 'traceparent', value: `00-${holder.traceId}-${holder.spanId ?? hex(8)}-01` }] }
+      : {};
+    await this.cdp.send('Fetch.continueRequest', { requestId, ...traced }).catch(() => {
       this.open.delete(networkId);
       this.settle();
     });
@@ -199,14 +204,14 @@ class AppRequests {
   }
 
   /** Ouvre la fenêtre d'un pas : ses requêtes partent sous sa trace et la couverture du serveur pour elles lui revient. */
-  begin(traceId: string): Holder {
-    this.current = { traceId, keep: true, scripts: [] };
+  begin(traceId: string, spanId: string): Holder {
+    this.current = { traceId, spanId, keep: true, scripts: [] };
     return this.current;
   }
 
   /** Clôt le pas : sa fenêtre est rendue après ses traces ; les requêtes tardives de la page gardent sa trace, hors du pas. */
   async end(holder: Holder): Promise<TakenCoverage> {
-    this.current = { traceId: holder.traceId, keep: false, scripts: [] };
+    this.current = { traceId: holder.traceId, spanId: holder.spanId, keep: false, scripts: [] };
     await this.turn;
     while (this.holding === holder) await this.drain();
     return Object.assign(holder.scripts, holder.missed ? { missed: holder.missed } : {});
@@ -465,36 +470,34 @@ export class Tab implements Runner {
     };
   }
 
-  private tracedOrigin: string | null = null;
-
-  /**
-   * L'en-tête traceparent ne part que vers l'origine de l'application : une ressource d'une autre origine (police, script
-   * d'un CDN) le recevrait dans une requête CORS que son serveur refuse au contrôle préalable.
-   */
-  private async traceOwnOrigin(baseUrl: string) {
-    const origin = new URL(baseUrl).origin;
-    if (this.tracedOrigin === origin) return;
-    if (this.tracedOrigin === null) {
-      await this.page.route(
-        (url) => /^https?:$/.test(url.protocol) && url.origin !== this.tracedOrigin,
-        (route) => {
-          const { traceparent: _, ...headers } = route.request().headers();
-          return route.continue({ headers });
-        },
-      );
-    }
-    this.tracedOrigin = origin;
-  }
 
   /**
    * Attend, au plus `waitMs`, que l'écran de la page satisfasse `expected` : une application qui charge lentement (écran
    * de chargement, requêtes encore à venir) est mesurée une fois son écran affiché, ses requêtes restant dans le pas.
+   * L'attente s'arrête aussi quand l'écran, différent, ne change plus et qu'aucune requête ne part pendant `stableScreenMs`.
    */
-  private async awaitScreen(expected: (screen: { url: string; aria: string[]; text: string[] }) => boolean, waitMs: number): Promise<void> {
-    const deadline = Date.now() + waitMs;
-    while (Date.now() < deadline) {
-      if (expected(await this.measure())) return;
-      await sleep(Math.min(150, Math.max(0, deadline - Date.now())));
+  private async awaitScreen(expected: (screen: { url: string; aria: string[]; text: string[] }) => boolean, waitMs: number): Promise<{ matched: boolean; waitedMs: number }> {
+    const start = Date.now();
+    const deadline = start + waitMs;
+    const key = (m: { url: string; aria: string[]; text: string[] }) => JSON.stringify([m.url, m.aria, m.text]);
+    const activity = () => `${Math.max(this.lastActivity, this.requests.admittedAt)}:${this.inflight}:${this.requests.waiting}`;
+    let last = '';
+    let lastActivity = '';
+    let since = start;
+    for (;;) {
+      const m = await this.measure();
+      if (expected(m)) return { matched: true, waitedMs: Date.now() - start };
+      const now = key(m);
+      const act = activity();
+      if (now !== last || act !== lastActivity) {
+        last = now;
+        lastActivity = act;
+        since = Date.now();
+      } else if (Date.now() - since >= stableScreenMs) {
+        return { matched: false, waitedMs: Date.now() - start };
+      }
+      if (Date.now() >= deadline) return { matched: false, waitedMs: Date.now() - start };
+      await sleep(Math.min(100, Math.max(0, deadline - Date.now())));
       await this.settle();
     }
   }
@@ -540,13 +543,11 @@ export class Tab implements Runner {
     const { action: anyAction, contract, pool, server, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace, expectScreen, screenWaitMs = browserScreenWaitMs() } = options;
     const action = anyAction as BrowserAction;
     await this.requests.use(server, pool, contract);
-    await this.traceOwnOrigin(contract.baseUrl);
     const traceId = hex(16);
     onTrace?.(traceId);
     const actionSpanId = hex(8);
-    await this.page.setExtraHTTPHeaders({ traceparent: `00-${traceId}-${actionSpanId}-01` });
     await this.cdp.send('Profiler.takePreciseCoverage').catch(() => null);
-    const holder = this.requests.begin(traceId);
+    const holder = this.requests.begin(traceId, actionSpanId);
     this.lastActivity = Date.now();
     this.tracked = [];
     this.consoleErrors = [];
@@ -560,8 +561,10 @@ export class Tab implements Runner {
       error = String((e as Error).message || e).split('\n')[0];
     }
     await this.settle();
-    if (!error && screenWaitMs > 0) await (expectScreen ? this.awaitScreen(expectScreen, screenWaitMs) : this.awaitStableScreen(screenWaitMs));
     const durationMs = Math.round(performance.now() - t0);
+    let screen: StepResult['screen'];
+    if (!error && expectScreen && screenWaitMs > 0) screen = await this.awaitScreen(expectScreen, screenWaitMs);
+    else if (!error && screenWaitMs > 0) await this.awaitStableScreen(screenWaitMs);
     const network = this.tracked.map((t) => ({ ...t.entry }));
     const appOrigin = new URL(contract.baseUrl).origin;
     const expectedServer = this.tracked.filter((t) => t.request.url().startsWith(appOrigin) && !t.entry.failure).length;
@@ -605,6 +608,6 @@ export class Tab implements Runner {
     ];
     await insertSpans(pool, spans);
     if (!Object.values(coverage).some((c) => c.side === 'server') && expectedServer) warnings.push(`couverture serveur absente : ${serverScripts.missed ?? 'inspecteur non joint'}`);
-    return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
+    return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings, ...(screen ? { screen } : {}) };
   }
 }

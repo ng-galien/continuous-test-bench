@@ -923,8 +923,9 @@ function printZone(d: any, indent: string) {
 const shownVariable = (k: string, v: unknown) => (v === `{{${k}}}` ? `\${${k}} masquée` : `\${${k}} = ${v}`);
 
 /** Description déclarée d'une proposition de référence, confirmée par sa validation. */
-function descriptionLines(d: { nature: string; intent: string | null; steps: (string | null)[] } | undefined): string[] {
-  if (!d) return [];
+function descriptionLines(d: { nature: string; intent: string | null; steps: (string | null)[] } | null | undefined): string[] {
+  if (d === undefined) return [];
+  if (d === null) return ['Aucune description déclarée : la description du parcours reste à la validation.'];
   const lines = [`Description déclarée, appliquée au parcours à la validation : ${d.nature === 'nominal' ? 'parcours nominal' : 'autre parcours'}${d.intent ? ` · ${d.intent}` : ''}`];
   d.steps.forEach((label, i) => label && lines.push(`  ${i + 1}. ${label}`));
   return lines;
