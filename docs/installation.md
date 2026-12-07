@@ -17,7 +17,7 @@ Le répertoire des binaires PostgreSQL se règle par `CTB_PG_BIN` ou la clé `da
 ## Depuis le checkout
 
 ```sh
-git clone --recurse-submodules <dépôt> continuous-test-bench
+git clone <dépôt> continuous-test-bench
 cd continuous-test-bench
 npm ci
 npx playwright install chromium

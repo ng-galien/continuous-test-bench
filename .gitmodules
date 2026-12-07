@@ -1,9 +1,0 @@
-[submodule "sample-app"]
-	path = sample-app
-	url = ../sample-app.git
-[submodule "notes-app"]
-	path = notes-app
-	url = ../notes-app.git
-[submodule "idp-app"]
-	path = idp-app
-	url = ../idp-app.git

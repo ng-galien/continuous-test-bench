@@ -1,0 +1,4 @@
+body { font: 16px/1.5 system-ui, sans-serif; margin: 24px; max-width: 40rem; color: #1F2933; }
+main { padding: 0 16px; }
+input, button { font: inherit; min-height: 44px; padding: 0 12px; }
+form button { background-color: #2F5F9E; color: #FFFFFF; border: 0; border-radius: 4px; }

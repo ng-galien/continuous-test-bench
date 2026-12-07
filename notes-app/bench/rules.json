@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "volatile": [],
+  "budgets": {
+    "requests": { "ratio": 0.5, "absolute": 2 },
+    "latencyMs": { "ratio": 3, "absolute": 2500 },
+    "pageHeight": { "ratio": 0.25, "absolute": 40 }
+  }
+}

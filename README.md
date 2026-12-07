@@ -57,7 +57,6 @@ Les règles et les invariants sont des fichiers JSON déclaratifs de l'applicati
 Prérequis et installation : [installation](docs/installation.md). Depuis le checkout :
 
 ```sh
-git submodule update --init
 npm ci
 for app in sample-app notes-app idp-app; do npm ci --prefix "$app"; done
 node bench/bin/ctb.ts doctor         # prérequis, configuration, ports
@@ -548,7 +547,7 @@ Projets d’exemple : `sample-app` (port 4460, inspecteur 9339, base `app`), `no
 9340, base `notes`) et `idp-app`, fournisseur d'identité de test OAuth 2 (port 4462, inspecteur 9341, sans base). Une
 base est facultative dans un contrat.
 
-Chaque application d’exemple a son dépôt Git et son fichier de verrouillage npm. Le dépôt du banc épingle les trois commits par ses sous-modules. Faites les commits de code dans le dépôt de l’application, puis mettez à jour le sous-module correspondant dans le dépôt du banc. Pour un nouveau checkout, les trois dépôts doivent être accessibles aux adresses relatives de `.gitmodules`.
+Les trois applications d’exemple sont des dossiers du dépôt du banc ; chacune a son fichier de verrouillage npm.
 
 `query` rend `limit` lignes (200 par défaut, 2000 au plus) à partir de `offset`, avec `total` et `next`.
 
