@@ -88,7 +88,7 @@ export type ContractFile = {
   start?: { cwd: string; command: string[]; env: Record<string, string> };
   /** Base de l'application dans la grappe du banc ; aucune sans elle. */
   database?: string;
-  traces: { protocol: string; propagation: string; serviceName?: string };
+  traces: { protocol: string; propagation: string; serviceName?: string; origins?: string[] };
   coverage: { server?: { adapter: string; address: string }; browser?: { adapter: string } };
   sources: SourceDir[];
   rules: string;

@@ -165,6 +165,8 @@ export async function replay(
     const coverageMissing: { step: number; action: string; reason: string }[] = [];
     const visited: string[] = [];
     const screenWait = screenWaitBudget();
+    let compared = 0;
+    let unreachable = false;
     try {
       if (initialAbort) {
         outcome = 'interrupted';
@@ -234,6 +236,7 @@ export async function replay(
         if (step === 'down' || !b.app.reachable || b.lastDownAt >= stepStart || unreachableIn(step.measures, step.error)) {
           outcome = 'error';
           error = `application injoignable (${b.contract.baseUrl}${b.contract.health}) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`;
+          unreachable = true;
           b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error });
           break;
         }
@@ -274,6 +277,7 @@ export async function replay(
           if (shot) await saveScreen(b.pool, capture!.id, ref.ordinal, shot).catch(() => {});
         }
         const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured, ref.action as HttpAction);
+        compared++;
         for (const d of hideIn([...comparison.deviations, ...breaches], hidden)) deviations.push({ ...base, ...d });
         const stepDeviations = comparison.deviations.length + breaches.length;
         for (const d of defects) displayed.push({ step: ref.ordinal, action: base.action, ...d, changedFunctions });
@@ -329,7 +333,9 @@ export async function replay(
       if (trigger === 'agent' && !b.changeRunning) b.status = { phase: b.active.size ? b.status.phase : 'au repos', since: new Date() };
       await publishState(b);
     }
-    if (outcome === 'interrupted' || outcome === 'error') {
+    // Un rejeu interrompu (changement suivant, banc arrêté) ou dont l'application est tombée ne dit rien de ses écarts ;
+    // un rejeu en erreur après des pas comparés (délai limite dépassé) garde les écarts constatés.
+    if (outcome === 'interrupted' || (outcome === 'error' && (!compared || unreachable))) {
       deviations.length = 0;
       volatile.length = 0;
       displayed.length = 0;
@@ -441,18 +447,15 @@ const unreachableErrors = /ERR_CONNECTION_(REFUSED|RESET|CLOSED)|ERR_EMPTY_RESPO
 
 /** Signe, dans les mesures d'un pas, que l'application ne répondait pas : page d'erreur du navigateur ou connexion refusée. */
 /**
- * Attente de l'écran attendu sur une exécution : `browser.screenWaitMs` au total pour tous ses pas ; après un pas dont
- * l'écran n'a pas rejoint la référence, les pas suivants ne l'attendent plus et se comparent aussitôt.
+ * Attente de l'écran attendu sur une exécution : jusqu'à `browser.screenWaitMs` par pas ; dès qu'un pas reste en écart à
+ * la fin de son délai, les pas suivants se comparent sans attendre (un rejeu en écart paie un seul délai).
  */
-export function screenWaitBudget(total = browserScreenWaitMs()) {
-  let left = total;
+export function screenWaitBudget(perStep = browserScreenWaitMs()) {
   let missed = false;
   return {
-    left: () => (missed ? 0 : Math.max(0, left)),
+    left: () => (missed ? 0 : perStep),
     spend(screen: { matched: boolean; waitedMs: number } | undefined) {
-      if (!screen) return;
-      left -= screen.waitedMs;
-      if (!screen.matched) missed = true;
+      if (screen && !screen.matched) missed = true;
     },
   };
 }

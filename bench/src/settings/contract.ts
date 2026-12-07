@@ -39,6 +39,10 @@ export const contractSchema = z
       protocol: z.string().min(1),
       propagation: z.string().min(1),
       serviceName: z.string().min(1).optional(),
+      origins: z
+        .array(z.string().regex(/^https?:\/\/[^/\s]+$/, { error: 'origine http(s)://hôte:port sans chemin attendue' }))
+        .optional()
+        .describe('Autres origines de l\'application (API, service) qui reçoivent traceparent, en plus de baseUrl'),
     }),
     coverage: z.strictObject({
       server: z.strictObject({ adapter: z.string().min(1), address: z.string().regex(/^[^\s:]+:\d+$/, { error: 'hôte:port attendu' }) }).optional(),

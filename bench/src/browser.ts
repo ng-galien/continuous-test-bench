@@ -106,6 +106,17 @@ type Tracked = { entry: NetworkEntry; started: number; request: Request };
 type Holder = { traceId: string | null; spanId: string | null; keep: boolean; scripts: ScriptWithSource[]; missed?: string };
 
 /**
+ * En-têtes d'une requête de l'application avec traceparent du pas. Il part avec les seules requêtes des origines de
+ * l'application, passées par Fetch : ni route Playwright (cache du navigateur et contrôles CORS préalables intacts), ni
+ * en-tête vers une autre origine.
+ */
+function traced(headers: Record<string, string>, holder: Holder): { headers?: { name: string; value: string }[] } {
+  if (!holder.traceId) return {};
+  const kept = Object.entries(headers).filter(([k]) => k.toLowerCase() !== 'traceparent').map(([name, value]) => ({ name, value }));
+  return { headers: [...kept, { name: 'traceparent', value: `00-${holder.traceId}-${holder.spanId ?? hex(8)}-01` }] };
+}
+
+/**
  * Requêtes d'une page vers l'application, retenues par Chromium (CDP Fetch) jusqu'à ce que la page détienne la fenêtre
  * exclusive du serveur. La fenêtre est rendue quand ses requêtes sont finies et leurs traces reçues : la couverture
  * relevée alors est celle du serveur pour ces requêtes seules, même quand d'autres pages travaillent en même temps.
@@ -141,7 +152,14 @@ class AppRequests {
     this.keepSource = (url) => Boolean(urlToSource(contract, url));
     if (this.started) return;
     this.started = true;
-    this.cdp.on('Fetch.requestPaused', (e: { requestId: string; networkId?: string; request: { headers: Record<string, string> } }) => {
+    const appOrigin = new URL(contract.baseUrl).origin;
+    const origins = [appOrigin, ...(contract.traces?.origins ?? []).map((o) => new URL(o).origin).filter((o) => o !== appOrigin)];
+    this.cdp.on('Fetch.requestPaused', (e: { requestId: string; networkId?: string; request: { url: string; headers: Record<string, string> } }) => {
+      if (new URL(e.request.url).origin !== appOrigin) {
+        // Autre origine déclarée de l'application : traceparent du pas courant, sans retenue ni fenêtre du serveur.
+        void this.cdp.send('Fetch.continueRequest', { requestId: e.requestId, ...traced(e.request.headers, this.current) }).catch(() => {});
+        return;
+      }
       this.waiting++;
       this.turn = this.turn.then(() => this.admit(e.requestId, e.networkId ?? e.requestId, e.request.headers)).finally(() => {
         this.waiting = Math.max(0, this.waiting - 1);
@@ -158,7 +176,7 @@ class AppRequests {
     this.cdp.on('Network.loadingFinished', done(true));
     this.cdp.on('Network.loadingFailed', done(false));
     await this.cdp.send('Network.enable');
-    await this.cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${new URL(contract.baseUrl).origin}/*`, requestStage: 'Request' }] });
+    await this.cdp.send('Fetch.enable', { patterns: origins.map((o) => ({ urlPattern: `${o}/*`, requestStage: 'Request' as const })) });
   }
 
   private async admit(requestId: string, networkId: string, headers: Record<string, string>): Promise<void> {
@@ -171,12 +189,7 @@ class AppRequests {
     }
     if (this.closed) return;
     this.open.set(networkId, holder.traceId);
-    // L'en-tête traceparent part avec les seules requêtes de l'application, retenues ici : ni route Playwright (cache
-    // du navigateur et contrôles CORS préalables intacts), ni en-tête vers une autre origine.
-    const traced = holder.traceId
-      ? { headers: [...Object.entries(headers).filter(([k]) => k.toLowerCase() !== 'traceparent').map(([name, value]) => ({ name, value })), { name: 'traceparent', value: `00-${holder.traceId}-${holder.spanId ?? hex(8)}-01` }] }
-      : {};
-    await this.cdp.send('Fetch.continueRequest', { requestId, ...traced }).catch(() => {
+    await this.cdp.send('Fetch.continueRequest', { requestId, ...traced(headers, holder) }).catch(() => {
       this.open.delete(networkId);
       this.settle();
     });
@@ -473,29 +486,14 @@ export class Tab implements Runner {
 
   /**
    * Attend, au plus `waitMs`, que l'écran de la page satisfasse `expected` : une application qui charge lentement (écran
-   * de chargement, requêtes encore à venir) est mesurée une fois son écran affiché, ses requêtes restant dans le pas.
-   * L'attente s'arrête aussi quand l'écran, différent, ne change plus et qu'aucune requête ne part pendant `stableScreenMs`.
+   * de chargement, minuteur, message poussé, requêtes encore à venir) est mesurée une fois son écran affiché, ses
+   * requêtes restant dans le pas. Sans correspondance, le pas est comparé à la fin du délai.
    */
   private async awaitScreen(expected: (screen: { url: string; aria: string[]; text: string[] }) => boolean, waitMs: number): Promise<{ matched: boolean; waitedMs: number }> {
     const start = Date.now();
     const deadline = start + waitMs;
-    const key = (m: { url: string; aria: string[]; text: string[] }) => JSON.stringify([m.url, m.aria, m.text]);
-    const activity = () => `${Math.max(this.lastActivity, this.requests.admittedAt)}:${this.inflight}:${this.requests.waiting}`;
-    let last = '';
-    let lastActivity = '';
-    let since = start;
     for (;;) {
-      const m = await this.measure();
-      if (expected(m)) return { matched: true, waitedMs: Date.now() - start };
-      const now = key(m);
-      const act = activity();
-      if (now !== last || act !== lastActivity) {
-        last = now;
-        lastActivity = act;
-        since = Date.now();
-      } else if (Date.now() - since >= stableScreenMs) {
-        return { matched: false, waitedMs: Date.now() - start };
-      }
+      if (expected(await this.measure())) return { matched: true, waitedMs: Date.now() - start };
       if (Date.now() >= deadline) return { matched: false, waitedMs: Date.now() - start };
       await sleep(Math.min(100, Math.max(0, deadline - Date.now())));
       await this.settle();

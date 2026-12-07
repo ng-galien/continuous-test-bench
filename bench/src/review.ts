@@ -38,7 +38,10 @@ export function httpOfStep(m: Measures, action: HttpAction) {
   };
 }
 
-export async function decide(pool: pg.Pool, proposalId: number, decision: 'validated' | 'rejected', by: string, reason: string) {
+/** Description déclarée par le validateur à la validation : nature, phrase, libellés ; prime sur celle de la proposition. */
+export type ValidatorDescription = { nature?: unknown; intent?: unknown; labels?: unknown };
+
+export async function decide(pool: pg.Pool, proposalId: number, decision: 'validated' | 'rejected', by: string, reason: string, declared: ValidatorDescription = {}) {
   if (!by?.trim()) throw new BenchError('Le nom de celui qui valide est obligatoire (--by).');
   if (!reason?.trim()) throw new BenchError('Une raison est obligatoire (--reason).');
   const client = await pool.connect();
@@ -89,9 +92,23 @@ export async function decide(pool: pg.Pool, proposalId: number, decision: 'valid
       if (proposal.kind === 'reference') {
         const previous = prior ? { nature: prior.nature, intent: prior.intent } : { nature: 'other', intent: null };
         // Une proposition sans description déclarée laisse celle du parcours, selon la règle du nombre de pas.
-        const applied: Description = proposal.described
-          ? { nature: proposal.nature, intent: proposal.intent, labels: proposal.step_labels }
-          : declaredDescription({}, prior, def.actions.length);
+        const fromValidator = declared.nature !== undefined || declared.intent !== undefined || declared.labels !== undefined;
+        let applied: Description;
+        if (fromValidator) applied = declaredDescription(declared, prior, def.actions.length);
+        else if (proposal.described) applied = { nature: proposal.nature, intent: proposal.intent, labels: proposal.step_labels };
+        else {
+          try {
+            applied = declaredDescription({}, prior, def.actions.length);
+          } catch (error) {
+            if (prior?.nature !== 'nominal' || prior.steps === def.actions.length) throw error;
+            const n = def.actions.length;
+            throw new BenchError(
+              `Le parcours ${def.name} est nominal et passe de ${prior.steps} à ${n} pas ; la proposition ${proposalId} ne déclare pas de description. ` +
+                `Validez en déclarant les libellés des ${n} pas (ctb validate ${proposalId} --by "<nom>" --reason "<raison>" ${Array.from({ length: n }, (_, i) => `--step "${i + 1}=<libellé>"`).join(' ')}), ` +
+                `ou en repassant le parcours en autre (--nature other).`,
+            );
+          }
+        }
         await client.query('update journey set nature = $2, intent = $3, step_labels = $4 where id = $1', [journey.id, applied.nature, applied.intent, JSON.stringify(applied.labels)]);
         described = { nature: applied.nature, intent: applied.intent, steps: def.actions.length, previous, via: 'validation' };
       }

@@ -130,10 +130,15 @@ test('pendant l\'attente le banc ne se rejoint pas à l\'ancien processus, qui s
 });
 
 /** Projet simulé pour un rejeu HTTP : base en mémoire qui consigne ses requêtes, application locale, inspecteur réglé. */
-async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string }) {
+async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean }) {
   const { parseHurl } = await import('../src/hurl.ts');
   const { HttpClient } = await import('../src/http.ts');
+  const { Browsers, Tab } = await import('../src/browser.ts');
   const app = http.createServer((_req, res) => {
+    if (options.browser) {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      return res.end('<!doctype html><html lang="fr"><body><h1>Lire</h1></body></html>');
+    }
     res.setHeader('content-type', 'application/json');
     res.end('{"ok":true}');
   });
@@ -151,7 +156,7 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
     name: 'essai', dir, baseUrl: origin, health: '/health', sources: [{ dir: 'essai/srv', side: 'server' }],
     ...(options.declared ? { coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9' } } } : {}),
   } as any;
-  const [entry] = parseHurl(`# Lire\nGET ${origin}/x\nHTTP 200\n`, origin);
+  const [entry] = options.browser ? [{ goto: '/' } as any] : parseHurl(`# Lire\nGET ${origin}/x\nHTTP 200\n`, origin);
   const queries: { sql: string; params: unknown[] }[] = [];
   let refMeasures: unknown = null;
   const rows = (sql: string): unknown[] => {
@@ -175,7 +180,13 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
       return { rows: rows(sql) };
     },
   } as any;
-  const reference = await new HttpClient().step({ action: entry, contract, pool, server: server as any, variables: {} });
+  const browsers = new Browsers();
+  let reference;
+  if (options.browser) {
+    const tab = await Tab.open(await browsers.get(false));
+    reference = await tab.step({ action: entry, contract, pool, server: server as any, variables: {} });
+    await tab.close();
+  } else reference = await new HttpClient().step({ action: entry, contract, pool, server: server as any, variables: {} });
   refMeasures = reference.measures;
   queries.length = 0;
   const noop = () => {};
@@ -187,8 +198,9 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
     shared: { publish: async () => {} },
     live: { begin: () => ({}), attach: noop, stepStart: noop, stepEnd: noop, trace: noop, end: noop },
     accountSessions: new Map(),
+    browsers,
   } as any;
-  return { b, queries, close: () => app.close() };
+  return { b, queries, close: () => { app.close(); void browsers.close(); } };
 }
 
 test('un rejeu propre dont un pas n\'a pas sa couverture serveur garde la version vue par la référence et le dit', async () => {
@@ -324,17 +336,26 @@ test('une écriture des écrans de pas en échec laisse le rejeu aller à son r�
   }
 });
 
-test("l'attente de l'écran attendu se partage sur l'exécution et cesse après un pas resté en écart", async () => {
+test("l'attente de l'écran attendu vaut par pas et cesse après un pas resté en écart", async () => {
   const { screenWaitBudget } = await import('../src/replay.ts');
   const wait = screenWaitBudget(5000);
   assert.equal(wait.left(), 5000);
-  wait.spend({ matched: true, waitedMs: 1200 });
-  assert.equal(wait.left(), 3800);
+  wait.spend({ matched: true, waitedMs: 4800 });
+  assert.equal(wait.left(), 5000, 'un pas qui a attendu son écran ne réduit pas le délai des suivants');
   wait.spend(undefined);
-  assert.equal(wait.left(), 3800);
-  wait.spend({ matched: false, waitedMs: 400 });
-  assert.equal(wait.left(), 0, 'après un écran resté différent, les pas suivants se comparent sans attendre');
-  const spent = screenWaitBudget(1000);
-  spent.spend({ matched: true, waitedMs: 1500 });
-  assert.equal(spent.left(), 0);
+  assert.equal(wait.left(), 5000);
+  wait.spend({ matched: false, waitedMs: 5000 });
+  assert.equal(wait.left(), 0, 'après un pas resté en écart, les pas suivants se comparent sans attendre');
+});
+
+test("l'écriture en échec d'un écran pendant un pas d'un parcours nominal de navigateur laisse le rejeu aller à son résultat", async () => {
+  const { replay } = await import('../src/replay.ts');
+  const { b, queries, close } = await replayBench({ coverage: 'server', nature: 'nominal', browser: true, failOn: /insert into step_screen/ });
+  try {
+    const run = await replay(b, 'lire', 'agent');
+    assert.equal(run.outcome, 'clean', JSON.stringify(run.deviations));
+    assert.ok(queries.some((q) => /insert into step_screen/.test(q.sql)), "l'écran du pas a été copié et son écriture tentée");
+  } finally {
+    close();
+  }
 });

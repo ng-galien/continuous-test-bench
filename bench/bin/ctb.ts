@@ -803,10 +803,22 @@ function print(value: unknown) {
 }
 
 async function decide(decision: 'validated' | 'rejected') {
-  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { by: { type: 'string' }, reason: { type: 'string' } } });
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: { by: { type: 'string' }, reason: { type: 'string' }, nature: { type: 'string' }, intent: { type: 'string' }, step: { type: 'string', multiple: true } },
+  });
   const id = Number(positionals[0]);
-  if (!id) throw new UsageError(`Usage : ctb ${decision === 'validated' ? 'validate' : 'reject'} <proposition> --by "<nom>" --reason "<raison>"`);
-  print(await withPool((pool) => review.decide(pool, id, decision, values.by || '', values.reason || '')));
+  if (!id) throw new UsageError(`Usage : ctb ${decision === 'validated' ? 'validate' : 'reject'} <proposition> --by "<nom>" --reason "<raison>"${decision === 'validated' ? ' [--nature nominal|other] [--intent "…"] [--step "<n>=<libellé>"]…' : ''}`);
+  // Description déclarée à la validation : libellés donnés par rang, les autres sans libellé.
+  const labels: (string | null)[] | undefined = values.step?.length ? [] : undefined;
+  for (const entry of values.step ?? []) {
+    const m = /^(\d+)=(.*)$/s.exec(entry);
+    if (!m || Number(m[1]) < 1) throw new UsageError(`--step "<n>=<libellé>", n à partir de 1 : ${entry}`);
+    labels![Number(m[1]) - 1] = m[2];
+  }
+  const declared = { ...(values.nature !== undefined ? { nature: values.nature } : {}), ...(values.intent !== undefined ? { intent: values.intent } : {}), ...(labels ? { labels: Array.from(labels, (l) => l ?? null) } : {}) };
+  print(await withPool((pool) => review.decide(pool, id, decision, values.by || '', values.reason || '', decision === 'validated' ? declared : {})));
 }
 
 async function withdrawProposal() {
@@ -1264,7 +1276,7 @@ ctb state <projet> [état [autre état]] [--json]   état courant, fichiers d'un
 ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend la fin des sessions d'enregistrement actives (action depuis moins de 5 min), sauf --force
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
 ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>]
-ctb validate <id> --by "<nom>" --reason "<raison>"
+ctb validate <id> --by "<nom>" --reason "<raison>" [--nature nominal|other] [--intent "…"] [--step "<n>=<libellé>"]…
 ctb reject <id> --by "<nom>" --reason "<raison>"
 ctb withdraw <id> --by "<nom>"   retire une proposition en attente (son proposant seulement)
 ctb feedbacks [--all] [--json]   retours ouverts (--all : tous, avec leur suite)

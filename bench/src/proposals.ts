@@ -223,7 +223,20 @@ export async function proposeReplacement(
   const run = await one<{ id: number; journey_id: number; capture_id: number; outcome: string; project_id: number }>(b.pool, 'select * from run where id = $1', [input.run]);
   if (!run || (run.project_id !== undefined && run.project_id !== b.id)) throw new BenchError(`Exécution inconnue dans ${b.name} : ${input.run}.`);
   if (run.outcome === 'failed') throw new BenchError('Un pas de cette exécution n\'a pas pu être rejoué : réenregistrez le parcours en session.');
-  if (run.outcome !== 'deviations') throw new BenchError('Cette exécution ne présente aucun écart : rien à remplacer.');
+  if (run.outcome === 'error') {
+    // Rejeu en erreur après des pas comparés (délai limite) : ses écarts se proposent si tous ses pas ont été rejoués.
+    const kept = await one<{ deviations: number; steps: number; expected: number }>(
+      b.pool,
+      `select (select count(*)::int from deviation where run_id = $1) as deviations,
+              (select count(*)::int from capture_step where capture_id = $2 and ordinal > 0) as steps,
+              (select jsonb_array_length(definition->'actions') from journey where id = $3) as expected`,
+      [run.id, run.capture_id, run.journey_id],
+    );
+    if (!kept?.deviations) throw new BenchError('Cette exécution a fini en erreur sans écart constaté : rejouez le parcours.');
+    if (kept.steps < kept.expected) {
+      throw new BenchError(`Cette exécution s'est arrêtée au pas ${kept.steps} sur ${kept.expected} : une référence ne se remplace que par un rejeu complet ; rejouez le parcours, puis proposez sur ce rejeu.`);
+    }
+  } else if (run.outcome !== 'deviations') throw new BenchError('Cette exécution ne présente aucun écart : rien à remplacer.');
   const active = await activeReference(b.pool, run.journey_id);
   const runRef = await one<{ reference_id: number }>(b.pool, 'select reference_id from run where id = $1', [run.id]);
   if (active && runRef && runRef.reference_id !== active.id) {

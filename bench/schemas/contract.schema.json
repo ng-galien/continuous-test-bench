@@ -72,6 +72,14 @@
         "serviceName": {
           "type": "string",
           "minLength": 1
+        },
+        "origins": {
+          "description": "Autres origines de l'application (API, service) qui reçoivent traceparent, en plus de baseUrl",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https?:\\/\\/[^/\\s]+$"
+          }
         }
       },
       "required": [

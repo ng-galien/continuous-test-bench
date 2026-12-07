@@ -42,6 +42,13 @@ ports de la configuration du banc).
 `traces.serviceName`, sinon `start.env.OTEL_SERVICE_NAME`, sinon `name`). `traces.protocol`, `traces.propagation` et
 `coverage.browser.adapter` sont admis et sans effet.
 
+Le banc ajoute l'en-tête `traceparent` du pas aux requêtes que la page envoie à `baseUrl`, et à aucune autre origine.
+Une application dont une partie est servie sur une autre origine (API, service) la déclare dans `traces.origins` :
+`"traces": { "protocol": "otlp-http-json", "propagation": "w3c-traceparent", "origins": ["http://127.0.0.1:4890"] }`.
+Ses requêtes reçoivent alors `traceparent` et ses traces se rattachent au pas. Le cache du navigateur et les contrôles
+CORS préalables restent ceux du navigateur et des serveurs ; le serveur d'une origine déclarée doit admettre l'en-tête
+`traceparent` dans ses réponses CORS (`Access-Control-Allow-Headers`).
+
 ## Mesure du démarrage
 
 Avec `--inspect-wait=<adresse>` dans `start.command`, l'application attend un débogueur avant d'exécuter son premier code. Le

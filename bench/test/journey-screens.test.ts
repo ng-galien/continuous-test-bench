@@ -107,9 +107,37 @@ test('valider une proposition qui déclare sa description l\'applique au parcour
 test('une proposition sans description d\'un autre nombre de pas que le nominal courant est refusée à la validation', async () => {
   const id = await journey('chercher-3');
   const p = await proposal('chercher-3', 3, null);
-  await assert.rejects(decide(pool, p, 'validated', 'validateur', 'ok'), /passe de 2 à 3 pas/);
+  await assert.rejects(decide(pool, p, 'validated', 'validateur', 'ok'), (e: Error) => {
+    assert.match(e.message, /passe de 2 à 3 pas/);
+    assert.match(e.message, new RegExp(`ctb validate ${p} .*--step "1=<libellé>" --step "2=<libellé>" --step "3=<libellé>"`));
+    assert.match(e.message, /--nature other/);
+    return true;
+  });
   assert.equal((await q('select status from proposal where id = $1', [p])).status, 'pending');
   assert.equal((await q('select nature from journey where id = $1', [id])).nature, 'nominal');
+});
+
+test('le validateur sort du refus en déclarant les libellés ou en repassant le parcours en other', async () => {
+  const a = await journey('chercher-4');
+  const pa = await proposal('chercher-4', 3, null);
+  await decide(pool, pa, 'validated', 'validateur', 'ok', { labels: ['Ouvrir', 'Saisir', 'Chercher'] });
+  assert.deepEqual(await q('select nature, intent, step_labels from journey where id = $1', [a]), { nature: 'nominal', intent, step_labels: ['Ouvrir', 'Saisir', 'Chercher'] });
+  const b = await journey('chercher-5');
+  const pb = await proposal('chercher-5', 3, null);
+  await decide(pool, pb, 'validated', 'validateur', 'ok', { nature: 'other' });
+  assert.deepEqual(await q('select nature, step_labels from journey where id = $1', [b]), { nature: 'other', step_labels: [null, null, null] });
+  const event = await q("select detail from loop_event where kind = 'journey-described' and proposal_id = $1", [pb]);
+  assert.equal(event.detail.nature, 'other');
+});
+
+test('0082 : une proposition en attente qui recopie la description de son parcours n\'est pas tenue pour déclarée', async () => {
+  await journey('recopie');
+  const copy = await proposal('recopie', 2, { nature: 'nominal', intent, labels });
+  const own = await proposal('recopie', 2, { nature: 'nominal', intent, labels: ['Ouvrir', 'Chercher'] });
+  const file = listMigrations().find((m) => /0082-/.test(m.file))!.file;
+  await pool.query(fs.readFileSync(file, 'utf8'));
+  assert.equal((await q('select described from proposal where id = $1', [copy])).described, false);
+  assert.equal((await q('select described from proposal where id = $1', [own])).described, true);
 });
 
 test('seuls les écrans du dernier rejeu propre de la référence active se montrent', async () => {

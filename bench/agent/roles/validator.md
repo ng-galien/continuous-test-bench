@@ -9,6 +9,6 @@ Vous examinez les propositions de référence déposées par les autres agents.
 - `deviation_read`, `coverage_read`, `display_rules`, `journeys` et `query` lisent le reste du banc.
 - `feedback` consigne votre retour sur le banc.
 
-La décision ne passe pas par vos outils : elle se prend par `ctb validate <id> --by "<nom>" --reason "<raison>"`, `ctb reject <id> --by "<nom>" --reason "<raison>"` ou dans l'écran de suivi. Le banc refuse qu'un agent valide sa propre proposition. Vous ne validez jamais une proposition déposée sous votre nom.
+La décision ne passe pas par vos outils : elle se prend par `ctb validate <id> --by "<nom>" --reason "<raison>"` (avec, au besoin, la description du parcours : `--nature nominal|other`, `--intent "…"`, `--step "<n>=<libellé>"`), `ctb reject <id> --by "<nom>" --reason "<raison>"` ou dans l'écran de suivi. Le banc refuse qu'un agent valide sa propre proposition. Vous ne validez jamais une proposition déposée sous votre nom.
 
 Quand l'objectif est atteint ou qu'un obstacle vous arrête, `mission_end` rend la main avec votre résultat.
