@@ -11,17 +11,18 @@ export function benchPorts(): Record<string, number> {
 /** Ports d'un projet, tirés de son contrat. */
 export type ProjectPorts = { dir: string; name: string | null; file: string; ports: PortUse[] };
 
-/** Collisions : un port employé par deux projets, deux fois par un projet, ou par un projet et le banc. */
+/** Collisions : un port employé par deux projets sur le même hôte, deux fois par un projet, ou par un projet local et le banc. */
 export function collisionsOf(projects: ProjectPorts[], bench: Record<string, number> = benchPorts()): Fault[] {
   const out: Fault[] = [];
-  const seen = new Map<number, { who: string; project: string; role: string }>();
-  for (const [service, port] of Object.entries(bench)) seen.set(port, { who: `le banc (${service})`, project: '', role: service });
+  const seen = new Map<string, { who: string; project: string; role: string }>();
+  for (const [service, port] of Object.entries(bench)) seen.set(`loopback:${port}`, { who: `le banc (${service})`, project: '', role: service });
   for (const p of projects) {
     for (const use of p.ports) {
-      const prev = seen.get(use.port);
+      const key = `${use.host ?? 'loopback'}:${use.port}`;
+      const prev = seen.get(key);
       const who = `${p.name ?? path.basename(p.dir)} (${use.role}, ${use.key})`;
       if (prev && !(prev.project === p.dir && prev.role === use.role)) out.push({ file: p.file, key: use.key, message: `port ${use.port} aussi employé par ${prev.who}` });
-      else if (!prev) seen.set(use.port, { who, project: p.dir, role: use.role });
+      else if (!prev) seen.set(key, { who, project: p.dir, role: use.role });
     }
   }
   return out;

@@ -73,8 +73,8 @@ export function otelServiceName(c: Pick<ContractSettings, 'name' | 'traces' | 's
 /** Noms que le banc fournit aux gabarits ${NOM} de start.env. */
 export const benchTemplateNames = ['PGHOST', 'PGPORT', 'PGUSER', 'CTB_PG_PORT', 'OTLP_TRACES_ENDPOINT'] as const;
 
-/** Port d'un projet, avec la clé du contrat qui le porte. */
-export type PortUse = { port: number; role: 'application' | 'inspecteur'; key: string };
+/** Port d'un projet, avec la clé du contrat qui le porte et l'hôte normalisé (loopback par défaut). */
+export type PortUse = { port: number; host?: string; role: 'application' | 'inspecteur'; key: string };
 
 /** Chemin dans le dossier du projet ; null s'il en sort. */
 export function insideProject(dir: string, rel: string): string | null {
@@ -83,26 +83,44 @@ export function insideProject(dir: string, rel: string): string | null {
   return path.join(dir, norm);
 }
 
-const portOf = (url: string) => {
+function normalizePortHost(raw: string | null | undefined): string {
+  const h = (raw ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h === '::1' || h === '0.0.0.0' || h.startsWith('127.')) return 'loopback';
+  return h;
+}
+
+const hostPortOf = (url: string): { host: string; port: number } | null => {
   try {
     const u = new URL(url);
-    return Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+    return {
+      host: normalizePortHost(u.hostname),
+      port: Number(u.port || (u.protocol === 'https:' ? 443 : 80)),
+    };
   } catch {
     return null;
   }
+};
+
+const addressHostPort = (address: string): { host: string; port: number } => {
+  const idx = address.lastIndexOf(':');
+  return {
+    host: normalizePortHost(idx > 0 ? address.slice(0, idx) : 'loopback'),
+    port: Number(address.slice(idx + 1)),
+  };
 };
 
 /** Ports que déclare un contrat : baseUrl, APP_PORT, --inspect=, --inspect-brk=, --inspect-wait= et coverage.server.address ; fautes de concordance. */
 export function contractPorts(c: ContractSettings, file: string): { uses: PortUse[]; faults: Fault[] } {
   const uses: PortUse[] = [];
   const faults: Fault[] = [];
-  const app = portOf(c.baseUrl);
-  if (app !== null) uses.push({ port: app, role: 'application', key: 'baseUrl' });
+  const appEndpoint = hostPortOf(c.baseUrl);
+  const app = appEndpoint?.port ?? null;
+  if (appEndpoint !== null) uses.push({ port: appEndpoint.port, ...(appEndpoint.host !== 'loopback' ? { host: appEndpoint.host } : {}), role: 'application', key: 'baseUrl' });
   const address = c.coverage.server?.address;
   if (!c.start) {
     if (address) {
-      const port = Number(address.slice(address.lastIndexOf(':') + 1));
-      uses.push({ port, role: 'inspecteur', key: 'coverage.server.address' });
+      const ep = addressHostPort(address);
+      uses.push({ port: ep.port, ...(ep.host !== 'loopback' ? { host: ep.host } : {}), role: 'inspecteur', key: 'coverage.server.address' });
     }
     return { uses, faults };
   }
