@@ -221,7 +221,7 @@ test('AC-05.1 : otelServiceName et relatedJourneys résolvent le service OTLP sa
   assert.deepEqual(seenParams, [1, 'http://127.0.0.1:4601', 'billing-api']);
 });
 
-test('AC-06.1 : baselineSources vérifie runtime.cwd contre contract.dir sans bloc start', async (t: TestContext) => {
+test('AC-06.1 : baselineSources atteste les scripts V8 des cibles externes quel que soit leur cwd et refuse un processus sans script du projet', async (t: TestContext) => {
   const root = tmpDir();
   const { dir } = writeExternalProject(root, 'ext-v8', {
     coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9249' } },
@@ -231,6 +231,7 @@ test('AC-06.1 : baselineSources vérifie runtime.cwd contre contract.dir sans bl
   t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
 
   let reportedCwd = dir;
+  let reportedScripts = [{ url: pathToFileURL(sourceFile).href, source }];
   const projects = new Map<string, Project>();
   const project = {
     name: 'ext-v8',
@@ -248,7 +249,7 @@ test('AC-06.1 : baselineSources vérifie runtime.cwd contre contract.dir sans bl
         generation: 1,
         pid: 42,
         cwd: reportedCwd,
-        scripts: [{ url: pathToFileURL(sourceFile).href, source }],
+        scripts: reportedScripts,
       }),
     },
   } as unknown as Project;
@@ -257,7 +258,13 @@ test('AC-06.1 : baselineSources vérifie runtime.cwd contre contract.dir sans bl
   const proof = await baselineSources([project]);
   assert.equal(proof.versions[0].project, 'ext-v8');
 
+  // Cible externe sans bloc start : un cwd différent (ex. sidecar/monorepo) reste attesté tant que les scripts du projet concordent.
   reportedCwd = root;
+  const proofOtherCwd = await baselineSources([project]);
+  assert.equal(proofOtherCwd.versions[0].project, 'ext-v8');
+
+  // Sans aucun script du projet dans le processus, la baseline reste refusée.
+  reportedScripts = [];
   await assert.rejects(baselineSources([project]), /aucun script du projet dans le processus attendu/);
 });
 
