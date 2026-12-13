@@ -1,17 +1,34 @@
 import http from 'node:http';
+import zlib from 'node:zlib';
 import type pg from 'pg';
 import { listen } from './config.ts';
 import { spansStored } from './step-trace.ts';
 
-type OtlpValue = { stringValue?: string; intValue?: string | number; doubleValue?: number; boolValue?: boolean };
+type OtlpValue = {
+  stringValue?: string;
+  intValue?: string | number;
+  doubleValue?: number;
+  boolValue?: boolean;
+  arrayValue?: { values?: OtlpValue[] };
+  kvlistValue?: { values?: OtlpAttribute[] };
+  bytesValue?: string;
+};
 type OtlpAttribute = { key: string; value: OtlpValue };
+
+function jsonValue(v: OtlpValue = {}): unknown {
+  if (v.stringValue !== undefined) return v.stringValue;
+  if (v.intValue !== undefined) return Number(v.intValue);
+  if (v.doubleValue !== undefined) return v.doubleValue;
+  if (v.boolValue !== undefined) return v.boolValue;
+  if (v.arrayValue !== undefined) return (v.arrayValue.values ?? []).map(jsonValue);
+  if (v.kvlistValue !== undefined) return attributes(v.kvlistValue.values ?? []);
+  if (v.bytesValue !== undefined) return v.bytesValue;
+  return undefined;
+}
 
 function attributes(list: OtlpAttribute[] = []): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const a of list) {
-    const v = a.value || {};
-    out[a.key] = v.stringValue ?? (v.intValue !== undefined ? Number(v.intValue) : undefined) ?? v.doubleValue ?? v.boolValue;
-  }
+  for (const a of list) out[a.key] = jsonValue(a.value);
   return out;
 }
 
@@ -29,6 +46,355 @@ export type SpanRow = {
   attributes: Record<string, unknown>;
 };
 
+function readVarint(buf: Buffer, start: number, end: number): [bigint, number] {
+  let result = 0n;
+  let shift = 0n;
+  let pos = start;
+  while (pos < end) {
+    const byte = buf[pos++];
+    result |= BigInt(byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) return [result, pos];
+    shift += 7n;
+    if (shift > 63n) throw new Error('varint OTLP invalide');
+  }
+  throw new Error('varint OTLP tronqué');
+}
+
+function readLengthDelimited(buf: Buffer, start: number, end: number): [Buffer, number] {
+  const [lenBig, pos] = readVarint(buf, start, end);
+  const len = Number(lenBig);
+  if (len < 0 || pos + len > end) throw new Error('champ OTLP tronqué');
+  return [buf.subarray(pos, pos + len), pos + len];
+}
+
+function skipField(buf: Buffer, pos: number, end: number, wireType: number): number {
+  if (wireType === 0) return readVarint(buf, pos, end)[1];
+  if (wireType === 1) {
+    if (pos + 8 > end) throw new Error('champ 64 bits OTLP tronqué');
+    return pos + 8;
+  }
+  if (wireType === 2) return readLengthDelimited(buf, pos, end)[1];
+  if (wireType === 5) {
+    if (pos + 4 > end) throw new Error('champ 32 bits OTLP tronqué');
+    return pos + 4;
+  }
+  throw new Error(`type protobuf inconnu : ${wireType}`);
+}
+
+function decodeAnyValue(buf: Buffer): unknown {
+  let pos = 0;
+  const end = buf.length;
+  let out: unknown = undefined;
+  while (pos < end) {
+    const [tag, next] = readVarint(buf, pos, end);
+    pos = next;
+    const field = Number(tag >> 3n);
+    const wire = Number(tag & 7n);
+    if (field === 1 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      out = slice.toString('utf8');
+      pos = p;
+    } else if (field === 2 && wire === 0) {
+      const [v, p] = readVarint(buf, pos, end);
+      out = v !== 0n;
+      pos = p;
+    } else if (field === 3 && wire === 0) {
+      const [v, p] = readVarint(buf, pos, end);
+      out = Number(BigInt.asIntN(64, v));
+      pos = p;
+    } else if (field === 4 && wire === 1) {
+      if (pos + 8 > end) throw new Error('double OTLP tronqué');
+      out = buf.readDoubleLE(pos);
+      pos += 8;
+    } else if (field === 5 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      const values: unknown[] = [];
+      let ap = 0;
+      while (ap < slice.length) {
+        const [atag, anext] = readVarint(slice, ap, slice.length);
+        ap = anext;
+        const afield = Number(atag >> 3n);
+        const awire = Number(atag & 7n);
+        if (afield === 1 && awire === 2) {
+          const [item, np] = readLengthDelimited(slice, ap, slice.length);
+          values.push(decodeAnyValue(item));
+          ap = np;
+        } else {
+          ap = skipField(slice, ap, slice.length, awire);
+        }
+      }
+      out = values;
+      pos = p;
+    } else if (field === 6 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      const obj: Record<string, unknown> = {};
+      let kp = 0;
+      while (kp < slice.length) {
+        const [ktag, knext] = readVarint(slice, kp, slice.length);
+        kp = knext;
+        const kfield = Number(ktag >> 3n);
+        const kwire = Number(ktag & 7n);
+        if (kfield === 1 && kwire === 2) {
+          const [kv, np] = readLengthDelimited(slice, kp, slice.length);
+          const pair = decodeKeyValue(kv);
+          if (pair) obj[pair[0]] = pair[1];
+          kp = np;
+        } else {
+          kp = skipField(slice, kp, slice.length, kwire);
+        }
+      }
+      out = obj;
+      pos = p;
+    } else if (field === 7 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      out = slice.toString('base64');
+      pos = p;
+    } else {
+      pos = skipField(buf, pos, end, wire);
+    }
+  }
+  return out;
+}
+
+function decodeKeyValue(buf: Buffer): [string, unknown] | null {
+  let pos = 0;
+  const end = buf.length;
+  let key = '';
+  let value: unknown = undefined;
+  while (pos < end) {
+    const [tag, next] = readVarint(buf, pos, end);
+    pos = next;
+    const field = Number(tag >> 3n);
+    const wire = Number(tag & 7n);
+    if (field === 1 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      key = slice.toString('utf8');
+      pos = p;
+    } else if (field === 2 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      value = decodeAnyValue(slice);
+      pos = p;
+    } else {
+      pos = skipField(buf, pos, end, wire);
+    }
+  }
+  return key ? [key, value] : null;
+}
+
+function decodeResource(buf: Buffer): Record<string, unknown> {
+  const attrs: Record<string, unknown> = {};
+  let pos = 0;
+  const end = buf.length;
+  while (pos < end) {
+    const [tag, next] = readVarint(buf, pos, end);
+    pos = next;
+    const field = Number(tag >> 3n);
+    const wire = Number(tag & 7n);
+    if (field === 1 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      const pair = decodeKeyValue(slice);
+      if (pair) attrs[pair[0]] = pair[1];
+      pos = p;
+    } else {
+      pos = skipField(buf, pos, end, wire);
+    }
+  }
+  return attrs;
+}
+
+function decodeStatus(buf: Buffer): number | null {
+  let pos = 0;
+  const end = buf.length;
+  let code: number | null = 0;
+  while (pos < end) {
+    const [tag, next] = readVarint(buf, pos, end);
+    pos = next;
+    const field = Number(tag >> 3n);
+    const wire = Number(tag & 7n);
+    if (field === 3 && wire === 0) {
+      const [v, p] = readVarint(buf, pos, end);
+      code = Number(v);
+      pos = p;
+    } else {
+      pos = skipField(buf, pos, end, wire);
+    }
+  }
+  return code;
+}
+
+function decodeSpan(buf: Buffer, service: string | null): SpanRow {
+  let pos = 0;
+  const end = buf.length;
+  let traceId = '';
+  let spanId = '';
+  let parentSpanId: string | null = null;
+  let name = '';
+  let kind: number | null = null;
+  let startNs = '0';
+  let endNs = '0';
+  let statusCode: number | null = null;
+  const attrs: Record<string, unknown> = {};
+  while (pos < end) {
+    const [tag, next] = readVarint(buf, pos, end);
+    pos = next;
+    const field = Number(tag >> 3n);
+    const wire = Number(tag & 7n);
+    if (field === 1 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      traceId = slice.toString('hex');
+      pos = p;
+    } else if (field === 2 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      spanId = slice.toString('hex');
+      pos = p;
+    } else if (field === 4 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      parentSpanId = slice.length ? slice.toString('hex') : null;
+      pos = p;
+    } else if (field === 5 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      name = slice.toString('utf8');
+      pos = p;
+    } else if (field === 6 && wire === 0) {
+      const [v, p] = readVarint(buf, pos, end);
+      kind = Number(v);
+      pos = p;
+    } else if (field === 7 && wire === 1) {
+      if (pos + 8 > end) throw new Error('start_time_unix_nano tronqué');
+      startNs = buf.readBigUInt64LE(pos).toString();
+      pos += 8;
+    } else if (field === 8 && wire === 1) {
+      if (pos + 8 > end) throw new Error('end_time_unix_nano tronqué');
+      endNs = buf.readBigUInt64LE(pos).toString();
+      pos += 8;
+    } else if (field === 9 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      const pair = decodeKeyValue(slice);
+      if (pair) attrs[pair[0]] = pair[1];
+      pos = p;
+    } else if (field === 15 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      statusCode = decodeStatus(slice);
+      pos = p;
+    } else {
+      pos = skipField(buf, pos, end, wire);
+    }
+  }
+  return {
+    trace_id: traceId,
+    span_id: spanId,
+    parent_span_id: parentSpanId,
+    source: 'server',
+    service,
+    name,
+    kind,
+    start_ns: startNs,
+    end_ns: endNs,
+    status_code: statusCode,
+    attributes: attrs,
+  };
+}
+
+function decodeScopeSpans(buf: Buffer, service: string | null, out: SpanRow[]): void {
+  let pos = 0;
+  const end = buf.length;
+  while (pos < end) {
+    const [tag, next] = readVarint(buf, pos, end);
+    pos = next;
+    const field = Number(tag >> 3n);
+    const wire = Number(tag & 7n);
+    if (field === 2 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      const span = decodeSpan(slice, service);
+      if (span.trace_id && span.span_id) out.push(span);
+      pos = p;
+    } else {
+      pos = skipField(buf, pos, end, wire);
+    }
+  }
+}
+
+function decodeResourceSpans(buf: Buffer, out: SpanRow[]): void {
+  let pos = 0;
+  const end = buf.length;
+  let service: string | null = null;
+  const scopeBufs: Buffer[] = [];
+  while (pos < end) {
+    const [tag, next] = readVarint(buf, pos, end);
+    pos = next;
+    const field = Number(tag >> 3n);
+    const wire = Number(tag & 7n);
+    if (field === 1 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      const resAttrs = decodeResource(slice);
+      service = String(resAttrs['service.name'] ?? '') || null;
+      pos = p;
+    } else if (field === 2 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      scopeBufs.push(slice);
+      pos = p;
+    } else {
+      pos = skipField(buf, pos, end, wire);
+    }
+  }
+  for (const sb of scopeBufs) decodeScopeSpans(sb, service, out);
+}
+
+function decodeOtlpProtobuf(buf: Buffer): SpanRow[] {
+  const rows: SpanRow[] = [];
+  let pos = 0;
+  const end = buf.length;
+  while (pos < end) {
+    const [tag, next] = readVarint(buf, pos, end);
+    pos = next;
+    const field = Number(tag >> 3n);
+    const wire = Number(tag & 7n);
+    if (field === 1 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      decodeResourceSpans(slice, rows);
+      pos = p;
+    } else {
+      pos = skipField(buf, pos, end, wire);
+    }
+  }
+  return rows;
+}
+
+function decodeOtlpJson(buf: Buffer): SpanRow[] {
+  const body = JSON.parse(buf.toString('utf8'));
+  const rows: SpanRow[] = [];
+  for (const rs of body.resourceSpans || []) {
+    const service = String(attributes(rs.resource?.attributes)['service.name'] ?? '') || null;
+    for (const ss of rs.scopeSpans || []) {
+      for (const s of ss.spans || []) {
+        rows.push({
+          trace_id: s.traceId,
+          span_id: s.spanId,
+          parent_span_id: s.parentSpanId || null,
+          source: 'server',
+          service,
+          name: s.name,
+          kind: s.kind ?? null,
+          start_ns: String(s.startTimeUnixNano),
+          end_ns: String(s.endTimeUnixNano),
+          status_code: s.status?.code ?? null,
+          attributes: attributes(s.attributes),
+        });
+      }
+    }
+  }
+  return rows;
+}
+
+/** Décode un envoi OTLP/HTTP (JSON ou protobuf, éventuellement compressé en gzip). */
+export function parseOtlpTraces(raw: Buffer, contentType?: string, contentEncoding?: string): { rows: SpanRow[]; protobuf: boolean } {
+  const encoding = (contentEncoding ?? '').toLowerCase();
+  const payload = encoding.includes('gzip') ? zlib.gunzipSync(raw, { maxOutputLength: 16 * 1024 * 1024 }) : raw;
+  const ct = (contentType ?? '').toLowerCase();
+  const isProtobuf = ct.includes('protobuf') || (!ct.includes('json') && payload.length > 0 && payload[0] !== 0x7b && payload.toString('utf8', 0, Math.min(payload.length, 32)).trimStart()[0] !== '{');
+  return { rows: isProtobuf ? decodeOtlpProtobuf(payload) : decodeOtlpJson(payload), protobuf: isProtobuf };
+}
+
 export async function insertSpans(pool: pg.Pool, rows: SpanRow[]): Promise<void> {
   if (!rows.length) return;
   await pool.query(
@@ -40,7 +406,7 @@ export async function insertSpans(pool: pg.Pool, rows: SpanRow[]): Promise<void>
   );
 }
 
-/** Récepteur OTLP/HTTP des traces ; écoute sur `host`, par défaut l'adresse `listen` de la configuration du banc. */
+/** Récepteur OTLP/HTTP des traces (JSON et protobuf) ; écoute sur `host`, par défaut l'adresse `listen` de la configuration du banc. */
 export function startOtlpReceiver(pool: pg.Pool, port: number, onSpans: (rows: SpanRow[]) => void, host: string = listen): http.Server {
   const server = http.createServer(async (req, res) => {
     if (req.method !== 'POST' || !req.url?.startsWith('/v1/traces')) {
@@ -51,33 +417,17 @@ export function startOtlpReceiver(pool: pg.Pool, port: number, onSpans: (rows: S
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     try {
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      const rows: SpanRow[] = [];
-      for (const rs of body.resourceSpans || []) {
-        const service = String(attributes(rs.resource?.attributes)['service.name'] ?? '') || null;
-        for (const ss of rs.scopeSpans || []) {
-          for (const s of ss.spans || []) {
-            rows.push({
-              trace_id: s.traceId,
-              span_id: s.spanId,
-              parent_span_id: s.parentSpanId || null,
-              source: 'server',
-              service,
-              name: s.name,
-              kind: s.kind ?? null,
-              start_ns: String(s.startTimeUnixNano),
-              end_ns: String(s.endTimeUnixNano),
-              status_code: s.status?.code ?? null,
-              attributes: attributes(s.attributes),
-            });
-          }
-        }
-      }
+      const { rows, protobuf } = parseOtlpTraces(Buffer.concat(chunks), req.headers['content-type'], req.headers['content-encoding']);
       await insertSpans(pool, rows);
       spansStored(rows);
       onSpans(rows);
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end('{}');
+      if (protobuf) {
+        res.writeHead(200, { 'content-type': 'application/x-protobuf' });
+        res.end();
+      } else {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{}');
+      }
     } catch (error) {
       res.writeHead(400, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: String(error) }));

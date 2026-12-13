@@ -21,6 +21,7 @@ export type BenchConfig = {
   replay: { parallel: number; runTimeoutMs: number; stepTimeoutMs: number; restartWaitMs: number };
   sessions: { restartWaitMs: number; headless: boolean };
   browser: { quietMs: number; minWaitMs: number; actionTimeoutAfterCauseMs: number; screenWaitMs: number };
+  otlp: { listen: string };
   api: {
     listen: string;
     pollMs: number;
@@ -114,6 +115,7 @@ const keys: KeySpec[] = [
   { key: 'browser.minWaitMs', env: 'CTB_MIN_WAIT_MS', kind: 'ms0', def: 40 },
   { key: 'browser.actionTimeoutAfterCauseMs', env: 'CTB_ACTION_TIMEOUT_AFTER_CAUSE_MS', kind: 'ms', def: 400 },
   { key: 'browser.screenWaitMs', env: 'CTB_SCREEN_WAIT_MS', kind: 'ms0', def: 5000 },
+  { key: 'otlp.listen', env: 'CTB_OTLP_HOST', kind: 'host', def: null },
   { key: 'api.listen', env: 'CTB_API_HOST', kind: 'host', def: '127.0.0.1' },
   { key: 'api.pollMs', env: 'CTB_API_POLL_MS', kind: 'ms', def: 1000 },
   { key: 'api.database.host', env: 'CTB_API_PG_HOST', kind: 'host', def: null },
@@ -289,6 +291,10 @@ function derive(values: Record<string, Value>, origins: Record<string, string>) 
       values['api.database.adminUser'] = values['database.user'];
       origins['api.database.adminUser'] = 'défaut (database.user)';
     }
+  }
+  if (values['otlp.listen'] === null) {
+    values['otlp.listen'] = values.listen;
+    origins['otlp.listen'] = 'défaut (listen)';
   }
   if (values['reports.publicUrl'] === null) {
     values['reports.publicUrl'] = `http://${urlHost(values.listen as string)}:${values['ports.screen']}/`;

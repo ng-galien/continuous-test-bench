@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import zlib from 'node:zlib';
+import { parseOtlpTraces } from '../src/otlp.ts';
+import { loadBenchConfig } from '../src/settings/bench-config.ts';
+
+function encodeVarint(v: bigint | number): Buffer {
+  let n = BigInt.asUintN(64, BigInt(v));
+  const bytes: number[] = [];
+  do {
+    let b = Number(n & 0x7fn);
+    n >>= 7n;
+    if (n !== 0n) b |= 0x80;
+    bytes.push(b);
+  } while (n !== 0n);
+  return Buffer.from(bytes);
+}
+
+function fieldBytes(field: number, data: Buffer): Buffer {
+  return Buffer.concat([encodeVarint((field << 3) | 2), encodeVarint(data.length), data]);
+}
+
+function fieldString(field: number, value: string): Buffer {
+  return fieldBytes(field, Buffer.from(value, 'utf8'));
+}
+
+function fieldVarint(field: number, value: bigint | number): Buffer {
+  return Buffer.concat([encodeVarint((field << 3) | 0), encodeVarint(value)]);
+}
+
+function fieldFixed64(field: number, value: bigint): Buffer {
+  const b = Buffer.alloc(8);
+  b.writeBigUInt64LE(value, 0);
+  return Buffer.concat([encodeVarint((field << 3) | 1), b]);
+}
+
+function fieldDouble(field: number, value: number): Buffer {
+  const b = Buffer.alloc(8);
+  b.writeDoubleLE(value, 0);
+  return Buffer.concat([encodeVarint((field << 3) | 1), b]);
+}
+
+function kv(key: string, anyValue: Buffer): Buffer {
+  return Buffer.concat([fieldString(1, key), fieldBytes(2, anyValue)]);
+}
+
+function buildSampleOtlpProtobuf(): Buffer {
+  const traceId = '0123456789abcdef0123456789abcdef';
+  const parentSpanId = '1111222233334444';
+  const spanId = 'aaaa5555bbbb6666';
+  const startNs = 1797183017123456789n;
+  const endNs = 1797183017138456789n;
+
+  const span = Buffer.concat([
+    fieldBytes(1, Buffer.from(traceId, 'hex')),
+    fieldBytes(2, Buffer.from(spanId, 'hex')),
+    fieldBytes(4, Buffer.from(parentSpanId, 'hex')),
+    fieldString(5, 'GET /api/budget'),
+    fieldVarint(6, 2),
+    fieldFixed64(7, startNs),
+    fieldFixed64(8, endNs),
+    fieldBytes(9, kv('http.request.method', fieldString(1, 'GET'))),
+    fieldBytes(9, kv('http.response.status_code', fieldVarint(3, 200))),
+    fieldBytes(9, kv('budget.delta', fieldVarint(3, -1740))),
+    fieldBytes(9, kv('db.cached', fieldVarint(2, 1))),
+    fieldBytes(9, kv('score', fieldDouble(4, 99.5))),
+    fieldBytes(15, Buffer.concat([fieldString(2, 'ok'), fieldVarint(3, 1)])),
+  ]);
+
+  const resource = Buffer.concat([fieldBytes(1, kv('service.name', fieldString(1, 'budget-api')))]);
+  const scopeSpans = Buffer.concat([fieldBytes(2, span)]);
+  const resourceSpans = Buffer.concat([fieldBytes(1, resource), fieldBytes(2, scopeSpans)]);
+  return fieldBytes(1, resourceSpans);
+}
+
+test('parseOtlpTraces décode un envoi OTLP/HTTP JSON', () => {
+  const payload = Buffer.from(
+    JSON.stringify({
+      resourceSpans: [
+        {
+          resource: { attributes: [{ key: 'service.name', value: { stringValue: 'budget-api' } }] },
+          scopeSpans: [
+            {
+              spans: [
+                {
+                  traceId: '0123456789abcdef0123456789abcdef',
+                  spanId: 'aaaa5555bbbb6666',
+                  parentSpanId: '1111222233334444',
+                  name: 'GET /api/budget',
+                  kind: 2,
+                  startTimeUnixNano: '1797183017123456789',
+                  endTimeUnixNano: '1797183017138456789',
+                  status: { code: 1 },
+                  attributes: [
+                    { key: 'http.response.status_code', value: { intValue: '200' } },
+                    { key: 'db.cached', value: { boolValue: true } },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  const { rows, protobuf } = parseOtlpTraces(payload, 'application/json');
+  assert.equal(protobuf, false);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].service, 'budget-api');
+  assert.equal(rows[0].trace_id, '0123456789abcdef0123456789abcdef');
+  assert.equal(rows[0].span_id, 'aaaa5555bbbb6666');
+  assert.equal(rows[0].parent_span_id, '1111222233334444');
+  assert.equal(rows[0].kind, 2);
+  assert.equal(rows[0].status_code, 1);
+  assert.deepEqual(rows[0].attributes, { 'http.response.status_code': 200, 'db.cached': true });
+});
+
+test('parseOtlpTraces décode un envoi OTLP/HTTP protobuf et gzip', () => {
+  const raw = buildSampleOtlpProtobuf();
+  for (const [buf, encoding] of [
+    [raw, undefined],
+    [zlib.gzipSync(raw), 'gzip'],
+  ] as const) {
+    const { rows, protobuf } = parseOtlpTraces(buf, 'application/x-protobuf', encoding);
+    assert.equal(protobuf, true);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].source, 'server');
+    assert.equal(rows[0].service, 'budget-api');
+    assert.equal(rows[0].trace_id, '0123456789abcdef0123456789abcdef');
+    assert.equal(rows[0].span_id, 'aaaa5555bbbb6666');
+    assert.equal(rows[0].parent_span_id, '1111222233334444');
+    assert.equal(rows[0].name, 'GET /api/budget');
+    assert.equal(rows[0].kind, 2);
+    assert.equal(rows[0].start_ns, '1797183017123456789');
+    assert.equal(rows[0].end_ns, '1797183017138456789');
+    assert.equal(rows[0].status_code, 1);
+    assert.deepEqual(rows[0].attributes, {
+      'http.request.method': 'GET',
+      'http.response.status_code': 200,
+      'budget.delta': -1740,
+      'db.cached': true,
+      score: 99.5,
+    });
+  }
+});
+
+test('otlp.listen hérite de listen par défaut et accepte CTB_OTLP_HOST=0.0.0.0', () => {
+  const def = loadBenchConfig({ env: {} });
+  assert.equal(def.config.otlp.listen, '127.0.0.1');
+  const exposed = loadBenchConfig({ env: { CTB_OTLP_HOST: '0.0.0.0' } });
+  assert.equal(exposed.config.otlp.listen, '0.0.0.0');
+  assert.equal(exposed.config.listen, '127.0.0.1');
+});

@@ -64,6 +64,7 @@ export const sessionCloseIdleMs = () => c.limits.sessionCloseIdleMs;
 export const maxAgentSessions = () => c.limits.maxAgentSessions;
 export const maxAgentReplays = () => c.limits.maxAgentReplays;
 export const missionRequired = () => c.missions.required;
+export const otlpListen = () => c.otlp.listen;
 export const apiListen = () => c.api.listen;
 export const apiWriterUser = () => c.api.database.writerUser;
 export const apiAdminUser = () => c.api.database.adminUser;

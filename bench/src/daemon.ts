@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { benchConfig, configFault, limits, listen, ports, runDir, stateDir, version } from './config.ts';
+import { benchConfig, configFault, limits, listen, otlpListen, ports, runDir, stateDir, version } from './config.ts';
 import { connect, expectedSchema, listMigrations, migrate, schemaVersion } from './db.ts';
 import { Bench } from './engine.ts';
 import type { HealthProbe } from './health.ts';
@@ -25,7 +25,7 @@ const bench = new Bench(pool, reader);
 await bench.shared.live.seed(pool).catch((error) => console.error(`exécutions récentes non relues : ${error.message}`));
 await bench.reconcile();
 
-const otlp = startOtlpReceiver(pool, ports.otlp, (rows) => bench.shared.live.spans(rows));
+const otlp = startOtlpReceiver(pool, ports.otlp, (rows) => bench.shared.live.spans(rows), otlpListen());
 const startedAt = new Date().toISOString();
 let stopping = false;
 const probe: HealthProbe = {
@@ -59,7 +59,7 @@ const monitor = setInterval(() => {
 }, 1000);
 
 console.log(
-  `banc ${version} prêt, schéma ${schema} : projets ${bench.names()} ; MCP http://${hostOf(listen)}:${ports.mcp}/mcp, OTLP http://${hostOf(listen)}:${ports.otlp}/v1/traces, santé http://${hostOf(listen)}:${ports.mcp}/health`,
+  `banc ${version} prêt, schéma ${schema} : projets ${bench.names()} ; MCP http://${hostOf(listen)}:${ports.mcp}/mcp, OTLP http://${hostOf(otlpListen())}:${ports.otlp}/v1/traces, santé http://${hostOf(listen)}:${ports.mcp}/health`,
 );
 
 async function stop() {
