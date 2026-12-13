@@ -5,7 +5,7 @@ import { BenchError, insertEvent } from './common.ts';
 
 /** Stockage des missions d'agents : création, lecture, jeton, fin, arrêt, expiration. Sans module du moteur. */
 
-export const roleNames = ['proposer', 'validator', 'responder', 'maintainer'] as const;
+export const roleNames = ['proposer', 'validator', 'responder', 'maintainer', 'coder', 'reviewer'] as const;
 export type Role = (typeof roleNames)[number];
 export const missionStates = ['created', 'running', 'ended', 'stopped', 'expired'] as const;
 export type MissionState = (typeof missionStates)[number];

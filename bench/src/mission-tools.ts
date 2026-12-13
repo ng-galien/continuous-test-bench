@@ -6,6 +6,8 @@ import type { Mission } from './missions.ts';
 import type { Project, Shared } from './project.ts';
 import { firstAction, missionText, roleText, roles } from './roles.ts';
 import { closeSession, idleSessions, type Session } from './sessions.ts';
+import { expireDueTransactions } from './workspace-tx.ts';
+import { cleanupMissionViews, closeMissionViews } from './workspace-views.ts';
 
 /** Appelant du serveur MCP : mission prouvée par son jeton, ou mode déclaré. Outils propres aux missions et gardien des sessions. */
 
@@ -100,11 +102,12 @@ export async function brief(bench: BenchView, m: Mission) {
   };
 }
 
-/** Acte de fin : résultat consigné, sessions de la mission fermées, jeton révoqué. */
+/** Acte de fin : résultat consigné, sessions et vues immuables de la mission fermées, jeton révoqué. */
 export async function end(bench: BenchView, m: Mission, input: { outcome: 'done' | 'blocked'; text: string }) {
   const read = await missions.endMission(bench.shared.pool, m.id, input);
   const closed = await closeMissionSessions(bench, m.id);
-  return { mission: m.id, state: read.mission.state, duration: read.duration, result: read.result, closedSessions: closed, note: 'Jeton révoqué : la mission est rendue.' };
+  const closedViews = await closeMissionViews(m.id).catch(() => []);
+  return { mission: m.id, state: read.mission.state, duration: read.duration, result: read.result, closedSessions: closed, closedViews, note: 'Jeton révoqué : la mission est rendue.' };
 }
 
 /** Schémas des outils propres aux missions, en forme brute de zod. */
@@ -128,8 +131,11 @@ export const missionToolTexts = {
 };
 
 
-/** Un passage du gardien : missions échues expirées, sessions des missions finies et sessions inactives fermées. */
-export async function keep(bench: BenchView, idleMs = sessionCloseIdleMs()): Promise<{ expired: number[]; closedForMission: string[]; closedIdle: string[] }> {
+/** Un passage du gardien : missions échues expirées, sessions des missions finies et sessions inactives fermées, vues immuables nettoyées, transactions échues annulées. */
+export async function keep(
+  bench: BenchView,
+  idleMs = sessionCloseIdleMs(),
+): Promise<{ expired: number[]; closedForMission: string[]; closedIdle: string[]; expiredTransactions: number[]; closedViews: string[] }> {
   const pool = bench.shared.pool;
   const ready = await missions.missionsReady(pool).catch(() => false);
   const expired = ready ? await missions.expireDue(pool) : [];
@@ -142,7 +148,9 @@ export async function keep(bench: BenchView, idleMs = sessionCloseIdleMs()): Pro
   for (const p of bench.projects.values()) {
     for (const x of idleSessions(p, idleMs)) await closeSession(p, x.id, 'inactive', x.idleMs).then(() => closedIdle.push(x.id), () => {});
   }
-  return { expired, closedForMission, closedIdle };
+  const expiredTransactions = await expireDueTransactions(pool, bench.projects).catch(() => []);
+  const closedViews = await cleanupMissionViews(pool).catch(() => []);
+  return { expired, closedForMission, closedIdle, expiredTransactions, closedViews };
 }
 
 /** Gardien des missions et des sessions, toutes les `intervalMs`. */

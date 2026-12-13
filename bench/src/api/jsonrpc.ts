@@ -13,6 +13,7 @@ import { listProposals } from './resources/proposals.ts';
 import { coverageOfProduct, coverageOfProject, reportFor } from './resources/reports.ts';
 import { diffProjectSource, listProjectSources, readProjectSource } from './resources/sources.ts';
 import { productCommit, projectCommit } from './resources/states.ts';
+import { apiTxList, apiTxStatus } from './resources/transactions.ts';
 import { enumFilter, RawReply, Reply, type Context } from './router.ts';
 import type { WsConnection } from './ws.ts';
 
@@ -38,6 +39,8 @@ const methodScopes: Record<string, Scope | null> = {
   'source.list': 'sources:read',
   'source.read': 'sources:read',
   'source.diff': 'sources:read',
+  'tx.status': 'bench:read',
+  'tx.list': 'bench:read',
   'journeys.list': 'bench:read',
   'journeys.get': 'bench:read',
   'journeys.screen': 'bench:read',
@@ -364,13 +367,35 @@ export class JsonRpcSession {
     }
 
     if (method === 'source.read') {
-      return readProjectSource(this.db, asRequiredString(params, 'project'), asRequiredString(params, 'path'), asOptionalString(params, 'version'));
+      return readProjectSource(
+        this.db,
+        asRequiredString(params, 'project'),
+        asRequiredString(params, 'path'),
+        asOptionalString(params, 'version'),
+        asOptionalString(params, 'state'),
+      );
     }
 
     if (method === 'source.diff') {
       return diffProjectSource(this.db, asRequiredString(params, 'project'), asRequiredString(params, 'path'), {
         from: asOptionalString(params, 'from'),
         to: asOptionalString(params, 'to'),
+        fromState: asOptionalString(params, 'fromState'),
+        toState: asOptionalString(params, 'toState'),
+      });
+    }
+
+    if (method === 'tx.status') {
+      const tx = asOptionalInt(params, 'tx');
+      if (tx !== null && tx < 1) throw invalidParameter('tx : entier strictement positif attendu.');
+      return apiTxStatus(this.db, asRequiredString(params, 'project'), tx);
+    }
+
+    if (method === 'tx.list') {
+      const limit = asOptionalInt(params, 'limit');
+      return apiTxList(this.db, asRequiredString(params, 'project'), {
+        state: asOptionalString(params, 'state'),
+        limit,
       });
     }
 

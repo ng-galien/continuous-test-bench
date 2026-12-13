@@ -12,7 +12,7 @@ import { urlHost } from '../src/settings/bench-config.ts';
 /** Missions d'agents : create, list, show, stop, kit. */
 
 const usage = `Usage :
-  node bench/bin/mission.ts create --role <proposer|validator|responder|maintainer> --objective "<objectif>" --agent <nom>
+  node bench/bin/mission.ts create --role <proposer|validator|responder|maintainer|coder|reviewer> --objective "<objectif>" --agent <nom>
                                    [--project <projet>] [--product <produit>] [--unit <unité>] [--limit "<limite>"]… [--expires-in 2h] [--by <nom>] [--out <dossier>] [--json]
   node bench/bin/mission.ts list [--state <état>] [--project <projet>] [--json]
   node bench/bin/mission.ts show <id> [--json]

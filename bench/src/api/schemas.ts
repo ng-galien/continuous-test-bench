@@ -386,7 +386,7 @@ export const BaselineRequest = named('baseline-request', 'Demande de baseline d\
 
 const MissionFields = {
   id,
-  role: z.enum(['proposer', 'validator', 'responder', 'maintainer']),
+  role: z.enum(['proposer', 'validator', 'responder', 'maintainer', 'coder', 'reviewer']),
   project: z.string().nullable(),
   product: z.string().nullable(),
   unit: z.string().nullable(),
@@ -426,7 +426,7 @@ export const LaunchKit = named('launch-kit', 'Mission et son kit de lancement, r
 }));
 
 export const MissionRequest = named('mission-request', 'Demande de mission : rôle, objectif, nom d\'agent ; projet, produit, unité, limites et durée (« 2h ») facultatifs.', z.object({
-  role: z.enum(['proposer', 'validator', 'responder', 'maintainer']),
+  role: z.enum(['proposer', 'validator', 'responder', 'maintainer', 'coder', 'reviewer']),
   objective: z.string(),
   agent: z.string(),
   project: z.string().optional(),
@@ -449,21 +449,22 @@ export const SourceList = named('source-list', 'Fichiers accessibles d\'un proje
   })),
 }));
 
-export const SourceRead = named('source-read', 'Contenu texte d\'un fichier du projet (dépôt courant ou version CTB).', z.object({
+export const SourceRead = named('source-read', 'Contenu texte d\'un fichier du projet (état nommé immuable, dépôt courant ou version CTB).', z.object({
   project: z.string(),
   path: z.string(),
   language: z.string(),
-  origin: z.enum(['repository', 'database']),
+  origin: z.enum(['repository', 'database', 'state']),
+  state: z.string().optional(),
   version: z.string(),
   content: z.string(),
   bytes: z.number().int(),
   observedAt: date,
 }));
 
-export const SourceDiff = named('source-diff', 'Comparaisons avant/après d\'un fichier du projet (staged/unstaged Git ou versions CTB).', z.object({
+export const SourceDiff = named('source-diff', 'Comparaisons avant/après d\'un fichier du projet (états nommés CTB, staged/unstaged Git ou versions CTB).', z.object({
   project: z.string(),
   path: z.string(),
-  mode: z.enum(['git', 'versions', 'database']),
+  mode: z.enum(['git', 'versions', 'database', 'states']),
   changed: z.boolean(),
   unmerged: z.boolean(),
   comparisons: z.array(z.object({
@@ -478,6 +479,162 @@ export const SourceDiff = named('source-diff', 'Comparaisons avant/après d\'un 
     afterMode: z.string().nullable().optional(),
   })),
   observedAt: date,
+}));
+
+const AnnouncedVsWrittenSchema = z.object({
+  declaredScope: z.array(z.string()),
+  added: z.array(z.string()),
+  removed: z.array(z.string()),
+  modified: z.array(z.string()),
+  written: z.array(z.string()),
+  inScope: z.array(z.string()),
+  outOfScope: z.array(z.string()),
+  untouchedDeclared: z.array(z.string()),
+  untracked: z.array(z.string()),
+});
+
+export const WorkspaceTransaction = named('workspace-transaction', 'Transaction séquentielle de workspace sur un projet.', z.object({
+  id,
+  project: z.string(),
+  taskRef: z.string(),
+  state: z.enum(['open', 'reviewing', 'accepted', 'changes_required', 'committed', 'rolled_back', 'expired']),
+  baseState: z.string(),
+  currentState: z.string(),
+  candidateState: z.string().nullable(),
+  baseCommit: z.string(),
+  baseBranch: z.string(),
+  holder: z.object({ agent: z.string(), mission: id.nullable() }),
+  declaredScope: z.array(z.string()),
+  writerClosedAt: date.nullable(),
+  announcedVsWritten: AnnouncedVsWrittenSchema.nullable(),
+  review: z.object({
+    verdict: z.enum(['accept', 'changes_required']),
+    state: z.string().nullable(),
+    by: z.string().nullable(),
+    mission: id.nullable(),
+    reason: z.string().nullable(),
+    at: date.nullable(),
+  }).nullable(),
+  commit: z.object({
+    sha: z.string(),
+    tree: z.string().nullable(),
+    message: z.string().nullable(),
+    at: date.nullable(),
+  }).nullable(),
+  rollback: z.object({
+    at: date,
+    reason: z.string().nullable(),
+  }).nullable(),
+  promotion: z.object({
+    branch: z.string().nullable(),
+    commit: z.string().nullable(),
+    by: z.string().nullable(),
+    remote: z.string().nullable(),
+    at: date,
+  }).nullable(),
+  expiresAt: date.nullable(),
+  createdAt: date,
+  updatedAt: date,
+  operations: z.array(z.object({
+    id,
+    kind: z.string(),
+    actor: z.string(),
+    mission: id.nullable(),
+    detail: z.record(z.string(), z.unknown()),
+    beforeState: z.string().nullable(),
+    afterState: z.string().nullable(),
+    at: date,
+  })).optional(),
+}));
+
+export const WorkspaceTransactionStatus = named('workspace-transaction-status', 'Transaction active (ou dernière connue) d\'un projet.', z.object({
+  project: z.string(),
+  active: WorkspaceTransaction.nullable(),
+  transaction: WorkspaceTransaction.optional(),
+  latest: WorkspaceTransaction.nullable().optional(),
+}));
+
+export const WorkspaceTransactionList = named('workspace-transaction-list', 'Transactions séquentielles d\'un projet.', z.object({
+  project: z.string(),
+  items: z.array(WorkspaceTransaction),
+}));
+
+export const WorkspaceIgnoreRuleGroup = z.object({
+  base: z.string(),
+  patterns: z.array(z.string()),
+});
+
+export const WorkspaceSnapshot = named('workspace-snapshot', 'Instantané d\'un workspace ou d\'un état nommé immuable pour synchronisation locale POSIX.', z.object({
+  project: z.string(),
+  role: z.enum(['proposer', 'validator', 'responder', 'maintainer', 'coder', 'reviewer']),
+  readOnly: z.boolean(),
+  state: z.string(),
+  ignoreRules: z.array(WorkspaceIgnoreRuleGroup).optional(),
+  files: z.array(z.object({
+    path: z.string(),
+    mode: z.enum(['100644', '100755']),
+    sha256: z.string(),
+    size: z.number().int(),
+    tracked: z.boolean().optional(),
+    contentBase64: z.string().optional(),
+  })),
+}));
+
+export const WorkspaceApplyRequest = named('workspace-apply-request', 'Lot de deltas locaux (upsert ou delete) à appliquer dans le workspace de la transaction active.', z.object({
+  changes: z.array(z.union([
+    z.object({
+      op: z.literal('upsert'),
+      path: z.string(),
+      contentBase64: z.string(),
+      mode: z.enum(['100644', '100755']).optional(),
+    }),
+    z.object({
+      op: z.literal('delete'),
+      path: z.string(),
+    }),
+  ])),
+}));
+
+export const WorkspaceApplyResult = named('workspace-apply-result', 'Résultat de l\'application d\'un lot de deltas locaux et nouvel état nommé capturé.', z.object({
+  tx: id,
+  project: z.string(),
+  beforeState: z.string(),
+  state: z.string(),
+  applied: z.array(z.object({
+    op: z.enum(['upsert', 'delete']),
+    path: z.string(),
+    sha256: z.string().optional(),
+    mode: z.enum(['100644', '100755']).optional(),
+    size: z.number().int().optional(),
+  })),
+}));
+
+export const WorkspaceExecRequest = named('workspace-exec-request', 'Commande shell réelle (/bin/sh -c) à exécuter sur le workspace distant ou une vue OS lecture seule.', z.object({
+  command: z.string(),
+  args: z.array(z.string()).optional(),
+  cwd: z.string().optional(),
+  state: z.string().optional(),
+  timeoutMs: z.number().int().optional(),
+}));
+
+export const WorkspaceExecResult = named('workspace-exec-result', 'Résultat d\'une commande shell exécutée sur le workspace ou une vue OS lecture seule.', z.object({
+  mode: z.enum(['writable', 'readonly']),
+  project: z.string(),
+  tx: id.nullable(),
+  command: z.string(),
+  cwd: z.string().nullable(),
+  exitCode: z.number().int().nullable(),
+  signal: z.string().nullable(),
+  timedOut: z.boolean(),
+  durationMs: z.number(),
+  stdout: z.string(),
+  stderr: z.string(),
+  stdoutTruncated: z.boolean(),
+  stderrTruncated: z.boolean(),
+  beforeState: z.string().nullable(),
+  state: z.string(),
+  viewId: z.string().nullable(),
+  untracked: z.array(z.string()).optional(),
 }));
 
 /** Page d'une liste : éléments et curseur suivant (null en fin de liste). */
@@ -496,7 +653,8 @@ export function registeredSchemas(): z.ZodType[] {
   return [
     ErrorBody, JourneyRef, Health, Product, Project, WalkthroughStep, Journey, DescriptionRequest, Reference, JourneyDetail, Run, RunDetail, Deviation, DeviationDetail, Change, ChangeDetail, Proposal,
     ProposalDetail, Event, Baseline, BaselineDetail, Coverage, Report, Job, ReplayRequest, BaselineRequest, Mission, MissionDetail, LaunchKit, MissionRequest, StopRequest,
-    SourceList, SourceRead, SourceDiff,
+    SourceList, SourceRead, SourceDiff, WorkspaceTransaction, WorkspaceTransactionStatus, WorkspaceTransactionList,
+    WorkspaceSnapshot, WorkspaceApplyRequest, WorkspaceApplyResult, WorkspaceExecRequest, WorkspaceExecResult,
   ];
 }
 

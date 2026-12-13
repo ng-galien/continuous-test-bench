@@ -1,8 +1,10 @@
 CHANGELOG.md
 README.md
+dist/agent/roles/coder.md
 dist/agent/roles/maintainer.md
 dist/agent/roles/proposer.md
 dist/agent/roles/responder.md
+dist/agent/roles/reviewer.md
 dist/agent/roles/validator.md
 dist/bin/api-token.js
 dist/bin/api.js
@@ -42,6 +44,7 @@ dist/sql/migrations/0070-sources-scope.sql
 dist/sql/migrations/0080-journey-description.sql
 dist/sql/migrations/0081-proposal-described.sql
 dist/sql/migrations/0082-proposal-described-copies.sql
+dist/sql/migrations/0090-workspace-transactions.sql
 dist/src/account-view.js
 dist/src/accounts.js
 dist/src/api/auth.js
@@ -63,6 +66,8 @@ dist/src/api/resources/reports.js
 dist/src/api/resources/runs.js
 dist/src/api/resources/sources.js
 dist/src/api/resources/states.js
+dist/src/api/resources/transactions.js
+dist/src/api/resources/workspace.js
 dist/src/api/router.js
 dist/src/api/routes.js
 dist/src/api/schemas.js
@@ -151,6 +156,12 @@ dist/src/state.js
 dist/src/states.js
 dist/src/step-trace.js
 dist/src/thread.js
+dist/src/workspace-ignore.js
+dist/src/workspace-proxy.js
+dist/src/workspace-shell.js
+dist/src/workspace-sync.js
+dist/src/workspace-tx.js
+dist/src/workspace-views.js
 docs/api.md
 docs/configuration.md
 docs/etats.md

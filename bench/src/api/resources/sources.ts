@@ -3,7 +3,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadProject } from '../../config.ts';
+import * as repository from '../../repository.ts';
 import { languageOf } from '../../source-provider.ts';
+import { stateRow } from '../../states.ts';
 import type { ApiDb } from '../db.ts';
 import { ApiError, invalidParameter, notFound } from '../errors.ts';
 
@@ -21,7 +23,8 @@ export type SourceReadResult = {
   project: string;
   path: string;
   language: string;
-  origin: 'repository' | 'database';
+  origin: 'repository' | 'database' | 'state';
+  state?: string;
   version: string;
   content: string;
   bytes: number;
@@ -45,7 +48,7 @@ export type SourceComparison = {
 export type SourceDiffResult = {
   project: string;
   path: string;
-  mode: 'git' | 'versions' | 'database';
+  mode: 'git' | 'versions' | 'database' | 'states';
   changed: boolean;
   unmerged: boolean;
   comparisons: SourceComparison[];
@@ -56,6 +59,7 @@ type RegisteredProject = { id: number; name: string; dir: string | null };
 
 const sha256Hex = (data: Buffer | string) => crypto.createHash('sha256').update(data).digest('hex');
 const versionPattern = /^[a-f0-9]{12,64}$/i;
+const statePattern = /^[a-f0-9]{7,64}$/i;
 
 async function registered(db: ApiDb, name: string): Promise<RegisteredProject> {
   const { rows } = await db.pool.query<RegisteredProject>('select id, name, dir from project where name = $1', [name]);
@@ -328,13 +332,72 @@ export async function listProjectSources(db: ApiDb, project: string, prefix?: st
   return { project, origin: 'database', items };
 }
 
-/** Lit le contenu texte d'un fichier du projet (courant sur disque, ou version CTB dans source_blob). */
-export async function readProjectSource(db: ApiDb, project: string, rawPath: string | null | undefined, version?: string | null): Promise<SourceReadResult> {
+async function readFromNamedState(
+  db: ApiDb,
+  p: RegisteredProject,
+  rel: string,
+  rawState: string,
+): Promise<{ state: string; blob: string; content: string; bytes: number } | null> {
+  if (!statePattern.test(rawState)) throw invalidParameter(`state : empreinte hexadécimale attendue (${rawState}).`);
+  const row = await stateRow(db.pool, p.id, rawState);
+  if (!row) throw notFound(`État inconnu pour ${p.name} : ${rawState}.`);
+  const expectedPath = row.prefix ? `${row.prefix}/${rel}` : rel;
+  const entry = row.files.find((f) => f.path === expectedPath);
+  if (!entry) return null;
+  if (entry.mode === '120000') throw new ApiError('forbidden', `Lien symbolique interdit : ${rel}.`);
+  if (p.dir && fs.existsSync(p.dir)) {
+    const repo = await repository.repositoryOf(p.dir);
+    if (repo) {
+      const raw = await repository.readObject(repo, entry.blob);
+      if (raw !== null) {
+        const content = decodeUtf8Text(raw, `${rel}@${row.state.slice(0, 12)}`);
+        return { state: row.state, blob: entry.blob, content, bytes: raw.length };
+      }
+    }
+  }
+  if (entry.version) {
+    const dbEntry = await readFromDatabase(db, p.name, rel, entry.version);
+    if (dbEntry) {
+      const buf = Buffer.from(dbEntry.content, 'utf8');
+      const content = decodeUtf8Text(buf, `${rel}@${row.state.slice(0, 12)}`);
+      return { state: row.state, blob: entry.blob, content, bytes: buf.length };
+    }
+  }
+  throw notFound(`Contenu introuvable pour ${p.name}/${rel} dans l'état ${row.state}.`);
+}
+
+/** Lit le contenu texte d'un fichier du projet (état nommé immuable, courant sur disque, ou version CTB dans source_blob). */
+export async function readProjectSource(
+  db: ApiDb,
+  project: string,
+  rawPath: string | null | undefined,
+  version?: string | null,
+  state?: string | null,
+): Promise<SourceReadResult> {
   const p = await registered(db, project);
   const rel = normalizeSourcePath(rawPath);
   assertNotSecrets(p.dir, rel);
 
   const cleanVersion = version?.trim() || null;
+  const cleanState = state?.trim() || null;
+  if (cleanVersion && cleanState) throw invalidParameter('Donnez version ou state, pas les deux.');
+
+  if (cleanState) {
+    const found = await readFromNamedState(db, p, rel, cleanState);
+    if (!found) throw notFound(`Fichier absent de l'état ${cleanState} pour ${project} : ${rel}.`);
+    return {
+      project,
+      path: rel,
+      language: languageOf(rel),
+      origin: 'state',
+      state: found.state,
+      version: found.blob,
+      content: found.content,
+      bytes: found.bytes,
+      observedAt: new Date().toISOString(),
+    };
+  }
+
   if (cleanVersion) {
     if (!versionPattern.test(cleanVersion)) throw invalidParameter(`version : empreinte hexadécimale attendue (${cleanVersion}).`);
     const found = await readFromDatabase(db, project, rel, cleanVersion);
@@ -388,12 +451,12 @@ export async function readProjectSource(db: ApiDb, project: string, rawPath: str
   throw notFound(`Fichier introuvable dans ${project} : ${rel}.`);
 }
 
-/** Calcule les comparaisons avant/après d'un fichier : staged/unstaged Git, ou entre deux versions CTB. */
+/** Calcule les comparaisons avant/après d'un fichier : états nommés CTB, staged/unstaged Git, ou entre deux versions CTB. */
 export async function diffProjectSource(
   db: ApiDb,
   project: string,
   rawPath: string | null | undefined,
-  options: { from?: string | null; to?: string | null } = {},
+  options: { from?: string | null; to?: string | null; fromState?: string | null; toState?: string | null } = {},
 ): Promise<SourceDiffResult> {
   const p = await registered(db, project);
   const rel = normalizeSourcePath(rawPath);
@@ -402,6 +465,60 @@ export async function diffProjectSource(
 
   const from = options.from?.trim() || null;
   const to = options.to?.trim() || null;
+  const fromState = options.fromState?.trim() || null;
+  const toState = options.toState?.trim() || null;
+  if ((from || to) && (fromState || toState)) {
+    throw invalidParameter('Ne mêlez pas from/to (versions) et fromState/toState (états nommés).');
+  }
+  if (fromState || toState) {
+    if (!fromState) throw invalidParameter('fromState : état nommé de départ requis quand toState est fourni.');
+    const beforeStateRow = await stateRow(db.pool, p.id, fromState);
+    if (!beforeStateRow) throw notFound(`État de départ inconnu pour ${project} : ${fromState}.`);
+    const beforeEntry = await readFromNamedState(db, p, rel, beforeStateRow.state);
+    let afterContent: string | null = null;
+    let afterVersion: string | null = null;
+    let afterLabel = 'courant';
+    if (toState) {
+      const afterStateRow = await stateRow(db.pool, p.id, toState);
+      if (!afterStateRow) throw notFound(`État cible inconnu pour ${project} : ${toState}.`);
+      const afterEntry = await readFromNamedState(db, p, rel, afterStateRow.state);
+      afterContent = afterEntry?.content ?? null;
+      afterVersion = afterEntry?.blob ?? null;
+      afterLabel = afterStateRow.state.slice(0, 12);
+    } else if (p.dir && fs.existsSync(p.dir)) {
+      const working = readWorkingFile(p.dir, rel);
+      afterContent = working?.content ?? null;
+      afterVersion = working ? sha256Hex(working.content) : null;
+    } else {
+      const fallback = await readFromDatabase(db, project, rel);
+      afterContent = fallback?.content ?? null;
+      afterVersion = fallback?.version ?? null;
+    }
+    if (beforeEntry === null && afterContent === null) {
+      throw notFound(`Fichier introuvable dans ${project} : ${rel}.`);
+    }
+    const beforeContent = beforeEntry?.content ?? null;
+    const status = comparisonStatus(beforeContent, afterContent);
+    return {
+      project,
+      path: rel,
+      mode: 'states',
+      changed: status !== 'unchanged',
+      unmerged: false,
+      comparisons: [
+        {
+          id: 'states',
+          label: `${beforeStateRow.state.slice(0, 12)} → ${afterLabel}`,
+          status,
+          before: beforeContent,
+          after: afterContent,
+          beforeVersion: beforeEntry?.blob ?? null,
+          afterVersion,
+        },
+      ],
+      observedAt,
+    };
+  }
   if (from || to) {
     if (!from) throw invalidParameter('from : empreinte de départ requise quand to est fourni.');
     if (!versionPattern.test(from)) throw invalidParameter(`from : empreinte hexadécimale attendue (${from}).`);

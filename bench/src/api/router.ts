@@ -1,5 +1,6 @@
 import type http from 'node:http';
 import type { z } from 'zod';
+import type { Mission } from '../missions.ts';
 import type { Scope, Token } from './auth.ts';
 import { ApiError, invalidParameter } from './errors.ts';
 
@@ -14,8 +15,10 @@ export type Context<Db> = {
   params: Record<string, string>;
   query: URLSearchParams;
   db: Db;
-  /** Jeton de la requête ; null sur une route libre. */
+  /** Jeton d'API de la requête ; null sur une route libre ou de mission. */
   token: Token | null;
+  /** Mission prouvée par son jeton `ctbm_…` sur une route `auth: 'mission'`. */
+  mission?: Mission | null;
   /** Corps JSON d'une requête POST ; undefined sans corps. */
   body: unknown;
 };
@@ -47,6 +50,10 @@ export type Route<Db> = {
   method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   path: string;
   scope: Scope | readonly Scope[] | null;
+  /** Mode d'authentification : jeton d'API (défaut) ou jeton de mission (`ctbm_…`). */
+  auth?: 'api' | 'mission';
+  /** Taille maximale du corps JSON pour cette route (défaut : maxBodyBytes du serveur). */
+  maxBodyBytes?: number;
   summary: string;
   tag: string;
   query?: QueryParam[];

@@ -1,6 +1,7 @@
 import http from 'node:http';
 import type { Duplex } from 'node:stream';
-import { authorize, scopes, type TokenStore } from './auth.ts';
+import * as missions from '../missions.ts';
+import { authorize, scopes, type Token, type TokenStore } from './auth.ts';
 import type { ApiDb } from './db.ts';
 import { ApiError, toApiError } from './errors.ts';
 import { JsonRpcSession } from './jsonrpc.ts';
@@ -18,12 +19,12 @@ function send(res: http.ServerResponse, status: number, body: unknown, headers: 
 export const maxBodyBytes = 65536;
 
 /** Corps JSON d'une requête ; undefined quand il est vide. */
-async function readBody(req: http.IncomingMessage): Promise<unknown> {
+async function readBody(req: http.IncomingMessage, limitBytes = maxBodyBytes): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > maxBodyBytes) throw new ApiError('payload_too_large', `Corps de requête au-delà de ${maxBodyBytes} octets.`);
+    if (size > limitBytes) throw new ApiError('payload_too_large', `Corps de requête au-delà de ${limitBytes} octets.`);
     chunks.push(chunk as Buffer);
   }
   const text = Buffer.concat(chunks).toString('utf8').trim();
@@ -48,9 +49,24 @@ export function apiHandler(routes: Route<ApiDb>[], db: ApiDb, tokens: TokenStore
     try {
       if (url.pathname !== basePath && !url.pathname.startsWith(basePath + '/')) throw new ApiError('not_found', 'Adresse inconnue : l\'API se sert sous /api/v1.');
       const { route, params } = match(compiled, req.method || 'GET', url.pathname.slice(basePath.length) || '/');
-      const token = route.scope ? await authorize(tokens, req.headers.authorization, route.scope) : null;
-      const input = req.method === 'POST' ? await readBody(req) : undefined;
-      const body = await route.handle({ req, res, params, query: url.searchParams, db, token, body: input });
+      let token: Token | null = null;
+      let mission: missions.Mission | null = null;
+      if (route.auth === 'mission') {
+        const rawBearer = missions.bearerOf(req.headers.authorization);
+        if (!rawBearer) throw new ApiError('unauthorized', 'Jeton de mission attendu : en-tête Authorization: Bearer <jeton>.');
+        const authPool = db.writer ?? db.pool;
+        const check = await missions.missionByToken(authPool, rawBearer);
+        if ('refused' in check) throw new ApiError('unauthorized', check.refused);
+        mission = check.mission;
+        if (params.project && mission.project && params.project !== mission.project) {
+          throw new ApiError('forbidden', `Projet ${params.project} hors de la mission ${mission.id} (${mission.project}).`);
+        }
+        await missions.touchMission(authPool, mission).catch(() => {});
+      } else if (route.scope) {
+        token = await authorize(tokens, req.headers.authorization, route.scope);
+      }
+      const input = req.method === 'POST' ? await readBody(req, route.maxBodyBytes ?? maxBodyBytes) : undefined;
+      const body = await route.handle({ req, res, params, query: url.searchParams, db, token, mission, body: input });
       if (body === streaming) return;
       if (body instanceof RawReply) {
         if (res.headersSent) return res.end();

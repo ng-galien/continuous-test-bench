@@ -1264,6 +1264,8 @@ ctb project init <dossier> [--name <nom>] [--port <port>]   écrit un contrat, d
 ctb mission create | list | show | stop | kit …   missions d'agents (ctb mission pour l'aide)
 ctb api create --label <nom> [--scopes …] | list | revoke <id>   jetons de l'API d'intégration
 ctb ws connect <ws://…|wss://…> [--token-env <VAR>] [--scopes …]   connecteur WebSocket JSON-RPC 2.0 sortant (uplink)
+ctb ws attach <projet> --url <http://…> --token <jeton> --dir <dossier> [--state <S>] [--read-only] [--once]   dossier POSIX local synchronisé (ou :ro)
+ctb ws sh <projet> --url <http://…> --token <jeton> [--state <S>] -- <commande>   commande shell réelle à distance sur le pod CTB
 ctb report …                rapports d'exécution (ctb report pour l'aide)
 ctb product add <fichier> | remove <nom>
 ctb journeys [--product <nom>] [--project <nom>] [--json]   parcours par unité : nominaux (action de l'utilisateur, pas lisibles), puis autres
@@ -1293,7 +1295,7 @@ ctb sql "<requête en lecture seule>"`;
 const withoutConfig = new Set(['--version', 'version', 'config', 'doctor', undefined, 'help', '--help']);
 if (import.meta.main) {
   try {
-    if (configFault && !withoutConfig.has(command) && !(command === 'project' && rest[0] === 'init')) throw new UsageError(configFault.message);
+    if (configFault && !withoutConfig.has(command) && !(command === 'project' && rest[0] === 'init') && !(command === 'ws' && (rest[0] === 'attach' || rest[0] === 'sh'))) throw new UsageError(configFault.message);
     if (command === '--version' || command === 'version') await versionCommand();
     else if (command === 'config') await configCommand();
     else if (command === 'mission') await delegate('mission', rest);

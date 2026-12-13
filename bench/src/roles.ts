@@ -12,6 +12,8 @@ export const missionToolNames = ['mission_brief', 'mission_end'] as const;
 
 const reads = ['journeys', 'deviation_read', 'coverage_read', 'display_rules', 'query', 'feedback', 'report'];
 const sessionTools = ['session_open', 'session_act', 'session_undo', 'session_observe', 'session_propose', 'session_close'];
+const workspaceReads = ['ws_list', 'ws_read', 'ws_grep', 'ws_diff', 'ws_exec'];
+const workspaceWrites = ['ws_write', 'ws_edit', 'ws_delete'];
 
 export const roles: Record<Role, { label: string; tools: readonly string[] }> = {
   proposer: {
@@ -28,7 +30,15 @@ export const roles: Record<Role, { label: string; tools: readonly string[] }> = 
   },
   maintainer: {
     label: 'mainteneur du banc',
-    tools: [...reads, 'feedback_follow_up', 'product_baseline', 'change_response', 'proposal_read'],
+    tools: [...reads, ...workspaceReads, 'tx_status', 'tx_rollback', 'tx_promote', 'feedback_follow_up', 'product_baseline', 'change_response', 'proposal_read'],
+  },
+  coder: {
+    label: 'développeur',
+    tools: [...reads, ...workspaceReads, ...workspaceWrites, 'tx_open', 'tx_status', 'tx_finish', 'tx_commit', 'tx_rollback', 'replay', 'change_response'],
+  },
+  reviewer: {
+    label: 'relecteur',
+    tools: [...reads, ...workspaceReads, 'tx_status', 'tx_review', 'change_response', 'proposal_read'],
   },
 };
 
@@ -69,6 +79,10 @@ export function firstAction(m: Pick<Mission, 'role' | 'product' | 'project'>, op
       return 'change_response : lisez la réponse du banc au dernier changement, puis attendez le suivant avec after.';
     case 'maintainer':
       return `query {"sql": "select id, agent, nature, text, about from feedback where status = 'ouvert' order by id"} : lisez les retours ouverts.`;
+    case 'coder':
+      return `tx_status${m.project ? ` {"project": "${m.project}"}` : ''} : vérifiez l'état de la file, puis ouvrez votre transaction par tx_open.`;
+    case 'reviewer':
+      return `tx_status${m.project ? ` {"project": "${m.project}"}` : ''} : inspectez la transaction en attente de relecture et son état candidat.`;
   }
 }
 

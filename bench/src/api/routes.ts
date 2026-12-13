@@ -18,6 +18,8 @@ import type { Scope } from './auth.ts';
 import { jsonRpcContractSchema } from './jsonrpc.ts';
 import { listDeviations, listRuns, readDeviation, readRun } from './resources/runs.ts';
 import { productCommit, projectCommit, projectState } from './resources/states.ts';
+import { apiTxById, apiTxList, apiTxStatus } from './resources/transactions.ts';
+import { apiWsApply, apiWsExec, apiWsSnapshot, maxApplyBodyBytes } from './resources/workspace.ts';
 import { enumFilter, intParam, journeyFilter, optionalInt, type Context, type Route } from './router.ts';
 import * as s from './schemas.ts';
 
@@ -117,26 +119,74 @@ export function routes(options: RouteOptions): Route<ApiDb>[] {
       handle: (ctx) => projectState(ctx.db, ctx.params.project, ctx.params.state, ctx.query.get('against')),
     },
     {
-      method: 'GET', path: '/projects/{project}/sources', scope: 'sources:read', tag: 'sources', summary: 'Liste les fichiers d\'un projet en lecture seule (SourceList), ou lit le contenu texte d\'un fichier (SourceRead, avec ?path= et optionnel &version=).', response: s.SourceList,
+      method: 'GET', path: '/projects/{project}/sources', scope: 'sources:read', tag: 'sources', summary: 'Liste les fichiers d\'un projet en lecture seule (SourceList), ou lit le contenu texte d\'un fichier (SourceRead, avec ?path= et optionnel &version= ou &state=).', response: s.SourceList,
       query: [
         { name: 'path', description: 'Chemin relatif du fichier à lire ; omis : liste les fichiers du projet.' },
         { name: 'version', description: 'Empreinte CTB (source_blob) à lire au lieu du fichier courant.' },
+        { name: 'state', description: 'État nommé immuable S à lire (MVCC) au lieu du fichier courant.' },
         { name: 'prefix', description: 'Filtre de dossier lors du listage.' },
       ],
       handle: (ctx) => {
         const filePath = ctx.query.get('path');
-        if (filePath !== null) return readProjectSource(ctx.db, ctx.params.project, filePath, ctx.query.get('version'));
+        if (filePath !== null) return readProjectSource(ctx.db, ctx.params.project, filePath, ctx.query.get('version'), ctx.query.get('state'));
         return listProjectSources(ctx.db, ctx.params.project, ctx.query.get('prefix'));
       },
     },
     {
-      method: 'GET', path: '/projects/{project}/sources/diff', scope: 'sources:read', tag: 'sources', summary: 'Comparaisons avant/après d\'un fichier du projet (staged/unstaged Git ou entre deux versions CTB).', response: s.SourceDiff,
+      method: 'GET', path: '/projects/{project}/sources/diff', scope: 'sources:read', tag: 'sources', summary: 'Comparaisons avant/après d\'un fichier du projet (états nommés CTB, staged/unstaged Git ou entre deux versions CTB).', response: s.SourceDiff,
       query: [
         { name: 'path', description: 'Chemin relatif du fichier.' },
         { name: 'from', description: 'Version CTB de départ (optionnelle).' },
         { name: 'to', description: 'Version CTB cible (optionnelle ; défaut : fichier courant).' },
+        { name: 'fromState', description: 'État nommé CTB de départ S0 (optionnel).' },
+        { name: 'toState', description: 'État nommé CTB cible S1 (optionnel ; défaut : fichier courant).' },
       ],
-      handle: (ctx) => diffProjectSource(ctx.db, ctx.params.project, ctx.query.get('path'), { from: ctx.query.get('from'), to: ctx.query.get('to') }),
+      handle: (ctx) =>
+        diffProjectSource(ctx.db, ctx.params.project, ctx.query.get('path'), {
+          from: ctx.query.get('from'),
+          to: ctx.query.get('to'),
+          fromState: ctx.query.get('fromState'),
+          toState: ctx.query.get('toState'),
+        }),
+    },
+    {
+      method: 'GET', path: '/projects/{project}/transactions', scope: 'bench:read', tag: 'transactions', summary: 'Liste des transactions séquentielles de workspace d\'un projet.', response: s.WorkspaceTransactionList,
+      query: [
+        { name: 'state', description: 'Filtre sur l\'état de la transaction.' },
+        { name: 'limit', description: 'Nombre maximal de transactions retournées (20 par défaut, 200 au plus).', type: 'integer' },
+      ],
+      handle: (ctx) => apiTxList(ctx.db, ctx.params.project, { state: ctx.query.get('state'), limit: optionalInt('limit', ctx.query.get('limit')) }),
+    },
+    {
+      method: 'GET', path: '/projects/{project}/transactions/active', scope: 'bench:read', tag: 'transactions', summary: 'Transaction active du projet (ou dernière transaction connue) avec son bilan annoncé vs écrit.', response: s.WorkspaceTransactionStatus,
+      query: [{ name: 'tx', description: 'Numéro de transaction spécifique (optionnel).', type: 'integer' }],
+      handle: (ctx) => apiTxStatus(ctx.db, ctx.params.project, optionalInt('tx', ctx.query.get('tx'))),
+    },
+    {
+      method: 'GET', path: '/transactions/{id}', scope: 'bench:read', tag: 'transactions', summary: 'Détail d\'une transaction de workspace et son journal d\'opérations.', response: s.WorkspaceTransaction,
+      handle: (ctx) => apiTxById(ctx.db, intParam('id', ctx.params.id)),
+    },
+    {
+      method: 'GET', path: '/projects/{project}/ws/snapshot', scope: null, auth: 'mission', tag: 'workspace',
+      summary: 'Instantané des fichiers du workspace (ou d\'un état nommé immuable S) pour synchronisation locale POSIX (`ctb ws attach`), authentifié par jeton de mission.',
+      query: [
+        { name: 'state', description: 'État nommé immuable S à matérialiser en lecture seule (optionnel).' },
+        { name: 'manifestOnly', description: 'Si 1/true, rend uniquement les chemins, modes et empreintes SHA-256 sans contenu base64.' },
+      ],
+      response: s.WorkspaceSnapshot,
+      handle: (ctx) => apiWsSnapshot(ctx),
+    },
+    {
+      method: 'POST', path: '/projects/{project}/ws/apply', scope: null, auth: 'mission', maxBodyBytes: maxApplyBodyBytes, tag: 'workspace',
+      summary: 'Applique un lot de créations, modifications et suppressions locales dans le workspace de la transaction active et capture le nouvel état nommé.',
+      body: s.WorkspaceApplyRequest, response: s.WorkspaceApplyResult,
+      handle: (ctx) => apiWsApply(ctx),
+    },
+    {
+      method: 'POST', path: '/projects/{project}/ws/exec', scope: null, auth: 'mission', tag: 'workspace',
+      summary: 'Exécute une commande shell réelle (`/bin/sh -c`) sur le workspace (RW + capture d\'état pour le coder actif, vue OS lecture seule pour le reviewer).',
+      body: s.WorkspaceExecRequest, response: s.WorkspaceExecResult,
+      handle: (ctx) => apiWsExec(ctx),
     },
     {
       method: 'GET', path: '/products/{name}/commits/{commit}', scope: 'bench:read', tag: 'states', summary: 'Lecture d\'un commit du dépôt du produit : état de chaque projet et baselines qui les portent ; lecture seule.', response: s.ProductCommitReading,

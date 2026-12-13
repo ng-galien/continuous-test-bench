@@ -10,6 +10,8 @@ const allTools = [
   'journeys', 'session_open', 'session_act', 'session_undo', 'session_observe', 'session_propose', 'session_close', 'product_baseline', 'replay', 'rehearse',
   'propose_replacement', 'change_response', 'deviation_read', 'proposal_read', 'proposal_withdraw', 'proposal_wait', 'coverage_read', 'display_rules', 'query',
   'feedback', 'feedback_follow_up', 'report',
+  'ws_list', 'ws_read', 'ws_grep', 'ws_diff', 'ws_write', 'ws_edit', 'ws_delete', 'ws_exec',
+  'tx_open', 'tx_status', 'tx_finish', 'tx_review', 'tx_commit', 'tx_rollback', 'tx_promote',
 ];
 
 const mission = (over: Partial<Mission> = {}): Mission => ({
@@ -39,10 +41,26 @@ test('le validateur lit et attend, sans session ni dépôt de proposition', () =
   for (const tool of ['session_open', 'session_propose', 'propose_replacement', 'feedback_follow_up', 'product_baseline']) assert.equal(allowed('validator', tool), false, tool);
 });
 
-test('seul le mainteneur consigne la suite des retours et crée une baseline', () => {
+test('seul le mainteneur consigne la suite des retours, crée une baseline et promeut vers main', () => {
   for (const role of roleNames) {
     assert.equal(allowed(role, 'feedback_follow_up'), role === 'maintainer', role);
     assert.equal(allowed(role, 'product_baseline'), role === 'maintainer', role);
+    assert.equal(allowed(role, 'tx_promote'), role === 'maintainer', role);
+  }
+});
+
+test('coder écrit et exécute dans sa transaction sans relire ni promouvoir ; reviewer lit et exécute en vue :ro sans écrire', () => {
+  for (const tool of ['ws_list', 'ws_read', 'ws_grep', 'ws_diff', 'ws_write', 'ws_edit', 'ws_delete', 'ws_exec', 'tx_open', 'tx_status', 'tx_finish', 'tx_commit', 'tx_rollback', 'replay']) {
+    assert.equal(allowed('coder', tool), true, `coder devrait avoir ${tool}`);
+  }
+  for (const tool of ['tx_review', 'tx_promote', 'product_baseline', 'feedback_follow_up', 'proposal_wait']) {
+    assert.equal(allowed('coder', tool), false, `coder ne doit pas avoir ${tool}`);
+  }
+  for (const tool of ['ws_list', 'ws_read', 'ws_grep', 'ws_diff', 'ws_exec', 'tx_status', 'tx_review', 'report', 'change_response']) {
+    assert.equal(allowed('reviewer', tool), true, `reviewer devrait avoir ${tool}`);
+  }
+  for (const tool of ['ws_write', 'ws_edit', 'ws_delete', 'tx_open', 'tx_finish', 'tx_commit', 'tx_rollback', 'tx_promote', 'product_baseline', 'session_open']) {
+    assert.equal(allowed('reviewer', tool), false, `reviewer ne doit pas avoir ${tool}`);
   }
 });
 
@@ -60,6 +78,8 @@ test('la première action suit le rôle et reprend une session ouverte', () => {
   assert.match(firstAction(mission({ role: 'validator' })), /^proposal_wait/);
   assert.match(firstAction(mission({ role: 'responder' })), /^change_response/);
   assert.match(firstAction(mission({ role: 'maintainer' })), /^query/);
+  assert.match(firstAction(mission({ role: 'coder' })), /^tx_status/);
+  assert.match(firstAction(mission({ role: 'reviewer' })), /^tx_status/);
 });
 
 test('une session appartient à la mission qui l a ouverte', () => {

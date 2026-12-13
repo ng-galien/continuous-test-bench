@@ -56,8 +56,12 @@ export function openApiDocument(routes: Route<any>[], version: string) {
         ? { parameters: [...parameters, ...(route.headers ?? []).map((h) => ({ name: h.name, in: 'header', required: false, description: h.description, schema: { type: 'string' } }))] }
         : {}),
       ...(bodyMeta ? { requestBody: { required: true, content: { 'application/json': { schema: { $ref: componentPrefix + bodyMeta.id } } } } } : {}),
-      security: scopeList.map((scope) => ({ bearer: [scope] })),
-      ...(scopeList.length ? { description: `Portée exigée : ${scopeList.join(' ou ')}.` } : {}),
+      security: route.auth === 'mission' ? [{ missionBearer: [] }] : scopeList.map((scope) => ({ bearer: [scope] })),
+      ...(route.auth === 'mission'
+        ? { description: 'Authentification par jeton de mission (Authorization: Bearer ctbm_…).' }
+        : scopeList.length
+          ? { description: `Portée exigée : ${scopeList.join(' ou ')}.` }
+          : {}),
       responses: {
         [route.status ?? 200]: ok,
         default: { description: 'Erreur.', content: { 'application/json': { schema: { $ref: componentPrefix + 'error' } } } },
@@ -82,7 +86,10 @@ export function openApiDocument(routes: Route<any>[], version: string) {
     paths,
     components: {
       schemas,
-      securitySchemes: { bearer: { type: 'http', scheme: 'bearer', description: 'Jeton créé par bench/bin/api-token.ts ; portées : ' + scopes.join(', ') + '.' } },
+      securitySchemes: {
+        bearer: { type: 'http', scheme: 'bearer', description: 'Jeton créé par bench/bin/api-token.ts ; portées : ' + scopes.join(', ') + '.' },
+        missionBearer: { type: 'http', scheme: 'bearer', description: 'Jeton de mission (ctbm_…) délivré par POST /api/v1/missions.' },
+      },
     },
   };
 }

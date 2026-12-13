@@ -1,0 +1,73 @@
+# Topologie distribuée 3 machines pour le workspace POSIX CTB :
+# 1. Serveur (orchestrateur distant) : atteint en sortie par `ctb` via CTB_UPLINK_URL (WebSocket JSON-RPC 2.0).
+# 2. Pod (ce fichier Compose) : `app` + `ctb` (même espace réseau) + sidecar `runner` isolé,
+#    partageant `/workspace` et le volume des vues immuables `/views` (`:ro` côté runner).
+# 3. Poste / conteneur Agent distant : s'attache au Pod par HTTP avec son jeton de mission (`ctbm_...`) :
+#      ctb ws attach <projet> --url http://<hote-pod>:4473 --token "$CTB_MISSION_TOKEN" --dir ./work
+#      ctb ws sh <projet> --url http://<hote-pod>:4473 --token "$CTB_MISSION_TOKEN" -- "node --test"
+
+services:
+  app:
+    image: ${APP_IMAGE:-node:24-bookworm-slim}
+    working_dir: /workspace
+    command: ["node", "--inspect=127.0.0.1:9229", "server.js"]
+    ports:
+      - "${APP_PORT:-4500}:${APP_PORT:-4500}"
+      - "${CTB_MCP_PORT:-4470}:${CTB_MCP_PORT:-4470}"
+      - "${CTB_API_PORT:-4473}:${CTB_API_PORT:-4473}"
+    environment:
+      APP_PORT: ${APP_PORT:-4500}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://127.0.0.1:4471/v1/traces
+      OTEL_SERVICE_NAME: ${APP_SERVICE_NAME:-app}
+    volumes:
+      - ${PROJECT_DIR:-.}:/workspace
+
+  ctb:
+    build: .
+    image: continuous-test-bench:local
+    init: true
+    network_mode: "service:app"
+    depends_on:
+      - app
+    stop_grace_period: 40s
+    environment:
+      CTB_STATE_DIR: /var/lib/ctb
+      CTB_API_HOST: ${CTB_API_HOST:-0.0.0.0}
+      CTB_API_PORT: ${CTB_API_PORT:-4473}
+      CTB_MCP_PORT: ${CTB_MCP_PORT:-4470}
+      CTB_MISSION_REQUIRED: ${CTB_MISSION_REQUIRED:-1}
+      CTB_UPLINK_URL: ${CTB_UPLINK_URL:-}
+      CTB_UPLINK_TOKEN_ENV: ${CTB_UPLINK_TOKEN_ENV:-CTB_UPLINK_TOKEN}
+      CTB_UPLINK_TOKEN: ${CTB_UPLINK_TOKEN:-}
+      CTB_UPLINK_SCOPES: ${CTB_UPLINK_SCOPES:-bench:read,events:read,sources:read,missions:manage}
+    volumes:
+      - ctb-state:/var/lib/ctb
+      - ctb-views:/var/lib/ctb/views
+      - ${PROJECT_DIR:-.}:/workspace
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.CTB_MCP_PORT || 4470) + '/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+  runner:
+    image: continuous-test-bench:local
+    init: true
+    depends_on:
+      - ctb
+    working_dir: /agent-work
+    entrypoint: ["sleep", "infinity"]
+    environment:
+      CTB_API_URL: http://app:${CTB_API_PORT:-4473}
+      CTB_MCP_URL: http://app:${CTB_MCP_PORT:-4470}/mcp
+      CTB_MISSION_TOKEN: ${CTB_MISSION_TOKEN:-}
+    volumes:
+      - ${PROJECT_DIR:-.}:/workspace:ro
+      - ctb-views:/views:ro
+      - runner-work:/agent-work
+
+volumes:
+  ctb-state:
+  ctb-views:
+  runner-work:
