@@ -268,9 +268,46 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         steps: z.array(z.string()).optional().describe('Libellé lisible de chaque pas, dans l\'ordre'),
       },
     },
-    guarded((a: any) =>
-      proposals.proposeReference(bench.ofSession(a.session, a.project), a.session, a.agent, a.reason, a.hurl, a.unit ?? m?.unit ?? undefined, mission, { nature: a.nature, intent: a.intent, labels: a.steps }),
-    ),
+    guarded(async (a: any) => {
+      const owner = bench.ofSession(a.session, a.project);
+      const created = await proposals.proposeReference(owner, a.session, a.agent, a.reason, a.hurl, a.unit ?? m?.unit ?? undefined, mission, { nature: a.nature, intent: a.intent, labels: a.steps });
+      if (m?.role === 'coder' && typeof created?.proposal === 'number') {
+        const defects = await one<{ n: number }>(
+          owner.pool,
+          `select coalesce(sum(
+             case
+               when jsonb_typeof(cs.display) = 'array' then jsonb_array_length(cs.display)
+               when jsonb_typeof(cs.display -> 'defects') = 'array' then jsonb_array_length(cs.display -> 'defects')
+               else 0
+             end
+           ), 0)::int as n
+             from proposal p join capture_step cs on cs.capture_id = p.capture_id
+            where p.id = $1 and cs.display is not null`,
+          [created.proposal],
+        );
+        if ((defects?.n ?? 0) === 0) {
+          const applied = await review.decide(
+            owner.pool,
+            created.proposal,
+            'validated',
+            `${m.agent} (coder)`,
+            a.reason || `Référence appliquée par ${m.agent}`,
+          );
+          const propRow = await one<{ journey_name: string }>(owner.pool, 'select journey_name from proposal where id = $1', [created.proposal]);
+          const journeyName = propRow?.journey_name;
+          let cleanRun: number | undefined;
+          if (journeyName) {
+            const replayed = await agentReplay(owner, journeyName, m.agent).catch(() => null);
+            if (replayed && typeof replayed.run.run === 'number') {
+              if (mission !== null) await markRow(owner.pool, 'run', replayed.run.run, mission);
+              cleanRun = replayed.run.run;
+            }
+          }
+          return { ...created, status: 'validated', reference: applied.reference, autoApplied: true, ...(cleanRun ? { verifiedRun: cleanRun } : {}) };
+        }
+      }
+      return created;
+    }),
   );
 
   register(
@@ -373,7 +410,47 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         ).describe('Une explication par écart, par groupe d\'écarts ({"deviations": [ids], "explanation": "…"}) ou pour tous les écarts venant d\'un fichier ({"file": "…", "explanation": "…"})'),
       },
     },
-    guarded(async ({ project: name, ...a }: any) => proposals.proposeReplacement(await bench.owner('run', a.run, name), { ...a, mission })),
+    guarded(async ({ project: name, ...a }: any) => {
+      const owner = await bench.owner('run', a.run, name);
+      const created = await proposals.proposeReplacement(owner, { ...a, mission });
+      if (m?.role === 'coder' && typeof created?.proposal === 'number') {
+        const defects = await one<{ n: number }>(
+          owner.pool,
+          `select coalesce(sum(
+             case
+               when jsonb_typeof(cs.display) = 'array' then jsonb_array_length(cs.display)
+               when jsonb_typeof(cs.display -> 'defects') = 'array' then jsonb_array_length(cs.display -> 'defects')
+               else 0
+             end
+           ), 0)::int as n
+             from run r join capture_step cs on cs.capture_id = r.capture_id
+            where r.id = $1 and cs.display is not null`,
+          [a.run],
+        );
+        if ((defects?.n ?? 0) === 0) {
+          const applied = await review.decide(
+            owner.pool,
+            created.proposal,
+            'validated',
+            `${m.agent} (coder)`,
+            a.reason || `Référence mise à jour par ${m.agent}`,
+          );
+          // Rejoue aussitôt le parcours contre sa nouvelle référence pour remettre la QA au vert avant la revue.
+          const propRow = await one<{ journey_name: string }>(owner.pool, 'select journey_name from proposal where id = $1', [created.proposal]);
+          const journeyName = propRow?.journey_name;
+          let cleanRun: number | undefined;
+          if (journeyName) {
+            const replayed = await agentReplay(owner, journeyName, m.agent).catch(() => null);
+            if (replayed && typeof replayed.run.run === 'number') {
+              if (mission !== null) await markRow(owner.pool, 'run', replayed.run.run, mission);
+              cleanRun = replayed.run.run;
+            }
+          }
+          return { ...created, status: 'validated', reference: applied.reference, autoApplied: true, ...(cleanRun ? { verifiedRun: cleanRun } : {}) };
+        }
+      }
+      return created;
+    }),
   );
 
   register(

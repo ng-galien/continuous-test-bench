@@ -198,14 +198,26 @@ function runGit(cwd: string, args: string[]): { ok: boolean; stdout: Buffer; std
   }
 }
 
+const repoInfoCache = new Map<string, { toplevel: string; prefix: string } | null>();
+
 function gitRepoInfo(dir: string): { toplevel: string; prefix: string } | null {
+  const cached = repoInfoCache.get(dir);
+  if (cached !== undefined) {
+    if (cached === null || fs.existsSync(cached.toplevel)) return cached;
+    repoInfoCache.delete(dir);
+  }
   const top = runGit(dir, ['rev-parse', '--show-toplevel']);
-  if (!top.ok) return null;
+  if (!top.ok) {
+    repoInfoCache.set(dir, null);
+    return null;
+  }
   const pref = runGit(dir, ['rev-parse', '--show-prefix']);
-  return {
+  const info = {
     toplevel: top.stdout.toString('utf8').trim(),
     prefix: pref.ok ? pref.stdout.toString('utf8').trim() : '',
   };
+  repoInfoCache.set(dir, info);
+  return info;
 }
 
 function assertRegularGitMode(mode: string | null, rel: string): void {
@@ -565,6 +577,20 @@ export async function diffProjectSource(
     const working = readWorkingFile(p.dir, rel);
     const repo = gitRepoInfo(p.dir);
     if (repo) {
+      if (working) {
+        const statusRes = runGit(p.dir, ['status', '--porcelain=v1', '-z', '--', rel]);
+        if (statusRes.ok && statusRes.stdout.length === 0) {
+          return {
+            project,
+            path: rel,
+            mode: 'git',
+            changed: false,
+            unmerged: false,
+            comparisons: [],
+            observedAt,
+          };
+        }
+      }
       const gitPath = repo.prefix ? `${repo.prefix}${rel}` : rel;
       const headMode = gitHeadMode(p.dir, rel);
       const { mode: indexMode, unmerged } = gitIndexInfo(p.dir, rel);

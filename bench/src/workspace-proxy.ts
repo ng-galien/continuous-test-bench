@@ -438,6 +438,24 @@ export async function wsDiff(
     const after = await loadStateMap(project, input.toState, filterPath);
     toStateId = after.state;
     afterMap = after.map;
+    // Inclut les fichiers hors contract.sources (ex. test/*.test.js) déclarés dans la transaction active pour le relecteur.
+    const active = await activeTxForProject(project.pool, project.id);
+    if (active && (toStateId === active.candidateState || toStateId === active.currentState)) {
+      const { repo } = await layoutOf(project.contract);
+      const working = await loadWorkingMap(project, filterPath);
+      for (const [p, snap] of working) {
+        if (afterMap.has(p) && before.map.has(p)) continue;
+        const inDeclared = active.declaredScope.some((s) => p === s || p.startsWith(s + '/'));
+        const isTestFile = /(^|\/)(test|tests|__tests__)\/|(\.(test|spec)\.[a-z0-9]+)$/i.test(p);
+        if (!inDeclared && !isTestFile) continue;
+        if (!afterMap.has(p)) afterMap.set(p, snap);
+        if (!before.map.has(p) && repo && active.baseCommit) {
+          const repoRel = repo.prefix ? `${repo.prefix}/${p}` : p;
+          const prev = await repository.git(repo.root, ['show', `${active.baseCommit}:${repoRel}`]).catch(() => null);
+          if (prev !== null) before.map.set(p, { content: prev, blob: null });
+        }
+      }
+    }
   } else {
     afterMap = await loadWorkingMap(project, filterPath);
   }

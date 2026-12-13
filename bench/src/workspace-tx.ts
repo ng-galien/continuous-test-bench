@@ -488,10 +488,11 @@ export async function requireWritableTx(project: TxProject, caller: TxCaller, ac
   if (!sameHolder) {
     throw new BenchError(`${action} : la transaction #${tx.id} est détenue par ${tx.holderAgent}, pas par ${caller.agent}.`);
   }
-  if (!writableTxStates.includes(tx.state)) {
+  if (!writableTxStates.includes(tx.state) && tx.state !== 'accepted') {
     throw new BenchError(`${action} : l'écriture sur la transaction #${tx.id} est close (état ${tx.state}).`);
   }
-  if (tx.state === 'changes_required') {
+  if (tx.state === 'changes_required' || tx.state === 'accepted') {
+    const previousState = tx.state;
     await project.pool.query(
       `update workspace_tx
           set state = 'open', writer_closed_at = null, candidate_state = null,
@@ -501,6 +502,11 @@ export async function requireWritableTx(project: TxProject, caller: TxCaller, ac
         where id = $1`,
       [tx.id],
     );
+    await insertEvent(project.pool, project.id, 'tx-reopened', {
+      actor: caller.agent,
+      mission: caller.missionId ?? undefined,
+      detail: { tx: tx.id, from: previousState, action },
+    });
     return (await txById(project.pool, tx.id))!;
   }
   return tx;
@@ -599,6 +605,7 @@ export async function finishTransaction(project: TxProject, caller: TxCaller, in
             writer_closed_at = now(), announced_vs_written = $3,
             review_verdict = null, review_state = null, reviewed_by = null,
             reviewed_mission_id = null, review_reason = null, reviewed_at = null,
+            expires_at = greatest(coalesce(expires_at, now()), now() + interval '24 hours'),
             updated_at = now()
       where id = $1`,
     [tx.id, candidate.state, JSON.stringify(announcedVsWritten)],
@@ -655,7 +662,9 @@ export async function reviewTransaction(
     `update workspace_tx
         set state = $2, review_verdict = $3, review_state = $4,
             reviewed_by = $5, reviewed_mission_id = $6, review_reason = $7,
-            reviewed_at = now(), updated_at = now()
+            reviewed_at = now(),
+            expires_at = greatest(coalesce(expires_at, now()), now() + interval '24 hours'),
+            updated_at = now()
       where id = $1`,
     [tx.id, nextState, input.verdict, tx.candidateState, caller.agent.trim(), caller.missionId, reason],
   );

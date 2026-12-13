@@ -1,8 +1,11 @@
+import { loadProject } from '../../config.ts';
 import type { ApiDb } from '../db.ts';
 import { ApiError, invalidParameter, notFound } from '../errors.ts';
+import { requireWriter } from '../write.ts';
 import {
   activeTxForProject,
   activeTxStates,
+  commitTransaction,
   formatTx,
   listTransactions,
   txById,
@@ -68,4 +71,27 @@ export async function apiTxById(db: ApiDb, id: number) {
   if (!tx) throw notFound(`Transaction inconnue : #${id}.`);
   const ops = await txOperations(db.pool, tx.id);
   return formatTx(tx, ops);
+}
+
+/** Commite sur trunk une transaction acceptée après revue distincte, à la demande d'un opérateur autorisé (uplink). */
+export async function apiTxCommit(
+  db: ApiDb,
+  projectName: string,
+  input: { tx?: number; message?: string; by?: string } = {},
+) {
+  await ensureReady(db);
+  const writer = requireWriter(db.writer);
+  const { rows } = await writer.query<{ id: number; name: string; dir: string | null }>(
+    'select id, name, dir from project where name = $1',
+    [projectName],
+  );
+  const row = rows[0];
+  if (!row) throw notFound(`Projet inconnu : ${projectName}.`);
+  if (!row.dir) throw new ApiError('refused', `Projet ${projectName} sans dossier de travail enregistré.`);
+  const contract = loadProject(row.dir);
+  return commitTransaction(
+    { id: row.id, name: row.name, contract, pool: writer },
+    { agent: input.by?.trim() || 'operator', role: 'operator', missionId: null },
+    { tx: input.tx, message: input.message },
+  );
 }

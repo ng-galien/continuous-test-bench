@@ -8,13 +8,16 @@ import { ApiError, invalidParameter, toApiError } from './errors.ts';
 import { isoOf } from './db.ts';
 import { pageLimit } from './pagination.ts';
 import { getJob, postBaseline, postReplay } from './resources/jobs.ts';
-import { describeJourney, journeyScreen, journeysIn, readJourney } from './resources/journeys.ts';
+import { describeJourney, journeyScreen, journeysIn, readJourney, readJourneySteps } from './resources/journeys.ts';
+import { createMission, listMissions, stopMission } from './resources/missions.ts';
 import { listProposals } from './resources/proposals.ts';
 import { coverageOfProduct, coverageOfProject, reportFor } from './resources/reports.ts';
 import { diffProjectSource, listProjectSources, readProjectSource } from './resources/sources.ts';
 import { productCommit, projectCommit } from './resources/states.ts';
-import { apiTxList, apiTxStatus } from './resources/transactions.ts';
+import { apiTxCommit, apiTxList, apiTxStatus } from './resources/transactions.ts';
+import { decide } from '../review.ts';
 import { enumFilter, RawReply, Reply, type Context } from './router.ts';
+import { missionApiUrl, missionMcpUrl, requireWriter } from './write.ts';
 import type { WsConnection } from './ws.ts';
 
 /** Protocole JSON-RPC 2.0 exposé sur WebSocket (serveur /api/v1/ws et connecteur sortant uplink). */
@@ -34,6 +37,7 @@ const methodScopes: Record<string, Scope | null> = {
   'commit.read': 'bench:read',
   'job.get': 'bench:read',
   'proposals.list': 'bench:read',
+  'proposals.decide': 'journeys:write',
   'job.replay': 'jobs:run',
   'job.baseline': 'jobs:run',
   'source.list': 'sources:read',
@@ -41,8 +45,13 @@ const methodScopes: Record<string, Scope | null> = {
   'source.diff': 'sources:read',
   'tx.status': 'bench:read',
   'tx.list': 'bench:read',
+  'tx.commit': 'jobs:run',
+  'missions.create': 'missions:manage',
+  'missions.list': 'missions:manage',
+  'missions.stop': 'missions:manage',
   'journeys.list': 'bench:read',
   'journeys.get': 'bench:read',
+  'journeys.steps': 'bench:read',
   'journeys.screen': 'bench:read',
   'journeys.describe': 'journeys:write',
 };
@@ -239,6 +248,7 @@ export class JsonRpcSession {
         protocol: jsonRpcProtocol,
         bench: benchPackage(),
         token: { label: this.token.label, scopes: this.token.scopes },
+        endpoints: { apiUrl: missionApiUrl(), mcpUrl: missionMcpUrl() },
         methods: Object.entries(methodScopes).map(([name, scope]) => ({ name, scope })),
         formats: { reports: [...reportFormats], coverage: [...coverageFormats] },
       };
@@ -303,6 +313,10 @@ export class JsonRpcSession {
 
     if (method === 'journeys.get') {
       return readJourney(this.db, asRequiredString(params, 'project'), asRequiredString(params, 'journey'));
+    }
+
+    if (method === 'journeys.steps') {
+      return readJourneySteps(this.db, asRequiredString(params, 'project'), asRequiredString(params, 'journey'));
     }
 
     if (method === 'journeys.screen') {
@@ -397,6 +411,51 @@ export class JsonRpcSession {
         state: asOptionalString(params, 'state'),
         limit,
       });
+    }
+
+    if (method === 'missions.create') {
+      const body: Record<string, unknown> = {};
+      for (const k of ['role', 'objective', 'agent', 'project', 'product', 'unit', 'limits', 'expiresIn']) {
+        if (params[k] !== undefined) body[k] = params[k];
+      }
+      const created = unwrapReply(await createMission(fakeContext(this.db, this.token, body, null))) as Record<string, unknown>;
+      return { ...created, endpoints: { apiUrl: missionApiUrl(), mcpUrl: missionMcpUrl() } };
+    }
+
+    if (method === 'missions.list') {
+      const state = asOptionalString(params, 'state');
+      const project = asOptionalString(params, 'project');
+      const rawLimit = asOptionalInt(params, 'limit');
+      const limit = rawLimit === null ? pageLimit.default : Math.min(Math.max(rawLimit, 1), pageLimit.max);
+      return listMissions(this.db, { state, project }, asOptionalString(params, 'cursor'), limit);
+    }
+
+    if (method === 'missions.stop') {
+      const id = asOptionalInt(params, 'id');
+      if (id === null || id <= 0) throw invalidParameter('id : identifiant entier de mission requis.');
+      const reason = asOptionalString(params, 'reason');
+      return stopMission(fakeContext(this.db, this.token, reason ? { reason } : {}, null), id);
+    }
+
+    if (method === 'proposals.decide') {
+      const id = asOptionalInt(params, 'id');
+      if (id === null || id <= 0) throw invalidParameter('id : identifiant entier de proposition requis.');
+      const decisionRaw = asOptionalString(params, 'decision') ?? 'validated';
+      if (decisionRaw !== 'validated' && decisionRaw !== 'rejected') {
+        throw invalidParameter('decision : "validated" ou "rejected" attendu.');
+      }
+      const by = asRequiredString(params, 'by');
+      const reason = asRequiredString(params, 'reason');
+      const writer = requireWriter(this.db.writer);
+      return decide(writer, id, decisionRaw, by, reason);
+    }
+
+    if (method === 'tx.commit') {
+      const project = asRequiredString(params, 'project');
+      const tx = asOptionalInt(params, 'tx');
+      const message = asOptionalString(params, 'message') ?? undefined;
+      const by = asOptionalString(params, 'by') ?? this.token.label ?? 'operator';
+      return apiTxCommit(this.db, project, { ...(tx !== null ? { tx } : {}), message, by });
     }
 
     throw new ApiError('internal', `Méthode non gérée : ${method}.`);

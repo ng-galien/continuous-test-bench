@@ -1,6 +1,8 @@
 import { BenchError } from '../../common.ts';
+import { describeAction, kindOf } from '../../driver.ts';
 import { applyDescription, screenOf, type DescriptionVia } from '../../journey-description.ts';
 import { listJourneys } from '../../readings.ts';
+import { httpStepView, journeyText } from '../../thread.ts';
 import { iso, isoOf, type ApiDb } from '../db.ts';
 import { ApiError, notFound } from '../errors.ts';
 import { decodeCursor, pageOf } from '../pagination.ts';
@@ -120,4 +122,159 @@ export async function readJourney(db: ApiDb, project: string, name: string) {
   const journey = (await journeysOf(db, project)).find((j) => j.journey.name === name);
   if (!journey) throw notFound(`Parcours inconnu : ${name} dans ${project}.`);
   return { ...journey, references: await referencesOf(db, project, name) };
+}
+
+/** Détail exécutable d'un parcours : pas (actions navigateur ou requêtes HTTP + Hurl), appels réseau, écrans, écarts et erreurs. */
+export async function readJourneySteps(db: ApiDb, project: string, name: string) {
+  const id = await projectId(db, project);
+  const { rows: jRows } = await db.pool.query<any>(
+    `select id, name, title, nature, intent, account, step_labels, definition
+       from journey where project_id = $1 and name = $2`,
+    [id, name],
+  );
+  const j = jRows[0];
+  if (!j) throw notFound(`Parcours inconnu : ${name} dans ${project}.`);
+
+  const { rows: runRows } = await db.pool.query<any>(
+    `select id, capture_id, trigger, requested_by, change_id, outcome, error, started_at, finished_at
+       from run where journey_id = $1 and finished_at is not null order by id desc limit 1`,
+    [j.id],
+  );
+  const run = runRows[0] ?? null;
+  let captureId: number | null = run?.capture_id ?? null;
+  if (captureId === null) {
+    const { rows: refRows } = await db.pool.query<{ capture_id: number }>(
+      `select capture_id from reference where journey_id = $1 and replaced_at is null order by id desc limit 1`,
+      [j.id],
+    );
+    captureId = refRows[0]?.capture_id ?? null;
+  }
+
+  const labels: (string | null)[] = Array.isArray(j.step_labels) ? j.step_labels : [];
+  const defActions: any[] = Array.isArray(j.definition?.actions) ? j.definition.actions : [];
+  const kind: 'http' | 'browser' = defActions.length && kindOf(defActions[0]) === 'http' ? 'http' : 'browser';
+
+  const { rows: stepRows } =
+    captureId !== null
+      ? await db.pool.query<any>(
+          `select s.ordinal, s.action, s.outcome, s.error, s.measures, s.duration_ms, s.display,
+                  coalesce((select jsonb_agg(jsonb_build_object(
+                    'id', d.id, 'measure', d.measure, 'class', d.class, 'kind', d.kind,
+                    'reference', d.reference, 'observed', d.observed, 'functions', d.changed_functions
+                  ) order by d.id)
+                    from deviation d where d.run_id = $2 and d.ordinal = s.ordinal), '[]') as deviations
+             from capture_step s
+            where s.capture_id = $1 and s.ordinal > 0
+            order by s.ordinal`,
+          [captureId, run?.id ?? null],
+        )
+      : { rows: [] };
+
+  const { rows: screenRows } =
+    kind === 'browser'
+      ? await db.pool.query<{ ordinal: number }>(
+          `select distinct ss.ordinal
+             from step_screen ss
+             join run r on r.capture_id = ss.capture_id
+             join reference ref on ref.id = r.reference_id and ref.replaced_at is null
+            where r.journey_id = $1 and r.outcome = 'clean'`,
+          [j.id],
+        )
+      : { rows: [] };
+  const screenOrdinals = new Set(screenRows.map((r) => Number(r.ordinal)));
+
+  let hurl: string | null = null;
+  if (kind === 'http' && stepRows.length) {
+    try {
+      const { rows: capRows } = await db.pool.query<any>('select variables from capture where id = $1', [captureId]);
+      const cap = capRows[0];
+      const rules = await db.rulesOf(project);
+      const generated = Array.isArray(j.definition?.generated) ? j.definition.generated : [];
+      hurl = journeyText(
+        stepRows.filter((s) => kindOf(s.action) === 'http').map((s) => ({ action: s.action, measures: s.measures ?? {} })),
+        '{{base_url}}',
+        cap?.variables ?? {},
+        generated,
+        rules,
+        j.account ?? null,
+      );
+    } catch {
+      hurl = null;
+    }
+  }
+
+  const steps = stepRows.map((s: any) => {
+    const ordinal = Number(s.ordinal);
+    const stepKind = kindOf(s.action);
+    const label = typeof labels[ordinal - 1] === 'string' && labels[ordinal - 1]?.trim() ? labels[ordinal - 1] : null;
+    const actionText = describeAction(s.action);
+    const network: Array<{ method: string; path: string; status: number | null }> = Array.isArray(s.measures?.network)
+      ? s.measures.network.map((n: any) => ({
+          method: String(n?.method ?? 'GET'),
+          path: String(n?.path ?? n?.url ?? ''),
+          status: typeof n?.status === 'number' ? n.status : null,
+        }))
+      : [];
+    const consoleErrors: string[] = Array.isArray(s.measures?.console)
+      ? s.measures.console.map((c: any) => (typeof c === 'string' ? c : String(c?.text ?? c?.message ?? JSON.stringify(c))))
+      : [];
+    const displayDefects: Array<{ rule: string; width?: number; target?: string; message?: string }> = Array.isArray(s.display?.defects)
+      ? s.display.defects.map((d: any) => ({
+          rule: String(d?.rule ?? d?.kind ?? 'display'),
+          ...(typeof d?.width === 'number' ? { width: d.width } : {}),
+          ...(typeof d?.target === 'string' ? { target: d.target } : {}),
+          ...(typeof d?.message === 'string' ? { message: d.message } : typeof d?.detail === 'string' ? { message: d.detail } : {}),
+        }))
+      : [];
+    const displayWidths: number[] = Array.isArray(s.display?.widths)
+      ? s.display.widths.filter((w: unknown): w is number => typeof w === 'number')
+      : [];
+
+    const base = {
+      ordinal,
+      kind: stepKind,
+      label,
+      actionText,
+      actionKind: typeof s.action?.kind === 'string' ? s.action.kind : stepKind,
+      outcome: String(s.outcome ?? 'ok'),
+      error: typeof s.error === 'string' ? s.error : null,
+      durationMs: typeof s.duration_ms === 'number' ? s.duration_ms : null,
+      url: typeof s.measures?.url === 'string' ? s.measures.url : null,
+      network,
+      consoleErrors,
+      hasScreen: screenOrdinals.has(ordinal),
+      display: displayWidths.length || displayDefects.length ? { widths: displayWidths, defects: displayDefects } : null,
+      deviations: Array.isArray(s.deviations) ? s.deviations : [],
+    };
+    if (stepKind === 'http') {
+      return {
+        ...base,
+        http: httpStepView(s.action, s.measures ?? null, { diffs: base.deviations }),
+      };
+    }
+    return base;
+  });
+
+  return {
+    project,
+    journey: j.name,
+    title: j.title ?? j.name,
+    kind,
+    nature: j.nature,
+    intent: j.intent ?? null,
+    run: run
+      ? {
+          id: run.id,
+          outcome: run.outcome,
+          error: run.error ?? null,
+          trigger: run.trigger ?? null,
+          requestedBy: run.requested_by ?? null,
+          changeId: run.change_id ?? null,
+          durationMs: steps.reduce((sum: number, st: any) => sum + (st.durationMs ?? 0), 0),
+          finishedAt: iso(run.finished_at),
+        }
+      : null,
+    hurl,
+    steps,
+  };
 }

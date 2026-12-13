@@ -714,7 +714,8 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
     durationMs: Date.now() - t0,
     deviationCount: deviations.length,
     deviations: groups,
-    ...(displayed.length ? { displayCount: displayed.length, display: groupDefects(displayed) } : {}),
+    displayCount: displayed.length,
+    ...(displayed.length ? { display: groupDefects(displayed) } : {}),
     ...(Object.keys(volatile).length ? { volatileIgnored: volatile } : {}),
     note: 'Rejeu d\'essai comparé aux pas enregistrés : aucune exécution, référence ni écart écrits en base ; fonctions désignées sur les fichiers changés depuis l\'enregistrement.' +
       (display ? ' display : défauts d\'affichage à toutes les largeurs, sans image.' : ''),

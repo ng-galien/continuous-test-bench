@@ -21,8 +21,14 @@ export function apiWriterPool(): pg.Pool {
 
 /** Adresse du serveur des outils donnée dans le kit d'une mission : l'adresse d'écoute et le port MCP du banc. */
 export function missionMcpUrl(): string {
-  const host = listen.includes(':') ? `[${listen}]` : listen;
+  const host = listen === '0.0.0.0' ? '127.0.0.1' : listen.includes(':') ? `[${listen}]` : listen;
   return `http://${host}:${ports.mcp}/mcp`;
+}
+
+/** Adresse HTTP de l'API du banc (pour `ctb ws attach` / `ctb ws sh` et `/api/v1/projects/{project}/ws/*`). */
+export function missionApiUrl(): string {
+  const host = listen === '0.0.0.0' ? '127.0.0.1' : listen.includes(':') ? `[${listen}]` : listen;
+  return `http://${host}:${ports.api}`;
 }
 
 export function requireWriter(writer: pg.Pool | undefined): pg.Pool {
