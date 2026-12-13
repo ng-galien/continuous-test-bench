@@ -177,7 +177,7 @@ export async function saveDisplay(pool: pg.Pool, captureId: number, ordinal: num
   return defects;
 }
 
-const scriptExtensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts'];
+const scriptExtensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.java', '.kt', '.dart'];
 export const isScript = (rel: string) => scriptExtensions.some((e) => rel.endsWith(e));
 
 export function servedPath(contract: Contract, rel: string): string | null {

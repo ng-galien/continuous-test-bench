@@ -6,7 +6,17 @@ import type { TakenCoverage } from './inspector.ts';
 import { insertSpans } from './otlp.ts';
 import { readSecrets } from './settings/secrets.ts';
 import { urlToSource } from './sources.ts';
-import { hex, mapCoverage, trackTrace, waitForServerSpans } from './step-trace.ts';
+import {
+  hasRemoteCoverageCollector,
+  hex,
+  mapCoverage,
+  mergeStepCoverage,
+  resolveRemoteCoverage,
+  takeRemoteCoverage,
+  trackTrace,
+  waitForRemoteCoverage,
+  waitForServerSpans,
+} from './step-trace.ts';
 
 /**
  * Pilote HTTP : un pas est une entrée d'un texte Hurl (hurl.ts), nommée par son alias : requête, captures réemployées
@@ -226,9 +236,14 @@ export class HttpClient implements Runner {
     const network: NetworkEntry[] = [{ method: r.method, path: shownPath, status, type: 'fetch', durationMs, ...(failure ? { failure } : {}) }];
     const expected = failure ? Math.max(0, attempts - 1) : attempts;
     const received = await waitForServerSpans(pool, traceId, expected).catch(() => 0);
+    if (!failure && expected > 0 && hasRemoteCoverageCollector()) {
+      await waitForRemoteCoverage(traceId).catch(() => 0);
+    }
     const serverScripts = await server.release(holder, (url) => Boolean(urlToSource(contract, url)));
     const warnings = received < expected ? [`traces serveur : ${received} reçue(s) sur ${expected} requête(s) vers l'application après 2 s`] : [];
-    const coverage = await mapCoverage(pool, contract, serverScripts);
+    const localCoverage = await mapCoverage(pool, contract, serverScripts);
+    const remoteCoverage = await resolveRemoteCoverage(pool, contract, takeRemoteCoverage(traceId));
+    const coverage = mergeStepCoverage(localCoverage, remoteCoverage);
     const startNs = BigInt(startedAt.getTime()) * 1000000n;
     const endNs = startNs + BigInt(durationMs) * 1000000n;
     await insertSpans(pool, [
@@ -259,7 +274,9 @@ export class HttpClient implements Runner {
         attributes: { 'http.request.method': r.method, 'url.path': r.path, 'http.response.status_code': status },
       },
     ]);
-    if (!failure && !Object.values(coverage).some((c) => c.side === 'server')) warnings.push(`couverture serveur absente : ${(serverScripts as TakenCoverage).missed ?? 'inspecteur non joint'}`);
+    if (!failure && (contract.coverage.server || hasRemoteCoverageCollector()) && !Object.values(coverage).some((c) => c.side === 'server')) {
+      warnings.push(`couverture serveur absente : ${(serverScripts as TakenCoverage).missed ?? 'aucune donnée reçue pour cette trace'}`);
+    }
     const measures: Measures = { url: contract.baseUrl + shownPath, aria: [], text: [], network, console: [], pageHeight: 0, durationMs, http: exchange };
     return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
   }

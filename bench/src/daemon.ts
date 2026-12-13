@@ -26,7 +26,14 @@ const bench = new Bench(pool, reader);
 await bench.shared.live.seed(pool).catch((error) => console.error(`exécutions récentes non relues : ${error.message}`));
 await bench.reconcile();
 
-const otlp = startOtlpReceiver(pool, ports.otlp, (rows) => bench.shared.live.spans(rows), otlpListen(), (row) => isTrackedTrace(row.trace_id));
+const otlp = startOtlpReceiver(
+  pool,
+  ports.otlp,
+  (rows) => bench.shared.live.spans(rows),
+  otlpListen(),
+  (row) => isTrackedTrace(row.trace_id),
+  (traceId) => isTrackedTrace(traceId),
+);
 const startedAt = new Date().toISOString();
 let stopping = false;
 const probe: HealthProbe = {
@@ -60,7 +67,7 @@ const monitor = setInterval(() => {
 }, 1000);
 
 console.log(
-  `banc ${version} prêt, schéma ${schema} : projets ${bench.names()} ; MCP http://${hostOf(listen)}:${ports.mcp}/mcp, OTLP http://${hostOf(otlpListen())}:${ports.otlp}/v1/traces, santé http://${hostOf(listen)}:${ports.mcp}/health`,
+  `banc ${version} prêt, schéma ${schema} : projets ${bench.names()} ; MCP http://${hostOf(listen)}:${ports.mcp}/mcp, OTLP http://${hostOf(otlpListen())}:${ports.otlp}/v1/traces, couverture http://${hostOf(otlpListen())}:${ports.otlp}/v1/coverage, santé http://${hostOf(listen)}:${ports.mcp}/health`,
 );
 
 async function stop() {

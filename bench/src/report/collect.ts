@@ -445,11 +445,26 @@ async function activeSelections(ctx: ReportContext, where: string, param: unknow
   return rows.map((r) => r.id);
 }
 
-/** Couverture d'un projet : captures de sélection de ses références actives, la règle de coverageMap. */
+/** Couverture d'un projet : captures de sélection de ses références actives et des parcours cross-service touchant ses fichiers. */
 export async function projectCoverage(ctx: ReportContext, project: string): Promise<{ project: string; coverage: ReportCoverage }> {
   const { rows: [x] } = await ctx.pool.query<{ id: number }>('select id from project where name = $1', [project]);
   if (!x) throw new BenchError(`Projet inconnu : ${project}.`);
-  return { project, coverage: await cumulatedCoverage(ctx, await activeSelections(ctx, 'j.project_id = $1', x.id)) };
+  const { rows } = await ctx.pool.query<{ id: number }>(
+    `select distinct r.selection_capture_id as id
+       from reference r join journey j on j.id = r.journey_id
+      where r.replaced_at is null and r.selection_capture_id is not null
+        and (
+          j.project_id = $1
+          or exists (
+            select 1 from capture_step s
+             where s.capture_id = r.selection_capture_id and s.ordinal > 0
+               and exists (select 1 from jsonb_object_keys(s.coverage) k where k like $2)
+          )
+        )
+      order by 1`,
+    [x.id, `${project}/%`],
+  );
+  return { project, coverage: await cumulatedCoverage(ctx, rows.map((r) => r.id), [project]) };
 }
 
 /** Couverture d'un produit : captures de sélection des références actives de ses projets. */

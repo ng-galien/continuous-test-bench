@@ -124,7 +124,132 @@ export async function readJourney(db: ApiDb, project: string, name: string) {
   return { ...journey, references: await referencesOf(db, project, name) };
 }
 
-/** Détail exécutable d'un parcours : pas (actions navigateur ou requêtes HTTP + Hurl), appels réseau, écrans, écarts et erreurs. */
+const MAX_SPANS_PER_STEP = 200;
+const MAX_ATTR_LENGTH = 2000;
+const MAX_ATTR_KEYS = 40;
+const PRIORITY_ATTRIBUTE_KEYS = [
+  'http.route',
+  'http.request.method',
+  'http.method',
+  'url.path',
+  'url.full',
+  'http.target',
+  'http.response.status_code',
+  'http.status_code',
+  'db.system',
+  'db.name',
+  'db.operation',
+  'db.operation.name',
+  'db.statement',
+  'db.query.text',
+  'code.namespace',
+  'code.function',
+  'error.type',
+  'exception.type',
+  'exception.message',
+] as const;
+
+export type StepSpan = {
+  spanId: string;
+  parentSpanId: string | null;
+  service: string | null;
+  name: string;
+  kind: number | null;
+  startMs: number;
+  offsetMs: number;
+  durationMs: number;
+  statusCode: number | null;
+  attributes?: Record<string, string | number | boolean>;
+};
+
+type RawStepSpanRow = {
+  trace_id?: string;
+  span_id: string;
+  parent_span_id: string | null;
+  service: string | null;
+  name: string;
+  kind: number | null;
+  start_ns: string | number | bigint;
+  end_ns: string | number | bigint;
+  status_code: number | null;
+  attributes?: Record<string, unknown> | null;
+};
+
+function parseNs(value: string | number | bigint | null | undefined): bigint {
+  if (typeof value === 'bigint') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? BigInt(Math.trunc(value)) : 0n;
+  if (typeof value === 'string') {
+    const integer = value.trim().split('.')[0];
+    if (integer && /^-?\d+$/.test(integer)) return BigInt(integer);
+  }
+  return 0n;
+}
+
+const SENSITIVE_ATTR_RE = /(?:secret|token|password|passwd|apikey|api_key|authorization|cookie|credential)/i;
+
+function compactSpanAttributes(raw: unknown): Record<string, string | number | boolean> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>;
+  const out: Record<string, string | number | boolean> = {};
+  const prioritySet = new Set<string>(PRIORITY_ATTRIBUTE_KEYS);
+  const orderedKeys = [
+    ...PRIORITY_ATTRIBUTE_KEYS,
+    ...Object.keys(source).filter((k) => !prioritySet.has(k) && !SENSITIVE_ATTR_RE.test(k)).sort(),
+  ];
+  let kept = 0;
+  for (const key of orderedKeys) {
+    if (kept >= MAX_ATTR_KEYS) break;
+    const value = source[key];
+    if (typeof value === 'string') {
+      const isSql = key === 'db.statement' || key === 'db.query.text';
+      const normalized = isSql ? value.trim() : value.replace(/\s+/g, ' ').trim();
+      if (!normalized) continue;
+      out[key] = normalized.length > MAX_ATTR_LENGTH ? `${normalized.slice(0, MAX_ATTR_LENGTH - 1)}…` : normalized;
+      kept++;
+    } else if (typeof value === 'number' && Number.isFinite(value)) {
+      out[key] = value;
+      kept++;
+    } else if (typeof value === 'boolean') {
+      out[key] = value;
+      kept++;
+    }
+  }
+  return kept > 0 ? out : undefined;
+}
+
+/** Formate les spans serveur OTLP d'un pas en charge utile compacte, ordonnée par horodatage de début. */
+export function formatStepSpans(rows: RawStepSpanRow[]): StepSpan[] {
+  if (!rows.length) return [];
+  const sliced = rows.slice(0, MAX_SPANS_PER_STEP);
+  const parsed = sliced.map((row) => ({
+    row,
+    startNs: parseNs(row.start_ns),
+    endNs: parseNs(row.end_ns),
+  }));
+  let minStartNs = parsed[0].startNs;
+  for (const entry of parsed) {
+    if (entry.startNs < minStartNs) minStartNs = entry.startNs;
+  }
+  return parsed.map(({ row, startNs, endNs }) => {
+    const offsetNs = startNs > minStartNs ? startNs - minStartNs : 0n;
+    const durationNs = endNs > startNs ? endNs - startNs : 0n;
+    const attributes = compactSpanAttributes(row.attributes);
+    return {
+      spanId: String(row.span_id),
+      parentSpanId: row.parent_span_id ? String(row.parent_span_id) : null,
+      service: row.service ? String(row.service) : null,
+      name: String(row.name ?? ''),
+      kind: typeof row.kind === 'number' ? row.kind : null,
+      startMs: Number(startNs / 1_000_000n),
+      offsetMs: Math.round((Number(offsetNs) / 1e6) * 10) / 10,
+      durationMs: Math.round((Number(durationNs) / 1e6) * 10) / 10,
+      statusCode: typeof row.status_code === 'number' ? row.status_code : null,
+      ...(attributes ? { attributes } : {}),
+    };
+  });
+}
+
+/** Détail exécutable d'un parcours : pas (actions navigateur ou requêtes HTTP + Hurl), appels réseau, traces serveur, écrans, écarts et erreurs. */
 export async function readJourneySteps(db: ApiDb, project: string, name: string) {
   const id = await projectId(db, project);
   const { rows: jRows } = await db.pool.query<any>(
@@ -157,7 +282,7 @@ export async function readJourneySteps(db: ApiDb, project: string, name: string)
   const { rows: stepRows } =
     captureId !== null
       ? await db.pool.query<any>(
-          `select s.ordinal, s.action, s.outcome, s.error, s.measures, s.duration_ms, s.display,
+          `select s.ordinal, s.action, s.outcome, s.error, s.measures, s.duration_ms, s.display, s.trace_id,
                   coalesce((select jsonb_agg(jsonb_build_object(
                     'id', d.id, 'measure', d.measure, 'class', d.class, 'kind', d.kind,
                     'reference', d.reference, 'observed', d.observed, 'functions', d.changed_functions
@@ -169,6 +294,28 @@ export async function readJourneySteps(db: ApiDb, project: string, name: string)
           [captureId, run?.id ?? null],
         )
       : { rows: [] };
+
+  const traceIds = [...new Set(stepRows.map((s: any) => s.trace_id).filter((t: unknown): t is string => typeof t === 'string' && t.length > 0))];
+  const { rows: spanRows } = traceIds.length
+    ? await db.pool.query<RawStepSpanRow>(
+        `select trace_id, span_id, parent_span_id, service, name, kind, start_ns, end_ns, status_code, attributes
+           from span
+          where source = 'server' and trace_id = any($1)
+          order by start_ns`,
+        [traceIds],
+      )
+    : { rows: [] };
+  const rawSpansByTrace = new Map<string, RawStepSpanRow[]>();
+  for (const row of spanRows) {
+    if (!row.trace_id) continue;
+    const list = rawSpansByTrace.get(row.trace_id);
+    if (list) list.push(row);
+    else rawSpansByTrace.set(row.trace_id, [row]);
+  }
+  const spansByTrace = new Map<string, StepSpan[]>();
+  for (const [traceId, rows] of rawSpansByTrace) {
+    spansByTrace.set(traceId, formatStepSpans(rows));
+  }
 
   const { rows: screenRows } =
     kind === 'browser'
@@ -230,6 +377,8 @@ export async function readJourneySteps(db: ApiDb, project: string, name: string)
       ? s.display.widths.filter((w: unknown): w is number => typeof w === 'number')
       : [];
 
+    const spans = typeof s.trace_id === 'string' ? (spansByTrace.get(s.trace_id) ?? []) : [];
+
     const base = {
       ordinal,
       kind: stepKind,
@@ -245,6 +394,7 @@ export async function readJourneySteps(db: ApiDb, project: string, name: string)
       hasScreen: screenOrdinals.has(ordinal),
       display: displayWidths.length || displayDefects.length ? { widths: displayWidths, defects: displayDefects } : null,
       deviations: Array.isArray(s.deviations) ? s.deviations : [],
+      ...(spans.length ? { spans } : {}),
     };
     if (stepKind === 'http') {
       return {

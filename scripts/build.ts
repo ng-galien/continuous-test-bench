@@ -40,5 +40,11 @@ for (const rel of copied) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.copyFileSync(path.join(bench, rel), target);
 }
+const acornSrc = path.join(root, 'node_modules', 'acorn', 'dist', 'acorn.mjs');
+const acornDst = path.join(dist, 'collectors', 'node', 'acorn.mjs');
+if (fs.existsSync(acornSrc)) {
+  fs.mkdirSync(path.dirname(acornDst), { recursive: true });
+  fs.copyFileSync(acornSrc, acornDst);
+}
 fs.chmodSync(path.join(dist, 'bin', 'ctb.js'), 0o755);
 console.log(`dist/ construit : code JavaScript et ${copied.length} ressources.`);

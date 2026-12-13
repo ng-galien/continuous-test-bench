@@ -7,7 +7,17 @@ import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspecto
 import type { Runner, StepOptions, StepResult } from './driver.ts';
 import { insertSpans, type SpanRow } from './otlp.ts';
 import { urlToSource } from './sources.ts';
-import { hex, mapCoverage, trackTrace, waitForServerSpans } from './step-trace.ts';
+import {
+  hasRemoteCoverageCollector,
+  hex,
+  mapCoverage,
+  mergeStepCoverage,
+  resolveRemoteCoverage,
+  takeRemoteCoverage,
+  trackTrace,
+  waitForRemoteCoverage,
+  waitForServerSpans,
+} from './step-trace.ts';
 import { measureDisplay, type DisplayResult, type DisplaySurface } from './display/sweep.ts';
 import type { DisplayConfig } from './display/config.ts';
 
@@ -568,10 +578,15 @@ export class Tab implements Runner {
     const expectedServer = this.tracked.filter((t) => t.request.url().startsWith(appOrigin) && !t.entry.failure).length;
     const serverScripts = await this.requests.end(holder);
     const received = await waitForServerSpans(pool, traceId, expectedServer);
+    if (expectedServer > 0 && hasRemoteCoverageCollector()) {
+      await waitForRemoteCoverage(traceId).catch(() => 0);
+    }
     const warnings = received < expectedServer ? [`traces serveur : ${received} reçue(s) sur ${expectedServer} requête(s) vers l'application après 2 s`] : [];
     const measures: Measures = { ...(await this.measure()), network, console: [...this.consoleErrors], durationMs };
     const browserScripts = await this.takeBrowserCoverage(contract);
-    const coverage = await mapCoverage(pool, contract, [...browserScripts, ...serverScripts]);
+    const localCoverage = await mapCoverage(pool, contract, [...browserScripts, ...serverScripts]);
+    const remoteCoverage = await resolveRemoteCoverage(pool, contract, takeRemoteCoverage(traceId));
+    const coverage = mergeStepCoverage(localCoverage, remoteCoverage);
     const endNs = startNs + BigInt(durationMs) * 1000000n;
     const spans: SpanRow[] = [
       {
@@ -605,7 +620,9 @@ export class Tab implements Runner {
       }),
     ];
     await insertSpans(pool, spans);
-    if (!Object.values(coverage).some((c) => c.side === 'server') && expectedServer) warnings.push(`couverture serveur absente : ${serverScripts.missed ?? 'inspecteur non joint'}`);
+    if ((contract.coverage.server || hasRemoteCoverageCollector()) && !Object.values(coverage).some((c) => c.side === 'server') && expectedServer) {
+      warnings.push(`couverture serveur absente : ${serverScripts.missed ?? 'aucune donnée reçue pour cette trace'}`);
+    }
     return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings, ...(screen ? { screen } : {}) };
   }
 }

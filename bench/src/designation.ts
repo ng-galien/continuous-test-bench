@@ -112,7 +112,7 @@ export function changedFunctionsInStep(
     if (!c || c.hash !== f.toHash || f.standing) continue;
     const hit = f.newChanged.filter((l) => c.lines.includes(l));
     if (!hit.length) continue;
-    const index = functionIndex(contentOf(f));
+    const index = functionIndex(contentOf(f), f.path);
     const byFn = new Map<string, number[]>();
     for (const l of hit) {
       const name = functionName(index, l);
@@ -172,9 +172,9 @@ export function uncovered(
     if (hashOf(content) !== f.toHash) continue;
     const hit = new Set<number>();
     for (const cov of executed) if (cov[f.path]?.hash === f.toHash) cov[f.path].lines.forEach((l) => hit.add(l));
-    const index = functionIndex(content);
+    const index = functionIndex(content, f.path);
     const loaded = executed.some((cov) => cov[f.path]?.hash === f.toHash) || loadedServer.has(f.path);
-    const missing = significantLines(content, f.newChanged).filter((l) => !hit.has(l) && !(f.side === 'server' && loaded && !innermostFunction(index, l)));
+    const missing = significantLines(content, f.newChanged, f.path).filter((l) => !hit.has(l) && !(f.side === 'server' && loaded && !innermostFunction(index, l)));
     const byFn = new Map<string, number[]>();
     for (const l of missing) {
       const name = functionName(index, l);
@@ -238,7 +238,7 @@ async function changedFilesOf(b: Project, rows: { id: number; files: ChangedFile
     if (head === from) continue;
     const after = await content(head);
     const lines = changedLines(await content(from), after).newChanged;
-    const index = isScript(file) ? functionIndex(after) : [];
+    const index = isScript(file) ? functionIndex(after, file) : [];
     out.push({ path: file, side: dir.side, fromHash: from, toHash: head, newChanged: lines, functions: isScript(file) ? [...new Set(lines.map((l) => functionName(index, l)))] : [], change });
   }
   return out.sort((x, y) => x.path.localeCompare(y.path));

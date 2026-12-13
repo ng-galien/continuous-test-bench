@@ -22,7 +22,7 @@ export const share = (n: number, total: number) => (total ? Math.round((n / tota
  * déclaré compte, chargé ou non ; une ligne vue sur une autre version compte par sa place dans la version courante quand
  * elle y est inchangée.
  */
-export async function cumulatedCoverage(ctx: ReportContext, captureIds: number[]): Promise<ReportCoverage> {
+export async function cumulatedCoverage(ctx: ReportContext, captureIds: number[], onlyProjects?: string[]): Promise<ReportCoverage> {
   const ids = [...new Set(captureIds)].sort((a, b) => a - b);
   const { rows: captures } = await ctx.pool.query<{ id: number; project: string }>(
     'select c.id, x.name as project from capture c join project x on x.id = c.project_id where c.id = any($1::int[])',
@@ -34,10 +34,10 @@ export async function cumulatedCoverage(ctx: ReportContext, captureIds: number[]
   );
   const files: CoverageFile[] = [];
   const otherFiles: ReportCoverage['otherFiles'] = [];
-  for (const project of [...new Set(captures.map((c) => c.project))].sort()) {
+  const projectList = onlyProjects?.length ? [...new Set(onlyProjects)].sort() : [...new Set(captures.map((c) => c.project))].sort();
+  for (const project of projectList) {
     const contract = ctx.contractOf(project);
     if (!contract) continue;
-    const own = new Set(captures.filter((c) => c.project === project).map((c) => c.id));
     const sources = new BenchSourceProvider(ctx.pool, contract);
     const list = await sources.list();
     const heads = new Map(list.map((f) => [f.path, f.version]));
@@ -53,13 +53,12 @@ export async function cumulatedCoverage(ctx: ReportContext, captureIds: number[]
     const executed = new Map<string, Set<number>>();
     const journeysOf = new Map<string, Map<string, Set<string>>>();
     for (const s of steps) {
-      if (!own.has(s.capture)) continue;
       for (const [file, c] of Object.entries(s.coverage || {})) {
+        const head = heads.get(file);
+        if (!head) continue;
         const byFn = journeysOf.get(file) ?? new Map<string, Set<string>>();
         for (const fn of c.functions || []) byFn.set(fn.name, (byFn.get(fn.name) ?? new Set()).add(s.journey));
         journeysOf.set(file, byFn);
-        const head = heads.get(file);
-        if (!head) continue;
         const set = executed.get(file) ?? new Set<number>();
         if (head === c.hash) c.lines.forEach((l) => set.add(l));
         else {
@@ -79,9 +78,9 @@ export async function cumulatedCoverage(ctx: ReportContext, captureIds: number[]
       }
       const head = headFiles.get(rel);
       if (!head) continue;
-      const classes = classifyContent(head.content, side, executed.get(rel) ?? [], loadedAt(loaded, rel, head.version));
+      const classes = classifyContent(head.content, side, executed.get(rel) ?? [], loadedAt(loaded, rel, head.version), rel);
       const hit = new Set([...classes.byStep, ...classes.startupOnly]);
-      const index = functionIndex(head.content);
+      const index = functionIndex(head.content, rel);
       const owner = new Map(classes.lines.map((l) => [l, innermostFunction(index, l)]));
       files.push({
         project,

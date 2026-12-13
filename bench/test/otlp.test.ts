@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import zlib from 'node:zlib';
+import { formatStepSpans, readJourneySteps } from '../src/api/resources/journeys.ts';
+import type { ApiDb } from '../src/api/db.ts';
 import { parseOtlpTraces } from '../src/otlp.ts';
 import { loadBenchConfig } from '../src/settings/bench-config.ts';
 import { isTrackedTrace, trackTrace } from '../src/step-trace.ts';
@@ -160,4 +162,189 @@ test('trackTrace / isTrackedTrace filtre les traces hors banc', () => {
   trackTrace(known);
   assert.equal(isTrackedTrace(known), true);
   assert.equal(isTrackedTrace(unknown), false);
+});
+
+test('formatStepSpans calcule offsetMs, durationMs et tronque les attributs retenus', () => {
+  const longSql = `SELECT id, libelle FROM lab.categorie WHERE ${'a = 1 AND '.repeat(220)}b = 2`;
+  const formatted = formatStepSpans([
+    {
+      span_id: 'sp-root',
+      parent_span_id: null,
+      service: 'budget-client',
+      name: 'GET /api/budget',
+      kind: 2,
+      start_ns: '1797183017100000000',
+      end_ns: '1797183017118500000',
+      status_code: 1,
+      attributes: {
+        'http.route': '/api/budget',
+        'http.response.status_code': 200,
+        'internal.secret': 'do-not-expose',
+      },
+    },
+    {
+      span_id: 'sp-db',
+      parent_span_id: 'sp-root',
+      service: 'budget-api',
+      name: 'SELECT lab.categorie',
+      kind: 3,
+      start_ns: '1797183017105200000',
+      end_ns: '1797183017107600000',
+      status_code: 2,
+      attributes: {
+        'db.statement': longSql,
+        'error.type': 'QueryError',
+      },
+    },
+    {
+      span_id: 'sp-bare',
+      parent_span_id: 'sp-root',
+      service: null,
+      name: 'serialize',
+      kind: 1,
+      start_ns: '1797183017110000000',
+      end_ns: '1797183017110400000',
+      status_code: 0,
+      attributes: { 'internal.password': 'secret-value' },
+    },
+  ]);
+
+  assert.equal(formatted.length, 3);
+  assert.equal(formatted[0].offsetMs, 0);
+  assert.equal(formatted[0].durationMs, 18.5);
+  assert.deepEqual(formatted[0].attributes, { 'http.route': '/api/budget', 'http.response.status_code': 200 });
+
+  assert.equal(formatted[1].offsetMs, 5.2);
+  assert.equal(formatted[1].durationMs, 2.4);
+  assert.equal(formatted[1].statusCode, 2);
+  assert.equal(formatted[1].attributes?.['error.type'], 'QueryError');
+  const stmt = String(formatted[1].attributes?.['db.statement'] ?? '');
+  assert.equal(stmt.length, 2000);
+  assert.ok(stmt.endsWith('…'));
+
+  assert.equal(formatted[2].offsetMs, 10);
+  assert.equal(formatted[2].durationMs, 0.4);
+  assert.equal('attributes' in formatted[2], false);
+});
+
+test('readJourneySteps expose les spans serveur sur les pas navigateur et HTTP, et omet spans si vide', async () => {
+  const makeDb = (stepRows: any[], spanRows: any[], isHttp: boolean): ApiDb => {
+    const query = async (sql: string) => {
+      if (sql.includes('from project where')) return { rows: [{ id: 1 }] };
+      if (sql.includes('from journey where')) {
+        return {
+          rows: [
+            {
+              id: 10,
+              name: isHttp ? 'api-budget' : 'ui-budget',
+              title: 'Budget',
+              nature: 'nominal',
+              intent: null,
+              account: null,
+              step_labels: ['Charger le budget', 'Pas sans trace'],
+              definition: { actions: [isHttp ? { request: { method: 'GET', path: '/api/budget' } } : { goto: '/budget' }] },
+            },
+          ],
+        };
+      }
+      if (sql.includes('from run where')) {
+        return {
+          rows: [
+            {
+              id: 42,
+              capture_id: 99,
+              trigger: 'manual',
+              requested_by: 'test',
+              change_id: null,
+              outcome: 'clean',
+              error: null,
+              started_at: new Date('2026-12-13T10:00:00Z'),
+              finished_at: new Date('2026-12-13T10:00:01Z'),
+            },
+          ],
+        };
+      }
+      if (sql.includes('from capture_step s')) return { rows: stepRows };
+      if (sql.includes("from span") && sql.includes("source = 'server'")) return { rows: spanRows };
+      if (sql.includes('from step_screen')) return { rows: [] };
+      if (sql.includes('select variables from capture')) return { rows: [{ variables: {} }] };
+      return { rows: [] };
+    };
+    return {
+      pool: { query } as any,
+      rulesOf: async () => ({ version: 1, volatile: [], budgets: {} as any }),
+    };
+  };
+
+  const sampleSpans = [
+    {
+      trace_id: 'trace-1',
+      span_id: 's1',
+      parent_span_id: null,
+      service: 'budget-client',
+      name: 'GET /budget',
+      kind: 2,
+      start_ns: '1000000000000',
+      end_ns: '1000025000000',
+      status_code: 1,
+      attributes: { 'http.route': '/budget' },
+    },
+    {
+      trace_id: 'trace-1',
+      span_id: 's2',
+      parent_span_id: 's1',
+      service: 'budget-api',
+      name: 'GET /api/budget',
+      kind: 2,
+      start_ns: '1000004000000',
+      end_ns: '1000020000000',
+      status_code: 1,
+      attributes: { 'http.route': '/api/budget' },
+    },
+  ];
+
+  // Browser journey: step 1 has spans, step 2 has none
+  const browserRes = await readJourneySteps(
+    makeDb(
+      [
+        { ordinal: 1, action: { goto: '/budget' }, outcome: 'ok', error: null, measures: { url: '/budget', network: [] }, duration_ms: 30, display: null, trace_id: 'trace-1', deviations: [] },
+        { ordinal: 2, action: { click: { role: 'button', name: 'OK' } }, outcome: 'ok', error: null, measures: { url: '/budget', network: [] }, duration_ms: 10, display: null, trace_id: 'trace-2', deviations: [] },
+      ],
+      sampleSpans,
+      false,
+    ),
+    'budget',
+    'ui-budget',
+  );
+  assert.equal(browserRes.steps.length, 2);
+  assert.equal(browserRes.steps[0].spans?.length, 2);
+  assert.equal(browserRes.steps[0].spans?.[0].service, 'budget-client');
+  assert.equal(browserRes.steps[0].spans?.[1].parentSpanId, 's1');
+  assert.equal(browserRes.steps[0].spans?.[1].offsetMs, 4);
+  assert.equal('spans' in browserRes.steps[1], false);
+
+  // HTTP journey: step 1 has spans
+  const httpRes = await readJourneySteps(
+    makeDb(
+      [
+        {
+          ordinal: 1,
+          action: { request: { method: 'GET', path: '/api/budget' } },
+          outcome: 'ok',
+          error: null,
+          measures: { http: { status: 200, headers: {}, body: [] } },
+          duration_ms: 25,
+          display: null,
+          trace_id: 'trace-1',
+          deviations: [],
+        },
+      ],
+      sampleSpans,
+      true,
+    ),
+    'budget',
+    'api-budget',
+  );
+  assert.equal(httpRes.steps.length, 1);
+  assert.equal(httpRes.steps[0].spans?.length, 2);
 });

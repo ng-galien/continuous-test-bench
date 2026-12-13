@@ -37,7 +37,7 @@ export function journeyTouched(
 
 /** Raison d'un rejeu par une ligne exécutée : la ligne, sa fonction, la version où elle se lit et le pas de la référence. */
 export function touchedReason(file: string, hit: { line: number; inserted?: true }, content: string, ofReference: boolean, step?: number) {
-  const fn = designation.functionName(functionIndex(content), hit.line);
+  const fn = designation.functionName(functionIndex(content, file), hit.line);
   const where = `${hit.inserted ? `lignes insérées après la ligne ${hit.line}` : `ligne ${hit.line}`} de ${file}${ofReference ? ' (version vue par la référence)' : ''}, ${fn}`;
   return `${where}, ${hit.inserted ? 'dans une fonction exécutée' : 'changée et exécutée'} par la référence${step ? ` au pas ${step}` : ''}`;
 }
@@ -117,7 +117,7 @@ async function handleChange(
     if ((head?.hash ?? null) === toHash && !carriedSet.has(rel)) continue;
     const before = head ? (await one<{ content: string }>(b.pool, 'select content from source_blob where hash = $1', [head.hash]))!.content : '';
     const change = changedLines(before, content);
-    const index = isScript(rel) ? functionIndex(content) : [];
+    const index = isScript(rel) ? functionIndex(content, rel) : [];
     const functions = isScript(rel) ? [...new Set(change.newChanged.map((l) => designation.functionName(index, l)))] : [];
     files.push({ path: rel, side: dir.side, fromHash: head?.hash ?? null, toHash, newChanged: change.newChanged, functions });
     newHeads.push({ path: rel, hash: toHash });
@@ -318,7 +318,7 @@ export function chooseJourneys(
         pick(s.name, `${f.path} chargé par la référence a changé`);
         continue;
       }
-      const moduleLines = isScript(f.path) && f.toHash ? moduleLevelLines(current, f.newChanged) : [];
+      const moduleLines = isScript(f.path) && f.toHash ? moduleLevelLines(current, f.newChanged, f.path) : [];
       if (moduleLines.length) {
         pick(s.name, `niveau module de ${f.path} changé (ligne ${moduleLines[0]}), exécuté au chargement par la référence`);
         continue;

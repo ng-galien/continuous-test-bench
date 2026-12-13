@@ -95,9 +95,9 @@ export function loadedAt(loaded: ServerLoaded | null | undefined, path: string, 
 }
 
 /** Classe les lignes significatives d'un contenu à partir des lignes exécutées par les pas. */
-export function classifyContent(content: string, side: 'server' | 'browser' | string, executed: Iterable<number>, loaded: Loaded): LineClasses {
-  const lines = significantLines(content, content.split('\n').map((_, i) => i + 1));
-  const index = functionIndex(content);
+export function classifyContent(content: string, side: 'server' | 'browser' | string, executed: Iterable<number>, loaded: Loaded, filePath?: string): LineClasses {
+  const lines = significantLines(content, content.split('\n').map((_, i) => i + 1), filePath);
+  const index = functionIndex(content, filePath);
   const hit = new Set(executed);
   const measured = typeof loaded === 'object' && loaded ? new Set(loaded.startup) : null;
   const out: LineClasses = { lines, byStep: [], startupOnly: [], notAttested: [] };
@@ -117,5 +117,5 @@ export function classifyLines(
 ): LineClasses {
   const executed = new Set<number>();
   for (const s of steps) if (s[file.path]?.hash === file.version) s[file.path].lines.forEach((l) => executed.add(l));
-  return classifyContent(file.content, file.side, executed, loadedAt(loaded, file.path, file.version));
+  return classifyContent(file.content, file.side, executed, loadedAt(loaded, file.path, file.version), file.path);
 }

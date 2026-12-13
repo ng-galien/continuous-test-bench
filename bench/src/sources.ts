@@ -131,7 +131,119 @@ export function changedLines(oldText: string, newText: string): LineChange {
 
 export type FunctionSpan = { name: string; start: number; end: number };
 
-export function functionIndex(source: string): FunctionSpan[] {
+const braceLanguageExt = /\.(?:java|kt|dart)$/i;
+const nonMethodKeywords = new Set([
+  'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default', 'try', 'catch', 'finally',
+  'synchronized', 'class', 'interface', 'enum', 'record', 'extends', 'implements', 'throws',
+  'return', 'new', 'throw', 'assert', 'when', 'super', 'this',
+]);
+
+/** Remplace les chaînes et commentaires par des espaces en préservant les retours à la ligne (1-to-1). */
+function stripBraceCommentsAndStrings(source: string): string {
+  const chars = [...source];
+  const n = chars.length;
+  let i = 0;
+  while (i < n) {
+    const ch = chars[i];
+    const next = chars[i + 1];
+    if (ch === '/' && next === '/') {
+      while (i < n && chars[i] !== '\n') chars[i++] = ' ';
+    } else if (ch === '/' && next === '*') {
+      chars[i++] = ' ';
+      chars[i++] = ' ';
+      while (i < n && !(chars[i] === '*' && chars[i + 1] === '/')) {
+        if (chars[i] !== '\n') chars[i] = ' ';
+        i++;
+      }
+      if (i < n) chars[i++] = ' ';
+      if (i < n) chars[i++] = ' ';
+    } else if (ch === '"' || ch === "'") {
+      const quote = ch;
+      // Triple-quoted string (Java text blocks / Dart / Kotlin)
+      if (chars[i + 1] === quote && chars[i + 2] === quote) {
+        chars[i++] = ' ';
+        chars[i++] = ' ';
+        chars[i++] = ' ';
+        while (i < n && !(chars[i] === quote && chars[i + 1] === quote && chars[i + 2] === quote)) {
+          if (chars[i] !== '\n') chars[i] = ' ';
+          i++;
+        }
+        for (let k = 0; k < 3 && i < n; k++) chars[i++] = ' ';
+      } else {
+        chars[i++] = ' ';
+        while (i < n && chars[i] !== quote && chars[i] !== '\n') {
+          if (chars[i] === '\\' && i + 1 < n) {
+            chars[i++] = ' ';
+            if (chars[i] !== '\n') chars[i++] = ' ';
+          } else {
+            chars[i++] = ' ';
+          }
+        }
+        if (i < n && chars[i] === quote) chars[i++] = ' ';
+      }
+    } else {
+      i++;
+    }
+  }
+  return chars.join('');
+}
+
+/** Index des méthodes et constructeurs d'un fichier Java, Kotlin ou Dart par suivi d'accolades. */
+function braceLanguageFunctionIndex(source: string): FunctionSpan[] {
+  const cleaned = stripBraceCommentsAndStrings(source);
+  const starts = [0];
+  for (let i = 0; i < cleaned.length; i++) if (cleaned.charCodeAt(i) === 10) starts.push(i + 1);
+  const lineAt = (pos: number): number => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= pos) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+  const spans: FunctionSpan[] = [];
+  const stack: { kind: 'type' | 'method' | 'block'; name?: string; start?: number }[] = [];
+  const typeKeyword = /\b(?:class|interface|enum|record)\s+([A-Za-z_$][A-Za-z0-9_$]*)/g;
+  const methodSig = /\b([A-Za-z_$][A-Za-z0-9_$]*)\s*\([^()]*\)\s*(?:throws\s+[A-Za-z0-9_.,\s<>]+)?(?:async\*?|sync\*)?\s*$/;
+
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (ch === '{') {
+      const prevBreak = Math.max(cleaned.lastIndexOf(';', i - 1), cleaned.lastIndexOf('{', i - 1), cleaned.lastIndexOf('}', i - 1));
+      const header = cleaned.slice(prevBreak + 1, i).replace(/\s+/g, ' ').trim();
+      const parentKind = stack[stack.length - 1]?.kind;
+      const insideType = parentKind === 'type' || stack.length === 0;
+      const isType = /\b(?:class|interface|enum|record)\b/.test(header);
+      if (isType) {
+        typeKeyword.lastIndex = 0;
+        const m = typeKeyword.exec(header);
+        stack.push({ kind: 'type', name: m?.[1] });
+      } else if (insideType && !/\s=\s/.test(header) && !header.includes('->')) {
+        const m = methodSig.exec(header);
+        const name = m?.[1];
+        if (name && !nonMethodKeywords.has(name)) {
+          const declOffset = cleaned.indexOf(name, prevBreak + 1);
+          stack.push({ kind: 'method', name, start: lineAt(declOffset >= 0 ? declOffset : i) });
+        } else {
+          stack.push({ kind: 'block' });
+        }
+      } else {
+        stack.push({ kind: 'block' });
+      }
+    } else if (ch === '}') {
+      const top = stack.pop();
+      if (top?.kind === 'method' && top.name && top.start) {
+        spans.push({ name: top.name, start: top.start, end: lineAt(i) });
+      }
+    }
+  }
+  return spans.sort((a, b) => a.start - b.start);
+}
+
+export function functionIndex(source: string, filePath?: string): FunctionSpan[] {
+  if (filePath && braceLanguageExt.test(filePath)) return braceLanguageFunctionIndex(source);
   let ast: acorn.Node;
   try {
     ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true, allowHashBang: true });
@@ -169,7 +281,8 @@ export function innermostFunction(index: FunctionSpan[], line: number): Function
  * Lignes portant du code hors de tout corps de fonction : exécutées au chargement du module, leurs valeurs (routes,
  * liens, scripts déclarés) sont lues par d'autres fonctions que celles du fichier.
  */
-export function moduleLevelLines(source: string, lines: number[]): number[] {
+export function moduleLevelLines(source: string, lines: number[], filePath?: string): number[] {
+  if (filePath && braceLanguageExt.test(filePath)) return [];
   let ast: acorn.Node;
   try {
     ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, allowReturnOutsideFunction: true });
@@ -177,7 +290,7 @@ export function moduleLevelLines(source: string, lines: number[]): number[] {
     try {
       ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true });
     } catch {
-      return significantLines(source, lines);
+      return significantLines(source, lines, filePath);
     }
   }
   const inside = new Uint8Array(source.length);
@@ -193,7 +306,7 @@ export function moduleLevelLines(source: string, lines: number[]): number[] {
   for (const [s, e] of comments) inside.fill(1, s, e);
   const starts = [0];
   for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) starts.push(i + 1);
-  return significantLines(source, lines).filter((l) => {
+  return significantLines(source, lines, filePath).filter((l) => {
     const from = starts[l - 1];
     const to = l < starts.length ? starts[l] : source.length;
     for (let i = from; i < to; i++) if (!inside[i] && !/[\s,;()[\]{}]/.test(source[i])) return true;
@@ -201,10 +314,68 @@ export function moduleLevelLines(source: string, lines: number[]): number[] {
   });
 }
 
-const insignificant =/^\s*(\}|\}\)|\}\);|\);|\]|\];|\/\/.*|\/\*.*|\*.*|)\s*$/;
+const insignificant = /^\s*(\{|\}|\}\)|\}\);|\);|\]|\];|\/\/.*|\/\*.*|\*.*|)\s*$/;
+const braceInsignificant =
+  /^\s*(?:package\s+[\w.]+;|import\s+[^;]+;|@[A-Za-z_][\w.]*(?:\([^)]*\))?|\{|\}|\};|\);|\]|\];|\/\/.*|\/\*.*|\*.*|)\s*$/;
+const braceTypeHeader = /^\s*(?:(?:public|private|protected|abstract|final|sealed|non-sealed|static)\s+)*(?:class|interface|enum)\s+[A-Za-z_][\w<>,\s]*\{\s*$/;
+const braceMethodHeader =
+  /^\s*(?:(?:public|private|protected|abstract|final|static|synchronized|native|default|override)\s+)*(?:<[^>]+>\s+)?(?:[A-Za-z_][\w$.<>,?[\]\s]*\s+)?[A-Za-z_][\w$]*\s*\([^)]*\)\s*(?:throws\s+[A-Za-z0-9_.,\s<>]+)?\{\s*$/;
 
-export function significantLines(source: string, lines: number[]): number[] {
+/** Lignes non exécutables propres aux langages à accolades (Java/Kotlin/Dart) : text blocks `"""`, commentaires blocs, signatures de classe/méthode. */
+function braceNonExecutableLines(all: string[]): Set<number> {
+  const skip = new Set<number>();
+  let inBlockComment = false;
+  let inTextBlock = false;
+  for (let i = 0; i < all.length; i++) {
+    const lineNo = i + 1;
+    const raw = all[i];
+    const trimmed = raw.trim();
+
+    if (inTextBlock) {
+      if (raw.includes('"""')) {
+        inTextBlock = false;
+        // La ligne de fermeture d'un text block portant `.formatted(...)` ou `);` reste exécutable ; seule une ligne `"""` seule est ignorée.
+        if (/^"""\s*[;,)]*$/.test(trimmed)) skip.add(lineNo);
+      } else {
+        skip.add(lineNo);
+      }
+      continue;
+    }
+
+    if (inBlockComment) {
+      skip.add(lineNo);
+      if (raw.includes('*/')) inBlockComment = false;
+      continue;
+    }
+
+    if (trimmed.startsWith('/*')) {
+      skip.add(lineNo);
+      if (!trimmed.includes('*/')) inBlockComment = true;
+      continue;
+    }
+
+    // Détection d'ouverture de text block Java `"""` non fermé sur la même ligne
+    const firstTriple = raw.indexOf('"""');
+    if (firstTriple >= 0 && raw.indexOf('"""', firstTriple + 3) < 0) {
+      inTextBlock = true;
+    }
+
+    if (braceInsignificant.test(raw) || braceTypeHeader.test(raw) || braceMethodHeader.test(raw)) {
+      // Ne pas exclure les `if/for/while/switch/catch/try/synchronized` qui ressemblent à une signature
+      if (!/^\s*(?:if|for|while|switch|catch|try|else|do|finally|synchronized)\b/.test(raw)) {
+        skip.add(lineNo);
+      }
+    }
+  }
+  return skip;
+}
+
+export function significantLines(source: string, lines: number[], filePath?: string): number[] {
   const all = source.split('\n');
+  if (filePath && braceLanguageExt.test(filePath)) {
+    const skip = braceNonExecutableLines(all);
+    return lines.filter((l) => l >= 1 && l <= all.length && !skip.has(l));
+  }
   return lines.filter((l) => l >= 1 && l <= all.length && !insignificant.test(all[l - 1]));
 }
 

@@ -116,11 +116,14 @@ export async function coverage(b: Reading) {
 }
 
 export async function coverageMap(b: Reading) {
+  const list = await b.sources.list();
+  const ownPaths = list.map((f) => f.path);
   const refs = await all<{ name: string; coverage: StepCoverage }>(
     b.pool,
     `select j.name, s.coverage from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
-       join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0 where j.project_id = $1`,
-    [b.id],
+       join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0
+      where j.project_id = $1 or s.coverage ?| $2::text[]`,
+    [b.id, ownPaths],
   );
   const perJourney: Record<string, Record<string, string[]>> = {};
   const maps = new Map<string, Map<number, number>>();
@@ -134,7 +137,6 @@ export async function coverageMap(b: Reading) {
     return maps.get(key)!;
   };
   const linesByFile = new Map<string, Set<number>>();
-  const list = await b.sources.list();
   const heads = new Map(list.map((f) => [f.path, f.version]));
   for (const r of refs) {
     perJourney[r.name] ||= {};
@@ -177,9 +179,9 @@ export async function coverageMap(b: Reading) {
     const head = headFiles.get(rel);
     if (!head) continue;
     const content = head.content;
-    const index = functionIndex(content);
+    const index = functionIndex(content, rel);
     const server = sourceDirOf(b.contract, rel)?.side === 'server';
-    const classes = classifyContent(content, server ? 'server' : 'browser', linesByFile.get(rel) ?? [], loadedAt(loaded, rel, head.version));
+    const classes = classifyContent(content, server ? 'server' : 'browser', linesByFile.get(rel) ?? [], loadedAt(loaded, rel, head.version), rel);
     const significant = classes.lines;
     const hitSet = new Set([...classes.byStep, ...classes.startupOnly]);
     totals.lines += significant.length;

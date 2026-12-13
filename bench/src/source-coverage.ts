@@ -4,6 +4,7 @@ import type { Contract } from './config.ts';
 import { all } from './db.ts';
 import { languageOf, type SourceProvider } from './source-provider.ts';
 import { functionIndex, innermostFunction, sourceDirOf } from './sources.ts';
+import { isScript } from './common.ts';
 import { classifyContent, loadedAt, type Loaded } from './coverage.ts';
 import { serverLoadedOf } from './readings.ts';
 
@@ -11,20 +12,17 @@ export type LineHit = { journey: string; step: number; action: string };
 
 type StepRow = { journey: string; ordinal: number; action: Action; cov: { hash: string; lines: number[] } };
 
-const scriptExtensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts'];
-const isScript = (p: string) => scriptExtensions.some((e) => p.endsWith(e));
-
 /**
  * Lignes d'une version : hits, exécutées par un pas ; startup, exécutées au chargement mesuré, sinon niveau module d'un
  * script serveur chargé à cette version par le processus observé ; missed, lignes non attestées (ni par un pas, ni au démarrage).
  */
-function analyse(content: string, side: string, steps: StepRow[], loaded: Loaded) {
-  const index = functionIndex(content);
+function analyse(content: string, side: string, steps: StepRow[], loaded: Loaded, filePath?: string) {
+  const index = functionIndex(content, filePath);
   const hits: Record<number, LineHit[]> = {};
   for (const s of steps) {
     for (const l of s.cov.lines) (hits[l] ||= []).push({ journey: s.journey, step: s.ordinal, action: describeAction(s.action) });
   }
-  const classes = classifyContent(content, side, Object.keys(hits).map(Number), loaded);
+  const classes = classifyContent(content, side, Object.keys(hits).map(Number), loaded, filePath);
   const significant = classes.lines;
   const startup = classes.startupOnly;
   const missed = classes.notAttested;
@@ -145,8 +143,8 @@ export async function fileCoverage(
   const seenVersion = seenRows[0]?.hash ?? null;
   const seen = seenVersion ? await provider.read(path, seenVersion) : null;
   const serverLoaded = dir.side === 'server' && isScript(path) ? await serverLoadedOf(pool, { name: contract.name }) : null;
-  const current = isScript(path) ? analyse(head.content, dir.side, onHead, loadedAt(serverLoaded, path, head.version)) : null;
-  const previous = seen && isScript(path) ? analyse(seen.content, dir.side, others.filter((r) => r.cov.hash === seenVersion), loadedAt(serverLoaded, path, seen.version)) : null;
+  const current = isScript(path) ? analyse(head.content, dir.side, onHead, loadedAt(serverLoaded, path, head.version), path) : null;
+  const previous = seen && isScript(path) ? analyse(seen.content, dir.side, others.filter((r) => r.cov.hash === seenVersion), loadedAt(serverLoaded, path, seen.version), path) : null;
   return {
     path,
     side: dir.side,

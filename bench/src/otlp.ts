@@ -2,7 +2,7 @@ import http from 'node:http';
 import zlib from 'node:zlib';
 import type pg from 'pg';
 import { listen } from './config.ts';
-import { spansStored } from './step-trace.ts';
+import { noteRemoteCoverageCollector, recordRemoteCoverage, spansStored, type RemoteCoverageEntry } from './step-trace.ts';
 
 type OtlpValue = {
   stringValue?: string;
@@ -406,24 +406,85 @@ export async function insertSpans(pool: pg.Pool, rows: SpanRow[]): Promise<void>
   );
 }
 
-/** Récepteur OTLP/HTTP des traces (JSON et protobuf) ; écoute sur `host`, par défaut l'adresse `listen` de la configuration du banc. */
+/** Décode un envoi de couverture distante JSON (éventuellement gzippé) : un lot, un tableau ou `{ entries }`, ou un signal `{ service, ready: true }`. */
+export function parseRemoteCoverage(raw: Buffer, contentEncoding?: string): { readyService?: string; entries: RemoteCoverageEntry[] } {
+  const encoding = (contentEncoding ?? '').toLowerCase();
+  const payload = encoding.includes('gzip') ? zlib.gunzipSync(raw, { maxOutputLength: 16 * 1024 * 1024 }) : raw;
+  const parsed = JSON.parse(payload.toString('utf8')) as any;
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.ready === true && !parsed.traceId && !parsed.entries) {
+    return { readyService: typeof parsed.service === 'string' ? parsed.service : 'default', entries: [] };
+  }
+  const rawList: any[] = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.entries) ? parsed.entries : [parsed];
+  const entries: RemoteCoverageEntry[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const traceId = typeof item.traceId === 'string' ? item.traceId.trim().toLowerCase() : '';
+    if (!traceId || !Array.isArray(item.files)) continue;
+    const service = typeof item.service === 'string' ? item.service : typeof parsed?.service === 'string' ? parsed.service : undefined;
+    const files = item.files
+      .filter((f: any) => f && typeof f.path === 'string' && Array.isArray(f.lines))
+      .map((f: any) => ({
+        path: f.path,
+        ...(f.side === 'server' || f.side === 'browser' ? { side: f.side } : {}),
+        lines: f.lines.filter((l: unknown) => typeof l === 'number' && Number.isInteger(l) && l > 0),
+        ...(Array.isArray(f.functions) ? { functions: f.functions } : {}),
+      }));
+    entries.push({ ...(service ? { service } : {}), traceId, files });
+  }
+  return { entries };
+}
+
+/** Traite une charge brute de POST /v1/coverage et enregistre les lots acceptés. */
+export function ingestRemoteCoverage(
+  raw: Buffer,
+  contentEncoding?: string,
+  acceptTrace?: (traceId: string) => boolean,
+): { ok: true; accepted: number } {
+  const { readyService, entries } = parseRemoteCoverage(raw, contentEncoding);
+  if (readyService) noteRemoteCoverageCollector(readyService);
+  let accepted = 0;
+  for (const entry of entries) {
+    noteRemoteCoverageCollector(entry.service);
+    if (acceptTrace && !acceptTrace(entry.traceId)) continue;
+    recordRemoteCoverage(entry);
+    accepted++;
+  }
+  return { ok: true, accepted };
+}
+
+/** Récepteur OTLP/HTTP des traces (/v1/traces, JSON et protobuf) et de la couverture distante (/v1/coverage, JSON). */
 export function startOtlpReceiver(
   pool: pg.Pool,
   port: number,
   onSpans: (rows: SpanRow[]) => void,
   host: string = listen,
   accept?: (row: SpanRow) => boolean,
+  acceptTrace?: (traceId: string) => boolean,
 ): http.Server {
   const server = http.createServer(async (req, res) => {
-    if (req.method !== 'POST' || !req.url?.startsWith('/v1/traces')) {
+    const isTraces = req.method === 'POST' && Boolean(req.url?.startsWith('/v1/traces'));
+    const isCoverage = req.method === 'POST' && Boolean(req.url?.startsWith('/v1/coverage'));
+    if (!isTraces && !isCoverage) {
       res.writeHead(404);
       res.end();
       return;
     }
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
+    const raw = Buffer.concat(chunks);
+    if (isCoverage) {
+      try {
+        const result = ingestRemoteCoverage(raw, req.headers['content-encoding'], acceptTrace);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(result));
+      } catch (error) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: String(error) }));
+      }
+      return;
+    }
     try {
-      const { rows: parsed, protobuf } = parseOtlpTraces(Buffer.concat(chunks), req.headers['content-type'], req.headers['content-encoding']);
+      const { rows: parsed, protobuf } = parseOtlpTraces(raw, req.headers['content-type'], req.headers['content-encoding']);
       const rows = accept ? parsed.filter(accept) : parsed;
       if (rows.length) {
         await insertSpans(pool, rows);
