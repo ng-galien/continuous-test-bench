@@ -3,6 +3,7 @@ import test from 'node:test';
 import zlib from 'node:zlib';
 import { parseOtlpTraces } from '../src/otlp.ts';
 import { loadBenchConfig } from '../src/settings/bench-config.ts';
+import { isTrackedTrace, trackTrace } from '../src/step-trace.ts';
 
 function encodeVarint(v: bigint | number): Buffer {
   let n = BigInt.asUintN(64, BigInt(v));
@@ -150,4 +151,13 @@ test('otlp.listen hérite de listen par défaut et accepte CTB_OTLP_HOST=0.0.0.0
   const exposed = loadBenchConfig({ env: { CTB_OTLP_HOST: '0.0.0.0' } });
   assert.equal(exposed.config.otlp.listen, '0.0.0.0');
   assert.equal(exposed.config.listen, '127.0.0.1');
+});
+
+test('trackTrace / isTrackedTrace filtre les traces hors banc', () => {
+  const known = 'abcdef0123456789abcdef0123456789';
+  const unknown = '00000000000000000000000000000001';
+  assert.equal(isTrackedTrace(unknown), false);
+  trackTrace(known);
+  assert.equal(isTrackedTrace(known), true);
+  assert.equal(isTrackedTrace(unknown), false);
 });

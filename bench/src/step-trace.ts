@@ -11,6 +11,30 @@ import { hashOf, urlToSource } from './sources.ts';
 export const hex = (bytes: number) => crypto.randomBytes(bytes).toString('hex');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+const TRACE_TTL_MS = 10 * 60 * 1000;
+const trackedTraces = new Map<string, number>();
+
+/** Enregistre un identifiant de trace ouvert par le banc : le récepteur OTLP ne garde que ces traces. */
+export function trackTrace(traceId: string): string {
+  const now = Date.now();
+  trackedTraces.set(traceId, now + TRACE_TTL_MS);
+  if (trackedTraces.size > 512) {
+    for (const [id, exp] of trackedTraces) if (exp <= now) trackedTraces.delete(id);
+  }
+  return traceId;
+}
+
+/** Vrai si cet identifiant de trace a été ouvert récemment par un pas ou une connexion du banc. */
+export function isTrackedTrace(traceId: string): boolean {
+  const exp = trackedTraces.get(traceId);
+  if (!exp) return false;
+  if (exp <= Date.now()) {
+    trackedTraces.delete(traceId);
+    return false;
+  }
+  return true;
+}
+
 const spanWaiters = new Map<string, Set<() => void>>();
 
 /** Traces du serveur enregistrées : réveille l'attente des pas qui les portent. */

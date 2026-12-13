@@ -407,7 +407,13 @@ export async function insertSpans(pool: pg.Pool, rows: SpanRow[]): Promise<void>
 }
 
 /** Récepteur OTLP/HTTP des traces (JSON et protobuf) ; écoute sur `host`, par défaut l'adresse `listen` de la configuration du banc. */
-export function startOtlpReceiver(pool: pg.Pool, port: number, onSpans: (rows: SpanRow[]) => void, host: string = listen): http.Server {
+export function startOtlpReceiver(
+  pool: pg.Pool,
+  port: number,
+  onSpans: (rows: SpanRow[]) => void,
+  host: string = listen,
+  accept?: (row: SpanRow) => boolean,
+): http.Server {
   const server = http.createServer(async (req, res) => {
     if (req.method !== 'POST' || !req.url?.startsWith('/v1/traces')) {
       res.writeHead(404);
@@ -417,10 +423,13 @@ export function startOtlpReceiver(pool: pg.Pool, port: number, onSpans: (rows: S
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     try {
-      const { rows, protobuf } = parseOtlpTraces(Buffer.concat(chunks), req.headers['content-type'], req.headers['content-encoding']);
-      await insertSpans(pool, rows);
-      spansStored(rows);
-      onSpans(rows);
+      const { rows: parsed, protobuf } = parseOtlpTraces(Buffer.concat(chunks), req.headers['content-type'], req.headers['content-encoding']);
+      const rows = accept ? parsed.filter(accept) : parsed;
+      if (rows.length) {
+        await insertSpans(pool, rows);
+        spansStored(rows);
+        onSpans(rows);
+      }
       if (protobuf) {
         res.writeHead(200, { 'content-type': 'application/x-protobuf' });
         res.end();

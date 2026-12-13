@@ -8,6 +8,7 @@ import { startJobRunner } from './jobs.ts';
 import { startMcpHttp } from './mcp.ts';
 import { startOtlpReceiver } from './otlp.ts';
 import { flatConfig } from './settings/bench-config.ts';
+import { isTrackedTrace } from './step-trace.ts';
 
 const hostOf = (host: string) => (host.includes(':') ? `[${host}]` : host);
 
@@ -25,7 +26,7 @@ const bench = new Bench(pool, reader);
 await bench.shared.live.seed(pool).catch((error) => console.error(`exécutions récentes non relues : ${error.message}`));
 await bench.reconcile();
 
-const otlp = startOtlpReceiver(pool, ports.otlp, (rows) => bench.shared.live.spans(rows), otlpListen());
+const otlp = startOtlpReceiver(pool, ports.otlp, (rows) => bench.shared.live.spans(rows), otlpListen(), (row) => isTrackedTrace(row.trace_id));
 const startedAt = new Date().toISOString();
 let stopping = false;
 const probe: HealthProbe = {

@@ -19,6 +19,7 @@ import { event, publishState, setPhase } from './state.ts';
 import { session } from './sessions.ts';
 import { placeOf } from './live.ts';
 import { accountSession, accountVariables, type AccountSession } from './accounts.ts';
+import { hex } from './step-trace.ts';
 import * as states from './states.ts';
 
 const appLog = (b: Pick<Project, 'name'>) => appLogOf(b.name);
@@ -414,7 +415,10 @@ export async function replay(
 export async function monitorApp(b: Project): Promise<void> {
   let reachable = false;
   try {
-    const res = await fetch(b.contract.baseUrl + b.contract.health, { signal: AbortSignal.timeout(1500) });
+    const res = await fetch(b.contract.baseUrl + b.contract.health, {
+      headers: { traceparent: `00-${hex(16)}-${hex(8)}-00` },
+      signal: AbortSignal.timeout(1500),
+    });
     reachable = res.ok;
   } catch {
     reachable = false;

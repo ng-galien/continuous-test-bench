@@ -7,7 +7,7 @@ import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspecto
 import type { Runner, StepOptions, StepResult } from './driver.ts';
 import { insertSpans, type SpanRow } from './otlp.ts';
 import { urlToSource } from './sources.ts';
-import { hex, mapCoverage, waitForServerSpans } from './step-trace.ts';
+import { hex, mapCoverage, trackTrace, waitForServerSpans } from './step-trace.ts';
 import { measureDisplay, type DisplayResult, type DisplaySurface } from './display/sweep.ts';
 import type { DisplayConfig } from './display/config.ts';
 
@@ -541,7 +541,7 @@ export class Tab implements Runner {
     const { action: anyAction, contract, pool, server, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace, expectScreen, screenWaitMs = browserScreenWaitMs() } = options;
     const action = anyAction as BrowserAction;
     await this.requests.use(server, pool, contract);
-    const traceId = hex(16);
+    const traceId = trackTrace(hex(16));
     onTrace?.(traceId);
     const actionSpanId = hex(8);
     await this.cdp.send('Profiler.takePreciseCoverage').catch(() => null);

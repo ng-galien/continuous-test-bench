@@ -8,7 +8,7 @@ import { hideSecrets, loadSecrets, requestBody, type HttpAction } from './http.t
 import { captureValue, check, HurlError, parseHurl, type Response } from './hurl.ts';
 import type { Project } from './project.ts';
 import { event } from './state.ts';
-import { hex } from './step-trace.ts';
+import { hex, trackTrace } from './step-trace.ts';
 
 /**
  * Comptes d'un projet : le fichier que nomme `accounts` dans son contrat, {"nom": façon d'obtenir la session}. Le banc
@@ -354,7 +354,7 @@ export async function accountSession(b: Project, name: string, kind: DriverKind 
     if (!current || current === kept) {
       const renewed = Boolean(kept && kept.key === key);
       const entry: { key: string; session: Promise<AccountSession> } = { key, session: Promise.resolve(null as unknown as AccountSession) };
-      const connection: Connection = { traceId: hex(16), origins: new Set() };
+      const connection: Connection = { traceId: trackTrace(hex(16)), origins: new Set() };
       entry.session = obtain(b, name, spec, connection).then(
         async (s) => {
           const projectOrigins = new Set([...b.shared.projects.values()].map((project) => new URL(project.contract.baseUrl).origin));

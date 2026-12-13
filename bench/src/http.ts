@@ -6,7 +6,7 @@ import type { TakenCoverage } from './inspector.ts';
 import { insertSpans } from './otlp.ts';
 import { readSecrets } from './settings/secrets.ts';
 import { urlToSource } from './sources.ts';
-import { hex, mapCoverage, waitForServerSpans } from './step-trace.ts';
+import { hex, mapCoverage, trackTrace, waitForServerSpans } from './step-trace.ts';
 
 /**
  * Pilote HTTP : un pas est une entrée d'un texte Hurl (hurl.ts), nommée par son alias : requête, captures réemployées
@@ -115,7 +115,7 @@ export class HttpClient implements Runner {
     const action = options.action as HttpAction;
     const vars = { ...(options.variables ?? {}) };
     const secrets = loadSecrets(contract);
-    const traceId = hex(16);
+    const traceId = trackTrace(hex(16));
     onTrace?.(traceId);
     const actionSpanId = hex(8);
     const clientSpanId = hex(8);
