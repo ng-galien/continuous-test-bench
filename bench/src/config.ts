@@ -195,7 +195,44 @@ export function loadInvariants(contract: Contract): Invariants {
   return validated<Invariants>(contract, contract.invariants, invariantsSchema, 'Invariants fautifs');
 }
 
-export const pgEnv = () => ({ PGHOST: pgDir, PGPORT: String(ports.pg), PGUSER: 'bench' });
+export const isExternalDatabase = () => Boolean(benchConfig.config.database.host);
+
+export function databasePassword(): string | undefined {
+  const envName = benchConfig.config.database.passwordEnv || 'CTB_PG_PASSWORD';
+  const raw = process.env[envName];
+  return raw !== undefined && raw !== '' ? raw : undefined;
+}
+
+export function databaseConnection(user?: string): {
+  host: string;
+  port: number;
+  user: string;
+  database: string;
+  password?: string;
+  ssl?: { rejectUnauthorized: boolean };
+} {
+  const db = benchConfig.config.database;
+  if (db.host) {
+    const password = databasePassword();
+    return {
+      host: db.host,
+      port: ports.pg,
+      user: db.user,
+      database: db.name,
+      ...(password !== undefined ? { password } : {}),
+      ...(db.ssl ? { ssl: { rejectUnauthorized: false } } : {}),
+    };
+  }
+  return { host: pgDir, port: ports.pg, user: user ?? 'bench', database: 'bench' };
+}
+
+export const pgEnv = (): Record<string, string> => {
+  const db = benchConfig.config.database;
+  if (db.host) {
+    return { PGHOST: db.host, PGPORT: String(ports.pg), PGUSER: db.user, PGDATABASE: db.name };
+  }
+  return { PGHOST: pgDir, PGPORT: String(ports.pg), PGUSER: 'bench' };
+};
 
 /** Configuration d'affichage du projet, relue à chaque appel ; null quand le contrat n'en déclare pas. */
 export function loadDisplay(contract: Contract): DisplayConfig | null {

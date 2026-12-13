@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { benchConfig, dataDir, pgDir, ports, runDir } from './config.ts';
+import { benchConfig, dataDir, isExternalDatabase, pgDir, ports, runDir } from './config.ts';
 
 function candidateDirs(): string[] {
   const dirs: string[] = [];
@@ -30,6 +30,7 @@ export function pgBin(): string {
 const logFile = () => path.join(runDir, 'postgres.log');
 
 export function clusterRunning(): boolean {
+  if (isExternalDatabase()) return true;
   if (!fs.existsSync(path.join(pgDir, 'PG_VERSION'))) return false;
   try {
     execFileSync(path.join(pgBin(), 'pg_ctl'), ['status', '-D', pgDir], { stdio: 'ignore' });
@@ -42,6 +43,7 @@ export function clusterRunning(): boolean {
 export function startCluster(): void {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(runDir, { recursive: true });
+  if (isExternalDatabase()) return;
   const bin = pgBin();
   if (!fs.existsSync(path.join(pgDir, 'PG_VERSION'))) {
     execFileSync(path.join(bin, 'initdb'), ['-D', pgDir, '-U', 'bench', '--auth=trust', '-E', 'UTF8', '--no-locale'], {
@@ -63,6 +65,7 @@ export function startCluster(): void {
 
 /** Crée une base de la grappe du banc si elle n'existe pas : celle du banc, ou celle d'un projet. */
 export function ensureDatabase(db: string): void {
+  if (isExternalDatabase()) return;
   if (!/^[a-z_][a-z0-9_]*$/.test(db)) throw new Error(`Nom de base invalide : ${db}.`);
   const bin = pgBin();
   const exists = execFileSync(
@@ -74,6 +77,7 @@ export function ensureDatabase(db: string): void {
 }
 
 export function stopCluster(): void {
+  if (isExternalDatabase()) return;
   if (clusterRunning()) {
     execFileSync(path.join(pgBin(), 'pg_ctl'), ['stop', '-D', pgDir, '-m', 'fast', '-w', '-s'], { stdio: 'ignore' });
   }

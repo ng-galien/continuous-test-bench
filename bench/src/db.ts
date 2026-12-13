@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
 import { fileURLToPath } from 'node:url';
-import { pgDir, ports } from './config.ts';
+import { databaseConnection } from './config.ts';
 
 export function connect(user = 'bench', max = 8): pg.Pool {
-  const pool = new pg.Pool({ host: pgDir, port: ports.pg, user, database: 'bench', max, connectionTimeoutMillis: 3000, statement_timeout: 15000 });
+  const pool = new pg.Pool({ ...databaseConnection(user), max, connectionTimeoutMillis: 3000, statement_timeout: 15000 });
   pool.on('error', () => {});
   return pool;
 }

@@ -8,7 +8,7 @@ export type BenchConfig = {
   listen: string;
   ports: { pg: number; mcp: number; otlp: number; screen: number; api: number };
   stateDir: string;
-  database: { bin: string | null; maxConnections: number };
+  database: { bin: string | null; maxConnections: number; host: string | null; user: string; name: string; passwordEnv: string | null; ssl: boolean };
   limits: {
     stopTimeoutMs: number;
     startTimeoutMs: number;
@@ -92,6 +92,11 @@ const keys: KeySpec[] = [
   { key: 'stateDir', env: 'CTB_STATE_DIR', kind: 'dir', def: null },
   { key: 'database.bin', env: 'CTB_PG_BIN', kind: 'dir', def: null },
   { key: 'database.maxConnections', kind: 'connections', def: 30 },
+  { key: 'database.host', env: 'CTB_PG_HOST', kind: 'host', def: null },
+  { key: 'database.user', env: 'CTB_PG_USER', kind: 'text', def: 'bench' },
+  { key: 'database.name', env: 'CTB_PG_DATABASE', kind: 'text', def: 'bench' },
+  { key: 'database.passwordEnv', env: 'CTB_PG_PASSWORD_ENV', kind: 'text', def: null },
+  { key: 'database.ssl', env: 'CTB_PG_SSL', kind: 'bool', def: false },
   { key: 'limits.stopTimeoutMs', env: 'CTB_STOP_TIMEOUT_MS', kind: 'ms', def: 10000 },
   { key: 'limits.startTimeoutMs', env: 'CTB_START_TIMEOUT_MS', kind: 'ms', def: 20000 },
   { key: 'limits.sessionIdleMs', env: 'CTB_SESSION_IDLE_MS', kind: 'ms', def: 300000 },
@@ -258,13 +263,32 @@ function nest(values: Record<string, Value>): BenchConfig {
 
 /** Valeurs tirées d'une autre : la base de l'API est celle du banc, l'adresse publique est celle de l'écran. */
 function derive(values: Record<string, Value>, origins: Record<string, string>) {
+  const externalHost = values['database.host'] as string | null;
   if (values['api.database.host'] === null) {
-    values['api.database.host'] = pathsOf(values.stateDir as string).pg;
-    origins['api.database.host'] = 'défaut (base du banc)';
+    values['api.database.host'] = externalHost ?? pathsOf(values.stateDir as string).pg;
+    origins['api.database.host'] = externalHost ? 'défaut (database.host)' : 'défaut (base du banc)';
   }
   if (values['api.database.port'] === null) {
     values['api.database.port'] = values['ports.pg'];
     origins['api.database.port'] = 'défaut (ports.pg)';
+  }
+  if (externalHost) {
+    if (!origins['api.database.name'] || origins['api.database.name'] === 'défaut') {
+      values['api.database.name'] = values['database.name'];
+      origins['api.database.name'] = 'défaut (database.name)';
+    }
+    if (!origins['api.database.user'] || origins['api.database.user'] === 'défaut') {
+      values['api.database.user'] = values['database.user'];
+      origins['api.database.user'] = 'défaut (database.user)';
+    }
+    if (!origins['api.database.writerUser'] || origins['api.database.writerUser'] === 'défaut') {
+      values['api.database.writerUser'] = values['database.user'];
+      origins['api.database.writerUser'] = 'défaut (database.user)';
+    }
+    if (!origins['api.database.adminUser'] || origins['api.database.adminUser'] === 'défaut') {
+      values['api.database.adminUser'] = values['database.user'];
+      origins['api.database.adminUser'] = 'défaut (database.user)';
+    }
   }
   if (values['reports.publicUrl'] === null) {
     values['reports.publicUrl'] = `http://${urlHost(values.listen as string)}:${values['ports.screen']}/`;

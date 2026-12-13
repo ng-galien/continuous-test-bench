@@ -1,4 +1,4 @@
-import { benchConfig } from '../config.ts';
+import { benchConfig, databasePassword } from '../config.ts';
 import { scopes as validScopes, type Scope } from './auth.ts';
 
 /**
@@ -15,7 +15,14 @@ export type UplinkSettings = {
 export type ApiSettings = {
   host: string;
   port: number;
-  database: { host: string; port: number; user: string; database: string };
+  database: {
+    host: string;
+    port: number;
+    user: string;
+    database: string;
+    password?: string;
+    ssl?: { rejectUnauthorized: boolean };
+  };
   /** Intervalle de relecture des événements pour le flux, en millisecondes. */
   pollMs: number;
   uplink: UplinkSettings;
@@ -32,11 +39,19 @@ export function parseScopesList(raw: string): Scope[] {
 }
 
 export function apiSettings(): ApiSettings {
-  const { api, ports } = benchConfig.config;
+  const { api, database, ports } = benchConfig.config;
+  const password = databasePassword();
   return {
     host: api.listen,
     port: ports.api,
-    database: { host: api.database.host, port: api.database.port, user: api.database.user, database: api.database.name },
+    database: {
+      host: api.database.host,
+      port: api.database.port,
+      user: api.database.user,
+      database: api.database.name,
+      ...(password !== undefined ? { password } : {}),
+      ...(database.ssl ? { ssl: { rejectUnauthorized: false } } : {}),
+    },
     pollMs: api.pollMs,
     uplink: {
       url: api.uplink.url,
