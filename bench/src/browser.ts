@@ -684,8 +684,11 @@ export class Tab implements Runner {
       }),
     ];
     await insertSpans(pool, spans);
-    if ((contract.coverage.server || hasRemoteCoverageCollector()) && !Object.values(coverage).some((c) => c.side === 'server') && expectedServer) {
-      warnings.push(`couverture serveur absente : ${serverScripts.missed ?? 'aucune donnée reçue pour cette trace'}`);
+    const serverCoverageExpected = contract.coverage === undefined || Boolean(contract.coverage.server) || hasRemoteCoverageCollector();
+    if (serverCoverageExpected && !Object.values(coverage).some((c) => c.side === 'server') && expectedServer) {
+      warnings.push(
+        `couverture serveur absente : ${serverScripts.missed ?? (hasRemoteCoverageCollector() ? 'aucune donnée reçue pour cette trace' : 'inspecteur non joint')}`,
+      );
     }
     return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings, ...(screen ? { screen } : {}) };
   }

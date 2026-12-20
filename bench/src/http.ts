@@ -274,8 +274,11 @@ export class HttpClient implements Runner {
         attributes: { 'http.request.method': r.method, 'url.path': r.path, 'http.response.status_code': status },
       },
     ]);
-    if (!failure && (contract.coverage.server || hasRemoteCoverageCollector()) && !Object.values(coverage).some((c) => c.side === 'server')) {
-      warnings.push(`couverture serveur absente : ${(serverScripts as TakenCoverage).missed ?? 'aucune donnée reçue pour cette trace'}`);
+    const serverCoverageExpected = contract.coverage === undefined || Boolean(contract.coverage.server) || hasRemoteCoverageCollector();
+    if (!failure && serverCoverageExpected && !Object.values(coverage).some((c) => c.side === 'server')) {
+      warnings.push(
+        `couverture serveur absente : ${(serverScripts as TakenCoverage).missed ?? (hasRemoteCoverageCollector() ? 'aucune donnée reçue pour cette trace' : 'inspecteur non joint')}`,
+      );
     }
     const measures: Measures = { url: contract.baseUrl + shownPath, aria: [], text: [], network, console: [], pageHeight: 0, durationMs, http: exchange };
     return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
