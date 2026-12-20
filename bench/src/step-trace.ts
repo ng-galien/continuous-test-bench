@@ -5,6 +5,7 @@ import type pg from 'pg';
 import { fileOf, type Contract } from './config.ts';
 import { executedLines, type FileCoverage, type StepCoverage, type V8Script } from './coverage.ts';
 import { functionIndex, hashOf, innermostFunction, listSources, sourceDirOf, urlToSource } from './sources.ts';
+import { executedLinesViaSourceMap } from './sourcemap.ts';
 
 /** Mesures communes aux pilotes : identifiants de trace, traces reçues du serveur, couverture rapportée aux fichiers. */
 
@@ -340,32 +341,53 @@ export async function waitForServerSpans(pool: pg.Pool, traceId: string, expecte
 
 const blobCache = new Set<string>();
 
+/** Safe UTF-8 text for Postgres `text` column (`source_blob.content`), which rejects NUL bytes (`0x00`, SQLSTATE 22021). */
+function safeSourceText(content: string): string {
+  if (!content.includes('\u0000')) return content;
+  return `[binary content, ${Buffer.byteLength(content, 'utf8')} bytes]`;
+}
+
 export async function storeBlob(pool: pg.Pool, relPath: string, content: string): Promise<string> {
   const hash = hashOf(content);
   if (!blobCache.has(hash)) {
-    await pool.query('insert into source_blob (hash, path, content) values ($1, $2, $3) on conflict do nothing', [hash, relPath, content]);
+    await pool.query('insert into source_blob (hash, path, content) values ($1, $2, $3) on conflict do nothing', [
+      hash,
+      relPath,
+      safeSourceText(content),
+    ]);
     blobCache.add(hash);
   }
   return hash;
 }
 
-export async function mapCoverage(pool: pg.Pool, contract: Contract, scripts: (V8Script & { source?: string })[]): Promise<StepCoverage> {
+export async function mapCoverage(pool: pg.Pool, contract: Contract, scripts: (V8Script & { source?: string; sourceMap?: string })[]): Promise<StepCoverage> {
   const coverage: StepCoverage = {};
-  for (const script of scripts) {
-    const source = urlToSource(contract, script.url);
-    if (!source) continue;
-    const file = fileOf(contract, source.path);
-    if (script.source === undefined && !fs.existsSync(file)) continue;
-    const content = script.source ?? fs.readFileSync(file, 'utf8');
-    const { lines, functions } = executedLines(content, script.functions);
-    if (!lines.length && !functions.length) continue;
-    const hash = await storeBlob(pool, source.path, content);
-    const previous = coverage[source.path];
+  const recordFile = async (relPath: string, side: 'server' | 'browser', content: string, lines: number[], functions: { name: string; start: number; end: number }[]) => {
+    if (!lines.length && !functions.length) return;
+    const hash = await storeBlob(pool, relPath, content);
+    const previous = coverage[relPath];
     if (previous && previous.hash === hash) {
       previous.lines = [...new Set([...previous.lines, ...lines])].sort((a, b) => a - b);
       previous.functions = [...previous.functions, ...functions.filter((f) => !previous.functions.some((p) => p.name === f.name && p.start === f.start))];
     } else {
-      coverage[source.path] = { hash, side: source.side, lines, functions };
+      coverage[relPath] = { hash, side, lines, functions };
+    }
+  };
+  for (const script of scripts) {
+    const source = urlToSource(contract, script.url);
+    if (source) {
+      const file = fileOf(contract, source.path);
+      if (script.source === undefined && !fs.existsSync(file)) continue;
+      const content = script.source ?? fs.readFileSync(file, 'utf8');
+      const { lines, functions } = executedLines(content, script.functions);
+      await recordFile(source.path, source.side, content, lines, functions);
+      continue;
+    }
+    if (script.source && script.sourceMap) {
+      const mapped = executedLinesViaSourceMap(script.source, script.functions, script.sourceMap, contract);
+      for (const [relPath, entry] of mapped) {
+        await recordFile(relPath, 'browser', entry.content, entry.lines, entry.functions);
+      }
     }
   }
   return coverage;

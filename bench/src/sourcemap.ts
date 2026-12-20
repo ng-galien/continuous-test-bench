@@ -1,0 +1,314 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileOf, relOf, type Contract } from './config.ts';
+import { lineStarts, type V8Function, type V8Range } from './coverage.ts';
+import { functionIndex, innermostFunction, listSources, sourceDirOf } from './sources.ts';
+
+/**
+ * Décodeur Source Map v3 (VLQ Base64) sans dépendance externe, optimisé et mis en cache par empreinte.
+ * Projette les plages V8 exécutées d'un bundle navigateur (`main.dart.js` Flutter Web, Vite, Webpack, etc.)
+ * vers les fichiers et lignes d'origine déclarés dans `contract.sources` (`.dart`, `.ts`, `.tsx`, `.js`, etc.).
+ */
+
+const vlqTable = new Int8Array(128).fill(-1);
+const base64Chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+for (let i = 0; i < base64Chars.length; i++) vlqTable[base64Chars.charCodeAt(i)] = i;
+
+type RawSourceMap = {
+  version: number;
+  file?: string;
+  sourceRoot?: string;
+  sources?: (string | null)[];
+  mappings?: string;
+  sections?: { offset: { line: number; column: number }; map: RawSourceMap }[];
+};
+
+/** Segment décodé sur une ligne générée (colonnes et lignes en base 0). */
+type Segment = {
+  genLine: number;
+  genCol: number;
+  sourceIdx: number;
+  origLine: number;
+};
+
+type DecodedMap = {
+  sources: (string | null)[];
+  sourceRoot: string;
+  segmentsByLine: Segment[][];
+};
+
+const decodedCache = new Map<string, DecodedMap | null>();
+
+function decodeMappingsInto(
+  mappings: string,
+  lineOffset: number,
+  colOffset: number,
+  sourceOffset: number,
+  segmentsByLine: Segment[][],
+): void {
+  let genLine = lineOffset;
+  let genCol = colOffset;
+  let sourceIdx = 0;
+  let origLine = 0;
+  let origCol = 0;
+  let i = 0;
+  const len = mappings.length;
+
+  const readVlq = (): number => {
+    let result = 0;
+    let shift = 0;
+    while (i < len) {
+      const code = mappings.charCodeAt(i++);
+      const digit = code < 128 ? vlqTable[code]! : -1;
+      if (digit < 0) return 0;
+      result |= (digit & 31) << shift;
+      shift += 5;
+      if ((digit & 32) === 0) break;
+    }
+    const neg = (result & 1) === 1;
+    const val = result >>> 1;
+    return neg ? -val : val;
+  };
+
+  while (i < len) {
+    const ch = mappings.charCodeAt(i);
+    if (ch === 59) { // ';'
+      genLine++;
+      genCol = 0;
+      i++;
+      continue;
+    }
+    if (ch === 44) { // ','
+      i++;
+      continue;
+    }
+    genCol += readVlq();
+    if (i < len && mappings.charCodeAt(i) !== 44 && mappings.charCodeAt(i) !== 59) {
+      sourceIdx += readVlq();
+      origLine += readVlq();
+      origCol += readVlq();
+      if (i < len && mappings.charCodeAt(i) !== 44 && mappings.charCodeAt(i) !== 59) {
+        readVlq(); // nameIdx (non utilisé)
+      }
+      let bucket = segmentsByLine[genLine];
+      if (!bucket) {
+        bucket = [];
+        segmentsByLine[genLine] = bucket;
+      }
+      bucket.push({
+        genLine,
+        genCol,
+        sourceIdx: sourceIdx + sourceOffset,
+        origLine,
+      });
+    }
+    if (i < len && mappings.charCodeAt(i) === 44) i++;
+  }
+}
+
+export function decodeSourceMap(rawJson: string): DecodedMap | null {
+  const key = `${rawJson.length}:${rawJson.slice(0, 128)}:${rawJson.slice(-128)}`;
+  if (decodedCache.has(key)) return decodedCache.get(key)!;
+  let parsed: RawSourceMap;
+  try {
+    parsed = JSON.parse(rawJson) as RawSourceMap;
+  } catch {
+    decodedCache.set(key, null);
+    return null;
+  }
+  if (!parsed || parsed.version !== 3) {
+    decodedCache.set(key, null);
+    return null;
+  }
+
+  const sources: (string | null)[] = [];
+  const segmentsByLine: Segment[][] = [];
+  const sourceRoot = parsed.sourceRoot ?? '';
+
+  if (Array.isArray(parsed.sections)) {
+    for (const sec of parsed.sections) {
+      if (!sec?.map || sec.map.version !== 3) continue;
+      const offset = sources.length;
+      const secRoot = sec.map.sourceRoot ?? sourceRoot;
+      for (const s of sec.map.sources ?? []) {
+        sources.push(s && secRoot && !s.includes('://') && !s.startsWith('/') ? `${secRoot.replace(/\/+$/, '')}/${s.replace(/^\/+/, '')}` : s);
+      }
+      if (sec.map.mappings) {
+        decodeMappingsInto(sec.map.mappings, sec.offset?.line ?? 0, sec.offset?.column ?? 0, offset, segmentsByLine);
+      }
+    }
+  } else {
+    for (const s of parsed.sources ?? []) sources.push(s);
+    if (parsed.mappings) {
+      decodeMappingsInto(parsed.mappings, 0, 0, 0, segmentsByLine);
+    }
+  }
+
+  const decoded: DecodedMap = { sources, sourceRoot, segmentsByLine };
+  if (decodedCache.size > 32) decodedCache.clear();
+  decodedCache.set(key, decoded);
+  return decoded;
+}
+
+/**
+ * Résout une entrée `sources[i]` d'un Source Map v3 vers un chemin enregistré du contrat (`<projet>/lib/main.dart`, etc.).
+ * Rejette automatiquement les bibliothèques tierces (`dart:*`, `package:flutter/*`, `node_modules/*`, etc.).
+ */
+export function resolveSourceMapPath(
+  contract: Contract,
+  rawSource: string | null | undefined,
+  sourceRoot: string,
+  knownFiles: readonly string[],
+): string | null {
+  if (!rawSource) return null;
+  let candidate = rawSource.trim().replaceAll('\\', '/');
+  if (!candidate) return null;
+  if (sourceRoot && !candidate.includes('://') && !candidate.startsWith('/')) {
+    candidate = `${sourceRoot.replaceAll('\\', '/').replace(/\/+$/, '')}/${candidate.replace(/^\/+/, '')}`;
+  }
+  // Exclusions rapides (SDK Dart, Flutter, dépendances externes)
+  if (/^(dart:|org-dartlang-sdk:|node:|internal\/)/.test(candidate)) return null;
+  if (candidate.includes('/node_modules/') || candidate.startsWith('node_modules/')) return null;
+
+  // Schémas de bundlers / compilateurs : org-dartlang-app:///lib/..., webpack:///src/..., file:///...
+  let normalized = candidate;
+  if (normalized.startsWith('file://')) {
+    try {
+      const fromAbs = relOf(contract, new URL(normalized).pathname);
+      if (fromAbs && sourceDirOf(contract, fromAbs)?.side === 'browser') return fromAbs;
+    } catch {}
+    normalized = normalized.replace(/^file:\/\//, '');
+  } else if (/^package:[^/]+\//.test(normalized)) {
+    // Ex. package:budget_mobile/budget.dart -> lib/budget.dart (si présent dans le projet)
+    const afterPkg = normalized.replace(/^package:[^/]+\//, '');
+    const asLib = `${contract.name}/lib/${afterPkg}`;
+    if (sourceDirOf(contract, asLib)?.side === 'browser' && fs.existsSync(fileOf(contract, asLib))) {
+      return asLib;
+    }
+    return null;
+  } else {
+    normalized = normalized
+      .replace(/^org-dartlang-app:\/\/\/?/, '')
+      .replace(/^webpack:\/\/[^/]*\/?/, '')
+      .replace(/^vite:\/\/\/?/, '')
+      .replace(/^\.\//, '');
+  }
+
+  // Enlève les préfixes relatifs `../../` générés par dart2js (`../../lib/main.dart` depuis `build/web/`)
+  const stripped = normalized.replace(/^(?:\.\.\/)+/, '').replace(/^\/+/, '');
+  const direct = `${contract.name}/${stripped}`;
+  if (sourceDirOf(contract, direct)?.side === 'browser' && fs.existsSync(fileOf(contract, direct))) {
+    return direct;
+  }
+
+  // Correspondance par suffixe exact sur les fichiers browser connus du projet (ex. `/src/lib/main.dart` -> `<projet>/lib/main.dart`)
+  for (const known of knownFiles) {
+    const projectRel = known.slice(contract.name.length + 1);
+    if (stripped === projectRel || stripped.endsWith('/' + projectRel)) {
+      if (sourceDirOf(contract, known)?.side === 'browser') return known;
+    }
+  }
+  return null;
+}
+
+/** Extrait la directive `//# sourceMappingURL=...` en fin de script JS si CDP ne l'a pas déjà fournie. */
+export function extractSourceMapUrl(scriptSource: string): string | null {
+  const tail = scriptSource.length > 4096 ? scriptSource.slice(-4096) : scriptSource;
+  const matches = [...tail.matchAll(/^\s*\/\/[#@]\s*sourceMappingURL=(\S+)\s*$/gm)];
+  return matches.length ? matches[matches.length - 1]![1]! : null;
+}
+
+/**
+ * Projette les plages V8 exécutées d'un bundle navigateur sur les fichiers sources d'origine via son Source Map v3.
+ */
+export function executedLinesViaSourceMap(
+  scriptSource: string,
+  functions: V8Function[],
+  rawSourceMap: string,
+  contract: Contract,
+): Map<string, { content: string; lines: number[]; functions: { name: string; start: number; end: number }[] }> {
+  const out = new Map<string, { content: string; lines: number[]; functions: { name: string; start: number; end: number }[] }>();
+  const decoded = decodeSourceMap(rawSourceMap);
+  if (!decoded || !decoded.sources.length) return out;
+
+  const knownFiles = listSources(contract).filter((p) => sourceDirOf(contract, p)?.side === 'browser');
+  if (!knownFiles.length) return out;
+
+  const resolvedByIdx = new Map<number, string>();
+  for (let idx = 0; idx < decoded.sources.length; idx++) {
+    const resolved = resolveSourceMapPath(contract, decoded.sources[idx], decoded.sourceRoot, knownFiles);
+    if (resolved) resolvedByIdx.set(idx, resolved);
+  }
+  if (!resolvedByIdx.size) return out;
+
+  // Construit le masque d'octets exécutés (même algorithme V8 nested-range que `executedLines`).
+  const state = new Int8Array(scriptSource.length).fill(-1);
+  const ranges: V8Range[] = [];
+  for (const fn of functions) {
+    if (!fn.ranges?.length) continue;
+    ranges.push(...fn.ranges);
+  }
+  ranges.sort((a, b) => a.startOffset - b.startOffset || b.endOffset - a.endOffset);
+  for (const r of ranges) {
+    const end = Math.min(r.endOffset, scriptSource.length);
+    if (r.startOffset < end) state.fill(r.count > 0 ? 1 : 0, r.startOffset, end);
+  }
+
+  const starts = lineStarts(scriptSource);
+  const linesByFile = new Map<string, Set<number>>();
+
+  for (let genLine = 0; genLine < decoded.segmentsByLine.length; genLine++) {
+    const segs = decoded.segmentsByLine[genLine];
+    if (!segs?.length) continue;
+    const lineStart = starts[genLine];
+    if (lineStart === undefined) continue;
+    const lineEnd = genLine + 1 < starts.length ? starts[genLine + 1]! : scriptSource.length;
+
+    for (let s = 0; s < segs.length; s++) {
+      const seg = segs[s]!;
+      const relPath = resolvedByIdx.get(seg.sourceIdx);
+      if (!relPath) continue;
+      const segStart = lineStart + seg.genCol;
+      if (segStart >= scriptSource.length) continue;
+      const nextSeg = segs[s + 1];
+      const segEnd = nextSeg ? Math.min(lineStart + nextSeg.genCol, lineEnd) : lineEnd;
+      let hit = state[segStart] === 1;
+      if (!hit && segEnd > segStart) {
+        const probeLimit = Math.min(segEnd, segStart + 64);
+        for (let off = segStart; off < probeLimit; off++) {
+          if (state[off] === 1 && scriptSource.charCodeAt(off) > 32) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (hit) {
+        let set = linesByFile.get(relPath);
+        if (!set) {
+          set = new Set<number>();
+          linesByFile.set(relPath, set);
+        }
+        set.add(seg.origLine + 1);
+      }
+    }
+  }
+
+  for (const [relPath, lineSet] of linesByFile) {
+    const abs = fileOf(contract, relPath);
+    if (!fs.existsSync(abs)) continue;
+    const content = fs.readFileSync(abs, 'utf8');
+    const maxLine = content.split('\n').length;
+    const lines = [...lineSet].filter((l) => l >= 1 && l <= maxLine).sort((a, b) => a - b);
+    if (!lines.length) continue;
+    const index = functionIndex(content, relPath);
+    const fnMap = new Map<string, { name: string; start: number; end: number }>();
+    for (const l of lines) {
+      const fn = innermostFunction(index, l);
+      if (fn) fnMap.set(`${fn.name}:${fn.start}:${fn.end}`, fn);
+    }
+    const fns = [...fnMap.values()].sort((a, b) => a.start - b.start);
+    out.set(relPath, { content, lines, functions: fns });
+  }
+
+  return out;
+}

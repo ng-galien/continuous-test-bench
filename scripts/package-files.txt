@@ -17,6 +17,13 @@ dist/bin/mission.js
 dist/bin/project-init.js
 dist/bin/report.js
 dist/bin/ws.js
+dist/collectors/node/acorn.mjs
+dist/collectors/node/ctb-node-coverage.d.mts
+dist/collectors/node/ctb-node-coverage.mjs
+dist/collectors/node/instrument.d.mts
+dist/collectors/node/instrument.mjs
+dist/collectors/node/matcher.d.mts
+dist/collectors/node/matcher.mjs
 dist/schemas/accounts.schema.json
 dist/schemas/contract.schema.json
 dist/schemas/display.schema.json
@@ -152,6 +159,7 @@ dist/src/settings/secrets.js
 dist/src/settings/versions.js
 dist/src/source-coverage.js
 dist/src/source-provider.js
+dist/src/sourcemap.js
 dist/src/sources.js
 dist/src/state.js
 dist/src/states.js

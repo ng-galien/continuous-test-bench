@@ -112,13 +112,14 @@ async function handleChange(
     } catch {
       exists = false;
     }
+    const isBinary = exists && content.includes('\u0000');
     const toHash = exists ? await storeBlob(b.pool, rel, content) : null;
-    if (toHash) b.blobContent.set(toHash, content);
+    if (toHash) b.blobContent.set(toHash, isBinary ? '' : content);
     if ((head?.hash ?? null) === toHash && !carriedSet.has(rel)) continue;
-    const before = head ? (await one<{ content: string }>(b.pool, 'select content from source_blob where hash = $1', [head.hash]))!.content : '';
-    const change = changedLines(before, content);
-    const index = isScript(rel) ? functionIndex(content, rel) : [];
-    const functions = isScript(rel) ? [...new Set(change.newChanged.map((l) => designation.functionName(index, l)))] : [];
+    const before = !isBinary && head ? (await one<{ content: string }>(b.pool, 'select content from source_blob where hash = $1', [head.hash]))!.content : '';
+    const change = isBinary ? { newChanged: [] as number[] } : changedLines(before, content);
+    const index = !isBinary && isScript(rel) ? functionIndex(content, rel) : [];
+    const functions = !isBinary && isScript(rel) ? [...new Set(change.newChanged.map((l) => designation.functionName(index, l)))] : [];
     files.push({ path: rel, side: dir.side, fromHash: head?.hash ?? null, toHash, newChanged: change.newChanged, functions });
     newHeads.push({ path: rel, hash: toHash });
   }

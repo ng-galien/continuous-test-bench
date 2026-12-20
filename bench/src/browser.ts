@@ -7,6 +7,7 @@ import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspecto
 import type { Runner, StepOptions, StepResult } from './driver.ts';
 import { insertSpans, type SpanRow } from './otlp.ts';
 import { urlToSource } from './sources.ts';
+import { extractSourceMapUrl } from './sourcemap.ts';
 import {
   hasRemoteCoverageCollector,
   hex,
@@ -340,10 +341,13 @@ export class Tab implements Runner {
     if (cookies.length) await context.addCookies(cookies);
     const page = await context.newPage();
     const cdp = await context.newCDPSession(page);
+    const tab = new Tab(context, page, cdp);
+    cdp.on('Debugger.scriptParsed', (e: { scriptId?: string; sourceMapURL?: string }) => {
+      if (e.scriptId && e.sourceMapURL) tab.sourceMapUrls.set(e.scriptId, e.sourceMapURL);
+    });
     await cdp.send('Debugger.enable');
     await cdp.send('Profiler.enable');
     await cdp.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
-    const tab = new Tab(context, page, cdp);
     page.on('request', (request) => {
       tab.inflight++;
       tab.lastActivity = Date.now();
@@ -423,17 +427,77 @@ export class Tab implements Runner {
   }
 
   private sources = new Map<string, string>();
+  private sourceMapUrls = new Map<string, string>();
+  private sourceMapBodies = new Map<string, string | null>();
 
-  async takeBrowserCoverage(contract: Contract): Promise<(V8Script & { source?: string })[]> {
+  private async fetchSourceMap(scriptUrl: string, rawMapUrl: string): Promise<string | null> {
+    if (rawMapUrl.startsWith('data:')) {
+      const match = /^data:[^;]*;base64,(.+)$/i.exec(rawMapUrl);
+      if (!match) return null;
+      try {
+        return Buffer.from(match[1]!, 'base64').toString('utf8');
+      } catch {
+        return null;
+      }
+    }
+    let resolvedUrl: string;
+    try {
+      resolvedUrl = new URL(rawMapUrl, scriptUrl).href;
+    } catch {
+      return null;
+    }
+    if (this.sourceMapBodies.has(resolvedUrl)) return this.sourceMapBodies.get(resolvedUrl)!;
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3000);
+      timer.unref?.();
+      try {
+        const res = await fetch(resolvedUrl, { signal: ctrl.signal });
+        if (!res.ok) {
+          this.sourceMapBodies.set(resolvedUrl, null);
+          return null;
+        }
+        const text = await res.text();
+        this.sourceMapBodies.set(resolvedUrl, text);
+        return text;
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      this.sourceMapBodies.set(resolvedUrl, null);
+      return null;
+    }
+  }
+
+  async takeBrowserCoverage(contract: Contract): Promise<(V8Script & { source?: string; sourceMap?: string })[]> {
     const taken = (await this.cdp.send('Profiler.takePreciseCoverage').catch(() => ({ result: [] }))) as any;
-    const scripts = taken.result as (V8Script & { source?: string })[];
+    const scripts = taken.result as (V8Script & { source?: string; sourceMap?: string })[];
+    const appOrigin = new URL(contract.baseUrl).origin;
+    const hasBrowserSources = contract.sources.some((src) => src.side === 'browser');
     for (const s of scripts) {
-      if (!s.scriptId || !urlToSource(contract, s.url)) continue;
+      if (!s.scriptId || !s.url) continue;
+      const direct = urlToSource(contract, s.url);
+      let sameOriginBundle = false;
+      if (!direct && hasBrowserSources) {
+        try {
+          sameOriginBundle = new URL(s.url).origin === appOrigin;
+        } catch {
+          sameOriginBundle = false;
+        }
+      }
+      if (!direct && !sameOriginBundle) continue;
       if (!this.sources.has(s.scriptId)) {
         const r = (await this.cdp.send('Debugger.getScriptSource', { scriptId: s.scriptId }).catch(() => null)) as any;
         if (r) this.sources.set(s.scriptId, r.scriptSource);
       }
       s.source = this.sources.get(s.scriptId);
+      if (!direct && sameOriginBundle && s.source) {
+        const smUrl = this.sourceMapUrls.get(s.scriptId) || extractSourceMapUrl(s.source);
+        if (smUrl) {
+          const body = await this.fetchSourceMap(s.url, smUrl);
+          if (body) s.sourceMap = body;
+        }
+      }
     }
     return scripts;
   }
