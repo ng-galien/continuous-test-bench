@@ -633,6 +633,7 @@ test('3. Synchronisation locale<->distante (ctb ws attach + /ws/snapshot + /ws/a
     const deadline1 = Date.now() + 2000;
     while (Date.now() < deadline1) {
       if (
+        syncEvents.some((e) => e.direction === 'push') &&
         fs.existsSync(path.join(appDir, 'src', 'local-created.js')) &&
         fs.readFileSync(path.join(appDir, 'src', 'app.js'), 'utf8').includes('hello synced local')
       ) {
@@ -644,6 +645,7 @@ test('3. Synchronisation locale<->distante (ctb ws attach + /ws/snapshot + /ws/a
     assert.equal(fs.readFileSync(path.join(appDir, 'src', 'local-created.js'), 'utf8'), 'export const synced = true;\n');
 
     // Attente de quelques cycles : suppression d'écho SHA-256 -> zéro ré-écriture supplémentaire
+    assert.ok(syncEvents.some((e) => e.direction === 'push'), 'un événement push doit avoir été émis');
     const countAfterPush = syncEvents.length;
     await new Promise((r) => setTimeout(r, 180));
     assert.equal(syncEvents.length, countAfterPush, 'aucune boucle d\'écho ne doit se produire après un push');
@@ -660,12 +662,18 @@ test('3. Synchronisation locale<->distante (ctb ws attach + /ws/snapshot + /ws/a
 
     const deadline2 = Date.now() + 2000;
     while (Date.now() < deadline2) {
-      if (fs.existsSync(path.join(coderLocalDir, 'src', 'from-pod.js'))) break;
+      if (
+        syncEvents.some((e) => e.direction === 'pull') &&
+        fs.existsSync(path.join(coderLocalDir, 'src', 'from-pod.js'))
+      ) {
+        break;
+      }
       await new Promise((r) => setTimeout(r, 30));
     }
     assert.equal(fs.readFileSync(path.join(coderLocalDir, 'src', 'from-pod.js'), 'utf8'), 'export const pod = 99;\n');
 
     // Suppression d'écho après pull distant
+    assert.ok(syncEvents.some((e) => e.direction === 'pull'), 'un événement pull doit avoir été émis');
     const countAfterPull = syncEvents.length;
     await new Promise((r) => setTimeout(r, 180));
     assert.equal(syncEvents.length, countAfterPull, 'aucun écho retour après un pull distant');
@@ -685,9 +693,8 @@ test('3. Synchronisation locale<->distante (ctb ws attach + /ws/snapshot + /ws/a
   } finally {
     await coderAttach.stop();
     await revAttach.stop();
+    await rollbackTransaction(project, coderCaller, { reason: 'cleanup after sync test' }).catch(() => {});
   }
-
-  await rollbackTransaction(project, coderCaller, { reason: 'cleanup after sync test' });
 });
 
 test('POSIX v2 (4) : symétrie polyglotte des règles d\'exclusion (.gitignore, .git/info/exclude, tracked, édition à chaud, /ws/apply)', async () => {

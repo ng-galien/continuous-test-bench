@@ -310,16 +310,16 @@ export async function runCi(productFile: string, options: RunCiOptions = {}) {
   const required = new Set([...tests.flatMap((test) => test.secrets), ...contracts.flatMap((contract) => contract.ciSecrets ?? [])]);
   const missing = [...required].filter((name) => !secrets[name]);
   if (missing.length) throw new Error(`Secrets manquants · ${missing.join(', ')}`);
-  try {
-    if (tests.some((test) => !isBrowserProjection(test))) execFileSync('hurl', ['--version'], { stdio: 'ignore' });
-  } catch {
-    throw new Error('Hurl introuvable.');
-  }
   if (!external) {
     for (const contract of contracts) {
       if (!contract.start) throw new Error(`Contrat sans bloc start · ${contract.name} : utilisez --external pour une cible déjà démarrée.`);
       await assertPortFree(new URL(contract.baseUrl), contract.name);
     }
+  }
+  try {
+    if (tests.some((test) => !isBrowserProjection(test))) execFileSync('hurl', ['--version'], { stdio: 'ignore' });
+  } catch {
+    throw new Error('Hurl introuvable.');
   }
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-ci-'));
   const coverageDir = path.join(work, 'coverage');

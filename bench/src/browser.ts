@@ -341,6 +341,14 @@ export class Tab implements Runner {
     if (cookies.length) await context.addCookies(cookies);
     const page = await context.newPage();
     const cdp = await context.newCDPSession(page);
+    await cdp.send('Emulation.setEmulatedMedia', {
+      features: [
+        { name: 'pointer', value: 'fine' },
+        { name: 'any-pointer', value: 'fine' },
+        { name: 'hover', value: 'hover' },
+        { name: 'any-hover', value: 'hover' },
+      ],
+    });
     const tab = new Tab(context, page, cdp);
     cdp.on('Debugger.scriptParsed', (e: { scriptId?: string; sourceMapURL?: string }) => {
       if (e.scriptId && e.sourceMapURL) tab.sourceMapUrls.set(e.scriptId, e.sourceMapURL);
@@ -540,7 +548,7 @@ export class Tab implements Runner {
         return { jpeg, width: size.width, height };
       },
       touch: async (on) => {
-        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: on, maxTouchPoints: on ? 5 : 1 });
+        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: on, maxTouchPoints: on ? 5 : 0 });
         if (on) {
           const features = [
             { name: 'pointer', value: 'coarse' },
@@ -550,8 +558,15 @@ export class Tab implements Runner {
           ];
           await cdp.send('Emulation.setEmulatedMedia', { features });
         } else {
-          await cdp.send('Emulation.setEmulatedMedia', { features: [] });
           await page.emulateMedia({});
+          await cdp.send('Emulation.setEmulatedMedia', {
+            features: [
+              { name: 'pointer', value: 'fine' },
+              { name: 'any-pointer', value: 'fine' },
+              { name: 'hover', value: 'hover' },
+              { name: 'any-hover', value: 'hover' },
+            ],
+          });
         }
       },
     };
