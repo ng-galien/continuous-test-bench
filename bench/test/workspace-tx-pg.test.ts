@@ -19,7 +19,7 @@ import { migrate } from '../src/db.ts';
 import { keep } from '../src/mission-tools.ts';
 import { createMission, stopMission } from '../src/missions.ts';
 import { observeRepository, stateRef } from '../src/repository.ts';
-import { commitState, layoutOf } from '../src/states.ts';
+import { commitWorkspaceState, layoutOf } from '../src/states.ts';
 import { wsDiff, wsEdit, wsExec, wsRead, wsWrite } from '../src/workspace-proxy.ts';
 import {
   commitTransaction,
@@ -188,7 +188,7 @@ test('intégration PostgreSQL réelle : migration 0090, missions coder/reviewer,
   assert.equal(committed.treeMatchesCandidate, true);
   const { repo } = await layoutOf(project.contract);
   const headSha = git(appDir, 'rev-parse', 'HEAD');
-  assert.equal((await commitState(project.contract, repo!, headSha)).state, S1);
+  assert.equal((await commitWorkspaceState(project.contract, repo!, headSha)).state, S1);
   assert.equal(git(appDir, 'log', '-1', '--format=%B', headSha), 'feat: pg integration');
   assert.equal(git(appDir, 'log', '-1', '--format=%an <%ae>', headSha), 'Repo Owner <owner@example.com>');
 

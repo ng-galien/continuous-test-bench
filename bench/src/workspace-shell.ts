@@ -4,8 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { BenchError } from './common.ts';
 import type { Contract } from './config.ts';
-import { one } from './db.ts';
-import { observeState } from './states.ts';
+import { observeWorkspaceState } from './states.ts';
 import {
   activeTxForProject,
   assertNotProjectSecret,
@@ -27,9 +26,9 @@ import { viewClose, viewOpen } from './workspace-views.ts';
  * - Environnement assaini (zéro `CTB_*`, `PG*`, ni valeurs de `contract.secrets`), rédaction des secrets en sortie, garde-fous `.git`/secrets, délai maximal + SIGKILL de groupe de processus et sorties bornées.
  */
 
-export const maxShellOutputBytes = 64 * 1024;
-export const defaultShellTimeoutMs = 30_000;
-export const maxShellTimeoutMs = 120_000;
+export const maxShellOutputBytes = 128 * 1024;
+export const defaultShellTimeoutMs = 60_000;
+export const maxShellTimeoutMs = 300_000;
 
 export type ShellExecInput = {
   command: string;
@@ -151,17 +150,53 @@ export function redactSecretValues(text: string, secretValues: readonly string[]
   return out;
 }
 
+const safeToolchainEnvKeys = [
+  'JAVA_HOME',
+  'M2_HOME',
+  'MAVEN_HOME',
+  'MAVEN_OPTS',
+  'GRADLE_USER_HOME',
+  'GOPATH',
+  'GOMODCACHE',
+  'GOCACHE',
+  'CARGO_HOME',
+  'RUSTUP_HOME',
+  'FLUTTER_ROOT',
+  'PUB_CACHE',
+  'NVM_DIR',
+  'NODE_PATH',
+  'npm_config_cache',
+  'CI',
+  'NODE_ENV',
+  'TZ',
+] as const;
+
 function sanitizedShellEnv(homeDir: string): NodeJS.ProcessEnv {
+  const realHome = os.homedir();
   const out: NodeJS.ProcessEnv = {
     PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
     HOME: homeDir,
     TMPDIR: homeDir,
+    CTB_TEST_TMPDIR: homeDir,
     LANG: process.env.LANG ?? 'C.UTF-8',
     LC_ALL: 'C',
     NO_COLOR: '1',
+    PYTHONDONTWRITEBYTECODE: '1',
   };
-  if (process.env.NODE_ENV) out.NODE_ENV = process.env.NODE_ENV;
-  if (process.env.TZ) out.TZ = process.env.TZ;
+  for (const key of safeToolchainEnvKeys) {
+    const val = process.env[key];
+    if (val) out[key] = val;
+  }
+  // Relie les caches d'outillage existants (Maven ~/.m2, Gradle, npm, Dart pub-cache) pour éviter des retéléchargements réseau.
+  for (const cacheName of ['.m2', '.gradle', '.npm', '.pub-cache']) {
+    const hostCache = path.join(realHome, cacheName);
+    const linkPath = path.join(homeDir, cacheName);
+    try {
+      if (fs.existsSync(hostCache) && !fs.existsSync(linkPath)) {
+        fs.symlinkSync(hostCache, linkPath, 'dir');
+      }
+    } catch {}
+  }
   return out;
 }
 
@@ -170,13 +205,7 @@ async function resolveReadOnlyTargetState(project: TxProject, explicitState?: st
   const active = await activeTxForProject(project.pool, project.id).catch(() => undefined);
   if (active?.candidateState) return active.candidateState;
   if (active?.baseState) return active.baseState;
-  const latest = await one<{ state: string }>(
-    project.pool,
-    'select state from source_state where project_id = $1 order by first_seen_at desc limit 1',
-    [project.id],
-  ).catch(() => undefined);
-  if (latest?.state) return latest.state;
-  const observed = await observeState(project);
+  const observed = await observeWorkspaceState(project);
   return observed.state;
 }
 

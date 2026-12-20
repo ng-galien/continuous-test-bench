@@ -4,7 +4,7 @@ import path from 'node:path';
 import { loadProject } from '../../config.ts';
 import type { Mission } from '../../missions.ts';
 import * as repository from '../../repository.ts';
-import { currentState, observeState, stateRow } from '../../states.ts';
+import { observeWorkspaceState, stateRow, workingWorkspaceState } from '../../states.ts';
 import {
   collectServerExtraIgnoreRules,
   isGitignoreFile,
@@ -16,10 +16,13 @@ import { wsShellExec } from '../../workspace-shell.ts';
 import {
   activeTxForProject,
   assertNotProjectSecret,
+  assertTxPath,
+  extendTransactionScope,
   normalizeWorkspacePath,
   recordTxOp,
   requireWritableTx,
   secretsRelPath,
+  syncTransactionBranch,
   writableTxStates,
   type TxCaller,
   type TxProject,
@@ -191,9 +194,9 @@ async function snapshotFromWorking(
     });
   }
   files.sort((a, b) => a.path.localeCompare(b.path));
-  const cur = await currentState(project.contract);
+  const cur = await workingWorkspaceState(project.contract, repo);
   const ignoreRules = collectServerExtraIgnoreRules(project.contract.dir, repo, { secretsRel: secRel });
-  return { state: cur.current.state, files, ignoreRules };
+  return { state: cur.state, files, ignoreRules };
 }
 
 /** GET /api/v1/projects/{project}/ws/snapshot */
@@ -297,10 +300,13 @@ function parseApplyBody(body: unknown): ApplyChange[] {
 export async function apiWsApply(ctx: Context<ApiDb>) {
   const mission = ctx.mission;
   if (!mission) throw new ApiError('unauthorized', 'Jeton de mission requis.');
+  if (mission.role !== 'coder') {
+    throw new ApiError('forbidden', `sync : refusé pour le rôle ${mission.role} (rôle coder requis).`);
+  }
   const changes = parseApplyBody(ctx.body);
   const project = await resolveProject(ctx.db, ctx.params.project, true);
   const caller = callerOf(mission);
-  const tx = await requireWritableTx(project, caller, 'ws_apply');
+  const tx = await requireWritableTx(project, caller, 'sync');
 
   // Validation complète avant toute écriture sur disque (chemins, tailles, symlinks, secrets et règles d'exclusion).
   const validated: (
@@ -311,6 +317,7 @@ export async function apiWsApply(ctx: Context<ApiDb>) {
 
   for (const ch of changes) {
     const rel = normalizeWorkspacePath(ch.path);
+    assertTxPath(project.contract, tx, rel, 'sync');
     const { stat } = inspectSafePath(project.contract, rel);
     if (ch.op === 'upsert') {
       if (stat && !stat.isFile()) {
@@ -373,13 +380,24 @@ export async function apiWsApply(ctx: Context<ApiDb>) {
     } else {
       if (stat && stat.isFile()) {
         fs.unlinkSync(abs);
+        // Nettoie les dossiers parents devenus vides (après `rm -rf` ou `mv` dans le miroir POSIX local).
+        let dir = path.dirname(abs);
+        while (dir !== realRoot && dir.startsWith(realRoot + path.sep)) {
+          try {
+            if (fs.readdirSync(dir).length > 0) break;
+            fs.rmdirSync(dir);
+            dir = path.dirname(dir);
+          } catch {
+            break;
+          }
+        }
       }
       applied.push({ op: 'delete', path: item.rel });
     }
   }
 
   const beforeState = tx.currentState;
-  const after = await observeState(project);
+  const after = await observeWorkspaceState(project);
   await project.pool.query('update workspace_tx set current_state = $2, updated_at = now() where id = $1', [tx.id, after.state]);
   for (const a of applied) {
     await recordTxOp(
@@ -435,5 +453,52 @@ export async function apiWsExec(ctx: Context<ApiDb>) {
     cwd: b.cwd as string | undefined,
     state: explicitState,
     timeoutMs: b.timeoutMs as number | undefined,
+  });
+}
+
+/** POST /api/v1/projects/{project}/ws/scope */
+export async function apiWsScope(ctx: Context<ApiDb>) {
+  const mission = ctx.mission;
+  if (!mission) throw new ApiError('unauthorized', 'Jeton de mission requis.');
+  if (mission.role !== 'coder') {
+    throw new ApiError('forbidden', `tx_scope : refusé pour le rôle ${mission.role} (rôle coder requis).`);
+  }
+  if (!ctx.body || typeof ctx.body !== 'object' || Array.isArray(ctx.body)) {
+    throw new ApiError('invalid_body', 'Corps JSON attendu : { scope?: string[], remove?: string[], tx?: number }.');
+  }
+  const b = ctx.body as Record<string, unknown>;
+  if (b.scope !== undefined && !(Array.isArray(b.scope) && b.scope.every((x) => typeof x === 'string'))) {
+    throw new ApiError('invalid_body', 'scope : tableau de textes attendu.');
+  }
+  if (b.remove !== undefined && !(Array.isArray(b.remove) && b.remove.every((x) => typeof x === 'string'))) {
+    throw new ApiError('invalid_body', 'remove : tableau de textes attendu.');
+  }
+  if (b.tx !== undefined && (typeof b.tx !== 'number' || !Number.isInteger(b.tx))) {
+    throw new ApiError('invalid_body', 'tx : entier attendu.');
+  }
+  const project = await resolveProject(ctx.db, ctx.params.project, true);
+  return extendTransactionScope(project, callerOf(mission), {
+    tx: b.tx as number | undefined,
+    scope: b.scope as string[] | undefined,
+    remove: b.remove as string[] | undefined,
+  });
+}
+
+/** POST /api/v1/projects/{project}/ws/sync */
+export async function apiWsSync(ctx: Context<ApiDb>) {
+  const mission = ctx.mission;
+  if (!mission) throw new ApiError('unauthorized', 'Jeton de mission requis.');
+  if (mission.role !== 'coder' && mission.role !== 'maintainer') {
+    throw new ApiError('forbidden', `tx_sync : refusé pour le rôle ${mission.role}.`);
+  }
+  const b = ctx.body && typeof ctx.body === 'object' && !Array.isArray(ctx.body) ? (ctx.body as Record<string, unknown>) : {};
+  if (b.remote !== undefined && typeof b.remote !== 'string') throw new ApiError('invalid_body', 'remote : texte attendu.');
+  if (b.sourceBranch !== undefined && typeof b.sourceBranch !== 'string') throw new ApiError('invalid_body', 'sourceBranch : texte attendu.');
+  if (b.branch !== undefined && typeof b.branch !== 'string') throw new ApiError('invalid_body', 'branch : texte attendu.');
+  const project = await resolveProject(ctx.db, ctx.params.project, true);
+  return syncTransactionBranch(project, callerOf(mission), {
+    remote: b.remote as string | undefined,
+    sourceBranch: b.sourceBranch as string | undefined,
+    branch: b.branch as string | undefined,
   });
 }

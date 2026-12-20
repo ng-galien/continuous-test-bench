@@ -637,6 +637,29 @@ export const WorkspaceExecResult = named('workspace-exec-result', 'Résultat d\'
   untracked: z.array(z.string()).optional(),
 }));
 
+export const WorkspaceScopeRequest = named('workspace-scope-request', 'Chemins à ajouter ou retirer de la portée déclarée de la transaction active.', z.object({
+  scope: z.array(z.string()).optional(),
+  remove: z.array(z.string()).optional(),
+  tx: id.optional(),
+}));
+
+export const WorkspaceSyncRequest = named('workspace-sync-request', 'Paramètres de synchronisation fast-forward de trunk depuis un remote Git.', z.object({
+  remote: z.string().optional(),
+  sourceBranch: z.string().optional(),
+  branch: z.string().optional(),
+}));
+
+export const WorkspaceSyncResult = named('workspace-sync-result', 'Résultat d\'une synchronisation fast-forward de trunk depuis le remote Git.', z.object({
+  project: z.string(),
+  remote: z.string(),
+  sourceBranch: z.string(),
+  branch: z.string(),
+  previousCommit: z.string(),
+  commit: z.string(),
+  state: z.string(),
+  updated: z.boolean(),
+}));
+
 /** Page d'une liste : éléments et curseur suivant (null en fin de liste). */
 export function pageSchema<T extends z.ZodType>(item: T) {
   return z.object({ items: z.array(item), next: z.string().nullable() });
@@ -655,6 +678,7 @@ export function registeredSchemas(): z.ZodType[] {
     ProposalDetail, Event, Baseline, BaselineDetail, Coverage, Report, Job, ReplayRequest, BaselineRequest, Mission, MissionDetail, LaunchKit, MissionRequest, StopRequest,
     SourceList, SourceRead, SourceDiff, WorkspaceTransaction, WorkspaceTransactionStatus, WorkspaceTransactionList,
     WorkspaceSnapshot, WorkspaceApplyRequest, WorkspaceApplyResult, WorkspaceExecRequest, WorkspaceExecResult,
+    WorkspaceScopeRequest, WorkspaceSyncRequest, WorkspaceSyncResult,
   ];
 }
 

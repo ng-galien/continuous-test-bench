@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { BenchError } from './common.ts';
-import { missionRequired, sessionCloseIdleMs } from './config.ts';
+import { apiListen, missionRequired, ports, sessionCloseIdleMs } from './config.ts';
 import * as missions from './missions.ts';
 import type { Mission } from './missions.ts';
 import type { Project, Shared } from './project.ts';
@@ -87,12 +87,15 @@ export async function brief(bench: BenchView, m: Mission) {
   const current = (await missions.missionById(bench.shared.pool, m.id)) ?? m;
   const sessions = missionSessions(bench, m.id);
   const proposals = await missions.missionProposals(bench.shared.pool, m.id);
+  const host = apiListen() === '0.0.0.0' || apiListen() === '::' ? '127.0.0.1' : apiListen();
+  const apiUrl = `http://${host.includes(':') ? `[${host}]` : host}:${ports.api}`;
   return {
     mission: {
       id: current.id, role: current.role, roleLabel: roles[current.role].label, agent: current.agent, state: current.state,
       project: current.project, product: current.product, unit: current.unit, objective: current.objective, limits: current.limits,
       startedAt: current.startedAt, expiresAt: current.expiresAt, duration: missions.durationText(missions.durationMs(current)),
     },
+    apiUrl,
     instructions: roleText(current.role),
     summary: missionText(current),
     tools: [...roles[current.role].tools, 'mission_brief', 'mission_end'],

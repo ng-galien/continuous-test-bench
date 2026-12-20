@@ -105,10 +105,25 @@ async function waitFor(url: string, init: RequestInit | undefined, timeoutMs: nu
 
 const serviceEnv = () => ({ ...pgEnv(), CTB_PG_PORT: String(ports.pg), OTLP_TRACES_ENDPOINT: `http://${urlHost(listen)}:${ports.otlp}/v1/traces` });
 
-/** Lance l'API d'intégration (processus api) et attend sa route de santé. */
+/** Lance l'API d'intégration (processus api) et vérifie que C'EST BIEN CTB API qui répond sur /health (et que le processus vit). */
 async function startApi(env: Record<string, string>) {
   if (!alive('api')) launch('api', process.execPath, [binFile('api')], root, env);
-  if (!(await waitFor(`${apiUrl}/health`, undefined, limits.startTimeoutMs))) throw new Error(`l'API ne répond pas : voir ${logOf('api')}`);
+  const deadline = Date.now() + limits.startTimeoutMs;
+  while (Date.now() < deadline) {
+    if (!alive('api')) {
+      const tail = fs.existsSync(logOf('api')) ? fs.readFileSync(logOf('api'), 'utf8').trim().split('\n').slice(-3).join(' | ') : '';
+      throw new Error(`l'API s'est arrêtée au démarrage (${logOf('api')})${tail ? ` : ${tail}` : ''}`);
+    }
+    try {
+      const r = await fetch(`${apiUrl}/health`, { signal: AbortSignal.timeout(1000) });
+      if (r.ok) {
+        const body = (await r.json().catch(() => null)) as { status?: string; version?: string } | null;
+        if (body?.status === 'ok' && body?.version === 'v1') return;
+      }
+    } catch {}
+    await sleep(150);
+  }
+  throw new Error(`l'API CTB ne répond pas sur ${apiUrl}/health : voir ${logOf('api')}`);
 }
 
 /** Attend que le banc soit prêt (GET /ready), ou qu'un banc sans route de santé réponde. */

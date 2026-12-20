@@ -5,13 +5,14 @@ import { createTwoFilesPatch } from 'diff';
 import { BenchError } from './common.ts';
 import type { Contract } from './config.ts';
 import * as repository from './repository.ts';
-import { commitState, layoutOf, stateRow, type StateFile, type StateRow } from './states.ts';
+import { commitWorkspaceState, layoutOf, stateRow, type StateFile, type StateRow } from './states.ts';
 import {
   activeTxForProject,
   assertNotProjectSecret,
   captureTxMutation,
   normalizeWorkspacePath,
   requireWritableTx,
+  assertTxPath,
   secretsRelPath,
   type TxCaller,
   type TxProject,
@@ -26,7 +27,7 @@ import { defaultShellTimeoutMs, maxShellOutputBytes, maxShellTimeoutMs, wsShellE
  * - Proxy shell réel `/bin/sh -c` (ws_exec) : RW + capture d'état pour le coder détenteur, vue OS `:ro` pour le reviewer.
  */
 
-export const maxWorkspaceBytes = 1024 * 1024;
+export const maxWorkspaceBytes = 4 * 1024 * 1024;
 export const maxExecOutputBytes = maxShellOutputBytes;
 export const defaultExecTimeoutMs = defaultShellTimeoutMs;
 export const maxExecTimeoutMs = maxShellTimeoutMs;
@@ -135,29 +136,39 @@ function stateEntries(contract: Pick<Contract, 'dir' | 'secrets'>, row: StateRow
   return entries;
 }
 
-/** Lit le contenu immuable d'un fichier dans un état nommé S (via blob Git de refs/ctb/states, repli source_blob). */
-async function readStateFileContent(
+/** Lit les octets bruts immuables d'un fichier dans un état nommé S (via blob Git de refs/ctb/states, repli source_blob). */
+async function readStateFileRaw(
   project: TxProject,
   repo: repository.Repository | null,
   entry: StateFileEntry,
-): Promise<{ content: string; bytes: number; blob: string }> {
+): Promise<{ raw: Buffer; blob: string }> {
   if (entry.file.mode === '120000') throw new BenchError(`Lien symbolique interdit : ${entry.rel}.`);
   if (repo) {
     const raw = await repository.readObject(repo, entry.file.blob);
     if (raw !== null) {
-      const content = decodeUtf8Text(raw, `${entry.rel}@${entry.file.blob.slice(0, 12)}`);
-      return { content, bytes: raw.length, blob: entry.file.blob };
+      if (raw.length > maxWorkspaceBytes) throw new BenchError(`${entry.rel} : fichier au-delà de ${maxWorkspaceBytes} octets.`);
+      return { raw, blob: entry.file.blob };
     }
   }
   if (entry.file.version) {
     const { rows } = await project.pool.query<{ content: string }>('select content from source_blob where hash = $1', [entry.file.version]);
     if (rows[0]) {
-      const buf = Buffer.from(rows[0].content, 'utf8');
-      const content = decodeUtf8Text(buf, entry.rel);
-      return { content, bytes: buf.length, blob: entry.file.blob };
+      const raw = Buffer.from(rows[0].content, 'utf8');
+      return { raw, blob: entry.file.blob };
     }
   }
   throw new BenchError(`Contenu introuvable pour ${entry.rel} (blob ${entry.file.blob.slice(0, 12)}).`);
+}
+
+/** Lit le contenu texte immuable d'un fichier dans un état nommé S (via blob Git de refs/ctb/states, repli source_blob). */
+async function readStateFileContent(
+  project: TxProject,
+  repo: repository.Repository | null,
+  entry: StateFileEntry,
+): Promise<{ content: string; bytes: number; blob: string }> {
+  const { raw, blob } = await readStateFileRaw(project, repo, entry);
+  const content = decodeUtf8Text(raw, `${entry.rel}@${blob.slice(0, 12)}`);
+  return { content, bytes: raw.length, blob };
 }
 
 /** Liste les fichiers du dossier de travail courant en respectant `.gitignore` (Git et hors Git), hors `.git`, symlinks et secrets. */
@@ -253,13 +264,14 @@ function sliceLines(content: string, startLine?: number, endLine?: number): { co
   return { content: sliced, totalLines, startLine: start, endLine: Math.min(end, totalLines) };
 }
 
-/** Lit un fichier depuis un état nommé immuable S (MVCC) ou depuis le workspace courant. */
+/** Lit un fichier depuis un état nommé immuable S (MVCC) ou depuis le workspace courant (UTF-8 ou base64 pour les binaires). */
 export async function wsRead(
   project: TxProject,
-  input: { path: string; state?: string; startLine?: number; endLine?: number },
+  input: { path: string; state?: string; startLine?: number; endLine?: number; encoding?: 'utf8' | 'base64' },
 ) {
   const rel = normalizeWorkspacePath(input.path);
   assertNotProjectSecret(project.contract, rel);
+  const encoding = input.encoding ?? 'utf8';
 
   if (input.state?.trim()) {
     const row = await loadStateRow(project, input.state);
@@ -267,6 +279,21 @@ export async function wsRead(
     const found = entries.find((e) => e.rel === rel);
     if (!found) throw new BenchError(`Fichier ${rel} absent de l'état ${row.state.slice(0, 12)}.`);
     const repo = await repository.repositoryOf(project.contract.dir);
+    if (encoding === 'base64') {
+      const { raw, blob } = await readStateFileRaw(project, repo, found);
+      const b64 = raw.toString('base64');
+      return {
+        project: project.name,
+        path: rel,
+        origin: 'state' as const,
+        state: row.state,
+        blob,
+        bytes: raw.length,
+        encoding: 'base64' as const,
+        content: b64,
+        contentBase64: b64,
+      };
+    }
     const loaded = await readStateFileContent(project, repo, found);
     const sliced = sliceLines(loaded.content, input.startLine, input.endLine);
     return {
@@ -277,6 +304,26 @@ export async function wsRead(
       blob: loaded.blob,
       bytes: loaded.bytes,
       ...sliced,
+    };
+  }
+
+  if (encoding === 'base64') {
+    const { abs, stat } = inspectSafePath(project.contract, rel);
+    if (!stat) throw new BenchError(`Fichier introuvable dans ${project.name} : ${rel}.`);
+    if (!stat.isFile()) throw new BenchError(`Fichier ordinaire attendu : ${rel}.`);
+    if (stat.size > maxWorkspaceBytes) throw new BenchError(`${rel} : fichier au-delà de ${maxWorkspaceBytes} octets.`);
+    const buf = fs.readFileSync(abs);
+    const b64 = buf.toString('base64');
+    return {
+      project: project.name,
+      path: rel,
+      origin: 'working' as const,
+      state: null,
+      version: sha256Hex(buf),
+      bytes: buf.length,
+      encoding: 'base64' as const,
+      content: b64,
+      contentBase64: b64,
     };
   }
 
@@ -369,7 +416,17 @@ export async function wsGrep(
   return { project: project.name, origin: 'working' as const, state: null, pattern: input.pattern, matches, truncated };
 }
 
-type FileSnapshot = { content: string; blob: string | null };
+type FileSnapshot = { content: string | null; binary: boolean; hash: string; blob: string | null };
+
+function snapshotFromRaw(raw: Buffer, blob: string | null): FileSnapshot {
+  const hash = sha256Hex(raw);
+  if (raw.includes(0)) return { content: null, binary: true, hash, blob };
+  try {
+    return { content: new TextDecoder('utf-8', { fatal: true }).decode(raw), binary: false, hash, blob };
+  } catch {
+    return { content: null, binary: true, hash, blob };
+  }
+}
 
 async function loadStateMap(project: TxProject, state: string, filterPath: string | null): Promise<{ state: string; map: Map<string, FileSnapshot> }> {
   const row = await loadStateRow(project, state);
@@ -377,8 +434,8 @@ async function loadStateMap(project: TxProject, state: string, filterPath: strin
   const entries = stateEntries(project.contract, row).filter((e) => !filterPath || e.rel === filterPath || e.rel.startsWith(filterPath + '/'));
   const map = new Map<string, FileSnapshot>();
   for (const e of entries) {
-    const loaded = await readStateFileContent(project, repo, e);
-    map.set(e.rel, { content: loaded.content, blob: loaded.blob });
+    const { raw, blob } = await readStateFileRaw(project, repo, e);
+    map.set(e.rel, snapshotFromRaw(raw, blob));
   }
   return { state: row.state, map };
 }
@@ -386,18 +443,19 @@ async function loadStateMap(project: TxProject, state: string, filterPath: strin
 async function loadWorkingMap(project: TxProject, filterPath: string | null): Promise<Map<string, FileSnapshot>> {
   const map = new Map<string, FileSnapshot>();
   if (filterPath) {
-    const { stat } = inspectSafePath(project.contract, filterPath);
-    if (stat?.isFile()) {
-      const file = readWorkingTextFile(project.contract, filterPath);
-      if (file) map.set(filterPath, { content: file.content, blob: file.version });
+    const { abs, stat } = inspectSafePath(project.contract, filterPath);
+    if (stat?.isFile() && stat.size <= maxWorkspaceBytes) {
+      map.set(filterPath, snapshotFromRaw(fs.readFileSync(abs), null));
       return map;
     }
   }
   const files = await listWorkingFiles(project.contract, filterPath);
   for (const f of files) {
     try {
-      const loaded = readWorkingTextFile(project.contract, f.path);
-      if (loaded) map.set(f.path, { content: loaded.content, blob: loaded.version });
+      const { abs, stat } = inspectSafePath(project.contract, f.path);
+      if (stat?.isFile() && stat.size <= maxWorkspaceBytes) {
+        map.set(f.path, snapshotFromRaw(fs.readFileSync(abs), null));
+      }
     } catch {
       continue;
     }
@@ -423,7 +481,7 @@ export async function wsDiff(
       if (repo) {
         const view = await repository.observeRepository(project.contract.dir).catch(() => null);
         if (view?.repository && view.commit) {
-          const head = await commitState(project.contract, repo, view.commit).catch(() => null);
+          const head = await commitWorkspaceState(project.contract, repo, view.commit).catch(() => null);
           if (head) fromStateId = head.state;
         }
       }
@@ -438,37 +496,22 @@ export async function wsDiff(
     const after = await loadStateMap(project, input.toState, filterPath);
     toStateId = after.state;
     afterMap = after.map;
-    // Inclut les fichiers hors contract.sources (ex. test/*.test.js) déclarés dans la transaction active pour le relecteur.
-    const active = await activeTxForProject(project.pool, project.id);
-    if (active && (toStateId === active.candidateState || toStateId === active.currentState)) {
-      const { repo } = await layoutOf(project.contract);
-      const working = await loadWorkingMap(project, filterPath);
-      for (const [p, snap] of working) {
-        if (afterMap.has(p) && before.map.has(p)) continue;
-        const inDeclared = active.declaredScope.some((s) => p === s || p.startsWith(s + '/'));
-        const isTestFile = /(^|\/)(test|tests|__tests__)\/|(\.(test|spec)\.[a-z0-9]+)$/i.test(p);
-        if (!inDeclared && !isTestFile) continue;
-        if (!afterMap.has(p)) afterMap.set(p, snap);
-        if (!before.map.has(p) && repo && active.baseCommit) {
-          const repoRel = repo.prefix ? `${repo.prefix}/${p}` : p;
-          const prev = await repository.git(repo.root, ['show', `${active.baseCommit}:${repoRel}`]).catch(() => null);
-          if (prev !== null) before.map.set(p, { content: prev, blob: null });
-        }
-      }
-    }
   } else {
     afterMap = await loadWorkingMap(project, filterPath);
   }
 
   const allPaths = [...new Set([...before.map.keys(), ...afterMap.keys()])].sort();
-  const files: { path: string; status: 'added' | 'removed' | 'modified'; patch: string }[] = [];
+  const files: { path: string; status: 'added' | 'removed' | 'modified'; binary?: boolean; patch: string }[] = [];
   for (const p of allPaths) {
     const a = before.map.get(p);
     const b = afterMap.get(p);
-    if (a && b && a.content === b.content) continue;
+    if (a && b && a.hash === b.hash) continue;
     const status = !a ? 'added' : !b ? 'removed' : 'modified';
-    const patch = createTwoFilesPatch(`a/${p}`, `b/${p}`, a?.content ?? '', b?.content ?? '', before.state.slice(0, 12), toStateId ? toStateId.slice(0, 12) : 'working');
-    files.push({ path: p, status, patch });
+    const isBinary = Boolean(a?.binary || b?.binary);
+    const patch = isBinary
+      ? `Binary files a/${p} and b/${p} differ\n`
+      : createTwoFilesPatch(`a/${p}`, `b/${p}`, a?.content ?? '', b?.content ?? '', before.state.slice(0, 12), toStateId ? toStateId.slice(0, 12) : 'working');
+    files.push({ path: p, status, ...(isBinary ? { binary: true } : {}), patch });
   }
 
   return {
@@ -485,18 +528,20 @@ export async function wsDiff(
   };
 }
 
-/** Écrit un fichier complet dans le workspace (réservé au détenteur de la transaction active). */
+/** Écrit un fichier complet dans le workspace (texte UTF-8 ou binaire base64, mode 100644/100755 ; réservé au détenteur de la transaction active). */
 export async function wsWrite(
   project: TxProject,
   caller: TxCaller,
-  input: { path: string; content: string; createDirs?: boolean },
+  input: { path: string; content: string; createDirs?: boolean; encoding?: 'utf8' | 'base64'; mode?: '100644' | '100755' },
 ) {
   const tx = await requireWritableTx(project, caller, 'ws_write');
   const rel = normalizeWorkspacePath(input.path);
-  if (typeof input.content !== 'string') throw new BenchError('ws_write : content texte attendu.');
-  const buf = Buffer.from(input.content, 'utf8');
+  assertTxPath(project.contract, tx, rel, 'ws_write');
+  if (typeof input.content !== 'string') throw new BenchError('ws_write : content attendu.');
+  const encoding = input.encoding ?? 'utf8';
+  const buf = encoding === 'base64' ? Buffer.from(input.content, 'base64') : Buffer.from(input.content, 'utf8');
   if (buf.length > maxWorkspaceBytes) throw new BenchError(`ws_write : contenu au-delà de ${maxWorkspaceBytes} octets.`);
-  if (buf.includes(0)) throw new BenchError('ws_write : contenu binaire interdit.');
+  if (encoding === 'utf8' && buf.includes(0)) throw new BenchError('ws_write : contenu binaire interdit en utf8 (passez encoding: "base64").');
 
   const { abs, stat, realRoot } = inspectSafePath(project.contract, rel);
   if (stat && !stat.isFile()) throw new BenchError(`ws_write : ${rel} existe et n'est pas un fichier ordinaire.`);
@@ -511,13 +556,24 @@ export async function wsWrite(
   }
 
   fs.writeFileSync(abs, buf);
-  const { beforeState, after } = await captureTxMutation(project, tx, caller, 'write', { path: rel, bytes: buf.length, created: !stat });
+  const mode: '100644' | '100755' | undefined = input.mode;
+  if (mode === '100755' || mode === '100644') {
+    fs.chmodSync(abs, mode === '100755' ? 0o755 : 0o644);
+  }
+  const { beforeState, after } = await captureTxMutation(project, tx, caller, 'write', {
+    path: rel,
+    bytes: buf.length,
+    created: !stat,
+    ...(encoding === 'base64' ? { binary: true } : {}),
+    ...(mode ? { mode } : {}),
+  });
   return {
     tx: tx.id,
     project: project.name,
     path: rel,
     created: !stat,
     bytes: buf.length,
+    ...(mode ? { mode } : {}),
     beforeState,
     state: after.state,
     untracked: after.untracked,
@@ -532,6 +588,7 @@ export async function wsEdit(
 ) {
   const tx = await requireWritableTx(project, caller, 'ws_edit');
   const rel = normalizeWorkspacePath(input.path);
+  assertTxPath(project.contract, tx, rel, 'ws_edit');
   if (typeof input.oldText !== 'string' || !input.oldText.length) throw new BenchError('ws_edit : oldText non vide attendu.');
   if (typeof input.newText !== 'string') throw new BenchError('ws_edit : newText texte attendu.');
 
@@ -568,14 +625,49 @@ export async function wsEdit(
   };
 }
 
-/** Supprime un fichier ordinaire du workspace (réservé au détenteur de la transaction active). */
-export async function wsDelete(project: TxProject, caller: TxCaller, input: { path: string }) {
+function collectNestedFiles(absDir: string, relDir: string, out: string[]): void {
+  for (const d of fs.readdirSync(absDir, { withFileTypes: true })) {
+    const rel = `${relDir}/${d.name}`;
+    const full = path.join(absDir, d.name);
+    if (d.isSymbolicLink()) throw new BenchError(`Lien symbolique interdit : ${rel}.`);
+    if (d.isDirectory()) collectNestedFiles(full, rel, out);
+    else if (d.isFile()) out.push(rel);
+  }
+}
+
+/** Supprime un fichier ordinaire (ou un dossier avec `recursive: true`) du workspace (réservé au détenteur de la transaction active). */
+export async function wsDelete(project: TxProject, caller: TxCaller, input: { path: string; recursive?: boolean }) {
   const tx = await requireWritableTx(project, caller, 'ws_delete');
   const rel = normalizeWorkspacePath(input.path);
+  assertTxPath(project.contract, tx, rel, 'ws_delete');
   const { abs, stat } = inspectSafePath(project.contract, rel);
-  if (!stat) throw new BenchError(`ws_delete : fichier introuvable : ${rel}.`);
-  if (!stat.isFile()) throw new BenchError(`ws_delete : seul un fichier ordinaire peut être supprimé (${rel}).`);
+  if (!stat) throw new BenchError(`ws_delete : fichier ou dossier introuvable : ${rel}.`);
 
+  if (stat.isDirectory()) {
+    if (!input.recursive) {
+      throw new BenchError(`ws_delete : ${rel} est un dossier (passez recursive: true pour le supprimer).`);
+    }
+    const nested: string[] = [];
+    collectNestedFiles(abs, rel, nested);
+    for (const child of nested) {
+      assertNotProjectSecret(project.contract, child);
+      assertTxPath(project.contract, tx, child, 'ws_delete');
+    }
+    fs.rmSync(abs, { recursive: true, force: false });
+    const { beforeState, after } = await captureTxMutation(project, tx, caller, 'delete', { path: rel, recursive: true, count: nested.length });
+    return {
+      tx: tx.id,
+      project: project.name,
+      path: rel,
+      recursive: true,
+      removedFiles: nested.length,
+      beforeState,
+      state: after.state,
+      untracked: after.untracked,
+    };
+  }
+
+  if (!stat.isFile()) throw new BenchError(`ws_delete : seul un fichier ordinaire ou un dossier peut être supprimé (${rel}).`);
   fs.unlinkSync(abs);
   const { beforeState, after } = await captureTxMutation(project, tx, caller, 'delete', { path: rel });
   return {
@@ -585,6 +677,94 @@ export async function wsDelete(project: TxProject, caller: TxCaller, input: { pa
     beforeState,
     state: after.state,
     untracked: after.untracked,
+  };
+}
+
+/** Déplace ou renomme un fichier ou un dossier dans le workspace (réservé au détenteur de la transaction active). */
+export async function wsMove(
+  project: TxProject,
+  caller: TxCaller,
+  input: { from: string; to: string; overwrite?: boolean },
+) {
+  const tx = await requireWritableTx(project, caller, 'ws_move');
+  const fromRel = normalizeWorkspacePath(input.from);
+  const toRel = normalizeWorkspacePath(input.to);
+  if (fromRel === toRel) throw new BenchError(`ws_move : source et destination identiques (${fromRel}).`);
+  if (toRel.startsWith(fromRel + '/')) throw new BenchError(`ws_move : impossible de déplacer ${fromRel} dans lui-même (${toRel}).`);
+
+  assertTxPath(project.contract, tx, fromRel, 'ws_move');
+  assertTxPath(project.contract, tx, toRel, 'ws_move');
+
+  const src = inspectSafePath(project.contract, fromRel);
+  if (!src.stat) throw new BenchError(`ws_move : source introuvable : ${fromRel}.`);
+  if (!src.stat.isFile() && !src.stat.isDirectory()) throw new BenchError(`ws_move : fichier ou dossier attendu : ${fromRel}.`);
+
+  if (src.stat.isDirectory()) {
+    const nested: string[] = [];
+    collectNestedFiles(src.abs, fromRel, nested);
+    for (const child of nested) {
+      assertNotProjectSecret(project.contract, child);
+      assertTxPath(project.contract, tx, child, 'ws_move');
+      const mapped = `${toRel}/${child.slice(fromRel.length + 1)}`;
+      assertNotProjectSecret(project.contract, mapped);
+      assertTxPath(project.contract, tx, mapped, 'ws_move');
+    }
+  }
+
+  const dst = inspectSafePath(project.contract, toRel);
+  if (dst.stat) {
+    if (!input.overwrite) throw new BenchError(`ws_move : la destination existe déjà : ${toRel} (passez overwrite: true pour remplacer).`);
+    if (dst.stat.isDirectory() !== src.stat.isDirectory()) {
+      throw new BenchError(`ws_move : impossible de remplacer ${dst.stat.isDirectory() ? 'un dossier' : 'un fichier'} par ${src.stat.isDirectory() ? 'un dossier' : 'un fichier'}.`);
+    }
+    if (dst.stat.isDirectory()) fs.rmSync(dst.abs, { recursive: true, force: false });
+    else fs.unlinkSync(dst.abs);
+  }
+
+  const parent = path.dirname(dst.abs);
+  if (!fs.existsSync(parent)) fs.mkdirSync(parent, { recursive: true });
+  const realParent = fs.realpathSync(parent);
+  if (realParent !== dst.realRoot && !realParent.startsWith(dst.realRoot + path.sep)) {
+    throw new BenchError(`ws_move : destination hors du dossier du projet : ${toRel}.`);
+  }
+
+  fs.renameSync(src.abs, dst.abs);
+  const { beforeState, after } = await captureTxMutation(project, tx, caller, 'move', { from: fromRel, to: toRel, directory: src.stat.isDirectory() });
+  return {
+    tx: tx.id,
+    project: project.name,
+    from: fromRel,
+    to: toRel,
+    directory: src.stat.isDirectory(),
+    beforeState,
+    state: after.state,
+    untracked: after.untracked,
+  };
+}
+
+/** Crée un dossier dans le workspace (réservé au détenteur de la transaction active). */
+export async function wsMkdir(project: TxProject, caller: TxCaller, input: { path: string; recursive?: boolean }) {
+  const tx = await requireWritableTx(project, caller, 'ws_mkdir');
+  const rel = normalizeWorkspacePath(input.path);
+  assertTxPath(project.contract, tx, rel, 'ws_mkdir');
+  const { abs, stat, realRoot } = inspectSafePath(project.contract, rel);
+  if (stat && !stat.isDirectory()) throw new BenchError(`ws_mkdir : ${rel} existe déjà et n'est pas un dossier.`);
+  const created = !stat;
+  if (!stat) {
+    fs.mkdirSync(abs, { recursive: input.recursive !== false });
+    const realTarget = fs.realpathSync(abs);
+    if (realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) {
+      throw new BenchError(`ws_mkdir : chemin hors du dossier du projet : ${rel}.`);
+    }
+  }
+  const { beforeState, after } = await captureTxMutation(project, tx, caller, 'mkdir', { path: rel, created });
+  return {
+    tx: tx.id,
+    project: project.name,
+    path: rel,
+    created,
+    beforeState,
+    state: after.state,
   };
 }
 

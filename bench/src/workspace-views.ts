@@ -8,7 +8,7 @@ import { stateDir } from './config.ts';
 import * as missions from './missions.ts';
 import * as repository from './repository.ts';
 import { stateRow, type StateRow } from './states.ts';
-import { activeTxForProject, normalizeWorkspacePath, secretsRelPath, type TxProject } from './workspace-tx.ts';
+import { normalizeWorkspacePath, secretsRelPath, type TxProject } from './workspace-tx.ts';
 
 /**
  * Vues d'état immuables matérialisées en lecture seule au niveau OS (chmod -R a-w)
@@ -264,35 +264,29 @@ export async function viewOpen(
       await materializeFromBlobs(project, repo, row, viewDir, secretsRel);
     }
 
-    // Copie en lecture seule les fichiers de test (ex. test/*.test.js) hors contract.sources pour que `ws_exec` puisse exécuter la suite de tests.
-    const active = await activeTxForProject(project.pool, project.id).catch(() => undefined);
-    if (active && (row.state === active.candidateState || row.state === active.currentState)) {
-      const testDirs = ['test', 'tests', '__tests__'];
-      const copyTests = (relDir: string) => {
-        const absDir = path.join(project.contract.dir, relDir);
-        if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) return;
-        for (const d of fs.readdirSync(absDir, { withFileTypes: true })) {
-          if (d.name.startsWith('.') || d.name === 'node_modules' || d.isSymbolicLink()) continue;
-          const rel = `${relDir}/${d.name}`;
-          if (secretsRel && rel.toLowerCase() === secretsRel.toLowerCase()) continue;
-          const src = path.join(project.contract.dir, rel);
-          const dest = path.join(viewDir, rel);
-          if (d.isDirectory()) {
-            copyTests(rel);
-          } else if (d.isFile() && !fs.existsSync(dest)) {
-            fs.mkdirSync(path.dirname(dest), { recursive: true });
-            fs.copyFileSync(src, dest);
-          }
-        }
-      };
-      for (const td of testDirs) copyTests(td);
-      const pkg = path.join(project.contract.dir, 'package.json');
-      const destPkg = path.join(viewDir, 'package.json');
-      if (fs.existsSync(pkg) && !fs.existsSync(destPkg)) fs.copyFileSync(pkg, destPkg);
-    }
-
     sanitizeMaterializedView(viewDir, secretsRel);
     chmodReadOnlyRecursive(viewDir);
+
+    // Relie en lecture seule les dépendances déjà installées hors arbre Git (`node_modules`, `.venv`) pour permettre
+    // l'exécution des tests dans une vue `:ro` sans dupliquer des centaines de Mo ni toucher aux droits de l'hôte.
+    for (const depDir of ['node_modules', '.venv']) {
+      const hostDep = path.join(project.contract.dir, depDir);
+      const viewDep = path.join(viewDir, depDir);
+      try {
+        if (!fs.existsSync(viewDep) && fs.existsSync(hostDep) && fs.statSync(hostDep).isDirectory()) {
+          // Ouvre brièvement le dossier racine de la vue pour poser le lien symbolique, puis le reverrouille.
+          const st = fs.lstatSync(viewDir);
+          fs.chmodSync(viewDir, st.mode | 0o200);
+          try {
+            fs.symlinkSync(fs.realpathSync(hostDep), viewDep, 'dir');
+          } finally {
+            fs.chmodSync(viewDir, st.mode & ~0o222);
+          }
+        }
+      } catch {
+        // Meilleur effort : une absence de dépendance n'empêche pas la vue de s'ouvrir.
+      }
+    }
   } catch (error) {
     removeReadOnlyDir(viewDir);
     throw error;

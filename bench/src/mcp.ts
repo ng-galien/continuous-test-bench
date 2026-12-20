@@ -29,9 +29,9 @@ import { closedNote } from './sessions.ts';
 import { handleHealth, type HealthProbe } from './health.ts';
 import { render, reportFormats } from './report/render.ts';
 import { reportContextOf, reportOf, reportTarget } from './report/context.ts';
-import { wsDelete, wsDiff, wsEdit, wsExec, wsGrep, wsList, wsRead, wsWrite } from './workspace-proxy.ts';
 import {
-  commitTransaction, finishTransaction, openTransaction, promoteTransaction, reviewTransaction, rollbackTransaction, transactionStatus,
+  commitTransaction, finishTransaction,
+  extendTransactionScope, openTransaction, promoteTransaction, reviewTransaction, rollbackTransaction, syncTransactionBranch, transactionStatus,
   type TxCaller,
 } from './workspace-tx.ts';
 
@@ -604,133 +604,6 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
   );
 
   register(
-    'ws_list',
-    {
-      title: 'Lister les fichiers du workspace',
-      description:
-        'Liste les fichiers du projet : sur un état nommé immuable S (MVCC, sûr pendant qu\'un autre agent écrit) si state est donné, sinon dans le workspace courant. Exclut .git, les liens symboliques et les secrets. Arguments : prefix, state (facultatifs).',
-      inputSchema: {
-        prefix: z.string().optional().describe('Sous-dossier relatif du projet'),
-        state: z.string().optional().describe('État nommé immuable S (ou préfixe >= 7 caractères hex)'),
-      },
-    },
-    guarded((a: any) => wsList(bench.pick(a.project), { prefix: a.prefix, state: a.state })),
-  );
-
-  register(
-    'ws_read',
-    {
-      title: 'Lire un fichier du workspace',
-      description:
-        'Lit un fichier texte UTF-8 du projet : sur un état nommé immuable S (MVCC) si state est donné, sinon sur le workspace courant. Refuse toute traversée, .git, lien symbolique et fichier de secrets. Arguments : path, state, startLine, endLine.',
-      inputSchema: {
-        path: z.string().describe('Chemin relatif au dossier du projet'),
-        state: z.string().optional().describe('État nommé immuable S à lire'),
-        startLine: z.number().int().optional().describe('Première ligne (dès 1)'),
-        endLine: z.number().int().optional().describe('Dernière ligne incluse'),
-      },
-    },
-    guarded((a: any) => wsRead(bench.pick(a.project), { path: a.path, state: a.state, startLine: a.startLine, endLine: a.endLine })),
-  );
-
-  register(
-    'ws_grep',
-    {
-      title: 'Rechercher dans le workspace',
-      description:
-        'Recherche un motif texte ou expression régulière dans le projet : sur un état nommé immuable S (MVCC) si state est donné, sinon dans le workspace courant. Exclut .git, binaires, liens symboliques et secrets. Arguments : pattern, prefix, state, caseSensitive, maxMatches.',
-      inputSchema: {
-        pattern: z.string().describe('Motif ou expression régulière'),
-        prefix: z.string().optional().describe('Sous-dossier ou fichier relatif'),
-        state: z.string().optional().describe('État nommé immuable S'),
-        caseSensitive: z.boolean().optional().describe('Sensible à la casse (true par défaut)'),
-        maxMatches: z.number().int().optional().describe('Nombre maximal de correspondances (100 par défaut, 500 au plus)'),
-      },
-    },
-    guarded((a: any) => wsGrep(bench.pick(a.project), { pattern: a.pattern, prefix: a.prefix, state: a.state, caseSensitive: a.caseSensitive, maxMatches: a.maxMatches })),
-  );
-
-  register(
-    'ws_diff',
-    {
-      title: 'Comparer deux états du workspace',
-      description:
-        'Calcule le diff unifié entre deux états nommés immuables (fromState -> toState), ou entre fromState (ou baseState de la transaction active) et le workspace courant. Arguments : fromState, toState, path (facultatifs).',
-      inputSchema: {
-        fromState: z.string().optional().describe('État de départ S0'),
-        toState: z.string().optional().describe('État cible S1 ; omis : workspace courant'),
-        path: z.string().optional().describe('Filtre de fichier ou dossier relatif'),
-      },
-    },
-    guarded((a: any) => wsDiff(bench.pick(a.project), { fromState: a.fromState, toState: a.toState, path: a.path })),
-  );
-
-  register(
-    'ws_write',
-    {
-      title: 'Écrire un fichier du workspace',
-      description:
-        'Crée ou remplace un fichier texte UTF-8 dans le projet et capture automatiquement le nouvel état nommé dans refs/ctb/states. Réservé au détenteur de la transaction active. Arguments : path, content, createDirs, agent.',
-      inputSchema: {
-        path: z.string().describe('Chemin relatif au dossier du projet'),
-        content: z.string().describe('Contenu texte complet du fichier'),
-        createDirs: z.boolean().optional().describe('Créer les dossiers parents (true par défaut)'),
-        agent: z.string().optional().describe('Votre nom d\'agent'),
-      },
-    },
-    guarded((a: any) => wsWrite(bench.pick(a.project), txCaller(a.agent), { path: a.path, content: a.content, createDirs: a.createDirs })),
-  );
-
-  register(
-    'ws_edit',
-    {
-      title: 'Modifier un fichier du workspace',
-      description:
-        'Remplace exactement oldText par newText dans un fichier existant et capture automatiquement le nouvel état nommé. Refuse un remplacement ambigu sauf replaceAll: true. Réservé au détenteur de la transaction active. Arguments : path, oldText, newText, replaceAll, agent.',
-      inputSchema: {
-        path: z.string().describe('Chemin relatif au dossier du projet'),
-        oldText: z.string().describe('Texte exact à remplacer'),
-        newText: z.string().describe('Texte de remplacement'),
-        replaceAll: z.boolean().optional().describe('Remplacer toutes les occurrences (false par défaut)'),
-        agent: z.string().optional().describe('Votre nom d\'agent'),
-      },
-    },
-    guarded((a: any) => wsEdit(bench.pick(a.project), txCaller(a.agent), { path: a.path, oldText: a.oldText, newText: a.newText, replaceAll: a.replaceAll })),
-  );
-
-  register(
-    'ws_delete',
-    {
-      title: 'Supprimer un fichier du workspace',
-      description:
-        'Supprime un fichier ordinaire du projet et capture automatiquement le nouvel état nommé. Réservé au détenteur de la transaction active. Arguments : path, agent.',
-      inputSchema: {
-        path: z.string().describe('Chemin relatif au dossier du projet'),
-        agent: z.string().optional().describe('Votre nom d\'agent'),
-      },
-    },
-    guarded((a: any) => wsDelete(bench.pick(a.project), txCaller(a.agent), { path: a.path })),
-  );
-
-  register(
-    'ws_exec',
-    {
-      title: 'Exécuter une commande shell proxifiée',
-      description:
-        'Exécute une commande shell réelle (/bin/sh -c : grep, python3, pipes, node --test, etc.) avec environnement assaini sans secrets et délai borné. Pour le coder détenteur de la transaction active (sans state) : exécution en écriture dans /workspace et capture automatique de S1k. Pour le reviewer ou avec un state immuable explicite : exécution dans une vue OS en lecture seule (chmod -R a-w). Arguments : command, args, cwd, state, timeoutMs, agent.',
-      inputSchema: {
-        command: z.string().describe('Commande shell réelle (ex. "grep -rn foo src/ | wc -l" ou "node --test")'),
-        args: z.array(z.string()).optional().describe('Arguments explicites facultatifs échappés pour le shell'),
-        cwd: z.string().optional().describe('Sous-dossier relatif du projet'),
-        state: z.string().optional().describe('État nommé immuable S à inspecter en vue OS lecture seule (optionnel)'),
-        timeoutMs: z.number().int().optional().describe('Délai maximal en ms (30000 par défaut, 120000 au plus)'),
-        agent: z.string().optional().describe('Votre nom d\'agent'),
-      },
-    },
-    guarded((a: any) => wsExec(bench.pick(a.project), txCaller(a.agent), { command: a.command, args: a.args, cwd: a.cwd, state: a.state, timeoutMs: a.timeoutMs })),
-  );
-
-  register(
     'tx_open',
     {
       title: 'Ouvrir une transaction de workspace',
@@ -760,12 +633,13 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     {
       title: 'État de la transaction',
       description:
-        'Lit la transaction active du projet (ou la transaction numérotée tx) : états S0/S1, portée déclarée, bilan annoncé vs écrit, verdict de relecture, commit, promotion et journal des opérations. Arguments : tx (facultatif).',
+        'Lit la transaction active du projet (ou la transaction numérotée tx) : états S0/S1, portée déclarée, bilan annoncé vs écrit, verdict de relecture, commit et promotion. Passez includeOperations: true pour le journal complet des opérations.',
       inputSchema: {
         tx: z.number().int().optional().describe('Numéro de transaction à consulter'),
+        includeOperations: z.boolean().optional().describe('Inclure le journal complet des opérations (false par défaut)'),
       },
     },
-    guarded((a: any) => transactionStatus(bench.pick(a.project), a.tx)),
+    guarded((a: any) => transactionStatus(bench.pick(a.project), a.tx, { includeOperations: a.includeOperations === true })),
   );
 
   register(
@@ -781,6 +655,38 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       },
     },
     guarded((a: any) => finishTransaction(bench.pick(a.project), txCaller(a.agent), { tx: a.tx, summary: a.summary })),
+  );
+
+  register(
+    'tx_scope',
+    {
+      title: 'Ajuster la portée d\'une transaction',
+      description:
+        'Ajoute (scope) ou retire (remove) des chemins dans la portée déclarée de la transaction active (fichiers ou dossiers du projet). Une relecture déjà rendue tombe : la transaction repasse à open et doit être de nouveau close par tx_finish puis relue. Arguments : scope, remove, tx, agent.',
+      inputSchema: {
+        scope: z.array(z.string()).optional().describe('Chemins à ajouter à la portée déclarée'),
+        remove: z.array(z.string()).optional().describe('Chemins à retirer de la portée déclarée'),
+        tx: z.number().int().optional().describe('Numéro de transaction'),
+        agent: z.string().optional().describe('Votre nom d\'agent'),
+      },
+    },
+    guarded((a: any) => extendTransactionScope(bench.pick(a.project), txCaller(a.agent), { tx: a.tx, scope: a.scope, remove: a.remove })),
+  );
+
+  register(
+    'tx_sync',
+    {
+      title: 'Synchroniser trunk depuis le remote Git',
+      description:
+        'Avance en fast-forward strict la branche locale (trunk) depuis un remote Git (origin) lorsqu\'aucune transaction n\'est active et que le dossier est propre. Préserve les fichiers skip-worktree. Arguments : remote, sourceBranch, branch, agent (facultatifs).',
+      inputSchema: {
+        remote: z.string().optional().describe('Remote Git ("origin" par défaut)'),
+        sourceBranch: z.string().optional().describe('Branche distante à suivre (CTB_GIT_BRANCH ou "main")'),
+        branch: z.string().optional().describe('Branche locale attendue ("trunk" par défaut)'),
+        agent: z.string().optional().describe('Votre nom d\'agent'),
+      },
+    },
+    guarded((a: any) => syncTransactionBranch(bench.pick(a.project), txCaller(a.agent), { remote: a.remote, sourceBranch: a.sourceBranch, branch: a.branch })),
   );
 
   register(

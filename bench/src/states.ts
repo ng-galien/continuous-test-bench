@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import type pg from 'pg';
 import { fileOf, type Contract } from './config.ts';
 import { hashOf, listSources, sourceDirOf } from './sources.ts';
 import * as repository from './repository.ts';
 import type { Repository, RepositoryView } from './repository.ts';
+import { isGitInternalPath, isSecretWorkspacePath, loadWorkspaceIgnore } from './workspace-ignore.ts';
 
 /**
  * État des sources d'un projet : l'ensemble exact de ses fichiers sources (ceux que son contrat déclare), commités ou
@@ -307,6 +309,197 @@ export async function recognizeOperation(contract: Contract, from: string | null
 }
 
 export type StateRow = { state: string; algorithm: Algorithm; prefix: string; files: StateFile[]; untracked: string[]; repository_commit: string | null; first_seen_at: Date };
+
+function projectSecretsRel(contract: Pick<Contract, 'dir' | 'secrets'>): string | null {
+  if (!contract.secrets) return null;
+  const rel = path.relative(contract.dir, contract.secrets).replaceAll('\\', '/');
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return rel;
+}
+
+function stripRepoPrefix(repoPath: string, prefix: string): string | null {
+  if (!prefix) return repoPath;
+  if (!repoPath.startsWith(prefix + '/')) return null;
+  return repoPath.slice(prefix.length + 1);
+}
+
+/** Chemins du dépôt marqués `--skip-worktree` dans l'index Git sous le dossier du projet. */
+export async function skipWorktreePaths(dir: string): Promise<Set<string>> {
+  const out = await repository.git(dir, ['ls-files', '-v', '-z', '--full-name', '--', '.']).catch(() => '');
+  const set = new Set<string>();
+  for (const entry of out.split('\0')) {
+    if (entry.length > 2 && (entry[0] === 'S' || entry[0] === 's') && entry[1] === ' ') {
+      set.add(entry.slice(2));
+    }
+  }
+  return set;
+}
+
+type WorkspaceCached = { stamp: string; mode: GitMode; blob: string; version?: string; binary: boolean };
+const workspaceFileCache = new Map<string, WorkspaceCached>();
+
+function readWorkspaceFile(abs: string, algorithm: Algorithm): WorkspaceCached {
+  const stat = fs.lstatSync(abs, { bigint: true });
+  const stamp = [algorithm, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.mode].join('/');
+  const cached = workspaceFileCache.get(abs);
+  if (cached?.stamp === stamp) return cached;
+  const bytes = fs.readFileSync(abs);
+  const binary = bytes.includes(0);
+  const entry: WorkspaceCached = {
+    stamp,
+    mode: (Number(stat.mode) & 0o100) ? '100755' : '100644',
+    blob: blobId(algorithm, bytes),
+    binary,
+    ...(binary ? {} : { version: hashOf(bytes.toString('utf8')) }),
+  };
+  workspaceFileCache.set(abs, entry);
+  return entry;
+}
+
+/**
+ * État complet du workspace livrable d'un projet : tous les fichiers versionnables du dossier
+ * (code, tests, manifests, configs, CSS, SQL, assets binaires, scripts exécutables), filtrés par
+ * `.gitignore` + invariants de sécurité (`.git`, secrets, liens symboliques), et respectueux des
+ * fichiers `--skip-worktree` (ex. réécritures Kubernetes de `bench/contract.json`).
+ */
+export async function workingWorkspaceState(
+  contract: Contract,
+  repo: Repository | null,
+): Promise<SourceState & { contents: Map<string, { abs: string; symlink: boolean }> }> {
+  const layout: Layout = repo ? { prefix: repo.prefix, algorithm: repo.algorithm } : { prefix: '', algorithm: 'sha1' };
+  const secRel = projectSecretsRel(contract);
+  const files: StateFile[] = [];
+  const contents = new Map<string, { abs: string; symlink: boolean }>();
+  let trackedSet: Set<string> | null = null;
+  const relCandidates: string[] = [];
+
+  if (repo) {
+    const [raw, tracked] = await Promise.all([
+      repository.git(contract.dir, ['ls-files', '--full-name', '--cached', '--others', '--exclude-standard', '-z', '--', '.']).catch(() => null),
+      repository.trackedPaths(contract.dir).catch(() => null),
+    ]);
+    trackedSet = tracked;
+    if (raw !== null) {
+      for (const p of new Set(raw.split('\0').filter(Boolean))) {
+        const rel = stripRepoPrefix(p, repo.prefix);
+        if (rel) relCandidates.push(rel);
+      }
+    }
+  }
+
+  if (!relCandidates.length && !repo) {
+    const realRoot = fs.realpathSync(contract.dir);
+    const ignore = loadWorkspaceIgnore(realRoot, { secretsRel: secRel });
+    const walk = (absDir: string, relDir: string) => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(absDir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const d of entries) {
+        const rel = relDir ? `${relDir}/${d.name}` : d.name;
+        if (d.isSymbolicLink() || isGitInternalPath(rel) || isSecretWorkspacePath(rel, secRel)) continue;
+        if (d.isDirectory()) {
+          if (ignore.isIgnored(rel, true)) continue;
+          walk(path.join(absDir, d.name), rel);
+        } else if (d.isFile()) {
+          if (ignore.isIgnored(rel, false)) continue;
+          relCandidates.push(rel);
+        }
+      }
+    };
+    walk(realRoot, '');
+  }
+
+  const skipped = repo ? await skipWorktreePaths(contract.dir) : new Set<string>();
+  const headMap = new Map<string, { mode: GitMode; blob: string }>();
+  if (repo && skipped.size > 0) {
+    const headTree = await repository.listTree(repo, 'HEAD', repo.prefix).catch(() => []);
+    for (const e of headTree) {
+      if (e.type === 'blob' && e.mode !== '120000') {
+        headMap.set(e.path, { mode: e.mode === '100755' ? '100755' : '100644', blob: e.id });
+      }
+    }
+  }
+
+  const realRoot = fs.realpathSync(contract.dir);
+  for (const rel of relCandidates) {
+    if (isGitInternalPath(rel) || isSecretWorkspacePath(rel, secRel)) continue;
+    const at = layout.prefix ? `${layout.prefix}/${rel}` : rel;
+    const abs = path.join(realRoot, rel);
+    if (skipped.has(at) && headMap.has(at)) {
+      const h = headMap.get(at)!;
+      files.push({ path: at, mode: h.mode, blob: h.blob });
+      contents.set(at, { abs, symlink: false });
+      continue;
+    }
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(abs);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isFile()) continue;
+    const entry = readWorkspaceFile(abs, layout.algorithm);
+    files.push({ path: at, mode: entry.mode, blob: entry.blob, ...(entry.version ? { version: entry.version } : {}) });
+    contents.set(at, { abs, symlink: false });
+  }
+
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const untracked = trackedSet ? files.filter((f) => !trackedSet!.has(f.path)).map((f) => f.path) : [];
+  return {
+    project: contract.name,
+    state: treeId(layout.algorithm, files),
+    algorithm: layout.algorithm,
+    prefix: layout.prefix,
+    files,
+    untracked,
+    contents,
+  };
+}
+
+/** État complet du workspace livré par un commit Git donné (hors `.git`, secrets et liens symboliques). */
+export async function commitWorkspaceState(contract: Contract, repo: Repository, commit: string): Promise<SourceState> {
+  const secRel = projectSecretsRel(contract);
+  const files: StateFile[] = [];
+  for (const e of await repository.listTree(repo, commit, repo.prefix)) {
+    if (e.type !== 'blob' || e.mode === '120000') continue;
+    const rel = stripRepoPrefix(e.path, repo.prefix);
+    if (!rel || isGitInternalPath(rel) || isSecretWorkspacePath(rel, secRel)) continue;
+    files.push({ path: e.path, mode: e.mode === '100755' ? '100755' : '100644', blob: e.id });
+  }
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { project: contract.name, state: treeId(repo.algorithm, files), algorithm: repo.algorithm, prefix: repo.prefix, files, untracked: [] };
+}
+
+/** Observe et archive l'état complet livrable du workspace (utilisé par les transactions `tx_*` et vues `:ro`). */
+export async function observeWorkspaceState(owner: Owner): Promise<SourceState & { commit: string | null; storeError?: string }> {
+  const { repo } = await layoutOf(owner.contract);
+  const current = await workingWorkspaceState(owner.contract, repo);
+  const known = await owner.pool.query<{ repository_commit: string | null }>('select repository_commit from source_state where project_id = $1 and state = $2', [owner.id, current.state]);
+  let commit = known.rows[0]?.repository_commit ?? null;
+  let storeError: string | undefined;
+  if (repo) {
+    try {
+      commit = await repository.storeState(
+        repo,
+        owner.name,
+        current.state,
+        current.files.map((f) => ({ path: f.path, mode: f.mode, blob: f.blob, ...current.contents.get(f.path)! })),
+      );
+    } catch (error) {
+      storeError = (error as Error).message;
+    }
+  }
+  await owner.pool.query(
+    `insert into source_state (project_id, state, algorithm, prefix, files, untracked, repository_commit) values ($1, $2, $3, $4, $5, $6, $7)
+     on conflict (project_id, state) do update set untracked = excluded.untracked, repository_commit = coalesce(excluded.repository_commit, source_state.repository_commit)`,
+    [owner.id, current.state, current.algorithm, current.prefix, JSON.stringify(current.files), JSON.stringify(current.untracked), commit],
+  );
+  const { contents: _contents, ...state } = current;
+  return { ...state, commit, ...(storeError ? { storeError } : {}) };
+}
 
 type Query = Pick<pg.Pool, 'query'>;
 

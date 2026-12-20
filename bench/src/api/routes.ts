@@ -19,7 +19,7 @@ import { jsonRpcContractSchema } from './jsonrpc.ts';
 import { listDeviations, listRuns, readDeviation, readRun } from './resources/runs.ts';
 import { productCommit, projectCommit, projectState } from './resources/states.ts';
 import { apiTxById, apiTxList, apiTxStatus } from './resources/transactions.ts';
-import { apiWsApply, apiWsExec, apiWsSnapshot, maxApplyBodyBytes } from './resources/workspace.ts';
+import { apiWsApply, apiWsExec, apiWsScope, apiWsSnapshot, apiWsSync, maxApplyBodyBytes } from './resources/workspace.ts';
 import { enumFilter, intParam, journeyFilter, optionalInt, type Context, type Route } from './router.ts';
 import * as s from './schemas.ts';
 
@@ -187,6 +187,18 @@ export function routes(options: RouteOptions): Route<ApiDb>[] {
       summary: 'Exécute une commande shell réelle (`/bin/sh -c`) sur le workspace (RW + capture d\'état pour le coder actif, vue OS lecture seule pour le reviewer).',
       body: s.WorkspaceExecRequest, response: s.WorkspaceExecResult,
       handle: (ctx) => apiWsExec(ctx),
+    },
+    {
+      method: 'POST', path: '/projects/{project}/ws/scope', scope: null, auth: 'mission', tag: 'workspace',
+      summary: 'Étend ou ajuste la portée déclarée de la transaction active (authentifié par jeton de mission coder).',
+      body: s.WorkspaceScopeRequest, response: s.WorkspaceTransaction,
+      handle: (ctx) => apiWsScope(ctx),
+    },
+    {
+      method: 'POST', path: '/projects/{project}/ws/sync', scope: null, auth: 'mission', tag: 'workspace',
+      summary: 'Synchronise la branche locale du workspace (`trunk`) par fast-forward strict depuis le remote Git lorsqu\'aucune transaction n\'est active.',
+      body: s.WorkspaceSyncRequest, response: s.WorkspaceSyncResult,
+      handle: (ctx) => apiWsSync(ctx),
     },
     {
       method: 'GET', path: '/products/{name}/commits/{commit}', scope: 'bench:read', tag: 'states', summary: 'Lecture d\'un commit du dépôt du produit : état de chaque projet et baselines qui les portent ; lecture seule.', response: s.ProductCommitReading,

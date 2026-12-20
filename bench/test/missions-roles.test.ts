@@ -10,8 +10,7 @@ const allTools = [
   'journeys', 'session_open', 'session_act', 'session_undo', 'session_observe', 'session_propose', 'session_close', 'product_baseline', 'replay', 'rehearse',
   'propose_replacement', 'change_response', 'deviation_read', 'proposal_read', 'proposal_withdraw', 'proposal_wait', 'coverage_read', 'display_rules', 'query',
   'feedback', 'feedback_follow_up', 'report',
-  'ws_list', 'ws_read', 'ws_grep', 'ws_diff', 'ws_write', 'ws_edit', 'ws_delete', 'ws_exec',
-  'tx_open', 'tx_status', 'tx_finish', 'tx_review', 'tx_commit', 'tx_rollback', 'tx_promote',
+  'tx_open', 'tx_status', 'tx_finish', 'tx_scope', 'tx_sync', 'tx_review', 'tx_commit', 'tx_rollback', 'tx_promote',
 ];
 
 const mission = (over: Partial<Mission> = {}): Mission => ({
@@ -49,17 +48,17 @@ test('seul le mainteneur consigne la suite des retours, crée une baseline et pr
   }
 });
 
-test('coder écrit et exécute dans sa transaction sans relire ni promouvoir ; reviewer lit et exécute en vue :ro sans écrire', () => {
-  for (const tool of ['ws_list', 'ws_read', 'ws_grep', 'ws_diff', 'ws_write', 'ws_edit', 'ws_delete', 'ws_exec', 'tx_open', 'tx_status', 'tx_finish', 'tx_commit', 'tx_rollback', 'replay']) {
+test('coder pilote sa transaction sans outil MCP ws_* ni relecture/promotion ; reviewer relit sans écriture ni outil MCP ws_*', () => {
+  for (const tool of ['tx_open', 'tx_status', 'tx_finish', 'tx_scope', 'tx_sync', 'tx_commit', 'tx_rollback', 'replay']) {
     assert.equal(allowed('coder', tool), true, `coder devrait avoir ${tool}`);
   }
-  for (const tool of ['tx_review', 'tx_promote', 'product_baseline', 'feedback_follow_up', 'proposal_wait']) {
+  for (const tool of ['ws_list', 'ws_read', 'ws_grep', 'ws_diff', 'ws_write', 'ws_edit', 'ws_delete', 'ws_move', 'ws_mkdir', 'ws_exec', 'tx_review', 'tx_promote', 'product_baseline', 'feedback_follow_up', 'proposal_wait']) {
     assert.equal(allowed('coder', tool), false, `coder ne doit pas avoir ${tool}`);
   }
-  for (const tool of ['ws_list', 'ws_read', 'ws_grep', 'ws_diff', 'ws_exec', 'tx_status', 'tx_review', 'report', 'change_response']) {
+  for (const tool of ['tx_status', 'tx_review', 'report', 'change_response']) {
     assert.equal(allowed('reviewer', tool), true, `reviewer devrait avoir ${tool}`);
   }
-  for (const tool of ['ws_write', 'ws_edit', 'ws_delete', 'tx_open', 'tx_finish', 'tx_commit', 'tx_rollback', 'tx_promote', 'product_baseline', 'session_open']) {
+  for (const tool of ['ws_list', 'ws_read', 'ws_grep', 'ws_diff', 'ws_write', 'ws_edit', 'ws_delete', 'ws_exec', 'tx_open', 'tx_finish', 'tx_commit', 'tx_rollback', 'tx_promote', 'product_baseline', 'session_open']) {
     assert.equal(allowed('reviewer', tool), false, `reviewer ne doit pas avoir ${tool}`);
   }
 });

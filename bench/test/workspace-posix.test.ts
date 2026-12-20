@@ -15,7 +15,7 @@ import type { Contract } from '../src/config.ts';
 import { keep } from '../src/mission-tools.ts';
 import { tokenHash, type Mission } from '../src/missions.ts';
 import { observeRepository } from '../src/repository.ts';
-import { commitState, layoutOf } from '../src/states.ts';
+import { commitWorkspaceState, layoutOf } from '../src/states.ts';
 import { wsShellExec } from '../src/workspace-shell.ts';
 import { attachWorkspace, runRemoteShell } from '../src/workspace-sync.ts';
 import {
@@ -561,7 +561,7 @@ test('2. Proxy shell réel (/bin/sh -c) + garde tx_commit : Python crée un fich
   assert.equal(committed.commit?.tree, S1);
   const { repo } = await layoutOf(project.contract);
   const head = git(appDir, 'rev-parse', 'HEAD');
-  assert.equal((await commitState(project.contract, repo!, head)).state, S1);
+  assert.equal((await commitWorkspaceState(project.contract, repo!, head)).state, S1);
   assert.equal(git(appDir, 'log', '-1', '--format=%B', head), 'feat: native python helper');
   const obs = await observeRepository(appDir);
   assert.equal(obs.repository && obs.clean, true);
@@ -598,7 +598,7 @@ test('3. Synchronisation locale<->distante (ctb ws attach + /ws/snapshot + /ws/a
     headers: { authorization: `Bearer ${reviewerToken}`, 'content-type': 'application/json' },
     body: JSON.stringify({ changes: [{ op: 'upsert', path: 'src/x.js', contentBase64: Buffer.from('x').toString('base64') }] }),
   });
-  assert.equal(revApply.status, 409);
+  assert.equal(revApply.status, 403);
 
   const revRemoteSh = await runRemoteShell({
     project: 'posix-demo',
@@ -707,7 +707,7 @@ test('POSIX v2 (4) : symétrie polyglotte des règles d\'exclusion (.gitignore, 
 
   const opened = await openTransaction(project, coderCaller, {
     taskRef: 'TASK-POSIX-IGNORE-SYMMETRY',
-    scope: ['src/', 'dist/', '.gitignore'],
+    scope: ['src/', 'dist/', '.gitignore', 'generated-hot/', 'coverage/'],
   });
 
   // Vérifie que GET /ws/snapshot relaie `ignoreRules` (`.git/info/exclude`) et `tracked: true` sur `dist/committed.txt`

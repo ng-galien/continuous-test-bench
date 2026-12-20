@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { BenchError } from '../src/common.ts';
-import { attachWorkspace, joinCliShellArgs, runRemoteShell } from '../src/workspace-sync.ts';
+import { attachWorkspace, joinCliShellArgs, runRemoteShell, syncRemoteBranch, updateRemoteScope } from '../src/workspace-sync.ts';
+import { removeReadOnlyDir } from '../src/workspace-views.ts';
 
 /**
  * Sous-commandes `ctb ws` :
@@ -12,17 +14,20 @@ import { attachWorkspace, joinCliShellArgs, runRemoteShell } from '../src/worksp
  *    exécute une commande shell réelle à distance sur le workspace CTB (ou dans une vue OS `:ro`).
  */
 
-const usage = `Usage :
-  ctb ws connect <ws://...|wss://...> [--token-env <VAR>] [--scopes <liste>] [--after <id>] [--project <nom>] [--reconnect-max-ms <ms>]
-  ctb ws attach <projet> --url <http://...> [--token <jeton> | --token-env <VAR>] --dir <dossier> [--state <S>] [--read-only] [--once] [--poll-ms <ms>]
-  ctb ws sh <projet> --url <http://...> [--token <jeton> | --token-env <VAR>] [--state <S>] [--cwd <dossier>] [--timeout-ms <ms>] [--json] -- <commande shell>`;
+const usage = `Usage:
+  ctb ws connect <ws://...|wss://...> [--token-env <VAR>] [--scopes <list>] [--after <id>] [--project <name>] [--reconnect-max-ms <ms>]
+  ctb ws attach <project> --url <http://...> [--token <token> | --token-env <VAR>] --dir <dir> [--state <S>] [--read-only] [--once] [--poll-ms <ms>]
+  ctb ws detach --dir <dir>
+  ctb ws sh <project> --url <http://...> [--token <token> | --token-env <VAR>] [--state <S>] [--cwd <dir>] [--timeout-ms <ms>] [--json] -- <shell command>
+  ctb ws scope <project> --url <http://...> [--token <token> | --token-env <VAR>] [--add <path> ...] [--remove <path> ...] [--tx <id>] [<paths...>]
+  ctb ws sync <project> --url <http://...> [--token <token> | --token-env <VAR>] [--remote <name>] [--source-branch <branch>] [--branch <local>]`;
 
 function resolveMissionToken(tokenOpt: string | undefined, tokenEnvOpt: string | undefined): string {
   if (tokenOpt?.trim()) return tokenOpt.trim();
   const envName = tokenEnvOpt?.trim() || 'CTB_MISSION_TOKEN';
   const fromEnv = process.env[envName]?.trim();
   if (fromEnv) return fromEnv;
-  throw new BenchError(`Jeton de mission requis : passez --token <jeton>, --token-env <VAR> ou définissez ${envName}.`);
+  throw new BenchError(`Mission token required: pass --token <token>, --token-env <VAR>, or set ${envName}.`);
 }
 
 async function runConnect(args: string[]) {
@@ -47,32 +52,32 @@ async function runConnect(args: string[]) {
   });
   const [url] = positionals;
   if (values.help || !url) return console.log(usage);
-  if (!/^wss?:\/\//.test(url)) throw new BenchError(`Adresse WebSocket attendue (ws:// ou wss://) : ${url}.`);
+  if (!/^wss?:\/\//.test(url)) throw new BenchError(`Expected WebSocket URL (ws:// or wss://): ${url}.`);
 
   const settings = apiSettings();
   const tokenEnv = values['token-env'] ?? settings.uplink.tokenEnv;
   const token = tokenEnv ? (process.env[tokenEnv]?.trim() || null) : null;
-  if (tokenEnv && !token) throw new BenchError(`Variable d'environnement absente ou vide : ${tokenEnv}.`);
+  if (tokenEnv && !token) throw new BenchError(`Missing or empty environment variable: ${tokenEnv}.`);
 
   let chosenScopes = settings.uplink.scopes;
   if (values.scopes !== undefined) {
     const rawParts = values.scopes.split(',').map((s) => s.trim()).filter(Boolean);
     const bad = rawParts.filter((s) => !(validScopes as readonly string[]).includes(s));
-    if (bad.length) throw new BenchError(`Portées inconnues : ${bad.join(', ')}. Portées admises : ${validScopes.join(', ')}.`);
+    if (bad.length) throw new BenchError(`Unknown scopes: ${bad.join(', ')}. Allowed scopes: ${validScopes.join(', ')}.`);
     chosenScopes = parseScopesList(values.scopes);
   }
 
   let after: number | null = null;
   if (values.after !== undefined) {
     const n = Number(values.after);
-    if (!Number.isSafeInteger(n) || n < 0) throw new BenchError('--after : entier positif ou nul attendu.');
+    if (!Number.isSafeInteger(n) || n < 0) throw new BenchError('--after must be a non-negative integer.');
     after = n;
   }
 
   let reconnectMaxMs = settings.uplink.reconnectMaxMs;
   if (values['reconnect-max-ms'] !== undefined) {
     const n = Number(values['reconnect-max-ms']);
-    if (!Number.isSafeInteger(n) || n < 50) throw new BenchError('--reconnect-max-ms : entier de 50 ms ou plus attendu.');
+    if (!Number.isSafeInteger(n) || n < 50) throw new BenchError('--reconnect-max-ms must be an integer >= 50.');
     reconnectMaxMs = n;
   }
 
@@ -92,7 +97,7 @@ async function runConnect(args: string[]) {
     reconnectMaxMs,
     log: (line) => console.error(line),
   });
-  console.log(`Uplink WebSocket JSON-RPC 2.0 vers ${url} (portées : ${chosenScopes.join(', ') || 'aucune'})`);
+  console.log(`JSON-RPC 2.0 WebSocket uplink to ${url} (scopes: ${chosenScopes.join(', ') || 'none'})`);
 
   const stop = () => {
     void handle.stop().finally(() => Promise.allSettled([pool.end(), writer.end()]).finally(() => process.exit(0)));
@@ -120,13 +125,13 @@ async function runAttach(args: string[]) {
   if (values.help) return console.log(usage);
   const [project] = positionals;
   if (!project || !values.url || !values.dir) {
-    throw new BenchError('Usage : ctb ws attach <projet> --url <http://...> [--token <jeton>] --dir <dossier> [--state <S>] [--read-only] [--once] [--poll-ms <ms>]');
+    throw new BenchError('Usage: ctb ws attach <project> --url <http://...> [--token <token> | --token-env <VAR>] --dir <dir> [--state <S>] [--read-only] [--once] [--poll-ms <ms>]');
   }
   const token = resolveMissionToken(values.token, values['token-env']);
   let pollMs: number | undefined;
   if (values['poll-ms'] !== undefined) {
     const n = Number(values['poll-ms']);
-    if (!Number.isSafeInteger(n) || n < 25) throw new BenchError('--poll-ms : entier >= 25 attendu.');
+    if (!Number.isSafeInteger(n) || n < 25) throw new BenchError('--poll-ms must be an integer >= 25.');
     pollMs = n;
   }
 
@@ -140,15 +145,15 @@ async function runAttach(args: string[]) {
     once: values.once,
     pollMs,
     onSync: ({ direction, count, state }) => {
-      console.error(`[sync:${direction}] ${count} fichier(s) -> état ${state.slice(0, 12)}`);
+      console.error(`[sync:${direction}] ${count} file(s) -> state ${state.slice(0, 12)}`);
     },
     onError: (err) => {
-      console.error(`[sync:erreur] ${err.message}`);
+      console.error(`[sync:error] ${err.message}`);
     },
   });
 
   console.log(
-    `Workspace ${handle.project} attaché dans ${handle.dir} (${handle.readOnly ? 'lecture seule OS :ro' : 'synchronisation bidirectionnelle'}, rôle ${handle.role}, état ${handle.state.slice(0, 12)}, ${handle.fileCount} fichier(s))`,
+    `Attached workspace ${handle.project} at ${handle.dir} (${handle.readOnly ? 'read-only OS :ro' : 'bidirectional sync'}, role ${handle.role}, state ${handle.state.slice(0, 12)}, ${handle.fileCount} file(s))`,
   );
 
   if (handle.readOnly || values.once) {
@@ -189,14 +194,14 @@ async function runSh(args: string[]) {
   const [project, ...inlineCmd] = positionals;
   const commandTokens = cmdTokens.length ? cmdTokens : inlineCmd;
   if (!project || !values.url || !commandTokens.length) {
-    throw new BenchError('Usage : ctb ws sh <projet> --url <http://...> [--token <jeton>] [--state <S>] [--cwd <dossier>] [--timeout-ms <ms>] [--json] -- <commande>');
+    throw new BenchError('Usage: ctb ws sh <project> --url <http://...> [--token <token> | --token-env <VAR>] [--state <S>] [--cwd <dir>] [--timeout-ms <ms>] [--json] -- <shell command>');
   }
 
   const token = resolveMissionToken(values.token, values['token-env']);
   let timeoutMs: number | undefined;
   if (values['timeout-ms'] !== undefined) {
     const n = Number(values['timeout-ms']);
-    if (!Number.isSafeInteger(n) || n < 100) throw new BenchError('--timeout-ms : entier >= 100 attendu.');
+    if (!Number.isSafeInteger(n) || n < 100) throw new BenchError('--timeout-ms must be an integer >= 100.');
     timeoutMs = n;
   }
 
@@ -220,6 +225,88 @@ async function runSh(args: string[]) {
   process.exitCode = result.exitCode ?? (result.timedOut ? 124 : 1);
 }
 
+async function runScope(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      url: { type: 'string' },
+      token: { type: 'string' },
+      'token-env': { type: 'string' },
+      add: { type: 'string', multiple: true },
+      remove: { type: 'string', multiple: true },
+      tx: { type: 'string' },
+      json: { type: 'boolean' },
+      help: { type: 'boolean' },
+    },
+  });
+  if (values.help) return console.log(usage);
+  const [project, ...extraAdd] = positionals;
+  const scope = [...(values.add ?? []), ...extraAdd];
+  const remove = values.remove ?? [];
+  if (!project || !values.url || (!scope.length && !remove.length)) {
+    throw new BenchError('Usage: ctb ws scope <project> --url <http://...> [--token <token>] [--add <path> ...] [--remove <path> ...] [<paths...>]');
+  }
+  const token = resolveMissionToken(values.token, values['token-env']);
+  const tx = values.tx !== undefined ? Number(values.tx) : undefined;
+  const result = await updateRemoteScope({ project, url: values.url, token, scope, remove, tx });
+  if (values.json) console.log(JSON.stringify(result, null, 2));
+  else console.log(`Scope updated on ${project}: ${(result.declaredScope as string[] | undefined)?.join(', ') || '(unrestricted)'}`);
+}
+
+async function runSync(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      url: { type: 'string' },
+      token: { type: 'string' },
+      'token-env': { type: 'string' },
+      remote: { type: 'string' },
+      'source-branch': { type: 'string' },
+      branch: { type: 'string' },
+      json: { type: 'boolean' },
+      help: { type: 'boolean' },
+    },
+  });
+  if (values.help) return console.log(usage);
+  const [project] = positionals;
+  if (!project || !values.url) {
+    throw new BenchError('Usage: ctb ws sync <project> --url <http://...> [--token <token>] [--remote <name>] [--source-branch <branch>] [--branch <local>]');
+  }
+  const token = resolveMissionToken(values.token, values['token-env']);
+  const result = await syncRemoteBranch({
+    project,
+    url: values.url,
+    token,
+    remote: values.remote,
+    sourceBranch: values['source-branch'],
+    branch: values.branch,
+  });
+  if (values.json) console.log(JSON.stringify(result, null, 2));
+  else console.log(`Workspace ${project} synced (${result.branch}@${String(result.commit).slice(0, 12)}, state ${String(result.state).slice(0, 12)}, updated: ${result.updated ? 'yes' : 'no'})`);
+}
+
+async function runDetach(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      dir: { type: 'string' },
+      help: { type: 'boolean' },
+    },
+  });
+  if (values.help) return console.log(usage);
+  const rawDir = values.dir || positionals[0];
+  if (!rawDir?.trim()) throw new BenchError('Usage: ctb ws detach --dir <dir>');
+  const resolved = path.resolve(rawDir);
+  if (resolved === '/' || resolved === path.parse(resolved).root) {
+    throw new BenchError(`Refused to remove root path: ${resolved}`);
+  }
+  removeReadOnlyDir(resolved);
+  console.log(`Detached and cleaned mirror directory: ${resolved}`);
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const [sub, ...subArgs] = argv;
@@ -229,11 +316,14 @@ async function main() {
   }
   if (sub === 'connect') return runConnect(subArgs);
   if (sub === 'attach') return runAttach(subArgs);
+  if (sub === 'detach') return runDetach(subArgs);
   if (sub === 'sh') return runSh(subArgs);
+  if (sub === 'scope') return runScope(subArgs);
+  if (sub === 'sync') return runSync(subArgs);
   throw new BenchError(usage);
 }
 
 main().catch((error) => {
-  console.error(error instanceof BenchError ? error.message : `Erreur : ${(error as Error).message}`);
+  console.error(error instanceof BenchError ? error.message : `Error: ${(error as Error).message}`);
   process.exit(1);
 });

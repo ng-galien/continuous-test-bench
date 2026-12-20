@@ -13,11 +13,12 @@ import type { Contract } from '../src/config.ts';
 import { buildServer } from '../src/mcp.ts';
 import { keep } from '../src/mission-tools.ts';
 import { observeRepository, stateRef } from '../src/repository.ts';
-import { commitState, layoutOf } from '../src/states.ts';
+import { commitWorkspaceState, layoutOf } from '../src/states.ts';
 import { wsDelete, wsDiff, wsEdit, wsExec, wsGrep, wsList, wsRead, wsWrite } from '../src/workspace-proxy.ts';
 import {
   activeTxStates,
   commitTransaction,
+  extendTransactionScope,
   finishTransaction,
   openTransaction,
   promoteTransaction,
@@ -191,6 +192,21 @@ function makeMemoryPool(projectInfo: { id: number; name: string; dir: string }) 
       }
 
       // workspace_tx updates
+      if (s.startsWith('update workspace_tx set declared_scope = $2')) {
+        const t = txs.get(params[0])!;
+        t.declaredScope = JSON.parse(params[1]);
+        t.state = 'open';
+        t.writerClosedAt = null;
+        t.candidateState = null;
+        t.reviewVerdict = null;
+        t.reviewState = null;
+        t.reviewedBy = null;
+        t.reviewedMissionId = null;
+        t.reviewReason = null;
+        t.reviewedAt = null;
+        t.updatedAt = new Date();
+        return { rows: [] };
+      }
       if (s.startsWith('update workspace_tx set current_state = $2')) {
         const t = txs.get(params[0])!;
         t.currentState = params[1];
@@ -438,11 +454,12 @@ test('cycle complet : exclusion séquentielle, MVCC concurrent, sécurité proxy
   const reviewerTools = Object.keys((buildServer({} as any, { mode: 'mission', mission: makeMission(201, 'reviewer', 'reviewer-1') }) as any)._registeredTools);
   const maintainerTools = Object.keys((buildServer({} as any, { mode: 'mission', mission: makeMission(301, 'maintainer', 'maintainer-1') }) as any)._registeredTools);
 
-  assert.ok(coderTools.includes('ws_edit') && coderTools.includes('ws_exec') && coderTools.includes('tx_commit'));
-  assert.ok(!coderTools.includes('tx_review') && !coderTools.includes('tx_promote') && !coderTools.includes('product_baseline'));
-  assert.ok(reviewerTools.includes('ws_read') && reviewerTools.includes('ws_diff') && reviewerTools.includes('ws_exec') && reviewerTools.includes('tx_review'));
-  assert.ok(!reviewerTools.includes('ws_write') && !reviewerTools.includes('ws_edit') && !reviewerTools.includes('ws_delete') && !reviewerTools.includes('tx_open') && !reviewerTools.includes('tx_commit') && !reviewerTools.includes('tx_promote'));
-  assert.ok(maintainerTools.includes('tx_promote') && maintainerTools.includes('tx_rollback') && maintainerTools.includes('tx_status'));
+  assert.ok(coderTools.includes('tx_open') && coderTools.includes('tx_scope') && coderTools.includes('tx_finish') && coderTools.includes('tx_commit'));
+  assert.ok(!coderTools.some((t) => t.startsWith('ws_')) && !coderTools.includes('tx_review') && !coderTools.includes('tx_promote') && !coderTools.includes('product_baseline'));
+  assert.ok(reviewerTools.includes('tx_status') && reviewerTools.includes('tx_review'));
+  assert.ok(!reviewerTools.some((t) => t.startsWith('ws_')) && !reviewerTools.includes('tx_open') && !reviewerTools.includes('tx_commit') && !reviewerTools.includes('tx_promote'));
+  assert.ok(maintainerTools.includes('tx_promote') && maintainerTools.includes('tx_sync') && maintainerTools.includes('tx_rollback') && maintainerTools.includes('tx_status'));
+  assert.ok(!maintainerTools.some((t) => t.startsWith('ws_')));
 
   // 2. Ouverture T1 par coder-1 + exclusion séquentielle de coder-2 + refus reviewer
   const t1 = await openTransaction(project, coder1, { taskRef: 'TASK-1', scope: ['src/app.js', 'src/new-feature.js'] });
@@ -555,7 +572,7 @@ test('cycle complet : exclusion séquentielle, MVCC concurrent, sécurité proxy
   const { repo } = await layoutOf(project.contract);
   const headCommit = git(appDir, 'rev-parse', 'HEAD');
   assert.equal(committed.commit?.sha, headCommit);
-  assert.equal((await commitState(project.contract, repo!, headCommit)).state, S1Prime);
+  assert.equal((await commitWorkspaceState(project.contract, repo!, headCommit)).state, S1Prime);
   assert.equal(git(appDir, 'log', '-1', '--format=%B', headCommit), 'feat: greeting v2 and new feature');
   assert.equal(git(appDir, 'log', '-1', '--format=%an <%ae>', headCommit), 'Repo Owner <owner@example.com>');
   assert.equal(git(appDir, 'log', '-1', '--format=%cn <%ce>', headCommit), 'Repo Owner <owner@example.com>');
@@ -572,14 +589,26 @@ test('cycle complet : exclusion séquentielle, MVCC concurrent, sécurité proxy
   assert.equal(promoted.commit, headCommit);
   assert.equal(git(appDir, 'rev-parse', 'refs/heads/main'), headCommit);
   assert.equal(git(remoteDir, 'rev-parse', 'refs/heads/main'), headCommit);
-  assert.equal(git(remoteDir, 'rev-parse', 'refs/heads/trunk'), headCommit);
+  assert.deepEqual(promoted.pushedRefs, ['main']);
 
   // 9. Seconde transaction T2 -> édition sale + fichier non suivi -> tx_rollback restaure S1' tout en gardant S2 archivé
   const t2 = await openTransaction(project, coder2, { taskRef: 'TASK-2', scope: ['src/app.js'] });
   assert.equal(t2.baseState, S1Prime);
   await wsEdit(project, coder2, { path: 'src/app.js', oldText: 'hello v2', newText: 'broken edit' });
+  // Un fichier hors de la portée déclarée est refusé dès l'écriture (et non plus seulement au commit, après la relecture).
+  await assert.rejects(() => wsWrite(project, coder2, { path: 'src/dirty.js', content: 'export const broken = true;\n' }), /hors de la portée déclarée/);
+  const widened = await extendTransactionScope(project, coder2, { scope: ['src/dirty.js'] });
+  assert.deepEqual(widened.declaredScope, ['src/app.js', 'src/dirty.js']);
+  assert.equal(widened.operations?.some((op) => op.kind === 'scope'), true);
+  await assert.rejects(() => extendTransactionScope(project, coder2, { scope: ['src/dirty.js'] }), /aucun changement de portée/);
+  await assert.rejects(() => extendTransactionScope(project, coder1, { scope: ['src/x.js'] }), /détenue par/);
   const dirtyWrite = await wsWrite(project, coder2, { path: 'src/dirty.js', content: 'export const broken = true;\n' });
   const S2 = dirtyWrite.state;
+  // Un fichier hors contract.sources mais dans la portée déclarée (ex. doc, test, config) est désormais admis dans S1.
+  await extendTransactionScope(project, coder2, { scope: ['notes.txt'] });
+  const noteWrite = await wsWrite(project, coder2, { path: 'notes.txt', content: 'x\n' });
+  assert.notEqual(noteWrite.state, S2);
+  await wsDelete(project, coder2, { path: 'notes.txt' });
 
   const rolled = await rollbackTransaction(project, coder2, { reason: 'approche abandonnée' });
   assert.equal(rolled.state, 'rolled_back');

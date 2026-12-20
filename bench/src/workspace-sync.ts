@@ -150,6 +150,46 @@ export async function applyWorkspaceDeltas(options: {
   });
 }
 
+export async function updateRemoteScope(options: {
+  url: string;
+  project: string;
+  token: string;
+  scope?: string[];
+  remove?: string[];
+  tx?: number;
+}) {
+  const base = normalizeApiBaseUrl(options.url);
+  const endpoint = `${base}/projects/${encodeURIComponent(options.project)}/ws/scope`;
+  return apiJson<Record<string, unknown>>(endpoint, options.token, {
+    method: 'POST',
+    body: JSON.stringify({
+      ...(options.scope?.length ? { scope: options.scope } : {}),
+      ...(options.remove?.length ? { remove: options.remove } : {}),
+      ...(options.tx !== undefined ? { tx: options.tx } : {}),
+    }),
+  });
+}
+
+export async function syncRemoteBranch(options: {
+  url: string;
+  project: string;
+  token: string;
+  remote?: string;
+  sourceBranch?: string;
+  branch?: string;
+}) {
+  const base = normalizeApiBaseUrl(options.url);
+  const endpoint = `${base}/projects/${encodeURIComponent(options.project)}/ws/sync`;
+  return apiJson<Record<string, unknown>>(endpoint, options.token, {
+    method: 'POST',
+    body: JSON.stringify({
+      ...(options.remote ? { remote: options.remote } : {}),
+      ...(options.sourceBranch ? { sourceBranch: options.sourceBranch } : {}),
+      ...(options.branch ? { branch: options.branch } : {}),
+    }),
+  });
+}
+
 export async function runRemoteShell(options: RemoteShellOptions): Promise<ShellExecResult> {
   const base = normalizeApiBaseUrl(options.url);
   const endpoint = `${base}/projects/${encodeURIComponent(options.project)}/ws/exec`;
@@ -350,8 +390,12 @@ export async function attachWorkspace(options: AttachOptions): Promise<AttachHan
   let inFlight: Promise<{ pushed: number; pulled: number; state: string }> | null = null;
   let timer: NodeJS.Timeout | null = null;
   let watcher: fs.FSWatcher | null = null;
+  let lastErrorMsg: string | null = null;
+  let backoffMs = 0;
+  let backoffUntil = 0;
+  let lastFailedSig: string | null = null;
 
-  const runTick = async (): Promise<{ pushed: number; pulled: number; state: string }> => {
+  const runTick = async (force = false): Promise<{ pushed: number; pulled: number; state: string }> => {
     if (stopped) return { pushed: 0, pulled: 0, state: currentState };
 
     // Recharge les règles `.gitignore` locales à chaque tick pour refléter immédiatement toute édition à chaud.
@@ -388,20 +432,35 @@ export async function attachWorkspace(options: AttachOptions): Promise<AttachHan
     }
 
     if (outgoing.length > 0) {
-      const applied = await applyWorkspaceDeltas({
-        url: options.url,
-        project: options.project,
-        token: options.token,
-        changes: outgoing,
-      });
-      // Suppression d'écho SHA-256 : enregistre immédiatement l'empreinte poussée.
-      for (const [rel, meta] of outgoingMeta) {
-        if (meta === null) known.delete(rel);
-        else known.set(rel, meta);
+      const sig = outgoing.map((c) => `${c.op}:${c.path}:${c.op === 'upsert' ? outgoingMeta.get(c.path)?.sha256 ?? '' : ''}`).join('|');
+      if (!force && lastFailedSig === sig && Date.now() < backoffUntil) {
+        return { pushed: 0, pulled: 0, state: currentState };
       }
-      currentState = applied.state;
-      options.onSync?.({ direction: 'push', count: outgoing.length, state: currentState });
-      return { pushed: outgoing.length, pulled: 0, state: currentState };
+      try {
+        const applied = await applyWorkspaceDeltas({
+          url: options.url,
+          project: options.project,
+          token: options.token,
+          changes: outgoing,
+        });
+        // Suppression d'écho SHA-256 : enregistre immédiatement l'empreinte poussée.
+        for (const [rel, meta] of outgoingMeta) {
+          if (meta === null) known.delete(rel);
+          else known.set(rel, meta);
+        }
+        lastErrorMsg = null;
+        lastFailedSig = null;
+        backoffMs = 0;
+        backoffUntil = 0;
+        currentState = applied.state;
+        options.onSync?.({ direction: 'push', count: outgoing.length, state: currentState });
+        return { pushed: outgoing.length, pulled: 0, state: currentState };
+      } catch (err) {
+        lastFailedSig = sig;
+        backoffMs = backoffMs ? Math.min(backoffMs * 2, 5000) : 250;
+        backoffUntil = Date.now() + backoffMs;
+        throw err;
+      }
     }
 
     // 2. Remote -> Local : vérifie le manifeste distant et rapatrie les fichiers modifiés sur le pod (ex. via `ctb ws sh`).
@@ -514,8 +573,8 @@ export async function attachWorkspace(options: AttachOptions): Promise<AttachHan
     return { pushed: 0, pulled, state: currentState };
   };
 
-  const scheduleTick = (): Promise<{ pushed: number; pulled: number; state: string }> => {
-    const run = runTick().finally(() => {
+  const scheduleTick = (force = false): Promise<{ pushed: number; pulled: number; state: string }> => {
+    const run = runTick(force).finally(() => {
       if (inFlight === run) inFlight = null;
     });
     inFlight = run;
@@ -526,12 +585,18 @@ export async function attachWorkspace(options: AttachOptions): Promise<AttachHan
     if (inFlight) {
       await inFlight.catch(() => {});
     }
-    return scheduleTick();
+    return scheduleTick(true);
   };
 
   const triggerSync = () => {
     if (stopped || inFlight) return;
-    void scheduleTick().catch((err) => options.onError?.(err instanceof Error ? err : new Error(String(err))));
+    void scheduleTick(false).catch((err) => {
+      const e = err instanceof Error ? err : new Error(String(err));
+      if (e.message !== lastErrorMsg) {
+        lastErrorMsg = e.message;
+        options.onError?.(e);
+      }
+    });
   };
 
   if (!options.once) {

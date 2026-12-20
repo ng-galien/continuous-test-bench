@@ -6,7 +6,17 @@ import type { Contract } from './config.ts';
 import { all, one } from './db.ts';
 import type { Role } from './missions.ts';
 import * as repository from './repository.ts';
-import { commitState, compareFiles, layoutOf, observeState, stateRow, workingState, type StateFile } from './states.ts';
+import {
+  commitWorkspaceState,
+  compareFiles,
+  layoutOf,
+  observeWorkspaceState,
+  skipWorktreePaths,
+  stateRow,
+  workingWorkspaceState,
+  type StateFile,
+} from './states.ts';
+import { isGitInternalPath, isSecretWorkspacePath } from './workspace-ignore.ts';
 
 /**
  * Transactions séquentielles de workspace sur tronc unique (trunk + promotion fast-forward vers main).
@@ -433,8 +443,8 @@ export async function openTransaction(
     throw new BenchError(`tx_open : le dossier de travail de ${project.name} n'est pas propre (${status.allEntries.join(', ') || 'modifications en attente'}).`);
   }
 
-  const base = await observeState(project);
-  const headDelivered = await commitState(project.contract, repo, view.commit);
+  const base = await observeWorkspaceState(project);
+  const headDelivered = await commitWorkspaceState(project.contract, repo, view.commit);
   if (headDelivered.state !== base.state) {
     throw new BenchError(`tx_open : l'état du dossier (${base.state.slice(0, 12)}) diffère du commit HEAD (${headDelivered.state.slice(0, 12)}).`);
   }
@@ -470,6 +480,97 @@ export async function openTransaction(
     detail: { tx: txId, taskRef, baseState: base.state, baseCommit: view.commit, branch: view.branch, scope },
   });
   return formatTx((await txById(project.pool, txId))!, await txOperations(project.pool, txId));
+}
+
+/**
+ * Vérifie qu'un chemin du workspace peut être écrit dans la transaction :
+ * - `.git` et les secrets du projet sont toujours interdits ;
+ * - si une portée est déclarée (`declaredScope`), le chemin doit y appartenir (sinon étendre via `tx_scope`).
+ * Tous les fichiers livrables du projet (code, tests, manifests, configs, CSS, SQL, assets, scripts) sont admis
+ * et entrent intégralement dans l'état S1 relu et commité.
+ */
+export function txPathRefusal(contract: Pick<Contract, 'dir' | 'secrets'>, declaredScope: readonly string[], rel: string): string | null {
+  if (isGitInternalPath(rel)) {
+    return `${rel} touche le dossier interne .git (interdit)`;
+  }
+  if (isSecretWorkspacePath(rel, secretsRelPath(contract))) {
+    return `${rel} désigne le fichier de secrets du projet (interdit)`;
+  }
+  if (declaredScope.length && !declaredScope.some((s) => matchesScope(rel, s))) {
+    return `${rel} est hors de la portée déclarée (${declaredScope.join(', ')}) : étendez-la par tx_scope ou ctb ws scope`;
+  }
+  return null;
+}
+
+export function assertTxPath(contract: Pick<Contract, 'dir' | 'secrets'>, tx: Pick<TxRow, 'id' | 'declaredScope'>, rel: string, action: string): void {
+  const refusal = txPathRefusal(contract, tx.declaredScope, rel);
+  if (refusal) throw new BenchError(`${action} : transaction #${tx.id} : ${refusal}.`);
+}
+
+/** Étend (ou ajuste) la portée déclarée d'une transaction ; une relecture déjà rendue tombe, l'état candidat n'étant plus celui relu. */
+export async function extendTransactionScope(
+  project: TxProject,
+  caller: TxCaller,
+  input: { tx?: number; scope?: string[]; remove?: string[] },
+) {
+  await requireTxReady(project.pool);
+  assertRole(caller, ['coder', 'operator'], 'tx_scope');
+  const tx = await resolveTargetTx(project, input.tx);
+  const sameHolder =
+    caller.missionId !== null
+      ? tx.holderMissionId === caller.missionId && tx.holderAgent === caller.agent
+      : tx.holderAgent === caller.agent;
+  if (!sameHolder) throw new BenchError(`tx_scope : la transaction #${tx.id} est détenue par ${tx.holderAgent}, pas par ${caller.agent}.`);
+  if (!writableTxStates.includes(tx.state) && tx.state !== 'reviewing' && tx.state !== 'accepted') {
+    throw new BenchError(`tx_scope : impossible dans l'état ${tx.state}.`);
+  }
+  const added = [...new Set((input.scope ?? []).map((s) => normalizeWorkspacePath(s)))].filter((s) => !tx.declaredScope.includes(s));
+  const removed = [...new Set((input.remove ?? []).map((s) => normalizeWorkspacePath(s)))].filter((s) => tx.declaredScope.includes(s));
+  if (!added.length && !removed.length) throw new BenchError('tx_scope : aucun changement de portée à appliquer.');
+  const removedSet = new Set(removed);
+  const scope = [...tx.declaredScope.filter((s) => !removedSet.has(s)), ...added].sort();
+  const detail = { added, removed, scope, previousState: tx.state };
+  if (typeof (project.pool as any).connect === 'function') {
+    const client = await project.pool.connect();
+    try {
+      await client.query('begin');
+      await client.query(
+        `update workspace_tx
+            set declared_scope = $2, state = 'open', writer_closed_at = null, candidate_state = null,
+                review_verdict = null, review_state = null, reviewed_by = null,
+                reviewed_mission_id = null, review_reason = null, reviewed_at = null, updated_at = now()
+          where id = $1`,
+        [tx.id, JSON.stringify(scope)],
+      );
+      await client.query(
+        `insert into workspace_tx_op (tx_id, kind, actor, mission_id, detail, before_state, after_state)
+         values ($1, $2, $3, $4, $5, $6, $7)`,
+        [tx.id, 'scope', caller.agent, caller.missionId, JSON.stringify(detail), tx.currentState, tx.currentState],
+      );
+      await client.query('commit');
+    } catch (error) {
+      await client.query('rollback').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  } else {
+    await project.pool.query(
+      `update workspace_tx
+          set declared_scope = $2, state = 'open', writer_closed_at = null, candidate_state = null,
+              review_verdict = null, review_state = null, reviewed_by = null,
+              reviewed_mission_id = null, review_reason = null, reviewed_at = null, updated_at = now()
+        where id = $1`,
+      [tx.id, JSON.stringify(scope)],
+    );
+    await recordTxOp(project.pool, tx.id, 'scope', caller, detail, tx.currentState, tx.currentState);
+  }
+  await insertEvent(project.pool, project.id, 'tx-scope', {
+    actor: caller.agent,
+    mission: caller.missionId ?? undefined,
+    detail: { tx: tx.id, added, removed, scope },
+  });
+  return formatTx((await txById(project.pool, tx.id))!, await txOperations(project.pool, tx.id));
 }
 
 /** Vérifie que l'appelant détient la transaction active ouverte en écriture ; rouvre depuis changes_required si besoin. */
@@ -517,18 +618,18 @@ export async function captureTxMutation(
   project: TxProject,
   tx: TxRow,
   caller: TxCaller,
-  kind: 'write' | 'edit' | 'delete' | 'exec',
+  kind: 'write' | 'edit' | 'delete' | 'move' | 'mkdir' | 'exec',
   detail: Record<string, unknown>,
 ) {
   const beforeState = tx.currentState;
-  const after = await observeState(project);
+  const after = await observeWorkspaceState(project);
   await project.pool.query('update workspace_tx set current_state = $2, updated_at = now() where id = $1', [tx.id, after.state]);
   await recordTxOp(project.pool, tx.id, kind, caller, detail, beforeState, after.state);
   return { beforeState, after };
 }
 
-/** Lit l'état d'une transaction (active par défaut, ou désignée par son numéro) avec ses opérations. */
-export async function transactionStatus(project: TxProject, txId?: number) {
+/** Lit l'état d'une transaction (active par défaut, ou désignée par son numéro) avec ses opérations optionnelles. */
+export async function transactionStatus(project: TxProject, txId?: number, options: { includeOperations?: boolean } = {}) {
   await requireTxReady(project.pool);
   const tx = txId !== undefined ? await txById(project.pool, txId) : await activeTxForProject(project.pool, project.id);
   if (tx && tx.projectId !== project.id) throw new BenchError(`Transaction #${tx.id} : appartient au projet ${tx.project}, pas à ${project.name}.`);
@@ -537,8 +638,14 @@ export async function transactionStatus(project: TxProject, txId?: number) {
     const latest = await one<TxRow>(project.pool, `${selectTx} where t.project_id = $1 order by t.id desc limit 1`, [project.id]);
     return { project: project.name, active: null, latest: latest ? formatTx(latest) : null };
   }
-  const ops = await txOperations(project.pool, tx.id);
-  return { project: project.name, active: activeTxStates.includes(tx.state) ? formatTx(tx, ops) : null, transaction: formatTx(tx, ops) };
+  const ops = options.includeOperations === false ? undefined : await txOperations(project.pool, tx.id);
+  const summary = formatTx(tx);
+  const detailed = ops ? formatTx(tx, ops) : summary;
+  return {
+    project: project.name,
+    active: activeTxStates.includes(tx.state) ? detailed : null,
+    transaction: activeTxStates.includes(tx.state) ? summary : detailed,
+  };
 }
 
 /** Liste les transactions d'un projet, les plus récentes d'abord. */
@@ -588,7 +695,13 @@ export async function finishTransaction(project: TxProject, caller: TxCaller, in
   const status = await gitProjectStatus(project.contract.dir, repo.prefix, secretsRelPath(project.contract));
   if (status.unmerged.length) throw new BenchError(`tx_finish : conflits Git en cours : ${status.unmerged.join(', ')}.`);
 
-  const candidate = await observeState(project);
+  const changed = [...new Set([...status.added, ...status.modified, ...status.removed, ...status.untracked])];
+  const refused = changed.map((rel) => txPathRefusal(project.contract, tx.declaredScope, rel)).filter((r): r is string => r !== null);
+  if (refused.length) {
+    throw new BenchError(`tx_finish : la transaction #${tx.id} touche des fichiers que l'état relu ne porterait pas ou que le commit refuserait : ${refused.join(' ; ')}.`);
+  }
+
+  const candidate = await observeWorkspaceState(project);
   const baseRow = await stateRow(project.pool, project.id, tx.baseState);
   const announcedVsWritten = computeAnnouncedVsWritten(
     tx.declaredScope,
@@ -719,26 +832,20 @@ export async function commitTransaction(project: TxProject, caller: TxCaller, in
     throw new BenchError(`tx_commit : conflits Git présents : ${status.unmerged.join(', ')}.`);
   }
 
-  const nowObserved = await observeState(project);
+  const nowObserved = await observeWorkspaceState(project);
   if (nowObserved.state !== tx.candidateState) {
+    const candidateRow = await stateRow(project.pool, project.id, tx.candidateState).catch(() => null);
+    const drift = candidateRow ? compareFiles(candidateRow.files, nowObserved.files) : null;
+    const drifted = drift ? [...drift.added, ...drift.modified, ...drift.removed] : [];
+    const detail = drifted.length ? ` (fichiers modifiés/ajoutés : ${drifted.join(', ')})` : '';
     throw new BenchError(
-      `tx_commit : le workspace (${nowObserved.state.slice(0, 12)}) a changé après la relecture de S1 (${tx.candidateState.slice(0, 12)}). Relancez tx_finish et une nouvelle relecture.`,
+      `tx_commit : le workspace (${nowObserved.state.slice(0, 12)}) a changé après la relecture de S1 (${tx.candidateState.slice(0, 12)})${detail}. Relancez tx_finish et une nouvelle relecture.`,
     );
   }
 
   // Garde sur les fichiers non suivis :
-  // - quand une portée est déclarée (`declaredScope`), tout fichier non suivi créé nativement
-  //   (POSIX, Python, `ctb ws attach`, `ctb ws sh`, `ws_write`) dans cette portée déclarée est accepté
-  //   (hors secrets, `.git`, liens symboliques et fichiers ignorés), tandis que tout fichier hors portée est refusé ;
-  // - sans portée déclarée, seuls les fichiers créés par opération `write` restent admis.
-  const writeOps = tx.declaredScope.length === 0
-    ? await all<{ detail: { path?: string } }>(
-        project.pool,
-        `select detail from workspace_tx_op where tx_id = $1 and kind = 'write'`,
-        [tx.id],
-      )
-    : [];
-  const createdByWrite = new Set(writeOps.map((o) => o.detail?.path).filter((p): p is string => typeof p === 'string'));
+  // - tout fichier non suivi hors `.git`, secrets, liens symboliques et règles `.gitignore` (déjà filtrées par Git)
+  //   est admis s'il appartient à `declaredScope` (ou sans restriction de portée quand `declaredScope` est vide).
   const realRoot = fs.realpathSync(project.contract.dir);
   const unauthorizedUntracked = status.untracked.filter((u) => {
     let norm: string;
@@ -754,7 +861,7 @@ export async function commitTransaction(project: TxProject, caller: TxCaller, in
     if (tx.declaredScope.length > 0) {
       return !tx.declaredScope.some((s) => matchesScope(norm, s));
     }
-    return !createdByWrite.has(norm);
+    return false;
   });
   if (unauthorizedUntracked.length) {
     throw new BenchError(
@@ -781,7 +888,7 @@ export async function commitTransaction(project: TxProject, caller: TxCaller, in
   await repository.git(project.contract.dir, [...identityArgs, 'commit', '-m', headline]);
 
   const newHead = (await repository.git(project.contract.dir, ['rev-parse', 'HEAD'])).trim();
-  const delivered = await commitState(project.contract, repo, newHead);
+  const delivered = await commitWorkspaceState(project.contract, repo, newHead);
   const afterView = await repository.observeRepository(project.contract.dir);
   if (delivered.state !== tx.candidateState || !afterView.repository || !afterView.clean) {
     await repository.git(project.contract.dir, ['reset', '--soft', tx.baseCommit]).catch(() => {});
@@ -840,20 +947,41 @@ export async function rollbackTransaction(
     if (!sameHolder) throw new BenchError(`tx_rollback : la transaction #${tx.id} est détenue par ${tx.holderAgent}, pas par ${caller.agent}.`);
   }
 
-  const archived = await observeState(project);
-  const { repo, layout } = await layoutOf(project.contract);
+  const archived = await observeWorkspaceState(project);
+  const { repo } = await layoutOf(project.contract);
   if (!repo) throw new BenchError(`tx_rollback : dépôt Git introuvable pour ${project.name}.`);
 
-  if (!repo.prefix) {
-    await repository.git(repo.root, ['reset', '--hard', tx.baseCommit]);
-    await repository.git(repo.root, ['clean', '-fd']);
-  } else {
-    await repository.git(repo.root, ['reset', tx.baseCommit, '--', repo.prefix]);
-    await repository.git(repo.root, ['checkout', tx.baseCommit, '--', repo.prefix]);
-    await repository.git(repo.root, ['clean', '-fd', '--', repo.prefix]);
+  // Préserve les fichiers marqués `--skip-worktree` (ex. réécritures Kubernetes de `bench/contract.json`).
+  const skippedPaths = [...(await skipWorktreePaths(project.contract.dir))];
+  const savedSkipped = new Map<string, Buffer>();
+  for (const repoRel of skippedPaths) {
+    const abs = path.join(repo.root, repoRel);
+    if (fs.existsSync(abs)) savedSkipped.set(repoRel, fs.readFileSync(abs));
+    await repository.git(repo.root, ['update-index', '--no-skip-worktree', '--', repoRel]).catch(() => {});
   }
 
-  const restored = workingState(project.contract, layout);
+  try {
+    if (!repo.prefix) {
+      await repository.git(repo.root, ['reset', '--hard', tx.baseCommit]);
+      await repository.git(repo.root, ['clean', '-fd']);
+    } else {
+      await repository.git(repo.root, ['reset', tx.baseCommit, '--', repo.prefix]);
+      await repository.git(repo.root, ['checkout', tx.baseCommit, '--', repo.prefix]);
+      await repository.git(repo.root, ['clean', '-fd', '--', repo.prefix]);
+    }
+  } finally {
+    for (const repoRel of skippedPaths) {
+      const saved = savedSkipped.get(repoRel);
+      if (saved !== undefined) {
+        const abs = path.join(repo.root, repoRel);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, saved);
+      }
+      await repository.git(repo.root, ['update-index', '--skip-worktree', '--', repoRel]).catch(() => {});
+    }
+  }
+
+  const restored = await workingWorkspaceState(project.contract, repo);
   const afterView = await repository.observeRepository(project.contract.dir);
   if (restored.state !== tx.baseState || !afterView.repository || !afterView.clean) {
     throw new BenchError(
@@ -950,7 +1078,7 @@ export async function promoteTransaction(
   } catch {
     throw new BenchError(`tx_promote : le commit ${commitSha.slice(0, 12)} n'est pas ancêtre de ${tx.baseBranch}.`);
   }
-  const delivered = await commitState(project.contract, repo, commitSha);
+  const delivered = await commitWorkspaceState(project.contract, repo, commitSha);
   if (delivered.state !== tx.commitTree) {
     throw new BenchError(`tx_promote : l'état livré par ${commitSha.slice(0, 12)} (${delivered.state.slice(0, 12)}) diffère de l'état attesté (${tx.commitTree!.slice(0, 12)}).`);
   }
@@ -997,11 +1125,9 @@ export async function promoteTransaction(
       .then((s) => s.trim())
       .catch(() => '');
     if (!remoteUrl) throw new BenchError(`tx_promote : remote Git « ${remote} » introuvable.`);
-    const refsToPush = tx.baseBranch !== targetBranch
-      ? [`${baseRef}:${baseRef}`, `${targetRef}:${targetRef}`]
-      : [`${targetRef}:${targetRef}`];
-    await repository.git(repo.root, ['push', remote, ...refsToPush]);
-    pushedRefs = tx.baseBranch !== targetBranch ? [tx.baseBranch, targetBranch] : [targetBranch];
+    // Pousse uniquement la branche cible (`targetBranch`), sans créer de branche `trunk` parasite sur le remote.
+    await repository.git(repo.root, ['push', remote, `${targetRef}:${targetRef}`]);
+    pushedRefs = [targetBranch];
   }
 
   await project.pool.query(
@@ -1037,6 +1163,99 @@ export async function promoteTransaction(
     pushed: shouldPush,
     remote: shouldPush ? remote : null,
     pushedRefs,
+  };
+}
+
+/**
+ * Synchronise la branche locale du workspace (`trunk` par défaut) par fast-forward strict depuis un remote Git
+ * (ex. `origin/bootstrap` ou `origin/main`) lorsqu'aucune transaction n'est active et que le dossier est propre.
+ * Préserve les fichiers `--skip-worktree` (ex. réécritures Kubernetes de `bench/contract.json`).
+ */
+export async function syncTransactionBranch(
+  project: TxProject,
+  caller: TxCaller,
+  input: { remote?: string; sourceBranch?: string; branch?: string } = {},
+) {
+  await requireTxReady(project.pool);
+  assertRole(caller, ['coder', 'maintainer', 'operator'], 'tx_sync');
+  const existing = await activeTxForProject(project.pool, project.id);
+  if (existing) {
+    throw new BenchError(
+      `tx_sync : impossible pendant la transaction active #${existing.id} (état ${existing.state}, détenue par ${existing.holderAgent}).`,
+    );
+  }
+  const remote = assertRemoteName(input.remote ?? 'origin');
+  const localBranch = assertBranchName(input.branch ?? 'trunk', 'branche locale');
+  const sourceBranch = assertBranchName(input.sourceBranch ?? (process.env.CTB_GIT_BRANCH || 'main'), 'branche distante');
+
+  const repo = await repository.repositoryOf(project.contract.dir);
+  if (!repo) throw new BenchError(`tx_sync : dépôt Git introuvable pour ${project.name}.`);
+  const view = await repository.observeRepository(project.contract.dir);
+  if (!view.repository || !view.commit) throw new BenchError(`tx_sync : dépôt Git sans commit courant pour ${project.name}.`);
+  if (view.branch !== localBranch) {
+    throw new BenchError(`tx_sync : branche attendue « ${localBranch} », branche courante « ${view.branch ?? 'tête détachée'} ».`);
+  }
+  if (!view.clean) {
+    throw new BenchError(`tx_sync : le dossier de travail de ${project.name} n'est pas propre.`);
+  }
+  const remoteUrl = await repository
+    .git(repo.root, ['config', '--get', `remote.${remote}.url`])
+    .then((s) => s.trim())
+    .catch(() => '');
+  if (!remoteUrl) throw new BenchError(`tx_sync : remote Git « ${remote} » introuvable.`);
+
+  await repository.git(repo.root, ['fetch', '-q', remote, sourceBranch]);
+  const fetchHead = (await repository.git(repo.root, ['rev-parse', 'FETCH_HEAD'])).trim();
+  const previousCommit = view.commit;
+
+  if (fetchHead !== previousCommit) {
+    const canFf = await repository
+      .git(repo.root, ['merge-base', '--is-ancestor', previousCommit, fetchHead])
+      .then(() => true, () => false);
+    if (!canFf) {
+      throw new BenchError(
+        `tx_sync : la branche locale ${localBranch} (${previousCommit.slice(0, 12)}) n'est pas ancêtre de ${remote}/${sourceBranch} (${fetchHead.slice(0, 12)}) ; promouvez vos commits ou résolvez la divergence.`,
+      );
+    }
+
+    const skippedPaths = [...(await skipWorktreePaths(project.contract.dir))];
+    const savedSkipped = new Map<string, Buffer>();
+    for (const repoRel of skippedPaths) {
+      const abs = path.join(repo.root, repoRel);
+      if (fs.existsSync(abs)) savedSkipped.set(repoRel, fs.readFileSync(abs));
+      await repository.git(repo.root, ['update-index', '--no-skip-worktree', '--', repoRel]).catch(() => {});
+      await repository.git(repo.root, ['checkout', '-q', '--', repoRel]).catch(() => {});
+    }
+    try {
+      await repository.git(repo.root, ['merge', '--ff-only', fetchHead]);
+    } finally {
+      for (const repoRel of skippedPaths) {
+        const saved = savedSkipped.get(repoRel);
+        if (saved !== undefined) {
+          const abs = path.join(repo.root, repoRel);
+          fs.mkdirSync(path.dirname(abs), { recursive: true });
+          fs.writeFileSync(abs, saved);
+        }
+        await repository.git(repo.root, ['update-index', '--skip-worktree', '--', repoRel]).catch(() => {});
+      }
+    }
+  }
+
+  const observed = await observeWorkspaceState(project);
+  await insertEvent(project.pool, project.id, 'tx-synced', {
+    actor: caller.agent,
+    mission: caller.missionId ?? undefined,
+    detail: { remote, sourceBranch, branch: localBranch, previousCommit, commit: fetchHead, state: observed.state, updated: fetchHead !== previousCommit },
+  });
+  return {
+    project: project.name,
+    remote,
+    sourceBranch,
+    branch: localBranch,
+    previousCommit,
+    commit: fetchHead,
+    state: observed.state,
+    updated: fetchHead !== previousCommit,
   };
 }
 
