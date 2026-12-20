@@ -96,10 +96,15 @@ dist/src/cross-project.js
 dist/src/daemon.js
 dist/src/db.js
 dist/src/designation.js
+dist/src/display/balance.js
 dist/src/display/config.js
+dist/src/display/conformance.js
+dist/src/display/geometry.js
+dist/src/display/lists.js
 dist/src/display/rules.js
 dist/src/display/snapshot.js
 dist/src/display/sweep.js
+dist/src/display/unity.js
 dist/src/doctor.js
 dist/src/driver.js
 dist/src/engine.js

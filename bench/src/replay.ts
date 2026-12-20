@@ -10,7 +10,8 @@ import { hiddenValues, hideIn, loadSecrets, sensitiveNames, type HttpAction } fr
 export { withTimeout } from './common.ts';
 import { keepScreens, saveScreen } from './journey-description.ts';
 import { activeReference, BenchError, withTimeout, capturedNames, generateValues, journeyByName, saveDisplay, saveStep, sleep, substitute, type ChangedFile, type RunDefect } from './common.ts';
-import type { DisplayConfig } from './display/config.ts';
+import { resolveRules, type DisplayConfig } from './display/config.ts';
+import { evaluateComponentSizeConsistency, evaluateComponentUnity, type SnapshotView, type UnityMeasure } from './display/unity.ts';
 import { httpStepView, plumbing, serverFunctions } from './thread.ts';
 import * as designation from './designation.ts';
 import { groupDefects, groupDeviations, zoneGroups } from './response.ts';
@@ -159,6 +160,8 @@ export async function replay(
     const deviations: (Deviation & { id?: number; step: number; action: string; traceId: string; changedFunctions: unknown[] })[] = [];
     const volatile: { step: number; measure: string; rules: string[]; reference: string; observed: string }[] = [];
     const displayed: RunDefect[] = [];
+    const unityMeasures: UnityMeasure[] = [];
+    const snapshotViews: SnapshotView[] = [];
     const executed: StepCoverage[] = [];
     let outcome: 'clean' | 'deviations' | 'failed' | 'interrupted' | 'error' = 'clean';
     const earlierChanged: { file: string; function: string; lines: number[]; step: number }[] = [];
@@ -272,6 +275,12 @@ export async function replay(
         if (step.measures.http) Object.assign(values, step.measures.http.captured);
         const measured = display && tab.display ? await tab.display(display) : undefined;
         const defects = await saveDisplay(b.pool, capture!.id, ref.ordinal, measured);
+        if (measured?.unityMeasures?.length) {
+          for (const m of measured.unityMeasures) unityMeasures.push({ ...m, view: `pas ${ref.ordinal}` });
+        }
+        if (measured?.snapshots?.length) {
+          for (const sv of measured.snapshots) snapshotViews.push({ view: `pas ${ref.ordinal}`, ...sv });
+        }
         if (nominal && tab.shot) {
           // Une copie ou une écriture d'écran manquée laisse le rejeu aller à son résultat.
           const shot = await withTimeout(tab.shot(), 8000).catch(() => null);
@@ -281,10 +290,11 @@ export async function replay(
         compared++;
         for (const d of hideIn([...comparison.deviations, ...breaches], hidden)) deviations.push({ ...base, ...d });
         const stepDeviations = comparison.deviations.length + breaches.length;
+        const stepErrors = defects.filter((d) => d.severity !== 'indicator').length;
         for (const d of defects) displayed.push({ step: ref.ordinal, action: base.action, ...d, changedFunctions });
         b.live.stepEnd(live, ref.ordinal, {
           ...stepFacts,
-          state: stepDeviations || defects.length ? 'écarts' : 'fait',
+          state: stepDeviations || stepErrors ? 'écarts' : 'fait',
           deviations: stepDeviations,
           display: defects,
           ...(httpAction
@@ -329,7 +339,63 @@ export async function replay(
         outcome = 'interrupted';
         error = interruption;
       }
-      b.live.end(live, { outcome: outcome === 'clean' && (deviations.length || displayed.length) ? 'deviations' : outcome, error });
+      if (display && outcome !== 'interrupted' && !(outcome === 'error' && (!compared || unreachable))) {
+        const resolvedDisplay = resolveRules(display);
+        const unityRule = resolvedDisplay.find((r) => r.rule.id === 'component-unity' && r.enabled);
+        if (unityRule && unityMeasures.length) {
+          for (let i = displayed.length - 1; i >= 0; i--) {
+            if (displayed[i].rule === 'component-unity') displayed.splice(i, 1);
+          }
+          for (const uf of evaluateComponentUnity(unityMeasures, display.exceptions, unityRule.severity)) {
+            displayed.push({
+              step: 0,
+              action: 'vues comparées',
+              rule: uf.rule,
+              title: uf.title,
+              width: uf.width,
+              input: uf.touch ? 'doigt' : 'souris',
+              element: uf.element,
+              label: uf.label,
+              value: uf.value,
+              expected: uf.expected,
+              ...(uf.detail ? { detail: uf.detail } : {}),
+              ...(uf.severity === 'indicator' ? { severity: uf.severity } : {}),
+              changedFunctions: [],
+            });
+          }
+        }
+        const sizeRule = resolvedDisplay.find((r) => r.rule.id === 'component-size-consistency' && r.enabled);
+        if (sizeRule && snapshotViews.length) {
+          const sp = sizeRule.params(false);
+          for (const sf of evaluateComponentSizeConsistency(
+            snapshotViews,
+            {
+              ...(typeof sp.tolerance === 'number' ? { tolerance: sp.tolerance } : {}),
+              ...(typeof sp.minimumViews === 'number' ? { minimumViews: sp.minimumViews } : {}),
+              ...(typeof sp.maximumControlHeight === 'number' ? { maximumControlHeight: sp.maximumControlHeight } : {}),
+            },
+            sizeRule.severity,
+          )) {
+            displayed.push({
+              step: 0,
+              action: 'vues comparées',
+              rule: sf.rule,
+              title: sf.title,
+              width: sf.width,
+              input: sf.touch ? 'doigt' : 'souris',
+              element: sf.element,
+              label: sf.label,
+              value: sf.value,
+              expected: sf.expected,
+              ...(sf.detail ? { detail: sf.detail } : {}),
+              ...(sf.severity === 'indicator' ? { severity: sf.severity } : {}),
+              changedFunctions: [],
+            });
+          }
+        }
+      }
+      const hasDisplayErrors = displayed.some((d) => d.severity !== 'indicator');
+      b.live.end(live, { outcome: outcome === 'clean' && (deviations.length || hasDisplayErrors) ? 'deviations' : outcome, error });
       b.active.delete(run!.id);
       if (trigger === 'agent' && !b.changeRunning) b.status = { phase: b.active.size ? b.status.phase : 'au repos', since: new Date() };
       await publishState(b);
@@ -341,7 +407,7 @@ export async function replay(
       volatile.length = 0;
       displayed.length = 0;
     }
-    if (outcome === 'clean' && (deviations.length || displayed.length)) outcome = 'deviations';
+    if (outcome === 'clean' && (deviations.length || displayed.some((d) => d.severity !== 'indicator'))) outcome = 'deviations';
     if (deviations.length) {
       // Un seul insert, lignes dans l'ordre des écarts : les numéros attribués croissent dans cet ordre.
       const ids = await all<{ id: number }>(
@@ -630,6 +696,8 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   if (frames) b.live.attach(live, frames);
   const display = tab.kind === 'browser' ? loadDisplay(b.contract) : null;
   const displayed: RunDefect[] = [];
+  const unityMeasures: UnityMeasure[] = [];
+  const snapshotViews: SnapshotView[] = [];
   const deviations: any[] = [];
   const volatile: Record<string, number> = {};
   const changedFiles = await designation.sinceCapture(b, captureId);
@@ -686,10 +754,17 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
       for (const v of comparison.volatileIgnored) for (const rule of v.rules) volatile[rule] = (volatile[rule] || 0) + 1;
       const measured = display && tab.display ? await tab.display(display) : undefined;
       const defects = (measured?.findings ?? []).map(({ touch, ...f }) => ({ ...f, input: touch ? ('doigt' as const) : ('souris' as const) }));
+      if (measured?.unityMeasures?.length) {
+        for (const m of measured.unityMeasures) unityMeasures.push({ ...m, view: `pas ${ref.ordinal}` });
+      }
+      if (measured?.snapshots?.length) {
+        for (const sv of measured.snapshots) snapshotViews.push({ view: `pas ${ref.ordinal}`, ...sv });
+      }
       for (const d of defects) displayed.push({ step: ref.ordinal, action: base.action, ...d, changedFunctions: base.changedFunctions });
+      const stepErrors = defects.filter((d) => d.severity !== 'indicator').length;
       b.live.stepEnd(live, ref.ordinal, {
         ...stepFacts,
-        state: found.length || defects.length ? 'écarts' : 'fait',
+        state: found.length || stepErrors ? 'écarts' : 'fait',
         deviations: found.length,
         display: defects,
         ...(httpAction
@@ -702,10 +777,65 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
     error = (e as Error).message;
     throw e;
   } finally {
-    b.live.end(live, { outcome: outcome === 'clean' && (deviations.length || displayed.length) ? 'deviations' : outcome, error });
+    if (display) {
+      const resolvedDisplay = resolveRules(display);
+      const unityRule = resolvedDisplay.find((r) => r.rule.id === 'component-unity' && r.enabled);
+      if (unityRule && unityMeasures.length) {
+        for (let i = displayed.length - 1; i >= 0; i--) {
+          if (displayed[i].rule === 'component-unity') displayed.splice(i, 1);
+        }
+        for (const uf of evaluateComponentUnity(unityMeasures, display.exceptions, unityRule.severity)) {
+          displayed.push({
+            step: 0,
+            action: 'vues comparées',
+            rule: uf.rule,
+            title: uf.title,
+            width: uf.width,
+            input: uf.touch ? 'doigt' : 'souris',
+            element: uf.element,
+            label: uf.label,
+            value: uf.value,
+            expected: uf.expected,
+            ...(uf.detail ? { detail: uf.detail } : {}),
+            ...(uf.severity === 'indicator' ? { severity: uf.severity } : {}),
+            changedFunctions: [],
+          });
+        }
+      }
+      const sizeRule = resolvedDisplay.find((r) => r.rule.id === 'component-size-consistency' && r.enabled);
+      if (sizeRule && snapshotViews.length) {
+        const sp = sizeRule.params(false);
+        for (const sf of evaluateComponentSizeConsistency(
+          snapshotViews,
+          {
+            ...(typeof sp.tolerance === 'number' ? { tolerance: sp.tolerance } : {}),
+            ...(typeof sp.minimumViews === 'number' ? { minimumViews: sp.minimumViews } : {}),
+            ...(typeof sp.maximumControlHeight === 'number' ? { maximumControlHeight: sp.maximumControlHeight } : {}),
+          },
+          sizeRule.severity,
+        )) {
+          displayed.push({
+            step: 0,
+            action: 'vues comparées',
+            rule: sf.rule,
+            title: sf.title,
+            width: sf.width,
+            input: sf.touch ? 'doigt' : 'souris',
+            element: sf.element,
+            label: sf.label,
+            value: sf.value,
+            expected: sf.expected,
+            ...(sf.detail ? { detail: sf.detail } : {}),
+            ...(sf.severity === 'indicator' ? { severity: sf.severity } : {}),
+            changedFunctions: [],
+          });
+        }
+      }
+    }
+    b.live.end(live, { outcome: outcome === 'clean' && (deviations.length || displayed.some((d) => d.severity !== 'indicator')) ? 'deviations' : outcome, error });
     await withTimeout(tab.close(), 3000).catch(() => {});
   }
-  if (outcome === 'clean' && (deviations.length || displayed.length)) outcome = 'deviations';
+  if (outcome === 'clean' && (deviations.length || displayed.some((d) => d.severity !== 'indicator'))) outcome = 'deviations';
   designation.settleDesignations(b.contract, deviations, changedFiles);
   const groups = zoneGroups(groupDeviations(deviations, b.rules)).map(({ ids, traceIds, ...g }: any) => g);
   return {

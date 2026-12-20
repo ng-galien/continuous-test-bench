@@ -15,6 +15,8 @@ export type Defect = {
   image?: { id: number; width: number; height: number };
   /** Pas où le même défaut se répète (rubrique Parcours). */
   steps?: number[];
+  /** Sévérité : error (défaut) ou indicator (informatif). */
+  severity?: 'error' | 'indicator';
 };
 
 /** Règles d'affichage vues dans les défauts montrés, pour leur fiche : largeurs, valeur attendue, éléments et pas. */
@@ -46,7 +48,7 @@ export function defectsHtml(defects: Defect[], h: Helpers): string {
         ? list
             .map((d, i) =>
               d.box && d.box.y < image.height
-                ? `<i class="dp-box" style="left:${pct(d.box.x, image.width)};top:${pct(d.box.y, image.height)};width:${pct(Math.max(d.box.w, 2), image.width)};height:${pct(Math.max(d.box.h, 2), image.height)}"><b>${i + 1}</b></i>`
+                ? `<i class="dp-box" style="left:${pct(d.box.x, image.width)};top:${pct(d.box.y, image.height)};width:${pct(Math.max(d.box.w, 2), image.width)};height:${pct(Math.max(d.box.h, 2), image.height)}${d.severity === 'indicator' ? ';border-color:var(--blue)' : ''}"><b${d.severity === 'indicator' ? ' style="background:var(--blue)"' : ''}>${i + 1}</b></i>`
                 : '',
             )
             .join('')
@@ -58,7 +60,7 @@ export function defectsHtml(defects: Defect[], h: Helpers): string {
         .map(
           (d, i) => `<li class="dp-row">
         <span class="dp-n num">${i + 1}</span>
-        <span class="dp-main"><span class="dp-head" data-card="regle|${esc(d.rule)}" tabindex="0">${tag(d.title, 'red')}<span class="mono faint">${esc(d.rule)}</span></span>
+        <span class="dp-main"><span class="dp-head" data-card="regle|${esc(d.rule)}" tabindex="0">${tag(d.title, d.severity === 'indicator' ? 'blue' : 'red')}${d.severity === 'indicator' ? tag('indicateur', 'blue') : ''}<span class="mono faint">${esc(d.rule)}</span></span>
         <span class="dp-el mono">${esc(d.element)}${d.label ? ` <span class="faint">« ${esc(d.label)} »</span>` : ''}</span>
         <span class="dp-val">mesuré <b>${esc(d.value)}</b> · attendu ${esc(d.expected)}${d.detail ? ` <span class="faint">${esc(d.detail)}</span>` : ''}</span>
         ${d.steps ? `<span class="faint">pas ${d.steps.join(', ')}</span>` : ''}</span>

@@ -274,15 +274,19 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       if (m?.role === 'coder' && typeof created?.proposal === 'number') {
         const defects = await one<{ n: number }>(
           owner.pool,
-          `select coalesce(sum(
-             case
-               when jsonb_typeof(cs.display) = 'array' then jsonb_array_length(cs.display)
-               when jsonb_typeof(cs.display -> 'defects') = 'array' then jsonb_array_length(cs.display -> 'defects')
-               else 0
-             end
-           ), 0)::int as n
-             from proposal p join capture_step cs on cs.capture_id = p.capture_id
-            where p.id = $1 and cs.display is not null`,
+          `select count(*)::int as n
+             from proposal p
+             join capture_step cs on cs.capture_id = p.capture_id
+             cross join lateral jsonb_array_elements(
+               case
+                 when jsonb_typeof(cs.display) = 'array' then cs.display
+                 when jsonb_typeof(cs.display -> 'defects') = 'array' then cs.display -> 'defects'
+                 else '[]'::jsonb
+               end
+             ) as d
+            where p.id = $1
+              and cs.display is not null
+              and coalesce(d ->> 'severity', 'error') <> 'indicator'`,
           [created.proposal],
         );
         if ((defects?.n ?? 0) === 0) {
@@ -416,15 +420,19 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       if (m?.role === 'coder' && typeof created?.proposal === 'number') {
         const defects = await one<{ n: number }>(
           owner.pool,
-          `select coalesce(sum(
-             case
-               when jsonb_typeof(cs.display) = 'array' then jsonb_array_length(cs.display)
-               when jsonb_typeof(cs.display -> 'defects') = 'array' then jsonb_array_length(cs.display -> 'defects')
-               else 0
-             end
-           ), 0)::int as n
-             from run r join capture_step cs on cs.capture_id = r.capture_id
-            where r.id = $1 and cs.display is not null`,
+          `select count(*)::int as n
+             from run r
+             join capture_step cs on cs.capture_id = r.capture_id
+             cross join lateral jsonb_array_elements(
+               case
+                 when jsonb_typeof(cs.display) = 'array' then cs.display
+                 when jsonb_typeof(cs.display -> 'defects') = 'array' then cs.display -> 'defects'
+                 else '[]'::jsonb
+               end
+             ) as d
+            where r.id = $1
+              and cs.display is not null
+              and coalesce(d ->> 'severity', 'error') <> 'indicator'`,
           [a.run],
         );
         if ((defects?.n ?? 0) === 0) {

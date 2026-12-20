@@ -1,9 +1,19 @@
 import type { Box, Snapshot, SnapshotElement } from './snapshot.ts';
+import { unityRules } from './unity.ts';
+import { listRules } from './lists.ts';
+import { balanceRules } from './balance.ts';
+import { conformanceDisplayRules } from './conformance.ts';
 
 /** Règles d'affichage : chacune s'évalue sur le relevé d'une page à une largeur, avec ses paramètres résolus pour cette largeur. */
 
 export type Input = 'all' | 'touch' | 'pointer';
-export type Params = Record<string, number | string>;
+export type DesignWhen = 'all' | 'touch' | 'pointer' | 'finger' | 'mouse' | 'pointer-wide';
+export type Severity = 'error' | 'indicator';
+export type RuleFamily = 'sizing' | 'lists' | 'balance' | 'conformance' | 'unity';
+export type RuleMode = 'snapshot' | 'page' | 'cross-view';
+export type ParamScalar = number | string | boolean;
+export type Params = Record<string, unknown>;
+
 /** Résultat d'une règle : élément en défaut (-1 : la page), valeur mesurée, valeur attendue. */
 export type Hit = {
   index: number;
@@ -12,11 +22,124 @@ export type Hit = {
   detail?: string;
   other?: number;
   box?: Box;
-  /** Élément relevé hors de la liste des éléments (valeur de référence). */
+  severity?: Severity;
+  /** Élément relevé hors de la liste des éléments (valeur de référence, conformité, unité). */
   element?: { key: string; label: string; except: number[] };
 };
+
+export type DesignVariant = { name: string; label: string; expected: string; source?: string };
+export type DesignSource = { doc: string; page?: string | number; element?: string };
+export type DesignDecision = { date: string; words: string };
+
 /** Valeur de référence du design déclarée par le projet. */
-export type DesignEntry = { name: string; selector: string; property: string; expected: string; input?: Input };
+export type DesignEntry = {
+  name: string;
+  component?: string;
+  selector: string;
+  pseudo?: string;
+  property: string;
+  expected: string;
+  input?: Input;
+  when?: DesignWhen;
+  status?: 'retenu' | 'contradiction';
+  variants?: DesignVariant[];
+  source?: DesignSource;
+  decision?: DesignDecision;
+};
+
+export type BorderRule = { color: string; width: number };
+
+export type FormFieldConfig = {
+  boxSelector: string;
+  controlSelector: string;
+  readOnlySelector?: string;
+  invalidSelector?: string;
+  labelSelector?: string;
+  emptySelector?: string;
+  compositeSelector?: string;
+  inputSelector?: string;
+  rest: BorderRule | null;
+  focus: BorderRule | null;
+  error: BorderRule | null;
+  labelColor?: string;
+  empty?: { text: string; color: string; fontStyle?: string };
+  allowBackground?: boolean;
+  maxTransitionMs?: number;
+};
+
+export type IconRulesConfig = {
+  fingerprints?: Record<string, string>;
+  filledWeights?: string[];
+  disallowedWeights?: string[];
+  weightExemptSelector?: string;
+  chevronPattern?: string;
+  menuToggleSelector?: string;
+  plusPattern?: string;
+  commandSelector?: string;
+};
+
+export type UnityComponentConfig = {
+  selector: string;
+  part?: string;
+  text?: string;
+  icon?: string;
+  contentHeight?: string;
+  multilineTitleSelector?: string;
+  commands?: string;
+  variants?: string[];
+  kinds?: [string, string][];
+};
+
+export type ExplanationEntry = { key: string; pattern: string };
+export type ExplanationsConfig = {
+  entries: ExplanationEntry[];
+  excludeSelector?: string;
+  excludePaths?: string[];
+  minLength?: number;
+};
+
+export type PageFinding = {
+  rule: string;
+  element: string;
+  label?: string;
+  value: string;
+  expected: string;
+  detail?: string;
+  box?: Box;
+  except?: number[];
+};
+
+export type ConformancePageOptions = {
+  keyAttribute: string;
+  touch: boolean;
+  phone: boolean;
+  item: boolean;
+  pathname: string;
+  ignoreSelectors: string[];
+  stateLabelSelector: string;
+  fieldSelector: string;
+  horizontalScrollSelector: string;
+  headerSelector: string;
+  contentSelector: string;
+  itemSelector: string;
+  exceptions: { rule: string; selector: string }[];
+  iconRules?: IconRulesConfig;
+  explanations?: ExplanationsConfig;
+  rules: Record<string, Params>;
+};
+
+export type FormFieldPageOptions = {
+  keyAttribute: string;
+  ignoreSelectors: string[];
+  exceptions: string[];
+  field: FormFieldConfig;
+};
+
+export type RuleContext = {
+  design: DesignEntry[];
+  touch: boolean;
+  phone?: boolean;
+};
 
 export type DisplayRule = {
   id: string;
@@ -24,13 +147,17 @@ export type DisplayRule = {
   /** Ce que la règle exige, en une phrase. */
   statement: string;
   input: Input;
+  defaultEnabled?: boolean;
+  defaultSeverity?: Severity;
+  family?: RuleFamily;
+  mode?: RuleMode;
   params: Params;
-  evaluate(snapshot: Snapshot, params: Params, context: { design: DesignEntry[]; touch: boolean }): Hit[];
+  evaluate(snapshot: Snapshot, params: Params, context: RuleContext): Hit[];
 };
 
 const px = (n: number) => `${Math.round(n * 10) / 10} px`;
 const cutting = new Set(['hidden', 'clip']);
-const num = (v: number | string) => Number(v);
+const num = (v: unknown) => Number(v);
 
 export function ancestors(s: Snapshot, index: number): number[] {
   const chain: number[] = [];
@@ -38,9 +165,10 @@ export function ancestors(s: Snapshot, index: number): number[] {
   return chain;
 }
 
-const insideHorizontalScroller = (s: Snapshot, index: number) => ancestors(s, index).some((a) => s.elements[a].scrollableX);
+const insideHorizontalScroller = (s: Snapshot, index: number) =>
+  Boolean(s.elements[index]?.horizontalScroller) || ancestors(s, index).some((a) => s.elements[a].scrollableX || Boolean(s.elements[a].horizontalScroller));
 const floating = (s: Snapshot, index: number) => [index, ...ancestors(s, index)].some((i) => ['fixed', 'sticky'].includes(s.elements[i].position));
-/** Bords d'un élément, texte qui dépasse sa boîte compris ; visible : partie non masquée par un conteneur. */
+
 function extent(e: SnapshotElement, visible = true): { left: number; right: number } {
   const box = visible ? e.visibleRect : e.rect;
   const text = visible ? e.visibleTextRect : e.textRect;
@@ -58,6 +186,7 @@ const overlap: DisplayRule = {
   title: 'Chevauchement',
   statement: 'Deux textes ou commandes, champs compris, ne se recouvrent pas, sauf un champ et son libellé, et entre couches fixes et contenu.',
   input: 'all',
+  family: 'sizing',
   params: { minimum: 3 },
   evaluate(s, p) {
     const boxes: { index: number; rect: Box }[] = [];
@@ -78,6 +207,7 @@ const overlap: DisplayRule = {
         if (floating(s, a.index) !== floating(s, b.index)) continue;
         const [ea, eb] = [s.elements[a.index], s.elements[b.index]];
         if ((ea.labelControl && ea.labelControl === eb.key) || (eb.labelControl && eb.labelControl === ea.key)) continue;
+        if (ea.fieldGroup && ea.fieldGroup === eb.fieldGroup) continue;
         const crossing = intersect(a.rect, b.rect);
         if (crossing.w < num(p.minimum) || crossing.h < num(p.minimum)) continue;
         const pair = [a.index, b.index].sort((x, y) => x - y).join('|');
@@ -95,6 +225,7 @@ const offScreen: DisplayRule = {
   title: 'Hors écran',
   statement: "Un élément visible reste dans la largeur de l'écran, sauf dans une zone qui défile horizontalement.",
   input: 'all',
+  family: 'sizing',
   params: { tolerance: 1 },
   evaluate(s, p) {
     const width = s.viewport.width;
@@ -114,8 +245,9 @@ const offScreen: DisplayRule = {
 const horizontalScroll: DisplayRule = {
   id: 'horizontal-scroll',
   title: 'Défilement horizontal',
-  statement: 'Ni la page ni une zone ne défile horizontalement.',
+  statement: 'Ni la page ni une zone ne défile horizontalement, sauf zone déclarée par le projet.',
   input: 'all',
+  family: 'sizing',
   params: { tolerance: 1 },
   evaluate(s, p) {
     const hits: Hit[] = [];
@@ -131,7 +263,9 @@ const horizontalScroll: DisplayRule = {
       hits.push({ index: culprit, value: `page de ${s.document.scrollWidth} px`, expected: `${width} px` });
     }
     s.elements.forEach((e, index) => {
-      if (e.scrollableX) hits.push({ index, value: `contenu de ${e.scrollWidth} px`, expected: `${e.clientWidth} px` });
+      if (e.scrollableX && !e.horizontalScroller && !ancestors(s, index).some((a) => s.elements[a].horizontalScroller)) {
+        hits.push({ index, value: `contenu de ${e.scrollWidth} px`, expected: `${e.clientWidth} px` });
+      }
     });
     return hits;
   },
@@ -142,6 +276,7 @@ const truncatedText: DisplayRule = {
   title: 'Texte coupé',
   statement: 'Un texte plus long que sa place finit par des points de suspension.',
   input: 'all',
+  family: 'sizing',
   params: { tolerance: 1 },
   evaluate(s, p) {
     const t = num(p.tolerance);
@@ -161,6 +296,7 @@ const clippedContent: DisplayRule = {
   title: 'Contenu masqué',
   statement: 'Un texte ou une commande ne dépasse pas un conteneur qui masque son débordement.',
   input: 'all',
+  family: 'sizing',
   params: { tolerance: 2 },
   evaluate(s, p) {
     return s.elements.flatMap((e, index) => {
@@ -181,6 +317,7 @@ const touchTarget: DisplayRule = {
   title: 'Cible au doigt',
   statement: "Au doigt, une commande offre une zone d'appui de la taille minimale ; un lien dans une phrase en est exempté.",
   input: 'touch',
+  family: 'sizing',
   params: { minimum: 44 },
   evaluate(s, p) {
     return s.elements.flatMap((e, index) => {
@@ -191,11 +328,59 @@ const touchTarget: DisplayRule = {
   },
 };
 
+const paintedTargetSize: DisplayRule = {
+  id: 'painted-target-size',
+  title: 'Bouton dessiné trop petit',
+  statement: "La forme visible d'une commande (fond, bordure ou ombre) atteint la taille minimale au doigt.",
+  input: 'touch',
+  defaultEnabled: false,
+  defaultSeverity: 'indicator',
+  family: 'sizing',
+  params: { minimum: 32, maximumRowShare: 0.5 },
+  evaluate(s, p) {
+    const childMap = new Map<number, number[]>();
+    s.elements.forEach((entry, index) => {
+      const list = childMap.get(entry.parent);
+      if (list) list.push(index);
+      else childMap.set(entry.parent, [index]);
+    });
+    return s.elements.flatMap((entry, index) => {
+      if (!entry.interactive || entry.inSentence || entry.isSvg || entry.insideInteractive) return [];
+      if (entry.touchRect.w >= s.viewport.width * num(p.maximumRowShare)) return [];
+      let box: Box | null = entry.painted ? entry.rect : null;
+      if (!box) {
+        const stack = [...(childMap.get(index) ?? [])];
+        while (stack.length) {
+          const childIndex = stack.pop()!;
+          const child = s.elements[childIndex];
+          if (child.interactive || child.isSvg) continue;
+          if (child.painted && child.rect.w > 4 && child.rect.h > 4) {
+            box = box
+              ? {
+                  x: Math.min(box.x, child.rect.x),
+                  y: Math.min(box.y, child.rect.y),
+                  w: Math.max(box.x + box.w, child.rect.x + child.rect.w) - Math.min(box.x, child.rect.x),
+                  h: Math.max(box.y + box.h, child.rect.y + child.rect.h) - Math.min(box.y, child.rect.y),
+                }
+              : child.rect;
+          } else stack.push(...(childMap.get(childIndex) ?? []));
+        }
+      }
+      if (!box) return [];
+      const size = Math.min(box.w, box.h);
+      return size < num(p.minimum) - 0.5
+        ? [{ index, value: `${Math.round(box.w)} × ${Math.round(box.h)} px`, expected: `au moins ${p.minimum} px`, detail: `zone ${Math.round(entry.touchRect.w)} × ${Math.round(entry.touchRect.h)} px` }]
+        : [];
+    });
+  },
+};
+
 const coveredTarget: DisplayRule = {
   id: 'covered-target',
   title: 'Commande recouverte',
   statement: "Aucun autre élément ne recouvre une commande au centre ni aux coins de sa partie visible à l'écran.",
   input: 'all',
+  family: 'sizing',
   params: {},
   evaluate(s) {
     return s.elements.flatMap((e, index) => (e.covered ? [{ index, value: `par ${e.covered}`, expected: 'à découvert' }] : []));
@@ -205,11 +390,14 @@ const coveredTarget: DisplayRule = {
 const textSize: DisplayRule = {
   id: 'text-size',
   title: 'Taille du texte',
-  statement: 'Un texte visible est écrit au moins à la taille minimale.',
+  statement: "Un texte visible est écrit au moins à la taille minimale ; une étiquette d'état désignée par le projet en est exemptée.",
   input: 'all',
+  family: 'sizing',
   params: { minimum: 14 },
   evaluate(s, p) {
-    return s.elements.flatMap((e, index) => (e.text && e.fontSize < num(p.minimum) - 0.05 ? [{ index, value: px(e.fontSize), expected: `au moins ${p.minimum} px` }] : []));
+    return s.elements.flatMap((e, index) =>
+      e.text && !e.stateLabel && e.fontSize < num(p.minimum) - 0.05 ? [{ index, value: px(e.fontSize), expected: `au moins ${p.minimum} px` }] : [],
+    );
   },
 };
 
@@ -218,6 +406,7 @@ const iconSize: DisplayRule = {
   title: "Taille d'icône",
   statement: "L'icône d'une commande sans libellé mesure au moins la taille minimale.",
   input: 'all',
+  family: 'sizing',
   params: { minimum: 16 },
   evaluate(s, p) {
     return s.elements.flatMap((e, index) => {
@@ -228,11 +417,76 @@ const iconSize: DisplayRule = {
   },
 };
 
+const hiddenName: DisplayRule = {
+  id: 'hidden-name',
+  title: 'Nom masqué ou réduit',
+  statement: 'Chaque titre ou nom montre au moins quelques caractères ; un nom tronqué par points de suspension expose son libellé entier via title.',
+  input: 'all',
+  family: 'sizing',
+  params: {
+    selector: '',
+    excludeSelector: '',
+    minLength: 3,
+    minWidthFactor: 1.6,
+  },
+  evaluate(s, p) {
+    const minLen = num(p.minLength);
+    const factor = num(p.minWidthFactor);
+    const excluded = String(p.excludeSelector ?? '').split(',').map((v) => v.trim()).filter(Boolean);
+    const isNameTag = (e: SnapshotElement) =>
+      /^h[1-6]$/.test(e.tag) || ['a', 'button', 'th', 'td', 'li', 'dt', 'dd'].includes(e.tag) || /title|name|label/i.test(e.key);
+    return s.elements.flatMap((e, index) => {
+      if (!e.text || e.text.length < minLen || !e.textRect || !e.visibleTextRect) return [];
+      if (e.hiddenNameExcluded !== undefined) {
+        if (e.hiddenNameExcluded) return [];
+      } else if (excluded.some((sel) => e.key.includes(sel))) {
+        return [];
+      }
+      if (e.nameCandidate !== undefined) {
+        if (!e.nameCandidate) return [];
+      } else if (!isNameTag(e) && !ancestors(s, index).some((a) => isNameTag(s.elements[a]))) {
+        return [];
+      }
+      const title = e.titleAttr ?? '';
+      if (e.textOverflow === 'ellipsis' && title.includes(e.text.trim())) return [];
+      const shownWidth = e.visibleTextRect.w;
+      const clipped = shownWidth + 1 < e.textRect.w;
+      if (e.rect.w < 1 || (clipped && shownWidth < e.fontSize * factor)) {
+        return [{ index, value: `${px(shownWidth)} visibles`, expected: `au moins ${px(e.fontSize * factor)} ou points de suspension avec title`, detail: `« ${e.text.slice(0, 40)} »` }];
+      }
+      return [];
+    });
+  },
+};
+
+const truncatedHeading: DisplayRule = {
+  id: 'truncated-heading',
+  title: 'Titre tronqué',
+  statement: "Un titre (h1–h6 ou rôle heading) s'affiche en entier, même avec points de suspension.",
+  input: 'all',
+  defaultEnabled: false,
+  defaultSeverity: 'indicator',
+  family: 'sizing',
+  params: { tolerance: 1 },
+  evaluate(s, p) {
+    const t = num(p.tolerance);
+    return s.elements.flatMap((e, index) => {
+      if (!/^h[1-6]$/.test(e.tag) && e.role !== 'heading') return [];
+      const horizontal = cutting.has(e.overflowX) && e.scrollWidth > e.clientWidth + t;
+      const vertical = cutting.has(e.overflowY) && e.scrollHeight > e.clientHeight + t + 1;
+      if (!horizontal && !vertical) return [];
+      const hidden = horizontal ? e.scrollWidth - e.clientWidth : e.scrollHeight - e.clientHeight;
+      return [{ index, value: `${px(hidden)} masqués`, expected: 'titre entier', detail: e.textOverflow === 'ellipsis' || e.lineClamp ? 'avec points de suspension' : 'sans signe' }];
+    });
+  },
+};
+
 const edgeMargin: DisplayRule = {
   id: 'edge-margin',
   title: 'Marge au bord',
   statement: "Un texte commence et finit à la marge minimale des bords de l'écran.",
   input: 'all',
+  family: 'sizing',
   params: { minimum: 8 },
   evaluate(s, p) {
     const width = s.viewport.width;
@@ -253,6 +507,7 @@ const lineLength: DisplayRule = {
   title: 'Colonne étroite',
   statement: 'Un paragraphe de plusieurs lignes compte au moins le minimum de caractères par ligne.',
   input: 'all',
+  family: 'sizing',
   params: { minimum: 25, lines: 3 },
   evaluate(s, p) {
     return s.elements.flatMap((e, index) => {
@@ -270,6 +525,7 @@ const nestedScroll: DisplayRule = {
   title: 'Défilement imbriqué',
   statement: 'Une zone qui défile ne se trouve pas dans une autre zone, ou la page, qui défile dans le même sens.',
   input: 'all',
+  family: 'sizing',
   params: {},
   evaluate(s) {
     return s.elements.flatMap((e, index) => {
@@ -286,14 +542,16 @@ const nestedScroll: DisplayRule = {
 const loneWrap: DisplayRule = {
   id: 'lone-wrap',
   title: 'Élément seul à la ligne',
-  statement: "Les éléments d'une rangée tiennent sur une ligne ou passent à la ligne par groupes entiers.",
+  statement: "Les éléments d'une rangée tiennent sur une ligne ou passent à la ligne par groupes entiers, hors flot libre déclaré et pastille finale permise au téléphone.",
   input: 'all',
-  params: { share: 0.6 },
+  family: 'sizing',
+  params: { share: 0.6, trailingPillMaxWidth: 760 },
   evaluate(s, p) {
     const children = new Map<number, number[]>();
     s.elements.forEach((e, index) => children.set(e.parent, [...(children.get(e.parent) ?? []), index]));
     const hits: Hit[] = [];
     s.elements.forEach((container, index) => {
+      if (container.inLayoutFlow) return;
       const row = (container.display.endsWith('flex') && container.flexDirection === 'row' && container.flexWrap !== 'nowrap') || container.tag === 'tr';
       if (!row) return;
       const items = (children.get(index) ?? []).filter((i) => !['absolute', 'fixed'].includes(s.elements[i].position) && s.elements[i].rect.w > 0 && s.elements[i].rect.h > 0);
@@ -309,8 +567,14 @@ const loneWrap: DisplayRule = {
         } else lines.push({ top: r.y, bottom: r.y + r.h, items: [i] });
       }
       if (lines.length < 2) return;
-      const alone = lines.find((l) => l.items.length === 1 && s.elements[l.items[0]].rect.w < container.rect.w * num(p.share));
-      if (alone) hits.push({ index: alone.items[0], value: `seul sur 1 ligne de ${lines.length}`, expected: 'rangée entière', detail: `dans ${container.key}` });
+      for (const line of lines) {
+        if (line.items.length !== 1) continue;
+        const item = s.elements[line.items[0]];
+        if (item.rect.w >= container.rect.w * num(p.share)) continue;
+        if (s.viewport.width <= num(p.trailingPillMaxWidth) && item.trailingPill && line === lines.at(-1)) continue;
+        hits.push({ index: line.items[0], value: `seul sur 1 ligne de ${lines.length}`, expected: 'rangée entière', detail: `dans ${container.key}` });
+        break;
+      }
     });
     return hits;
   },
@@ -321,6 +585,7 @@ const underHeader: DisplayRule = {
   title: 'Sous le bandeau',
   statement: 'Aucun texte ni commande du contenu ne passe sous le bandeau désigné par le projet.',
   input: 'all',
+  family: 'sizing',
   params: { selector: '' },
   evaluate(s) {
     const header = s.elements.findIndex((e) => e.header);
@@ -340,7 +605,7 @@ const underHeader: DisplayRule = {
 export function contentStart(s: Snapshot, fullWidthRow: number): number | null {
   let start: number | null = null;
   for (const e of s.elements) {
-    if (e.inHeader || e.position === 'fixed') continue;
+    if (e.chrome || e.inHeader || e.position === 'fixed') continue;
     const row = e.interactive && !e.insideInteractive && e.rect.w >= s.viewport.width * fullWidthRow;
     const paragraph = e.textRect && e.textRect.lines >= 2 && !/^h[1-6]$/.test(e.tag) && !e.interactive;
     if (!e.content && !row && !paragraph) continue;
@@ -356,6 +621,7 @@ const chromeHeight: DisplayRule = {
   title: 'Hauteur avant le contenu',
   statement: "Les en-têtes, titres et barres au-dessus du premier contenu occupent au plus la part maximale de la hauteur de l'écran.",
   input: 'all',
+  family: 'sizing',
   params: { maximum: 25, fullWidthRow: 0.6, content: 'p, ul, ol, table, img, dl, form' },
   evaluate(s, p) {
     const start = contentStart(s, num(p.fullWidthRow));
@@ -370,6 +636,7 @@ const chromeRows: DisplayRule = {
   title: 'Rangées avant le contenu',
   statement: 'Au plus le nombre maximal de rangées de commandes est empilé au-dessus du premier contenu.',
   input: 'all',
+  family: 'sizing',
   params: { maximum: 2, fullWidthRow: 0.6 },
   evaluate(s, p) {
     const start = contentStart(s, num(p.fullWidthRow));
@@ -389,26 +656,50 @@ const chromeRows: DisplayRule = {
 const menuLine: DisplayRule = {
   id: 'menu-line',
   title: 'Ligne de menu coupée',
-  statement: "Chaque entrée d'un menu tient sur une ligne.",
+  statement: "Chaque entrée d'un menu tient sur une ligne, et son éventuelle ligne secondaire aussi.",
   input: 'all',
+  family: 'sizing',
   params: {},
   evaluate(s) {
-    return s.elements.flatMap((e, index) => (/^menuitem/.test(e.role) && e.lines > 1 ? [{ index, value: `${e.lines} lignes`, expected: '1 ligne' }] : []));
+    return s.elements.flatMap((e, index) => {
+      if (!/^menuitem/.test(e.role)) return [];
+      const sec = e.secondaryLines ?? 0;
+      if (e.lines > 1 || sec > 1) {
+        const value = sec > 1 && e.lines <= 1 ? `${sec} lignes secondaires` : sec > 0 ? `${e.lines} + ${sec} lignes` : `${e.lines} lignes`;
+        return [{ index, value, expected: '1 ligne' }];
+      }
+      return [];
+    });
   },
 };
 
-/** Valeur attendue d'une valeur de référence : couleur, police, longueur, plage de longueurs (« 40px..52px ») ou nombre. */
+/** Valeur attendue d'une valeur de référence : couleur, police, graisse, longueur, plage (« 40px..52px ») ou « aucun filet ». */
 export function designMatches(expected: string, actual: string, tolerance: number): boolean {
   const range = expected.match(/^([\d.]+)px\.\.([\d.]+)px$/);
   if (range) {
     const v = Number.parseFloat(actual);
-    return v >= Number(range[1]) - tolerance && v <= Number(range[2]) + tolerance;
+    return Number.isFinite(v) && v >= Number(range[1]) - tolerance && v <= Number(range[2]) + tolerance;
   }
-  if (expected.startsWith('#') || expected === 'transparent') return actual.toUpperCase() === expected.toUpperCase();
+  if (expected.startsWith('#') || expected === 'transparent' || expected === 'aucun filet') {
+    return actual.toUpperCase() === expected.toUpperCase();
+  }
   const e = Number.parseFloat(expected);
   const a = Number.parseFloat(actual);
-  if (Number.isFinite(e) && Number.isFinite(a) && /^-?[\d.]+(px)?$/.test(expected.trim())) return Math.abs(a - e) <= (expected.endsWith('px') ? tolerance : 0);
+  if (Number.isFinite(e) && Number.isFinite(a) && /^-?[\d.]+(px)?$/.test(expected.trim())) {
+    return Math.abs(a - e) <= (expected.endsWith('px') ? tolerance : 0);
+  }
   return actual.toLowerCase().startsWith(expected.toLowerCase());
+}
+
+export function designWhenApplies(entry: Pick<DesignEntry, 'when' | 'input'>, touch: boolean, phone: boolean): boolean {
+  const when = entry.when ?? entry.input ?? 'all';
+  const tactile = touch || phone;
+  if (when === 'all') return true;
+  if (when === 'touch') return tactile;
+  if (when === 'pointer-wide') return !tactile;
+  if (when === 'finger') return touch;
+  if (when === 'mouse' || when === 'pointer') return !touch;
+  return true;
 }
 
 /** Règle des valeurs de référence : ses entrées viennent du projet ; le relevé porte la valeur calculée de chaque élément visé. */
@@ -417,28 +708,51 @@ export const designRuleId = 'design';
 const design: DisplayRule = {
   id: designRuleId,
   title: 'Valeur de référence',
-  statement: 'Chaque élément visé par une valeur de référence du projet la porte : couleur exacte, longueur à la tolérance près.',
+  statement: 'Chaque élément visé par une valeur de référence du projet la porte : couleur exacte, graisse exacte, longueur à la tolérance près.',
   input: 'all',
+  family: 'conformance',
   params: { tolerance: 1 },
-  evaluate(s, p, { design: entries, touch }) {
+  evaluate(s, p, { design: entries, touch, phone = false }) {
     return s.design.flatMap((m) => {
       const entry = entries[m.entry];
-      if (!entry || !(entry.input === undefined || entry.input === 'all' || (entry.input === 'touch') === touch) || designMatches(entry.expected, m.actual, num(p.tolerance))) return [];
-      return [{ index: -1, value: m.actual, expected: entry.expected, detail: `${entry.name} · ${entry.property}`, box: m.box, element: { key: m.key, label: m.label, except: m.except } }];
+      if (!entry || entry.status === 'contradiction' || !designWhenApplies(entry, touch, phone)) return [];
+      const expected = m.expected ?? entry.expected;
+      if (designMatches(expected, m.actual, num(p.tolerance))) return [];
+      const origin = m.variantName
+        ? `variante « ${m.variantName} »${m.variantSource ? `, ${m.variantSource}` : ''}`
+        : entry.decision
+          ? `décision du ${entry.decision.date}, ${entry.decision.words}`
+          : entry.source
+            ? `${entry.source.doc}${entry.source.page !== undefined ? ` p. ${entry.source.page}` : ''}${entry.source.element ? `, ${entry.source.element}` : ''}`
+            : '';
+      const head = `${entry.component ? `${entry.component} · ` : ''}${entry.name} · ${entry.property}${entry.pseudo ? ` (${entry.pseudo})` : ''}`;
+      return [
+        {
+          index: -1,
+          value: m.actual,
+          expected,
+          detail: origin ? `${head} (${origin})` : head,
+          box: m.box,
+          element: { key: m.key, label: m.label, except: m.except },
+        },
+      ];
     });
   },
 };
 
-export const displayRules: DisplayRule[] = [
+export const baseDisplayRules: DisplayRule[] = [
   overlap,
   offScreen,
   horizontalScroll,
   truncatedText,
   clippedContent,
   touchTarget,
+  paintedTargetSize,
   coveredTarget,
   textSize,
   iconSize,
+  hiddenName,
+  truncatedHeading,
   edgeMargin,
   lineLength,
   nestedScroll,
@@ -449,6 +763,8 @@ export const displayRules: DisplayRule[] = [
   menuLine,
   design,
 ];
+
+export const displayRules: DisplayRule[] = [...baseDisplayRules, ...listRules, ...balanceRules, ...unityRules, ...conformanceDisplayRules];
 
 export function describe(e: SnapshotElement): string {
   return e.label ? `${e.key} « ${e.label.slice(0, 40)} »` : e.key;

@@ -47,11 +47,328 @@
       "minimum": -9007199254740991,
       "maximum": 9007199254740991
     },
+    "phoneBelow": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
     "thresholds": {
       "type": "boolean"
     },
     "keyAttribute": {
       "type": "string"
+    },
+    "ignoreSelectors": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "stateLabelSelector": {
+      "type": "string"
+    },
+    "fieldSelector": {
+      "type": "string"
+    },
+    "horizontalScrollSelector": {
+      "type": "string"
+    },
+    "flowSelector": {
+      "type": "string"
+    },
+    "trailingPillSelector": {
+      "type": "string"
+    },
+    "secondarySelector": {
+      "type": "string"
+    },
+    "itemSelector": {
+      "type": "string"
+    },
+    "stressText": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "type": "string",
+          "minLength": 1
+        },
+        "samples": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "excludeSelector": {
+          "type": "string"
+        },
+        "minLength": {
+          "type": "number"
+        },
+        "maxLength": {
+          "type": "number"
+        },
+        "numericPattern": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "selector",
+        "samples"
+      ],
+      "additionalProperties": false
+    },
+    "formField": {
+      "type": "object",
+      "properties": {
+        "boxSelector": {
+          "type": "string",
+          "minLength": 1
+        },
+        "controlSelector": {
+          "type": "string",
+          "minLength": 1
+        },
+        "readOnlySelector": {
+          "type": "string"
+        },
+        "invalidSelector": {
+          "type": "string"
+        },
+        "labelSelector": {
+          "type": "string"
+        },
+        "emptySelector": {
+          "type": "string"
+        },
+        "compositeSelector": {
+          "type": "string"
+        },
+        "inputSelector": {
+          "type": "string"
+        },
+        "rest": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "color": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "width": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "color",
+                "width"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "focus": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "color": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "width": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "color",
+                "width"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "color": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "width": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "color",
+                "width"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "labelColor": {
+          "type": "string"
+        },
+        "empty": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "color": {
+              "type": "string",
+              "minLength": 1
+            },
+            "fontStyle": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text",
+            "color"
+          ],
+          "additionalProperties": false
+        },
+        "allowBackground": {
+          "type": "boolean"
+        },
+        "maxTransitionMs": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "boxSelector",
+        "controlSelector",
+        "rest",
+        "focus",
+        "error"
+      ],
+      "additionalProperties": false
+    },
+    "iconRules": {
+      "type": "object",
+      "properties": {
+        "fingerprints": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "filledWeights": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "disallowedWeights": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "weightExemptSelector": {
+          "type": "string"
+        },
+        "chevronPattern": {
+          "type": "string"
+        },
+        "menuToggleSelector": {
+          "type": "string"
+        },
+        "plusPattern": {
+          "type": "string"
+        },
+        "commandSelector": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "unityComponents": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "selector": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "selector"
+        ],
+        "additionalProperties": {}
+      }
+    },
+    "explanations": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "pattern": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "key",
+              "pattern"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "excludeSelector": {
+          "type": "string"
+        },
+        "excludePaths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "minLength": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "additionalProperties": false
     },
     "rules": {
       "type": "object",
@@ -70,6 +387,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -78,10 +402,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -89,13 +414,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -104,6 +431,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -125,6 +463,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -133,10 +478,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -144,13 +490,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -159,6 +507,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -180,6 +539,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -188,10 +554,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -199,13 +566,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -214,6 +583,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -235,6 +615,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -243,10 +630,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -254,13 +642,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -269,6 +659,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -290,6 +691,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -298,10 +706,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -309,13 +718,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -324,6 +735,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -345,6 +767,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -353,10 +782,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -364,13 +794,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -379,6 +811,93 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "painted-target-size": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -400,6 +919,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -408,10 +934,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -419,13 +946,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -434,6 +963,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -455,6 +995,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -463,10 +1010,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -474,13 +1022,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -489,6 +1039,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -510,6 +1071,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -518,10 +1086,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -529,13 +1098,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -544,6 +1115,169 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "hidden-name": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "truncated-heading": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -565,6 +1299,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -573,10 +1314,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -584,13 +1326,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -599,6 +1343,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -620,6 +1375,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -628,10 +1390,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -639,13 +1402,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -654,6 +1419,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -675,6 +1451,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -683,10 +1466,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -694,13 +1478,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -709,6 +1495,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -730,6 +1527,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -738,10 +1542,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -749,13 +1554,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -764,6 +1571,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -785,6 +1603,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -793,10 +1618,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -804,13 +1630,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -819,6 +1647,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -840,6 +1679,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -848,10 +1694,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -859,13 +1706,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -874,6 +1723,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -895,6 +1755,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -903,10 +1770,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -914,13 +1782,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -929,6 +1799,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -950,6 +1831,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -958,10 +1846,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -969,13 +1858,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -984,6 +1875,17 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -1005,6 +1907,13 @@
                 "pointer"
               ]
             },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
             "params": {
               "type": "object",
               "propertyNames": {
@@ -1013,10 +1922,11 @@
               "additionalProperties": {
                 "anyOf": [
                   {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
                   },
                   {
                     "type": "object",
@@ -1024,13 +1934,15 @@
                       "touch": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       },
                       "pointer": {
                         "type": [
                           "number",
-                          "string"
+                          "string",
+                          "boolean"
                         ]
                       }
                     },
@@ -1039,6 +1951,4349 @@
                       "pointer"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "list-item-fill": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "list-item-lone-small": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "list-item-height-per-row": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "list-item-trailing-icon": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "list-row-component": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "density-coverage": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "density-elements": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "density-text-blocks": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "void-largest-gap": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "void-bottom": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "void-side-bias": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "balance-horizontal": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "balance-vertical": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "balance-alignment-axes": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "balance-spacing-values": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "load-font-sizes": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "load-font-weights": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "load-actions": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "active-state-contrast": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "repeated-text": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "component-unity": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "component-size-consistency": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "disclosure-chevron": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "disclosure-mark": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "explanation-text": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "unlabelled-create": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "filled-icon": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "icon-weight": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "warm-tint": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "forbidden-text": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "local-table": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "local-list": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "field-form": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "button-form": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "single-primary": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "font-family": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "state-pill": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "header-first-line": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "title-after-commands": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "search-on-item": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "duplicate-command": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "bottom-bar": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "writing-modes": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "pointer-scale": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "button-icon-unity": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "plus-not-add": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "form-field": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "section-header": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "menu-icons": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "date-format": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "header-line-height": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "item-more-menu": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "create-position": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "type-icon-pad": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "large-row": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "editor-tools": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "row-height": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "input": {
+              "type": "string",
+              "enum": [
+                "all",
+                "touch",
+                "pointer"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "indicator"
+              ]
+            },
+            "params": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": [
+                      "number",
+                      "string",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "touch": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      },
+                      "pointer": {
+                        "type": [
+                          "number",
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "touch",
+                      "pointer"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 ]
               }
@@ -1058,9 +6313,15 @@
             "type": "string",
             "minLength": 1
           },
+          "component": {
+            "type": "string"
+          },
           "selector": {
             "type": "string",
             "minLength": 1
+          },
+          "pseudo": {
+            "type": "string"
           },
           "property": {
             "type": "string",
@@ -1077,6 +6338,93 @@
               "touch",
               "pointer"
             ]
+          },
+          "when": {
+            "type": "string",
+            "enum": [
+              "all",
+              "touch",
+              "pointer",
+              "finger",
+              "mouse",
+              "pointer-wide"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "retenu",
+              "contradiction"
+            ]
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "expected": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "label",
+                "expected"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "source": {
+            "type": "object",
+            "properties": {
+              "doc": {
+                "type": "string",
+                "minLength": 1
+              },
+              "page": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              },
+              "element": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "doc"
+            ],
+            "additionalProperties": false
+          },
+          "decision": {
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": "string",
+                "minLength": 1
+              },
+              "words": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "date",
+              "words"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -1102,9 +6450,12 @@
               "truncated-text",
               "clipped-content",
               "touch-target",
+              "painted-target-size",
               "covered-target",
               "text-size",
               "icon-size",
+              "hidden-name",
+              "truncated-heading",
               "edge-margin",
               "line-length",
               "nested-scroll",
@@ -1113,7 +6464,64 @@
               "chrome-height",
               "chrome-rows",
               "menu-line",
-              "design"
+              "design",
+              "list-item-fill",
+              "list-item-lone-small",
+              "list-item-height-per-row",
+              "list-item-trailing-icon",
+              "list-row-component",
+              "density-coverage",
+              "density-elements",
+              "density-text-blocks",
+              "void-largest-gap",
+              "void-bottom",
+              "void-side-bias",
+              "balance-horizontal",
+              "balance-vertical",
+              "balance-alignment-axes",
+              "balance-spacing-values",
+              "load-font-sizes",
+              "load-font-weights",
+              "load-actions",
+              "active-state-contrast",
+              "repeated-text",
+              "component-unity",
+              "component-size-consistency",
+              "disclosure-chevron",
+              "disclosure-mark",
+              "explanation-text",
+              "unlabelled-create",
+              "filled-icon",
+              "icon-weight",
+              "warm-tint",
+              "forbidden-text",
+              "local-table",
+              "local-list",
+              "field-form",
+              "button-form",
+              "single-primary",
+              "font-family",
+              "state-pill",
+              "header-first-line",
+              "title-after-commands",
+              "search-on-item",
+              "duplicate-command",
+              "bottom-bar",
+              "writing-modes",
+              "pointer-scale",
+              "button-icon-unity",
+              "plus-not-add",
+              "form-field",
+              "section-header",
+              "menu-icons",
+              "date-format",
+              "header-line-height",
+              "item-more-menu",
+              "create-position",
+              "type-icon-pad",
+              "large-row",
+              "editor-tools",
+              "row-height"
             ]
           },
           "selector": {
@@ -1123,6 +6531,13 @@
           "reason": {
             "type": "string",
             "minLength": 1
+          },
+          "views": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         },
         "required": [

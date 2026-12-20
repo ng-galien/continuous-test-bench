@@ -5,14 +5,14 @@ import { all, one } from './db.ts';
 import { describeAction, kindOf, openRunner, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
 import { hiddenValues, hideIn, HttpClient, hurlVocabulary, loadSecrets, sensitiveNames, type HttpAction } from './http.ts';
 import { checkedPath, HurlError, inferAsserts, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, rereadText, sameShape, type HurlEntry } from './hurl.ts';
-import { BenchError, generateValues, journeyByName, placeholders, saveStep, substitute, validateAction, type JourneyDefinition } from './common.ts';
+import { BenchError, generateValues, journeyByName, placeholders, saveDisplay, saveStep, substitute, validateAction, type JourneyDefinition } from './common.ts';
 import type { HttpExchange } from './compare.ts';
 import { unreachableIn, waitReachable } from './replay.ts';
 import type { Project } from './project.ts';
 import { event, publishState } from './state.ts';
 import { placeOf } from './live.ts';
 import { checkSessionOpen } from './limits.ts';
-import { sessionRestartWaitMs } from './config.ts';
+import { loadDisplay, sessionRestartWaitMs } from './config.ts';
 import { httpStepView, plumbing, plumbingShare, responseOf, serverFunctions } from './thread.ts';
 import { accountOf, accountSession, accountVariableNames, accountVariables, coupleName, splitCouple, withAccount, type AccountSession } from './accounts.ts';
 import { accountOfText } from './hurl.ts';
@@ -317,6 +317,13 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     s.steps.push(step);
     s.refused = null;
     await saveStep(b.pool, s.captureId, ordinal, step, breaches, hidden);
+    if (kind === 'browser' && s.tab?.display) {
+      const display = loadDisplay(b.contract);
+      if (display) {
+        const measured = await s.tab.display(display);
+        await saveDisplay(b.pool, s.captureId, ordinal, measured);
+      }
+    }
     if (step.measures.http && Object.keys(step.measures.http.captured).length) {
       Object.assign(s.values, step.measures.http.captured);
       await b.pool.query('update capture set variables = $2 where id = $1', [s.captureId, hideIn(s.values, hidden)]);

@@ -18,8 +18,22 @@ import { schemaField, settingVersions } from './versions.ts';
 export const schemasDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'schemas');
 
 const input = z.enum(['all', 'touch', 'pointer']);
-const paramValue = z.union([z.number(), z.string(), z.strictObject({ touch: z.union([z.number(), z.string()]), pointer: z.union([z.number(), z.string()]) })]);
-const ruleSetting = z.strictObject({ enabled: z.boolean().optional(), input: input.optional(), params: z.record(z.string(), paramValue).optional() });
+const designWhen = z.enum(['all', 'touch', 'pointer', 'finger', 'mouse', 'pointer-wide']);
+const severity = z.enum(['error', 'indicator']);
+const scalarParam = z.union([z.number(), z.string(), z.boolean()]);
+const paramValue = z.union([
+  scalarParam,
+  z.strictObject({ touch: scalarParam, pointer: scalarParam }),
+  z.array(z.unknown()),
+  z.record(z.string(), z.unknown()),
+]);
+const ruleSetting = z.strictObject({
+  enabled: z.boolean().optional(),
+  input: input.optional(),
+  severity: severity.optional(),
+  params: z.record(z.string(), paramValue).optional(),
+});
+const borderRule = z.strictObject({ color: z.string().min(1), width: z.number().min(0) }).nullable();
 
 export const displayShape = z
   .strictObject({
@@ -29,11 +43,103 @@ export const displayShape = z
     widths: z.array(z.number().int().min(200).max(4000)).min(1),
     heights: z.strictObject({ touch: z.number().int(), pointer: z.number().int() }),
     touchBelow: z.number().int(),
+    phoneBelow: z.number().int().optional(),
     thresholds: z.boolean().optional(),
     keyAttribute: z.string().optional(),
+    ignoreSelectors: z.array(z.string().min(1)).optional(),
+    stateLabelSelector: z.string().optional(),
+    fieldSelector: z.string().optional(),
+    horizontalScrollSelector: z.string().optional(),
+    flowSelector: z.string().optional(),
+    trailingPillSelector: z.string().optional(),
+    secondarySelector: z.string().optional(),
+    itemSelector: z.string().optional(),
+    stressText: z
+      .strictObject({
+        selector: z.string().min(1),
+        samples: z.array(z.string().min(1)).min(1),
+        excludeSelector: z.string().optional(),
+        minLength: z.number().optional(),
+        maxLength: z.number().optional(),
+        numericPattern: z.string().optional(),
+      })
+      .optional(),
+    formField: z
+      .strictObject({
+        boxSelector: z.string().min(1),
+        controlSelector: z.string().min(1),
+        readOnlySelector: z.string().optional(),
+        invalidSelector: z.string().optional(),
+        labelSelector: z.string().optional(),
+        emptySelector: z.string().optional(),
+        compositeSelector: z.string().optional(),
+        inputSelector: z.string().optional(),
+        rest: borderRule,
+        focus: borderRule,
+        error: borderRule,
+        labelColor: z.string().optional(),
+        empty: z.strictObject({ text: z.string().min(1), color: z.string().min(1), fontStyle: z.string().optional() }).optional(),
+        allowBackground: z.boolean().optional(),
+        maxTransitionMs: z.number().optional(),
+      })
+      .optional(),
+    iconRules: z
+      .strictObject({
+        fingerprints: z.record(z.string(), z.string()).optional(),
+        filledWeights: z.array(z.string().min(1)).optional(),
+        disallowedWeights: z.array(z.string().min(1)).optional(),
+        weightExemptSelector: z.string().optional(),
+        chevronPattern: z.string().optional(),
+        menuToggleSelector: z.string().optional(),
+        plusPattern: z.string().optional(),
+        commandSelector: z.string().optional(),
+      })
+      .optional(),
+    unityComponents: z
+      .record(
+        z.string(),
+        z.looseObject({
+          selector: z.string().min(1),
+        }),
+      )
+      .optional(),
+    explanations: z
+      .strictObject({
+        entries: z.array(z.strictObject({ key: z.string().min(1), pattern: z.string().min(1) })),
+        excludeSelector: z.string().optional(),
+        excludePaths: z.array(z.string().min(1)).optional(),
+        minLength: z.number().optional(),
+      })
+      .optional(),
     rules: z.strictObject(Object.fromEntries(displayRules.map((r) => [r.id, ruleSetting.optional()]))).optional(),
-    design: z.array(z.looseObject({ name: z.string().min(1), selector: z.string().min(1), property: z.string().min(1), expected: z.string().min(1), input: input.optional() })).optional(),
-    exceptions: z.array(z.looseObject({ rule: z.enum(displayRules.map((r) => r.id) as [string, ...string[]]), selector: z.string().min(1), reason: z.string().min(1) })).optional(),
+    design: z
+      .array(
+        z.looseObject({
+          name: z.string().min(1),
+          component: z.string().optional(),
+          selector: z.string().min(1),
+          pseudo: z.string().optional(),
+          property: z.string().min(1),
+          expected: z.string().min(1),
+          input: input.optional(),
+          when: designWhen.optional(),
+          status: z.enum(['retenu', 'contradiction']).optional(),
+          variants: z.array(z.strictObject({ name: z.string().min(1), label: z.string().min(1), expected: z.string().min(1), source: z.string().optional() })).optional(),
+          source: z.strictObject({ doc: z.string().min(1), page: z.union([z.string(), z.number()]).optional(), element: z.string().optional() }).optional(),
+          decision: z.strictObject({ date: z.string().min(1), words: z.string().min(1) }).optional(),
+        }),
+      )
+      .optional(),
+    exceptions: z
+      .array(
+        z.looseObject({
+          rule: z.enum(displayRules.map((r) => r.id) as [string, ...string[]]),
+          selector: z.string().min(1),
+          reason: z.string().min(1),
+          views: z.array(z.string().min(1)).optional(),
+        }),
+      )
+      .optional(),
   })
   .meta({ title: "Configuration d'affichage d'un projet du banc", description: 'largeurs, règles, valeurs de référence, exceptions' });
 

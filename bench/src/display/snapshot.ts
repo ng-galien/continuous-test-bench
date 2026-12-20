@@ -50,16 +50,62 @@ export type SnapshotElement = {
   covered: string;
   /** Rangs des exceptions du projet dont le sélecteur contient l'élément. */
   except: number[];
+  /** Indicateurs optionnels pour les règles étendues (listes, équilibre, conformité). */
+  stateLabel?: boolean;
+  iconOnly?: boolean;
+  iconHash?: string;
+  slot?: string;
+  variant?: string;
+  size?: string;
+  fieldKind?: string;
+  active?: boolean;
+  background?: string;
+  color?: string;
+  fontWeight?: number;
+  painted?: boolean;
+  chrome?: boolean;
+  fieldGroup?: string;
+  horizontalScroller?: boolean;
+  inLayoutFlow?: boolean;
+  trailingPill?: boolean;
+  secondaryLines?: number;
+  titleAttr?: string;
+  nameCandidate?: boolean;
+  hiddenNameExcluded?: boolean;
+  /** Vrai si l'élément correspond au sélecteur rowSelector résolu dans le DOM. */
+  rowComponent?: boolean;
 };
 
 /** Élément mesuré pour une valeur de référence : valeur calculée, déjà normalisée (couleur en #RRGGBB, longueur en px). */
-export type DesignMeasure = { entry: number; key: string; label: string; box: Box; actual: string; except: number[] };
+export type DesignMeasure = {
+  entry: number;
+  key: string;
+  label: string;
+  box: Box;
+  actual: string;
+  except: number[];
+  expected?: string;
+  variantName?: string;
+  variantSource?: string;
+  /** Présent pour border-top/bottom-color quand ni l'élément ni son voisin ni un inset n'en portent. */
+  skipped?: boolean;
+};
 
 export type Snapshot = {
   viewport: { width: number; height: number };
   document: { scrollWidth: number; scrollHeight: number; scrollsX: boolean; scrollsY: boolean; scrollX: number; scrollY: number };
   elements: SnapshotElement[];
   design: DesignMeasure[];
+  mainScroller?: number;
+  rowSelector?: string;
+};
+
+export type DesignCollectEntry = {
+  selector: string;
+  property: string;
+  pseudo?: string;
+  variants?: { name: string; label: string; expected: string; source?: string }[];
+  expected?: string;
 };
 
 export type CollectOptions = {
@@ -67,10 +113,43 @@ export type CollectOptions = {
   exceptions: string[];
   contentSelector: string;
   headerSelector: string;
-  design: { selector: string; property: string }[];
+  design: DesignCollectEntry[];
+  ignoreSelectors?: string[];
+  stateLabelSelector?: string;
+  fieldSelector?: string;
+  horizontalScrollSelector?: string;
+  flowSelector?: string;
+  trailingPillSelector?: string;
+  secondarySelector?: string;
+  chromeSelector?: string;
+  hiddenNameSelector?: string;
+  hiddenNameExcludeSelector?: string;
+  rowSelector?: string;
 };
 
-export type Threshold = { width: number; query: string; source: string };
+export type Threshold = {
+  width: number;
+  query: string;
+  source: string;
+  kind?: 'media' | 'container';
+  container?: string | null;
+};
+
+export type ContainerWidth = {
+  names: string[];
+  selector: string;
+  width: number;
+  viewport: number;
+};
+
+export type StressTextOptions = {
+  selector: string;
+  samples: string[];
+  excludeSelector?: string;
+  minLength?: number;
+  maxLength?: number;
+  numericPattern?: string;
+};
 
 /**
  * Relevé de la page. Passée à l'évaluation dans la page : elle n'emploie rien hors de son corps. Un débordement masqué
@@ -82,7 +161,25 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
   const viewportHeight = window.innerHeight;
   const interactiveSelector =
     'a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=link], [role=tab], [role=checkbox], [role=radio], [role=switch], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=option], [role=combobox], [role=treeitem]';
+  const ignoreSelectors = options.ignoreSelectors ?? [];
   const clean = (value: string) => value.replace(/\s+/g, ' ').trim();
+  const safeMatches = (element: Element, selector: string) => {
+    if (!selector) return false;
+    try {
+      return element.matches(selector);
+    } catch {
+      return false;
+    }
+  };
+  const safeClosest = (element: Element, selector: string): Element | null => {
+    if (!selector) return null;
+    try {
+      return element.closest(selector);
+    } catch {
+      return null;
+    }
+  };
+  const isIgnored = (element: Element) => ignoreSelectors.some((sel) => Boolean(safeClosest(element, sel)));
   const keyCache = new Map<Element, string>();
   const keyOf = (element: Element): string => {
     const cached = keyCache.get(element);
@@ -112,13 +209,7 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
   };
   const labelOf = (element: Element) => clean(element.getAttribute('aria-label') || element.textContent || element.getAttribute('placeholder') || '').slice(0, 60);
   const exceptOf = (element: Element) =>
-    options.exceptions.flatMap((selector, index) => {
-      try {
-        return element.closest(selector) ? [index] : [];
-      } catch {
-        return [];
-      }
-    });
+    options.exceptions.flatMap((selector, index) => (safeClosest(element, selector) ? [index] : []));
   const ownText = (element: Element) =>
     clean(
       [...element.childNodes]
@@ -161,12 +252,28 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
     }
     return lines ? { x: round(left), y: round(top), w: round(right - left), h: round(bottom - top), lines } : null;
   };
-  const lineCount = (element: Element) => {
+  const lineCount = (element: Element, excludeSelector?: string) => {
     const tops = new Set<number>();
     const range = document.createRange();
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (!(node.textContent ?? '').trim() || node.parentElement?.closest('svg, kbd')) continue;
+      const parent = node.parentElement;
+      if (!(node.textContent ?? '').trim() || parent?.closest('svg, kbd')) continue;
+      if (excludeSelector && parent && safeClosest(parent, excludeSelector)) continue;
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) if (rect.width > 0) tops.add(Math.round(rect.top));
+    }
+    return tops.size;
+  };
+  const secondaryLineCount = (element: Element, selector: string) => {
+    if (!selector) return 0;
+    const tops = new Set<number>();
+    const range = document.createRange();
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!(node.textContent ?? '').trim() || parent?.closest('svg, kbd')) continue;
+      if (!parent || !safeClosest(parent, selector)) continue;
       range.selectNodeContents(node);
       for (const rect of range.getClientRects()) if (rect.width > 0) tops.add(Math.round(rect.top));
     }
@@ -189,16 +296,55 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
     const block = element.parentElement?.closest('p, li, td, dd, blockquote');
     return Boolean(block && clean(block.textContent ?? '').length > clean(element.textContent ?? '').length + 1);
   };
-  const matches = (element: Element, selector: string) => {
-    if (!selector) return false;
-    try {
-      return element.matches(selector);
-    } catch {
-      return false;
-    }
+  const isPainted = (style: CSSStyleDeclaration) => {
+    const bg = style.backgroundColor;
+    const nums = (bg.match(/[\d.]+/g) ?? []).map(Number);
+    const hasBg = bg !== 'transparent' && nums.length >= 3 && (nums[3] ?? 1) > 0.02;
+    if (hasBg) return true;
+    const hasBorder = (['Top', 'Right', 'Bottom', 'Left'] as const).some((side) => {
+      const w = Number.parseFloat(style[`border${side}Width`]);
+      const st = style[`border${side}Style`];
+      const col = style[`border${side}Color`];
+      const cnums = (col.match(/[\d.]+/g) ?? []).map(Number);
+      return w > 0 && st !== 'none' && col !== 'transparent' && (cnums[3] ?? 1) > 0.02;
+    });
+    if (hasBorder) return true;
+    return style.boxShadow !== 'none' && Boolean(style.boxShadow);
   };
-
-  /** Élément le plus haut au centre et aux coins (retrait de 2 px) de la partie visible à l'écran, quand ce n'est ni elle, ni un de ses descendants ou ancêtres, ni son libellé. */
+  const hashOfString = (input: string) => {
+    let h = 2166136261;
+    for (let i = 0; i < input.length; i++) {
+      h ^= input.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16);
+  };
+  const effectiveBackground = (element: Element): string => {
+    let cur: Element | null = element;
+    while (cur) {
+      const bg = getComputedStyle(cur).backgroundColor;
+      const nums = (bg.match(/[\d.]+/g) ?? []).map(Number);
+      if (bg && bg !== 'transparent' && nums.length >= 3 && (nums[3] ?? 1) > 0.01) return bg;
+      cur = cur.parentElement;
+    }
+    return 'rgb(255, 255, 255)';
+  };
+  const fieldKindOf = (element: Element): string => {
+    const tag = element.tagName.toLowerCase();
+    const role = element.getAttribute('role') ?? '';
+    const type = tag === 'input' ? ((element as HTMLInputElement).type || 'text').toLowerCase() : '';
+    if (type === 'search' || role === 'searchbox' || element.closest('[role=search]')) return 'search';
+    if (tag === 'input' && !['hidden', 'checkbox', 'radio', 'file', 'range', 'color', 'button', 'submit', 'reset'].includes(type)) return 'input';
+    if (tag === 'textarea') return 'textarea';
+    if (tag === 'select' || role === 'combobox') return 'select';
+    return '';
+  };
+  const isActive = (element: Element) => {
+    const current = element.getAttribute('aria-current');
+    if (current && current !== 'false') return true;
+    if (element.getAttribute('aria-selected') === 'true' || element.getAttribute('aria-pressed') === 'true') return true;
+    return element.getAttribute('data-active') === 'true' || element.getAttribute('data-state') === 'active';
+  };
   const coverOf = (element: Element, visible: Box): string => {
     const shown = intersect(visible, { x: 0, y: 0, w: viewportWidth, h: viewportHeight });
     if (shown.w < 6 || shown.h < 6) return '';
@@ -220,8 +366,29 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
   const scrolling = document.scrollingElement ?? document.documentElement;
   const elements: SnapshotElement[] = [];
   const page: Box = { x: -1e6, y: -1e6, w: 2e6, h: 2e6 };
+  const fieldSelector = options.fieldSelector ?? '';
+  const horizontalScrollSelector = options.horizontalScrollSelector ?? '';
+  const stateLabelSelector = options.stateLabelSelector ?? '';
+  const flowSelector = options.flowSelector ?? '';
+  const trailingPillSelector = options.trailingPillSelector ?? '';
+  const secondarySelector = options.secondarySelector ?? '';
+  const chromeSelector = options.chromeSelector ?? 'header, nav, [role=toolbar], [role=tablist], [role=menubar], thead';
+  const hiddenNameSelector = options.hiddenNameSelector || 'h1, h2, h3, h4, h5, h6, [class*=title], [class*=name], [class*=label], a, button, th, td, li, dt, dd';
+  const hiddenNameExcludeSelector = options.hiddenNameExcludeSelector ?? '';
+  const rowSelector = options.rowSelector?.trim() ?? '';
+  const safeHasDirectChild = (element: Element, selector: string): boolean => {
+    if (!selector) return false;
+    try {
+      return Boolean(element.querySelector(`:scope > :is(${selector})`));
+    } catch {
+      return false;
+    }
+  };
+  let mainScroller = -1;
+  let mainScrollerArea = 0;
 
   const visit = (element: Element, parentIndex: number, clip: Box, clipOwner: number, interactiveAncestor: boolean) => {
+    if (isIgnored(element)) return;
     const style = getComputedStyle(element);
     if (style.display === 'none') return;
     const domRect = element.getBoundingClientRect();
@@ -235,7 +402,7 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
     let index = parentIndex;
     const visible = !hidden && !screenReaderOnly && geometry.w > 0 && geometry.h > 0 && visibleBox.w > 0 && visibleBox.h > 0;
     const parentPointer = element.parentElement ? getComputedStyle(element.parentElement).cursor === 'pointer' : false;
-    const interactive = element.matches(interactiveSelector) || (style.cursor === 'pointer' && !parentPointer && !interactiveAncestor);
+    const interactive = safeMatches(element, interactiveSelector) || (style.cursor === 'pointer' && !parentPointer && !interactiveAncestor);
     if (visible) {
       const text = isSvg ? '' : ownText(element);
       const checkable = tag === 'input' && ['checkbox', 'radio'].includes((element as HTMLInputElement).type);
@@ -247,7 +414,26 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
           ? clipOwner
           : -1;
       const owner = isSvg && interactiveAncestor ? element.parentElement?.closest(interactiveSelector) : null;
+      const svgPaths = isSvg ? [...element.querySelectorAll('path')].map((p) => p.getAttribute('d') ?? '').join('|') : '';
+      const hasSvg = interactive ? Boolean(element.querySelector('svg')) : false;
+      const cmdLabel = interactive ? commandLabel(element) : '';
+      const scrollableX = ['auto', 'scroll'].includes(style.overflowX) && element.scrollWidth > element.clientWidth + 1;
+      const scrollableY = ['auto', 'scroll'].includes(style.overflowY) && element.scrollHeight > element.clientHeight + 1;
+      const fieldOwner = fieldSelector ? safeClosest(element, fieldSelector) : null;
+      const pill =
+        trailingPillSelector &&
+        (safeMatches(element, trailingPillSelector) || safeHasDirectChild(element, trailingPillSelector));
+      const inHeader = Boolean(safeClosest(element, 'header, nav, [role=toolbar], [role=tablist], [role=menubar], thead'));
+      const chrome = Boolean(safeClosest(element, chromeSelector));
+      const titleOwner = element.closest('[title]');
       index = elements.length;
+      if (scrollableY) {
+        const area = visibleBox.w * visibleBox.h;
+        if (area > mainScrollerArea) {
+          mainScrollerArea = area;
+          mainScroller = index;
+        }
+      }
       elements.push({
         parent: parentIndex,
         key: keyOf(element),
@@ -263,7 +449,7 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
         text: text.slice(0, 300),
         textRect: own,
         visibleTextRect: own ? box(intersect(own, clip)) : null,
-        lines: interactive ? lineCount(element) : 0,
+        lines: interactive ? lineCount(element, secondarySelector || undefined) : 0,
         fontSize: Number.parseFloat(style.fontSize),
         lineHeight: Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2,
         whiteSpace: style.whiteSpace,
@@ -279,19 +465,41 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
         clientWidth: element.clientWidth,
         scrollHeight: element.scrollHeight,
         clientHeight: element.clientHeight,
-        scrollableX: ['auto', 'scroll'].includes(style.overflowX) && element.scrollWidth > element.clientWidth + 1,
-        scrollableY: ['auto', 'scroll'].includes(style.overflowY) && element.scrollHeight > element.clientHeight + 1,
+        scrollableX,
+        scrollableY,
         clippedBy,
         isSvg,
         commandLabelled: Boolean(owner && commandLabel(owner)),
         hasBlockChildren: [...element.children].some((child) => !getComputedStyle(child).display.startsWith('inline')),
         inlineChildren: element.children.length,
-        inHeader: Boolean(element.closest('header, nav, [role=toolbar], [role=tablist], [role=menubar], thead')),
-        content: matches(element, options.contentSelector),
-        header: matches(element, options.headerSelector),
+        inHeader,
+        content: safeMatches(element, options.contentSelector),
+        header: safeMatches(element, options.headerSelector),
         labelControl: tag === 'label' && (element as HTMLLabelElement).control ? keyOf((element as HTMLLabelElement).control!) : '',
         covered: interactive && !interactiveAncestor ? coverOf(element, visibleBox) : '',
         except: exceptOf(element),
+        stateLabel: Boolean(stateLabelSelector && safeClosest(element, stateLabelSelector)),
+        iconOnly: interactive && !interactiveAncestor && hasSvg && !cmdLabel,
+        iconHash: isSvg && svgPaths ? hashOfString(svgPaths) : interactive && hasSvg ? hashOfString([...element.querySelectorAll('svg path')].map((p) => p.getAttribute('d') ?? '').join('|')) : '',
+        slot: element.getAttribute('data-slot') ?? '',
+        variant: element.getAttribute('data-variant') ?? '',
+        size: element.getAttribute('data-size') ?? '',
+        fieldKind: interactive ? fieldKindOf(element) : '',
+        active: interactive ? isActive(element) : false,
+        background: effectiveBackground(element),
+        color: style.color,
+        fontWeight: Number.parseInt(style.fontWeight, 10) || 400,
+        painted: isPainted(style),
+        chrome,
+        fieldGroup: fieldOwner ? keyOf(fieldOwner) : '',
+        horizontalScroller: Boolean(horizontalScrollSelector && safeClosest(element, horizontalScrollSelector)),
+        inLayoutFlow: Boolean(flowSelector && safeClosest(element, flowSelector)),
+        trailingPill: Boolean(pill),
+        secondaryLines: interactive && secondarySelector ? secondaryLineCount(element, secondarySelector) : 0,
+        titleAttr: titleOwner?.getAttribute('title') ?? '',
+        nameCandidate: Boolean(safeClosest(element, hiddenNameSelector)),
+        hiddenNameExcluded: Boolean(hiddenNameExcludeSelector && safeClosest(element, hiddenNameExcludeSelector)),
+        ...(rowSelector ? { rowComponent: safeMatches(element, rowSelector) } : {}),
       });
     }
     if (isSvg) return;
@@ -333,19 +541,61 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
     let checked = 0;
     for (const element of found) {
       if (checked >= 12) break;
-      const style = getComputedStyle(element);
+      if (isIgnored(element) || element.matches(':hover')) continue;
+      const style = getComputedStyle(element, entry.pseudo ?? null);
       const rect = element.getBoundingClientRect();
-      if (style.display === 'none' || style.visibility === 'hidden' || rect.width <= 0.5 || rect.height <= 0.5) continue;
+      const baseStyle = entry.pseudo ? getComputedStyle(element) : style;
+      if (baseStyle.display === 'none' || baseStyle.visibility === 'hidden' || rect.width <= 0.5 || rect.height <= 0.5) continue;
       checked++;
-      const raw = entry.property === 'width' || entry.property === 'height' ? `${rect[entry.property]}px` : style.getPropertyValue(entry.property);
-      const actual = /color$/.test(entry.property)
-        ? hex(raw)
-        : entry.property === 'font-family'
-          ? raw.split(',')[0].replace(/["']/g, '').trim()
-          : /^-?[\d.]+px$/.test(raw.trim())
-            ? `${Math.round(Number.parseFloat(raw) * 10) / 10}px`
-            : raw.trim();
-      design.push({ entry: index, key: keyOf(element), label: labelOf(element), box: box(rect), actual, except: exceptOf(element) });
+      const textContent = clean(element.textContent ?? '');
+      const variant = (entry.variants ?? []).find((candidate) => {
+        try {
+          return new RegExp(candidate.label, 'u').test(textContent);
+        } catch {
+          return false;
+        }
+      });
+      let actual = '';
+      let skipped = false;
+      if (/^border-(top|bottom)-color$/.test(entry.property)) {
+        const side = entry.property.split('-')[1];
+        const other = side === 'bottom' ? 'top' : 'bottom';
+        const next = side === 'bottom' ? element.nextElementSibling : element.previousElementSibling;
+        const own = Number.parseFloat(style.getPropertyValue(`border-${side}-width`)) > 0 && style.getPropertyValue(`border-${side}-style`) !== 'none';
+        const nextStyle = next ? getComputedStyle(next) : null;
+        const shared =
+          Boolean(nextStyle) &&
+          Number.parseFloat(nextStyle!.getPropertyValue(`border-${other}-width`)) > 0 &&
+          nextStyle!.getPropertyValue(`border-${other}-style`) !== 'none';
+        const inset = style.boxShadow.includes('inset') ? style.boxShadow.match(/(?:rgba?|color)\([^)]*\)/)?.[0] : null;
+        if (own) actual = hex(style.getPropertyValue(entry.property));
+        else if (shared) actual = hex(nextStyle!.getPropertyValue(`border-${other}-color`));
+        else if (inset) actual = hex(inset);
+        else if (next || side === 'top') actual = 'aucun filet';
+        else skipped = true;
+      } else if (entry.property === 'width' || entry.property === 'height') {
+        const value = entry.pseudo ? Number.parseFloat(style.getPropertyValue(entry.property)) : rect[entry.property];
+        actual = `${Math.round(value * 10) / 10}px`;
+      } else if (/color$/.test(entry.property)) {
+        actual = hex(style.getPropertyValue(entry.property));
+      } else if (entry.property === 'font-family') {
+        actual = style.fontFamily.split(',')[0].replace(/["']/g, '').trim();
+      } else if (entry.property === 'font-weight') {
+        actual = style.fontWeight.trim();
+      } else {
+        const raw = style.getPropertyValue(entry.property).trim();
+        actual = /^-?[\d.]+px$/.test(raw) ? `${Math.round(Number.parseFloat(raw) * 10) / 10}px` : raw;
+      }
+      if (skipped) continue;
+      design.push({
+        entry: index,
+        key: keyOf(element),
+        label: labelOf(element),
+        box: box(rect),
+        actual,
+        except: exceptOf(element),
+        ...(variant ? { expected: variant.expected, variantName: variant.name, ...(variant.source ? { variantSource: variant.source } : {}) } : {}),
+      });
     }
   });
 
@@ -361,13 +611,14 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
     },
     elements,
     design,
+    mainScroller,
+    ...(rowSelector ? { rowSelector } : {}),
   };
 }
 
 /**
- * Seuils de largeur des feuilles de style chargées (requêtes @media sur la largeur). Chaque seuil est ramené à la
- * première largeur de la plage qu'il ouvre : min-width: 761px et max-width: 760px ouvrent tous deux une plage à 761 px.
- * Passée à l'évaluation dans la page.
+ * Seuils de largeur des feuilles de style chargées (requêtes `@media` et `@container` sur la largeur).
+ * Chaque seuil est ramené à la première largeur de la plage qu'il ouvre. Passée à l'évaluation dans la page.
  */
 export function readThresholds(): Threshold[] {
   const root = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
@@ -381,15 +632,21 @@ export function readThresholds(): Threshold[] {
     [/\(\s*width\s*<=\s*([\d.]+)(px|rem|em)\s*\)/g, (v) => Math.floor(v) + 1],
     [/\(\s*width\s*<\s*([\d.]+)(px|rem|em)\s*\)/g, (v) => Math.ceil(v)],
   ];
+  const add = (text: string, kind: 'media' | 'container', source: string, container: string | null) => {
+    for (const [pattern, normalise] of patterns) {
+      for (const match of text.matchAll(pattern)) {
+        const width = normalise(toPx(Number.parseFloat(match[1]), match[2]));
+        found.set(`${kind}|${width}|${container ?? ''}|${source}|${text}`, { width, query: text.trim(), source, kind, container });
+      }
+    }
+  };
   const visit = (rules: CSSRuleList, source: string) => {
     for (const rule of rules) {
       if (rule instanceof CSSMediaRule) {
-        const text = rule.conditionText ?? rule.media.mediaText;
-        for (const [pattern, normalise] of patterns)
-          for (const match of text.matchAll(pattern)) {
-            const width = normalise(toPx(Number.parseFloat(match[1]), match[2]));
-            found.set(`${width}|${source}|${text}`, { width, query: text.trim(), source });
-          }
+        add(rule.conditionText ?? rule.media.mediaText, 'media', source, null);
+      } else if (typeof CSSContainerRule !== 'undefined' && rule instanceof CSSContainerRule) {
+        const cq = rule as CSSContainerRule & { containerQuery?: string };
+        add(cq.containerQuery ?? cq.conditionText ?? '', 'container', source, cq.containerName || null);
       }
       if ('cssRules' in rule && rule.cssRules) visit(rule.cssRules as CSSRuleList, source);
     }
@@ -407,10 +664,82 @@ export function readThresholds(): Threshold[] {
 }
 
 /**
+ * Largeurs des conteneurs CSS (`container-type` != `normal`) présents dans la page, avec la largeur de fenêtre.
+ * Passée à l'évaluation dans la page.
+ */
+export function readContainers(): ContainerWidth[] {
+  const result: ContainerWidth[] = [];
+  for (const element of document.querySelectorAll('body *')) {
+    const style = getComputedStyle(element);
+    if (!style.containerType || style.containerType === 'normal') continue;
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    const tag = element.tagName.toLowerCase();
+    const classes = [...element.classList].slice(0, 2).map((name) => `.${name}`).join('');
+    result.push({
+      names: style.containerName && style.containerName !== 'none' ? style.containerName.split(/\s+/) : [],
+      selector: `${tag}${classes}`,
+      width: Math.round(rect.width * 100) / 100,
+      viewport: window.innerWidth,
+    });
+  }
+  return result;
+}
+
+/**
+ * Allonge temporairement les textes sélectionnés avec des échantillons configurés par le projet.
+ * Mémorise les contenus d'origine dans `window.__ctbDisplayStressed` pour restauration par `restoreTextsPage`.
+ */
+export function stressTextsPage(options: StressTextOptions): number {
+  const samples = options.samples ?? [];
+  if (!options.selector || !samples.length) return 0;
+  const minLength = options.minLength ?? 4;
+  const maxLength = options.maxLength ?? 60;
+  const numeric = options.numericPattern ? new RegExp(options.numericPattern) : /^[\d\s.,:/h–-]+$/;
+  const excludeSelector = options.excludeSelector ?? '';
+  const win = window as unknown as { __ctbDisplayStressed?: { node: Node; text: string | null }[] };
+  const saved = win.__ctbDisplayStressed ?? (win.__ctbDisplayStressed = []);
+  let count = 0;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const nodes: Node[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node);
+  for (const node of nodes) {
+    const text = (node.textContent ?? '').trim();
+    const parent = node.parentElement;
+    if (!parent || text.length < minLength || text.length >= maxLength || numeric.test(text)) continue;
+    if (parent.closest('svg, script, style, [contenteditable=true]')) continue;
+    try {
+      if (!parent.closest(options.selector)) continue;
+      if (excludeSelector && parent.closest(excludeSelector)) continue;
+    } catch {
+      continue;
+    }
+    if (!saved.some((entry) => entry.node === node)) saved.push({ node, text: node.textContent });
+    node.textContent = samples[count % samples.length];
+    count += 1;
+  }
+  return count;
+}
+
+/** Restaure les textes modifiés par `stressTextsPage`. Passée à l'évaluation dans la page. */
+export function restoreTextsPage(): number {
+  const win = window as unknown as { __ctbDisplayStressed?: { node: Node; text: string | null }[] };
+  const saved = win.__ctbDisplayStressed ?? [];
+  for (const entry of saved) {
+    try {
+      entry.node.textContent = entry.text;
+    } catch {}
+  }
+  const restored = saved.length;
+  win.__ctbDisplayStressed = [];
+  return restored;
+}
+
+/**
  * Laisse la mise en page se poser après un changement de largeur : une image, où passent les gestionnaires de
- * redimensionnement et de requêtes média ; si des éléments sont apparus ou ont
- * disparu, jusqu'à un nombre stable ; puis les animations finies, les images en chargement (une seconde au plus) et
- * les polices. Passée à l'évaluation dans la page.
+ * redimensionnement et de requêtes média ; si des éléments sont apparus ou ont disparu, jusqu'à un nombre stable ;
+ * puis les animations finies, les images en chargement (une seconde au plus) et les polices.
+ * Passée à l'évaluation dans la page.
  */
 export async function settleLayout(): Promise<void> {
   const frame = () => new Promise((done) => requestAnimationFrame(() => done(undefined)));

@@ -79,3 +79,130 @@ test('une largeur au doigt est mesurée en écran tactile, puis la page retrouve
   assert.deepEqual(await defects(), ['off-screen 390 #t', 'horizontal-scroll 390 #t']);
   assert.deepEqual(await tab.page.evaluate(() => [matchMedia('(hover: none)').matches, matchMedia('(pointer: coarse)').matches, innerWidth]), [false, false, 1100]);
 });
+
+test('stressText allonge les textes pendant la mesure et restaure le DOM même après détection', async () => {
+  await tab.page.setContent(page('<div id="wrap" style="width:120px;overflow:hidden"><span id="lbl" style="white-space:nowrap">Court</span></div>'));
+  const stressed = parseDisplayConfig({
+    version: 1,
+    widths: [390, 1100],
+    heights: { touch: 844, pointer: 800 },
+    touchBelow: 768,
+    stressText: { selector: '#lbl', samples: ['Libellé volontairement très long pour provoquer un débordement visible'] },
+  });
+  const res = await tab.display(stressed);
+  assert.ok(res.findings.some((f) => f.rule === 'truncated-text' && (f.detail ?? '').includes('textes longs')));
+  assert.equal(await tab.page.textContent('#lbl'), 'Court');
+});
+
+test('design lit border-bottom-color en box-shadow inset et détecte aucun filet', async () => {
+  await tab.page.setContent(page('<div id="ok" style="height:30px;box-shadow:inset 0 -1px 0 rgb(20, 40, 60)">A</div><div id="ko" style="height:30px">B</div><div id="after" style="height:30px">C</div>'));
+  const cfg = parseDisplayConfig({
+    version: 1,
+    widths: [1100],
+    heights: { touch: 844, pointer: 800 },
+    touchBelow: 768,
+    design: [{ name: 'filet bas', selector: '#ok, #ko', property: 'border-bottom-color', expected: '#14283C' }],
+  });
+  const res = await tab.display(cfg);
+  assert.deepEqual(res.findings.map((f) => [f.rule, f.element, f.value, f.expected]), [['design', '#ko', 'aucun filet', '#14283C']]);
+});
+
+test('component-unity détecte une différence de dessin entre deux largeurs', async () => {
+  await tab.page.setContent(
+    page(
+      '<button id="u1" class="act">Ouvrir</button><button id="u2" class="act">Fermer</button>',
+      '.act{height:36px;padding:0 12px;border:0;font:14px sans-serif} #u2{height:44px}',
+    ),
+  );
+  const cfg = parseDisplayConfig({
+    version: 1,
+    widths: [1100],
+    heights: { touch: 844, pointer: 800 },
+    touchBelow: 768,
+    unityComponents: { bouton: { selector: '.act' } },
+  });
+  const res = await tab.display(cfg);
+  assert.ok(res.findings.some((f) => f.rule === 'component-unity' && f.value === '2 dessins'));
+});
+
+test('les seuils @container sont lus et encadrés dans la page réelle', async () => {
+  await tab.page.setContent(
+    page(
+      '<section id="box" style="container-type:inline-size;container-name:panneau;width:100%"><div id="inner">Contenu</div></section>',
+      '@container panneau (min-width: 700px) { #inner { font-size: 16px } }',
+    ),
+  );
+  const cfg = parseDisplayConfig({ version: 1, widths: [390, 1100], heights: { touch: 844, pointer: 800 }, touchBelow: 768, thresholds: true });
+  const res = await tab.display(cfg);
+  const widths = res.widths.map((w) => w.width);
+  assert.ok(widths.includes(731) && widths.includes(732), `seuils @container (700 + 32 px de padding) attendus dans ${widths.join(', ')}`);
+});
+
+test('tab.display orchestre les règles conformité, form-field et indicateurs balance de bout en bout', async () => {
+  await tab.page.setContent(
+    page(
+      '<div class="field-box"><label class="field-label" for="nom">Nom</label><input id="nom" class="field-input" value="A"></div><p id="p">Texte simple</p>',
+      '.field-box{display:block}.field-label{display:block;color:rgb(80,90,100)}.field-input{background:rgb(240,240,240);border:0;border-bottom:1px solid rgb(180,180,180)}',
+    ),
+  );
+  const cfg = parseDisplayConfig({
+    version: 1,
+    widths: [1100],
+    heights: { touch: 844, pointer: 800 },
+    touchBelow: 768,
+    formField: {
+      boxSelector: '.field-box',
+      controlSelector: '.field-input',
+      labelSelector: '.field-label',
+      rest: { color: '#B4B4B4', width: 1 },
+      focus: { color: '#2563EB', width: 2 },
+      error: { color: '#B42318', width: 2 },
+    },
+    rules: {
+      'density-coverage': { enabled: true },
+    },
+  });
+  const res = await tab.display(cfg);
+  assert.ok(res.findings.some((f) => f.rule === 'form-field' && f.severity !== 'indicator'));
+  assert.ok(res.findings.some((f) => f.rule === 'density-coverage' && f.severity === 'indicator'));
+});
+
+test('hidden-name respecte selector et excludeSelector dans le DOM même sous keyAttribute', async () => {
+  await tab.page.setContent(
+    page(
+      '<div style="width:12px;overflow:hidden"><h2 data-testid="kept" class="kept-title" style="margin:0;white-space:nowrap">Libellé long</h2></div>' +
+        '<div style="width:12px;overflow:hidden"><h2 data-testid="ignored" class="meta-muted" style="margin:0;white-space:nowrap">Métadonnée longue</h2></div>',
+    ),
+  );
+  const cfg = parseDisplayConfig({
+    version: 1,
+    widths: [1100],
+    heights: { touch: 844, pointer: 800 },
+    touchBelow: 768,
+    keyAttribute: 'data-testid',
+    trailingPillSelector: '[invalide',
+    rules: {
+      'hidden-name': { params: { selector: 'h2', excludeSelector: '.meta-muted' } },
+    },
+  });
+  const res = await tab.display(cfg);
+  const hn = res.findings.filter((f) => f.rule === 'hidden-name').map((f) => f.element);
+  assert.deepEqual(hn, ['[data-testid=kept]']);
+});
+
+test('search-on-item s active via rules[search-on-item].params.itemSelector', async () => {
+  await tab.page.setContent(
+    page('<section class="detail-view"><input type="search" aria-label="Filtrer"></section>'),
+  );
+  const cfg = parseDisplayConfig({
+    version: 1,
+    widths: [1100],
+    heights: { touch: 844, pointer: 800 },
+    touchBelow: 768,
+    rules: {
+      'search-on-item': { params: { itemSelector: '.detail-view' } },
+    },
+  });
+  const res = await tab.display(cfg);
+  assert.ok(res.findings.some((f) => f.rule === 'search-on-item'));
+});

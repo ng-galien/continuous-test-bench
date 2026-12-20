@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseDisplayConfig, planWidths, rulesInForce } from '../src/display/config.ts';
-import { designMatches } from '../src/display/rules.ts';
+import { designMatches, designWhenApplies } from '../src/display/rules.ts';
 import type { Snapshot, SnapshotElement } from '../src/display/snapshot.ts';
 import { findingsOf, measureDisplay, type DisplaySurface } from '../src/display/sweep.ts';
+import { evaluateComponentSizeConsistency, evaluateComponentUnity } from '../src/display/unity.ts';
 import { groupDefects } from '../src/response.ts';
+import { defectsHtml } from '../screen/display.ts';
 
 const base = { version: 1, widths: [390, 1100], heights: { touch: 844, pointer: 800 }, touchBelow: 768 };
 
@@ -165,4 +167,153 @@ test('un texte qui dépasse sa boîte et l écran nomme son élément, hors écr
     ['off-screen', 'h1', "jusqu'à 481 px"],
     ['horizontal-scroll', 'h1', 'page de 481 px'],
   ]);
+});
+
+test('les règles étendues : fieldGroup, horizontalScroller, stateLabel, flow et pastille finale, menu secondaire', () => {
+  const a = el({ key: '#fa', text: 'Libellé', fieldGroup: '#grp', rect: { x: 10, y: 10, w: 80, h: 20 }, visibleRect: { x: 10, y: 10, w: 80, h: 20 }, touchRect: { x: 10, y: 10, w: 80, h: 44 }, textRect: { x: 10, y: 10, w: 80, h: 20, lines: 1 }, visibleTextRect: { x: 10, y: 10, w: 80, h: 20 } });
+  const b = el({ key: '#fb', tag: 'input', interactive: true, fieldGroup: '#grp', rect: { x: 20, y: 10, w: 120, h: 44 }, visibleRect: { x: 20, y: 10, w: 120, h: 44 }, touchRect: { x: 20, y: 10, w: 120, h: 44 } });
+  const scroller = el({ key: '.tbl', horizontalScroller: true, scrollableX: true, scrollWidth: 800, clientWidth: 300, rect: { x: 10, y: 300, w: 300, h: 40 }, visibleRect: { x: 10, y: 300, w: 300, h: 40 } });
+  const child = el({ parent: 2, key: '.tbl › td', rect: { x: 10, y: 300, w: 800, h: 30 }, visibleRect: { x: 10, y: 300, w: 800, h: 30 } });
+  const pill = el({ key: '.badge', text: 'Actif', fontSize: 12, stateLabel: true, rect: { x: 10, y: 360, w: 60, h: 20 }, visibleRect: { x: 10, y: 360, w: 60, h: 20 }, textRect: { x: 10, y: 360, w: 40, h: 14, lines: 1 }, visibleTextRect: { x: 10, y: 360, w: 40, h: 14 } });
+  const row = el({ key: '.row', display: 'flex', flexDirection: 'row', flexWrap: 'wrap', rect: { x: 10, y: 80, w: 300, h: 80 }, visibleRect: { x: 10, y: 80, w: 300, h: 80 } });
+  const item1 = el({ parent: 5, key: '.i1', rect: { x: 10, y: 80, w: 140, h: 30 }, visibleRect: { x: 10, y: 80, w: 140, h: 30 } });
+  const item2 = el({ parent: 5, key: '.i2', rect: { x: 160, y: 80, w: 140, h: 30 }, visibleRect: { x: 160, y: 80, w: 140, h: 30 } });
+  const item3 = el({ parent: 5, key: '.i3', trailingPill: true, rect: { x: 10, y: 120, w: 80, h: 24 }, visibleRect: { x: 10, y: 120, w: 80, h: 24 } });
+  const flow = el({ key: '.flow', inLayoutFlow: true, display: 'flex', flexDirection: 'row', flexWrap: 'wrap', rect: { x: 10, y: 180, w: 300, h: 80 }, visibleRect: { x: 10, y: 180, w: 300, h: 80 } });
+  const f1 = el({ parent: 9, key: '.f1', rect: { x: 10, y: 180, w: 140, h: 30 }, visibleRect: { x: 10, y: 180, w: 140, h: 30 } });
+  const f2 = el({ parent: 9, key: '.f2', rect: { x: 160, y: 180, w: 140, h: 30 }, visibleRect: { x: 160, y: 180, w: 140, h: 30 } });
+  const f3 = el({ parent: 9, key: '.f3', rect: { x: 10, y: 220, w: 80, h: 24 }, visibleRect: { x: 10, y: 220, w: 80, h: 24 } });
+  const menu = el({ key: '.m', role: 'menuitem', interactive: true, lines: 1, secondaryLines: 2, rect: { x: 10, y: 400, w: 200, h: 48 }, visibleRect: { x: 10, y: 400, w: 200, h: 48 }, touchRect: { x: 10, y: 400, w: 200, h: 48 } });
+  const found = findingsOf(snap([a, b, scroller, child, pill, row, item1, item2, item3, flow, f1, f2, f3, menu]), parseDisplayConfig(base), 390, true);
+  assert.deepEqual(found.map((f) => f.rule), ['menu-line']);
+  assert.equal(found[0].value, '2 lignes secondaires');
+});
+
+test('hidden-name, painted-target-size et truncated-heading détectent les cas fautifs', () => {
+  const hidden = el({ key: 'h2', tag: 'h2', text: 'Titre long', fontSize: 16, rect: { x: 16, y: 0, w: 120, h: 24 }, textRect: { x: 16, y: 0, w: 120, h: 24, lines: 1 }, visibleTextRect: { x: 16, y: 0, w: 12, h: 24 } });
+  const hiddenEll = el({ key: 'h3', tag: 'h3', text: 'Titre long', fontSize: 16, textOverflow: 'ellipsis', titleAttr: 'Titre long complet', rect: { x: 16, y: 30, w: 120, h: 24 }, textRect: { x: 16, y: 30, w: 120, h: 24, lines: 1 }, visibleTextRect: { x: 16, y: 30, w: 12, h: 24 } });
+  const smallPainted = el({ key: '#btn', tag: 'button', interactive: true, painted: true, rect: { x: 10, y: 60, w: 20, h: 20 }, visibleRect: { x: 10, y: 60, w: 20, h: 20 }, touchRect: { x: 0, y: 50, w: 48, h: 48 } });
+  const cutHeading = el({ key: 'h1', tag: 'h1', text: 'Rubrique', overflowX: 'hidden', scrollWidth: 300, clientWidth: 160, textOverflow: 'ellipsis' });
+  const cfg = parseDisplayConfig({
+    ...base,
+    rules: {
+      'painted-target-size': { enabled: true },
+      'truncated-heading': { enabled: true },
+    },
+  });
+  const found = findingsOf(snap([hidden, hiddenEll, smallPainted, cutHeading]), cfg, 390, true);
+  assert.deepEqual(
+    found.map((f) => [f.rule, f.element, f.severity ?? 'error']).sort(),
+    [
+      ['hidden-name', 'h2', 'error'],
+      ['painted-target-size', '#btn', 'indicator'],
+      ['truncated-heading', 'h1', 'indicator'],
+    ],
+  );
+});
+
+test('design étendu : statut contradiction, when, variantes, aucun filet, graisse et provenance', () => {
+  assert.equal(designMatches('aucun filet', 'aucun filet', 1), true);
+  assert.equal(designMatches('600', '600', 1), true);
+  assert.equal(designMatches('600', '400', 1), false);
+  assert.equal(designWhenApplies({ when: 'touch' }, false, true), true);
+  assert.equal(designWhenApplies({ when: 'pointer-wide' }, false, true), false);
+  assert.equal(designWhenApplies({ when: 'finger' }, false, true), false);
+  assert.equal(designWhenApplies({ when: 'mouse' }, false, true), true);
+  const cfg = parseDisplayConfig({
+    ...base,
+    design: [
+      { name: 'filet', component: 'ligne', selector: '.row', property: 'border-bottom-color', expected: '#E0E6ED', when: 'all', status: 'retenu', decision: { date: '2026-12-01', words: 'filet fin' } },
+      { name: 'écart ignoré', selector: '.x', property: 'color', expected: '#000000', status: 'contradiction' },
+      { name: 'bouton', selector: 'button', property: 'background-color', expected: '#2F5F9E', variants: [{ name: 'danger', label: 'Supprimer', expected: '#B42318', source: 'guide p. 2' }] },
+    ],
+  });
+  const s = snap([]);
+  s.design = [
+    { entry: 0, key: '.row', label: 'A', box: { x: 0, y: 0, w: 100, h: 40 }, actual: 'aucun filet', except: [] },
+    { entry: 1, key: '.x', label: 'B', box: { x: 0, y: 0, w: 100, h: 40 }, actual: '#FFFFFF', except: [] },
+    { entry: 2, key: 'button', label: 'Supprimer', box: { x: 0, y: 0, w: 100, h: 40 }, actual: '#2F5F9E', expected: '#B42318', variantName: 'danger', variantSource: 'guide p. 2', except: [] },
+  ];
+  const found = findingsOf(s, cfg, 390, true);
+  assert.equal(found.length, 2);
+  assert.match(found[0].detail ?? '', /décision du 2026-12-01, filet fin/);
+  assert.equal(found[1].expected, '#B42318');
+  assert.match(found[1].detail ?? '', /variante « danger », guide p\. 2/);
+});
+
+test('component-unity et component-size-consistency agrègent multi-vues avec exceptions views', () => {
+  const unity = evaluateComponentUnity([
+    { component: 'btn', variant: 'ordinateur, souris', signature: 'hauteur 36 px', base: 'texte 14 px 500', height: 'hauteur 36 px', selector: '[a]', width: 1100, touch: false, view: 'pas 1' },
+    { component: 'btn', variant: 'ordinateur, souris', signature: 'hauteur 40 px', base: 'texte 14 px 500', height: 'hauteur 40 px', selector: '[b]', width: 1100, touch: false, view: 'pas 2' },
+  ]);
+  assert.equal(unity.length, 1);
+  assert.equal(unity[0].rule, 'component-unity');
+  assert.equal(evaluateComponentUnity([
+    { component: 'btn', variant: 'ordinateur, souris', signature: 'hauteur 36 px', base: 'texte 14 px 500', height: 'hauteur 36 px', selector: '[a]', width: 1100, touch: false, view: 'pas 1' },
+    { component: 'btn', variant: 'ordinateur, souris', signature: 'hauteur 40 px', base: 'texte 14 px 500', height: 'hauteur 40 px', selector: '[b]', width: 1100, touch: false, view: 'pas 2' },
+  ], [{ rule: 'component-unity', selector: 'btn', reason: 'cas ponctuel', views: ['pas 2'] }]).length, 0);
+
+  const b1 = el({ key: '#b1', tag: 'button', slot: 'button', interactive: true, rect: { x: 0, y: 0, w: 90, h: 36 } });
+  const b2 = el({ key: '#b2', tag: 'button', slot: 'button', interactive: true, rect: { x: 0, y: 0, w: 90, h: 36 } });
+  const b3 = el({ key: '#b3', tag: 'button', slot: 'button', interactive: true, rect: { x: 0, y: 0, w: 90, h: 48 } });
+  const sized = evaluateComponentSizeConsistency([
+    { view: 'pas 1', width: 1100, touch: false, snapshot: snap([b1], 1100) },
+    { view: 'pas 2', width: 1100, touch: false, snapshot: snap([b2], 1100) },
+    { view: 'pas 3', width: 1100, touch: false, snapshot: snap([b3], 1100) },
+  ]);
+  assert.equal(sized.length, 1);
+  assert.equal(sized[0].element, '#b3');
+});
+
+test('l écran distingue visuellement un indicateur bleu d une erreur rouge', () => {
+  const html = defectsHtml([
+    { rule: 'density-coverage', title: 'Surface occupée', width: 1100, input: 'souris', element: 'page', label: '', value: '10 %', expected: '15–60 %', severity: 'indicator', box: { x: 0, y: 0, w: 50, h: 50 }, image: { id: 1, width: 1100, height: 800 } },
+    { rule: 'off-screen', title: 'Hors écran', width: 1100, input: 'souris', element: '#x', label: '', value: '1200 px', expected: '1100 px' },
+  ], { esc: (v) => String(v ?? ''), tag: (t, c) => `<span class="tag ${c ?? ''}">${t}</span>` });
+  assert.match(html, /class="tag blue">Surface occupée/);
+  assert.match(html, /class="tag blue">indicateur/);
+  assert.match(html, /border-color:var\(--blue\)/);
+  assert.match(html, /class="tag red">Hors écran/);
+});
+
+test('les règles @container sont converties en largeurs de fenêtre', async () => {
+  const log: string[] = [];
+  let width = 1100;
+  const surface: DisplaySurface = {
+    viewport: () => ({ width, height: 800 }),
+    resize: async (w) => { width = w; },
+    evaluate: async (fn: any) => {
+      if (fn.name === 'readThresholds') return [{ width: 600, query: '(min-width: 600px)', source: '/s.css', kind: 'container', container: 'main' }] as any;
+      if (fn.name === 'readContainers') return [{ names: ['main'], selector: 'main', width: 800, viewport: 1100 }] as any;
+      if (fn.name === 'collectSnapshot') {
+        log.push(`relevé ${width}`);
+        return snap([], width) as any;
+      }
+      return undefined as any;
+    },
+    screenshot: async () => ({ jpeg: new Uint8Array(), width, height: 800 }),
+    touch: async () => {},
+  };
+  await measureDisplay(surface, parseDisplayConfig({ ...base, thresholds: true }));
+  assert.ok(log.includes('relevé 899'), `attendu 899 dans ${log.join(', ')}`);
+  assert.ok(log.includes('relevé 900'), `attendu 900 dans ${log.join(', ')}`);
+});
+
+test('restoreTextsPage est appelé inconditionnellement en finally même si stressTextsPage échoue', async () => {
+  const calls: string[] = [];
+  const surface: DisplaySurface = {
+    viewport: () => ({ width: 1100, height: 800 }),
+    resize: async () => {},
+    evaluate: async (fn: any) => {
+      calls.push(fn.name);
+      if (fn.name === 'collectSnapshot') return snap([], 1100) as any;
+      if (fn.name === 'stressTextsPage') throw new Error('boom');
+      return 0 as any;
+    },
+    screenshot: async () => ({ jpeg: new Uint8Array(), width: 1100, height: 800 }),
+    touch: async () => {},
+  };
+  const res = await measureDisplay(surface, parseDisplayConfig({ ...base, widths: [1100], stressText: { selector: 'p', samples: ['Long texte'] } }));
+  assert.equal(res.error, 'boom');
+  assert.ok(calls.includes('restoreTextsPage'), `restoreTextsPage absent de ${calls.join(', ')}`);
 });

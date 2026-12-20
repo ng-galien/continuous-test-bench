@@ -365,13 +365,25 @@ export async function readJourneySteps(db: ApiDb, project: string, name: string)
     const consoleErrors: string[] = Array.isArray(s.measures?.console)
       ? s.measures.console.map((c: any) => (typeof c === 'string' ? c : String(c?.text ?? c?.message ?? JSON.stringify(c))))
       : [];
-    const displayDefects: Array<{ rule: string; width?: number; target?: string; message?: string }> = Array.isArray(s.display?.defects)
-      ? s.display.defects.map((d: any) => ({
-          rule: String(d?.rule ?? d?.kind ?? 'display'),
-          ...(typeof d?.width === 'number' ? { width: d.width } : {}),
-          ...(typeof d?.target === 'string' ? { target: d.target } : {}),
-          ...(typeof d?.message === 'string' ? { message: d.message } : typeof d?.detail === 'string' ? { message: d.detail } : {}),
-        }))
+    const displayDefects: Array<{ rule: string; width?: number; target?: string; message?: string; severity?: 'error' | 'indicator' }> = Array.isArray(s.display?.defects)
+      ? s.display.defects.map((d: any) => {
+          const target = typeof d?.target === 'string' ? d.target : typeof d?.element === 'string' ? d.element : undefined;
+          const formatted =
+            d?.value !== undefined && d?.expected !== undefined
+              ? `mesuré ${String(d.value)} (attendu ${String(d.expected)})${typeof d?.detail === 'string' && d.detail ? ` · ${d.detail}` : ''}`
+              : typeof d?.detail === 'string'
+                ? d.detail
+                : undefined;
+          const message = typeof d?.message === 'string' ? d.message : formatted;
+          const severity = d?.severity === 'indicator' || d?.severity === 'error' ? d.severity : undefined;
+          return {
+            rule: String(d?.rule ?? d?.kind ?? 'display'),
+            ...(typeof d?.width === 'number' ? { width: d.width } : {}),
+            ...(target ? { target } : {}),
+            ...(message ? { message } : {}),
+            ...(severity ? { severity } : {}),
+          };
+        })
       : [];
     const displayWidths: number[] = Array.isArray(s.display?.widths)
       ? s.display.widths.filter((w: unknown): w is number => typeof w === 'number')
