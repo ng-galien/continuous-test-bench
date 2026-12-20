@@ -128,6 +128,26 @@ function isTypeOnlyTypeScriptFile(contract: Contract, relPath: string, expectedH
   }
 }
 
+/**
+ * Retourne le texte source d'origine d'un module serveur lorsqu'une sourcemap v3 inline
+ * correspond à `relPath` (cas Node TS stripTypeScriptTypes + registerHooks), sinon `content`.
+ */
+export function originalSourceOf(contract: Contract, relPath: string, content: string): string {
+  const inline = parseInlineSourceMap(content);
+  if (!inline) return content;
+  const sources = Array.isArray(inline.map.sources) ? inline.map.sources : [];
+  const sourcesContent = Array.isArray(inline.map.sourcesContent) ? inline.map.sourcesContent : [];
+  if (sources.length === 0) return content;
+  const sourceRoot = typeof inline.map.sourceRoot === 'string' ? inline.map.sourceRoot : undefined;
+  const allowBasename = sources.length === 1;
+  for (let i = 0; i < sources.length; i++) {
+    if (!matchesSourceEntry(contract, relPath, sources[i], sourceRoot, allowBasename)) continue;
+    const original = sourcesContent[i];
+    if (typeof original === 'string') return original;
+  }
+  return content;
+}
+
 function serverScriptMatches(contract: Contract, relPath: string, expectedHash: string | undefined, content: string): boolean {
   if (!expectedHash) return false;
   if (sha256(content) === expectedHash) return true;

@@ -132,14 +132,16 @@ function traced(headers: Record<string, string>, holder: Holder): { headers?: { 
  * exclusive du serveur. La fenêtre est rendue quand ses requêtes sont finies et leurs traces reçues : la couverture
  * relevée alors est celle du serveur pour ces requêtes seules, même quand d'autres pages travaillent en même temps.
  */
+const OPEN_REQUEST_TIMEOUT_MS = 4000;
+
 class AppRequests {
   private cdp: CDPSession;
   private server: ServerCoverage | null = null;
   private pool: pg.Pool | null = null;
   private keepSource: (url: string) => boolean = () => false;
   private started = false;
-  /** Requête admise et non finie : trace sous laquelle elle est partie. */
-  private open = new Map<string, string | null>();
+  /** Requête admise et non finie : trace sous laquelle elle est partie et instant d'ouverture. */
+  private open = new Map<string, { trace: string | null; openedAt: number }>();
   /** Requêtes finies par trace : le serveur en a envoyé autant de traces. */
   private finished = new Map<string, number>();
   private holding: Holder | null = null;
@@ -178,10 +180,10 @@ class AppRequests {
       });
     });
     const done = (ok: boolean) => (e: { requestId: string }) => {
-      if (!this.open.has(e.requestId)) return;
-      const trace = this.open.get(e.requestId)!;
+      const entry = this.open.get(e.requestId);
+      if (!entry) return;
       this.open.delete(e.requestId);
-      if (ok && trace) this.finished.set(trace, (this.finished.get(trace) ?? 0) + 1);
+      if (ok && entry.trace) this.finished.set(entry.trace, (this.finished.get(entry.trace) ?? 0) + 1);
       this.settle();
     };
     this.cdp.on('Network.loadingFinished', done(true));
@@ -199,14 +201,23 @@ class AppRequests {
       else this.holding = holder;
     }
     if (this.closed) return;
-    this.open.set(networkId, holder.traceId);
+    this.open.set(networkId, { trace: holder.traceId, openedAt: Date.now() });
     await this.cdp.send('Fetch.continueRequest', { requestId, ...traced(headers, holder) }).catch(() => {
       this.open.delete(networkId);
       this.settle();
     });
   }
 
+  /** Écarte les requêtes (iframe sandboxée, keepalive) dont Chromium ne signale pas la fin sur la session parente. */
+  private pruneStale(): void {
+    const now = Date.now();
+    for (const [id, entry] of this.open) {
+      if (now - entry.openedAt >= OPEN_REQUEST_TIMEOUT_MS) this.open.delete(id);
+    }
+  }
+
   private settle(): void {
+    this.pruneStale();
     if (!this.holding || this.open.size || this.releasing) return;
     const holder = this.holding;
     this.releasing = (async () => {
@@ -223,6 +234,7 @@ class AppRequests {
   }
 
   private async drain(): Promise<void> {
+    this.pruneStale();
     this.settle();
     await (this.releasing ?? sleep(5));
   }

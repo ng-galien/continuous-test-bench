@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { loadInvariants, loadProject, loadRules, type Contract } from './config.ts';
+import { originalSourceOf } from './baseline-sources.ts';
 import { hashOf, urlToSource } from './sources.ts';
 import type { ServerLoaded } from './coverage.ts';
 import { Browsers } from './browser.ts';
@@ -75,13 +76,15 @@ export async function readServerLoaded(server: LoadedSource, contract: Contract)
   const out: Record<string, string> = {};
   for (const s of scripts) {
     const source = urlToSource(contract, s.url);
-    if (source?.side === 'server') out[source.path] = hashOf(s.source);
+    if (source?.side === 'server') out[source.path] = hashOf(originalSourceOf(contract, source.path, s.source));
   }
   if (!server.startup || server.generation !== generation) return { generation, pid, scripts: out };
   const startup: Record<string, number[]> = {};
   for (const [url, measured] of server.startup) {
     const source = urlToSource(contract, url);
-    if (source?.side === 'server' && out[source.path] === hashOf(measured.source)) startup[source.path] = measured.lines;
+    if (source?.side === 'server' && out[source.path] === hashOf(originalSourceOf(contract, source.path, measured.source))) {
+      startup[source.path] = measured.lines;
+    }
   }
   return { generation, pid, scripts: out, startup };
 }
