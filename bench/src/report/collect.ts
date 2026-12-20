@@ -95,7 +95,9 @@ async function stepsOfMany(ctx: ReportContext, pairs: { capture: number; run: nu
   if (!pairs.length) return out;
   const { rows } = await ctx.pool.query<StepRow & { i: string }>(
     `select p.i, s.ordinal, s.action, s.outcome, s.error, s.duration_ms, coalesce(x.volatile_ignored, '[]') as volatile_ignored,
-            case when jsonb_typeof(s.display->'defects') = 'array' then jsonb_array_length(s.display->'defects') else 0 end as display_defects
+            case when jsonb_typeof(s.display->'defects') = 'array'
+                 then (select count(*) from jsonb_array_elements(s.display->'defects') d where coalesce(d->>'severity', 'error') <> 'indicator')::int
+                 else 0 end as display_defects
        from unnest($1::int[], $2::int[]) with ordinality as p(capture, run, i)
        join capture_step s on s.capture_id = p.capture
        left join run_step x on x.run_id = p.run and x.ordinal = s.ordinal

@@ -49,7 +49,7 @@ async function seed() {
   const validation = (await q("insert into validation (proposal_id, decision, validated_by, reason) values ($1, 'validated', 'humain', 'ok') returning id", [proposal])).id;
   const reference = (await q('insert into reference (journey_id, capture_id, proposal_id, validation_id, selection_capture_id, project_id) values ($1, $2, $3, $4, $2, $5) returning id', [journey, refCapture, proposal, validation, project])).id;
   const runCapture = await capture();
-  await step(runCapture, { widths: [390], durationMs: 10, defects: [{ rule: 'overflow', width: 390 }, { rule: 'overlap', width: 390 }] });
+  await step(runCapture, { widths: [390], durationMs: 10, defects: [{ rule: 'overflow', width: 390 }, { rule: 'overlap', width: 390 }, { rule: 'text-size', width: 390, severity: 'indicator' }] });
   const run = (await q("insert into run (journey_id, reference_id, capture_id, trigger, outcome, finished_at, project_id) values ($1, $2, $3, 'agent', 'deviations', now(), $4) returning id", [journey, reference, runCapture, project])).id;
   const pending = (await q("insert into run (journey_id, reference_id, capture_id, trigger, project_id) values ($1, $2, $3, 'agent', $4) returning id", [journey, reference, runCapture, project])).id;
   const baseline = (await q("insert into baseline (product_id, requested_by, finished_at, outcome, reason) values ($1, 'ci', now(), 'refused', 'Baseline refusée : creation (deviations).') returning id", [product])).id;
