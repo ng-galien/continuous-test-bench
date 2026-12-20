@@ -78,3 +78,80 @@ test('le runtime projeté remplace les variables dans un pas et les secrets dans
   assert.equal(runner.secret('${carnet}'), '${carnet}');
   assert.throws(() => runner.secret('{{autre}}'), /Secret requis · autre/);
 });
+
+function fakePage(snapshot: () => { url: string; aria: string; text: string }) {
+  const listeners = new Map<string, ((...args: any[]) => void)[]>();
+  const emit = (event: string, ...args: any[]) => {
+    for (const listener of listeners.get(event) ?? []) listener(...args);
+  };
+  const page = {
+    on(event: string, listener: (...args: any[]) => void) {
+      const list = listeners.get(event) ?? [];
+      list.push(listener);
+      listeners.set(event, list);
+    },
+    async route() {},
+    async waitForLoadState() {},
+    url: () => snapshot().url,
+    locator: () => ({
+      ariaSnapshot: async () => snapshot().aria,
+      innerText: async () => snapshot().text,
+    }),
+  };
+  return { page: page as never, emit };
+}
+
+test('le runtime projeté attend qu’un rendu client différé atteigne l’écran attendu', async () => {
+  let state = { url: 'http://127.0.0.1:4465/demo.html', aria: '- text: label / price-labels', text: 'label / price-labels' };
+  const { page, emit } = fakePage(() => state);
+  const runner = await browserProjection(page, {} as never, { variables: {}, rules: [], screenWaitMs: 1500 });
+  const req = { url: () => 'http://127.0.0.1:4465/assets/font.woff2', method: () => 'GET' };
+
+  await runner.step(
+    4,
+    async () => {
+      setTimeout(() => {
+        emit('request', req);
+        setTimeout(() => {
+          emit('response', { request: () => req, status: () => 200 });
+          emit('requestfinished', req);
+          state = { url: 'http://127.0.0.1:4465/demo.html', aria: '- text: price-labels', text: 'price-labels' };
+        }, 40);
+      }, 120);
+    },
+    {
+      url: 'http://127.0.0.1:4465/demo.html',
+      aria: ['- text: price-labels'],
+      text: ['price-labels'],
+      network: ['GET /assets/font.woff2 → 200'],
+    },
+  );
+  assert.equal(runner.visited(1), 'http://127.0.0.1:4465/demo.html');
+});
+
+test('le runtime projeté échoue après le délai d’attente sans exposer le contenu de la page', async () => {
+  const { page } = fakePage(() => ({
+    url: 'http://127.0.0.1:4465/demo.html',
+    aria: '- text: contenu-confidentiel-inattendu',
+    text: 'contenu-confidentiel-inattendu',
+  }));
+  const runner = await browserProjection(page, {} as never, { variables: {}, rules: [], screenWaitMs: 250 });
+
+  await assert.rejects(
+    runner.step(
+      2,
+      async () => {},
+      {
+        url: 'http://127.0.0.1:4465/demo.html',
+        aria: ['- text: attendu'],
+        text: ['attendu'],
+        network: [],
+      },
+    ),
+    (error: Error) => {
+      assert.equal(error.message, 'Pas 2 · Arbre d’accessibilité différent.');
+      assert.doesNotMatch(error.message, /contenu-confidentiel-inattendu/);
+      return true;
+    },
+  );
+});

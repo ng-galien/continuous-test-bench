@@ -8,10 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pgBin } from '../src/cluster.ts';
-import { fileOf, loadProject, reportsDir, root, type Contract } from '../src/config.ts';
+import { contractFileOf, fileOf, loadProject, reportsDir, type Contract } from '../src/config.ts';
 import { executedLines, type V8Script } from '../src/coverage.ts';
 import { loadProductSpec, projectionDir } from '../src/product-spec.ts';
-import { isBrowserProjection, readManifest, verifiedProjection, type ProjectedJourney } from '../src/projection.ts';
+import { browserRuntimeFile, isBrowserProjection, readManifest, verifiedProjection, type ProjectedJourney } from '../src/projection.ts';
 import { attestedLines, compareToAttested, trackedNow } from '../src/states.ts';
 import { readSecrets, secretEnvPrefix } from '../src/settings/secrets.ts';
 import { listSources, significantLines, sourceDirOf, urlToSource } from '../src/sources.ts';
@@ -145,6 +145,19 @@ function readReport(file: string): unknown {
   }
 }
 
+/**
+ * Résout le CLI `@playwright/test` depuis la projection afin que le lanceur utilise la même instance
+ * que les fichiers `.spec.ts` ; se replie sur celle du banc si le dépôt cible ne l'installe pas.
+ */
+export function resolvePlaywrightCli(dir: string): { cli: string; nodePath?: string } {
+  try {
+    return { cli: createRequire(path.resolve(dir, browserRuntimeFile)).resolve('@playwright/test/cli') };
+  } catch {
+    const cli = createRequire(import.meta.url).resolve('@playwright/test/cli');
+    return { cli, nodePath: path.resolve(path.dirname(cli), '..', '..') };
+  }
+}
+
 async function replay(dir: string, test: ProjectedJourney, secrets: Record<string, string>, playwrightConfig: string, reports: string) {
   const env = { ...taskEnv };
   const browser = isBrowserProjection(test);
@@ -155,7 +168,8 @@ async function replay(dir: string, test: ProjectedJourney, secrets: Record<strin
   if (browser) {
     for (const name of test.secrets) env[`${secretEnvPrefix}${name}`] = secrets[name];
     env.PLAYWRIGHT_JSON_OUTPUT_FILE = path.join(report, 'report.json');
-    const cli = createRequire(import.meta.url).resolve('@playwright/test/cli');
+    const { cli, nodePath } = resolvePlaywrightCli(dir);
+    if (nodePath) env.NODE_PATH = env.NODE_PATH ? `${nodePath}${path.delimiter}${env.NODE_PATH}` : nodePath;
     command = process.execPath;
     args = [cli, 'test', '--config', playwrightConfig, '^' + file.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&') + '$'];
   } else {
@@ -263,19 +277,30 @@ export type RunCiOptions = {
   healthTimeoutMs?: number;
 };
 
+function resolveProductRoot(productFile: string): string {
+  const dir = path.dirname(path.resolve(productFile));
+  try {
+    return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || dir;
+  } catch {
+    return dir;
+  }
+}
+
 export async function runCi(productFile: string, options: RunCiOptions = {}) {
   const external = Boolean(options.external);
-  const baseRoot = options.rootDir ?? root;
+  const product = loadProductSpec(productFile);
+  const baseRoot = options.rootDir ?? resolveProductRoot(productFile);
   const baseReports = options.reportsDir ?? reportsDir;
   const healthTimeoutMs = options.healthTimeoutMs ?? 15000;
-  const product = loadProductSpec(productFile);
   const dir = projectionDir(baseRoot, product.projection);
   const report = path.join(baseReports, product.name);
   for (const file of ['junit.xml', 'lcov.info']) fs.rmSync(path.join(report, file), { force: true });
   const tests = verifiedProjection(dir, product.name);
   if (tests.some((test) => !product.projects.includes(test.project))) throw new Error('Projet hors produit.');
   const contracts = product.projects.map((name) => {
-    const contract = loadProject(path.join(baseRoot, name));
+    const subDir = path.join(baseRoot, name);
+    const projectDir = fs.existsSync(contractFileOf(subDir)) ? subDir : baseRoot;
+    const contract = loadProject(projectDir);
     if (contract.name !== name) throw new Error(`Contrat de projet invalide · ${name}`);
     return contract;
   });

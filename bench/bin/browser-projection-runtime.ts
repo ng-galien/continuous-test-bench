@@ -6,6 +6,7 @@ type Measure = 'url' | 'aria' | 'text' | 'network';
 type Settings = {
   variables: Record<string, { kind: 'unique'; prefix: string }>;
   rules: { name: string; pattern: string; measures: string[] }[];
+  screenWaitMs?: number;
 };
 type Observation = {
   url: string;
@@ -13,6 +14,7 @@ type Observation = {
   text: string[];
   network: string[];
 };
+type Screen = Pick<Observation, 'url' | 'aria' | 'text'>;
 
 export const browserOptions = {
   viewport: { width: 1100, height: 800 },
@@ -24,8 +26,28 @@ export const browserOptions = {
   video: 'off',
 } as const;
 
+const defaultScreenWaitMs = 5000;
+const screenPollMs = 100;
+
 function compare(actual: unknown, expected: unknown, label: string) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(label);
+}
+
+function sameScreen(actual: Screen, expected: Screen) {
+  return (
+    JSON.stringify(actual.url) === JSON.stringify(expected.url) &&
+    JSON.stringify(actual.aria) === JSON.stringify(expected.aria) &&
+    JSON.stringify(actual.text) === JSON.stringify(expected.text)
+  );
+}
+
+async function runStep(title: string, body: () => Promise<void>) {
+  try {
+    test.info();
+  } catch {
+    return body();
+  }
+  return test.step(title, body);
 }
 
 export async function browserProjection(page: Page, browser: Browser, settings: Settings) {
@@ -71,8 +93,48 @@ export async function browserProjection(page: Page, browser: Browser, settings: 
   // Comme l'interception de requêtes du banc, la route désactive le cache HTTP.
   await page.route('**/*', (route) => route.continue());
 
+  const screenWaitMs = settings.screenWaitMs ?? defaultScreenWaitMs;
+
+  async function settle() {
+    const deadline = Date.now() + 5000;
+    await page.waitForLoadState('load', { timeout: 5000 }).catch(() => {});
+    const endOfAction = Date.now();
+    while (Date.now() - Math.max(activity, endOfAction) < 60 || [...requests.values()].some((entry) => !entry.done)) {
+      if (Date.now() >= deadline) throw new Error('Réseau encore actif.');
+      await sleep(15);
+    }
+  }
+
+  async function measureScreen() {
+    const body = page.locator('body');
+    const aria = (await body.ariaSnapshot({ timeout: 3000 })).split('\n').filter((line) => line.trim());
+    const text = (await body.innerText({ timeout: 3000 })).split('\n').map((line) => line.trim()).filter(Boolean);
+    const url = page.url();
+    return {
+      rawUrl: url,
+      url: masked(url, 'url'),
+      aria: aria.map((line) => masked(line, 'aria')),
+      text: text.map((line) => masked(line, 'text')),
+    };
+  }
+
+  // Comme `awaitScreen` au banc : attend jusqu'à `screenWaitMs` qu'un rendu différé atteigne l'écran attendu.
+  async function awaitScreen(expected: Screen) {
+    const deadline = Date.now() + screenWaitMs;
+    for (;;) {
+      try {
+        const screen = await measureScreen();
+        if (sameScreen(screen, expected) || Date.now() >= deadline) return screen;
+      } catch (error) {
+        if (Date.now() >= deadline) throw error;
+      }
+      await sleep(Math.min(screenPollMs, Math.max(0, deadline - Date.now())));
+      await settle();
+    }
+  }
+
   async function login(perform: (page: Page) => Promise<void>) {
-    await test.step('Connexion du compte', async () => {
+    await runStep('Connexion du compte', async () => {
       const context = await browser.newContext({ viewport: browserOptions.viewport, locale: browserOptions.locale });
       try {
         const signIn = await context.newPage();
@@ -91,7 +153,7 @@ export async function browserProjection(page: Page, browser: Browser, settings: 
   }
 
   async function step(ordinal: number, perform: () => Promise<unknown>, expected: Observation) {
-    await test.step('Pas ' + ordinal, async () => {
+    await runStep('Pas ' + ordinal, async () => {
       requests = new Map();
       errors = 0;
       activity = Date.now();
@@ -101,32 +163,23 @@ export async function browserProjection(page: Page, browser: Browser, settings: 
       } catch {
         throw new Error('Pas ' + ordinal + ' · Geste en échec.');
       }
-      const deadline = Date.now() + 5000;
-      const endOfAction = Date.now();
-      while (Date.now() - Math.max(activity, endOfAction) < 60 || [...requests.values()].some((entry) => !entry.done)) {
-        if (Date.now() >= deadline) throw new Error('Pas ' + ordinal + ' · Réseau encore actif.');
-        await sleep(15);
-      }
-
       try {
-        const body = page.locator('body');
-        const aria = (await body.ariaSnapshot({ timeout: 3000 })).split('\n').filter((line) => line.trim());
-        const text = (await body.innerText({ timeout: 3000 })).split('\n').map((line) => line.trim()).filter(Boolean);
-        const url = page.url();
+        await settle();
+        const screen = await awaitScreen(expected);
         const network = [...requests].map(([request, entry]) => {
           if (entry.status === undefined) throw new Error('Requête sans réponse.');
           const target = new URL(request.url());
           return request.method() + ' ' + masked(target.pathname + target.search, 'network') + ' → ' + entry.status;
         });
-        compare(masked(url, 'url'), expected.url, 'Adresse différente.');
-        compare(aria.map((line) => masked(line, 'aria')), expected.aria, 'Arbre d’accessibilité différent.');
-        compare(text.map((line) => masked(line, 'text')), expected.text, 'Texte affiché différent.');
+        compare(screen.url, expected.url, 'Adresse différente.');
+        compare(screen.aria, expected.aria, 'Arbre d’accessibilité différent.');
+        compare(screen.text, expected.text, 'Texte affiché différent.');
         compare(network.sort(), expected.network, 'Requêtes différentes.');
         compare(errors, 0, 'Erreur de navigateur.');
-        urls.push(url);
+        urls.push(screen.rawUrl);
       } catch (error) {
         // Aucun contenu de la page ni argument d'action dans un rapport d'échec.
-        const messages = new Set(['Requête sans réponse.', 'Adresse différente.', 'Arbre d’accessibilité différent.', 'Texte affiché différent.', 'Requêtes différentes.', 'Erreur de navigateur.']);
+        const messages = new Set(['Réseau encore actif.', 'Requête sans réponse.', 'Adresse différente.', 'Arbre d’accessibilité différent.', 'Texte affiché différent.', 'Requêtes différentes.', 'Erreur de navigateur.']);
         throw new Error('Pas ' + ordinal + ' · ' + (error instanceof Error && messages.has(error.message) ? error.message : 'Observation en échec.'));
       }
     });

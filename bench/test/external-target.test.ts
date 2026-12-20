@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -343,4 +344,128 @@ test('AC-07.1 : parseCiArgs et runCi --external rejouent contre une cible déjà
     runCi(productFile, { external: true, rootDir: workspace, reportsDir: reports, healthTimeoutMs: 400 }),
     /Application indisponible · ext-app/,
   );
+});
+
+test('AC-07.2 : runCi --external résout un dépôt autonome mono-projet sans options.rootDir (git toplevel et fallback hors git)', async (t) => {
+  const srv = await startHttpServer((req, res) => {
+    if (req.url === '/health') return res.writeHead(200).end('ok');
+    if (req.url === '/ping') return res.writeHead(200).end('pong');
+    res.writeHead(404).end();
+  });
+  t.after(() => srv.close());
+
+  // 1) Dépôt git autonome où bench/product.json et bench/contract.json vivent directement à la racine du dépôt.
+  const repo = tmpDir('ctb-ci-standalone-git-');
+  const reports = tmpDir('ctb-ci-standalone-reports-');
+  execFileSync('git', ['init', '-q'], { cwd: repo });
+  fs.mkdirSync(path.join(repo, 'bench', 'projected', 'unit'), { recursive: true });
+  const contract: ContractFile = {
+    name: 'solo-app',
+    baseUrl: srv.baseUrl,
+    health: '/health',
+    traces: { protocol: 'otlp-http', propagation: 'w3c-tracecontext', serviceName: 'solo-app' },
+    coverage: {},
+    sources: [{ dir: '.', side: 'server', exclude: ['bench'] }],
+    rules: 'bench/rules.json',
+    invariants: 'bench/invariants.json',
+  };
+  fs.writeFileSync(path.join(repo, 'bench/contract.json'), JSON.stringify(contract, null, 2));
+  fs.writeFileSync(path.join(repo, 'bench/rules.json'), '{}');
+  fs.writeFileSync(path.join(repo, 'bench/invariants.json'), '{}');
+  fs.writeFileSync(path.join(repo, 'server.js'), 'export const ok = true;\n');
+
+  const hurlText = `# Ping autonome\nGET ${srv.baseUrl}/ping\nHTTP 200\n`;
+  fs.writeFileSync(path.join(repo, 'bench/projected/unit/ping.hurl'), hurlText);
+  const writeManifest = (project: string) => {
+    fs.writeFileSync(
+      path.join(repo, 'bench/projected/manifest.json'),
+      JSON.stringify({
+        version: 1,
+        product: 'solo-prod',
+        units: [
+          {
+            name: 'unit',
+            label: 'Test autonome',
+            ci: true,
+            journeys: [{ journey: 'ping', project, file: 'unit/ping.hurl', sha256: sha256(hurlText), secrets: [], variables: {} }],
+          },
+        ],
+      }, null, 2),
+    );
+  };
+  writeManifest('solo-app');
+
+  const productFile = path.join(repo, 'bench/product.json');
+  fs.writeFileSync(
+    productFile,
+    JSON.stringify({
+      name: 'solo-prod',
+      label: 'Produit autonome',
+      projects: ['solo-app'],
+      units: [{ name: 'unit', label: 'Test autonome', ci: true }],
+      projection: 'bench/projected',
+    }),
+  );
+
+  // Sans rootDir : résolu par git rev-parse --show-toplevel + contrat directement dans repo/bench/contract.json.
+  const okRun = await runCi(productFile, { external: true, reportsDir: reports, healthTimeoutMs: 3000 });
+  assert.equal(okRun.ok, true);
+  assert.equal(okRun.lcovFile, null);
+  assert.match(fs.readFileSync(okRun.junitFile, 'utf8'), /failures="0"/);
+  assert.match(fs.readFileSync(okRun.junitFile, 'utf8'), /name="ping"/);
+
+  // Nom de projet incohérent avec le contrat racine → rejet clair.
+  writeManifest('wrong-app');
+  fs.writeFileSync(
+    productFile,
+    JSON.stringify({
+      name: 'solo-prod',
+      label: 'Produit autonome',
+      projects: ['wrong-app'],
+      units: [{ name: 'unit', label: 'Test autonome', ci: true }],
+      projection: 'bench/projected',
+    }),
+  );
+  await assert.rejects(
+    runCi(productFile, { external: true, reportsDir: reports, healthTimeoutMs: 3000 }),
+    /Contrat de projet invalide · wrong-app/,
+  );
+
+  // 2) Dossier hors dépôt git : repli sur path.dirname(path.resolve(productFile)).
+  const nonGit = tmpDir('ctb-ci-standalone-nogit-');
+  fs.mkdirSync(path.join(nonGit, 'bench'), { recursive: true });
+  fs.mkdirSync(path.join(nonGit, 'projected', 'unit'), { recursive: true });
+  fs.writeFileSync(path.join(nonGit, 'bench/contract.json'), JSON.stringify(contract, null, 2));
+  fs.writeFileSync(path.join(nonGit, 'bench/rules.json'), '{}');
+  fs.writeFileSync(path.join(nonGit, 'bench/invariants.json'), '{}');
+  fs.writeFileSync(path.join(nonGit, 'server.js'), 'export const ok = true;\n');
+  fs.writeFileSync(path.join(nonGit, 'projected/unit/ping.hurl'), hurlText);
+  fs.writeFileSync(
+    path.join(nonGit, 'projected/manifest.json'),
+    JSON.stringify({
+      version: 1,
+      product: 'nogit-prod',
+      units: [
+        {
+          name: 'unit',
+          label: 'Test autonome',
+          ci: true,
+          journeys: [{ journey: 'ping', project: 'solo-app', file: 'unit/ping.hurl', sha256: sha256(hurlText), secrets: [], variables: {} }],
+        },
+      ],
+    }, null, 2),
+  );
+  const nonGitProduct = path.join(nonGit, 'product.json');
+  fs.writeFileSync(
+    nonGitProduct,
+    JSON.stringify({
+      name: 'nogit-prod',
+      label: 'Produit hors git',
+      projects: ['solo-app'],
+      units: [{ name: 'unit', label: 'Test autonome', ci: true }],
+      projection: 'projected',
+    }),
+  );
+  const nonGitRun = await runCi(nonGitProduct, { external: true, reportsDir: reports, healthTimeoutMs: 3000 });
+  assert.equal(nonGitRun.ok, true);
 });

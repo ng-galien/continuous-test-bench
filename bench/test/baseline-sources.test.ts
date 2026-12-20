@@ -264,3 +264,232 @@ test('baselineSources : une cible externe V8 lancée depuis un répertoire paren
   assert.equal(baseline.versions[0]?.generation, 1);
   await baseline.verify(false);
 });
+
+function inlineMapDataUri(map: Record<string, unknown>, encoding: 'base64' | 'utf8' = 'base64'): string {
+  const json = JSON.stringify(map);
+  return encoding === 'base64'
+    ? `data:application/json;base64,${Buffer.from(json, 'utf8').toString('base64')}`
+    : `data:application/json;charset=utf-8,${encodeURIComponent(json)}`;
+}
+
+test('baselineSources : atteste les scripts TypeScript transpilés (tsx) via source map inline et rejette toute divergence', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-baseline-ts-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const spec: ContractFile = {
+    name: 'ts-app',
+    baseUrl: 'http://127.0.0.1:8889',
+    health: '/health',
+    start: { cwd: '.', command: ['node', '--import', 'tsx', '--inspect=127.0.0.1:9231', 'src/server.ts'], env: {} },
+    traces: { protocol: 'otlp-http-json', propagation: 'w3c-traceparent' },
+    coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9231' } },
+    sources: [{ dir: 'src', side: 'server', extensions: ['.ts'] }],
+    rules: 'bench/rules.json',
+    invariants: 'bench/invariants.json',
+  };
+  fs.mkdirSync(path.join(dir, 'bench'));
+  fs.mkdirSync(path.join(dir, 'src'));
+  fs.writeFileSync(path.join(dir, 'bench/contract.json'), JSON.stringify(spec));
+  fs.writeFileSync(path.join(dir, 'bench/rules.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'bench/invariants.json'), '{}');
+
+  const serverFile = path.join(dir, 'src/server.ts');
+  const typesFile = path.join(dir, 'src/types.ts');
+  const serverSource = 'export function greet(name: string): string {\n  return `bonjour ${name}`;\n}\n';
+  const typesSource = 'export interface WireEvent {\n  type: "ping";\n}\nexport type EventList = WireEvent[];\n';
+  fs.writeFileSync(serverFile, serverSource);
+  fs.writeFileSync(typesFile, typesSource);
+
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
+
+  const validTranspiled = `export function greet(name){return \`bonjour \${name}\`}\n//# sourceMappingURL=${inlineMapDataUri({
+    version: 3,
+    mappings: 'AAAA',
+    names: [],
+    sources: [serverFile],
+    sourcesContent: [serverSource],
+  })}`;
+  const emptyTypeOnlyTranspiled = `\n//# sourceMappingURL=${inlineMapDataUri({
+    version: 3,
+    mappings: '',
+    names: [],
+    ignoreList: [],
+    sources: [],
+    sourcesContent: [],
+  })}`;
+
+  let servedScripts = [
+    { url: pathToFileURL(serverFile).href, source: validTranspiled },
+    { url: pathToFileURL(typesFile).href, source: emptyTypeOnlyTranspiled },
+  ];
+
+  const projects = new Map<string, Project>();
+  const project = {
+    name: spec.name,
+    shared: { projects },
+    contract: loadProject(dir),
+    activitySeq: 0,
+    lastDownAt: 0,
+    changeRunning: false,
+    queuedPaths: [],
+    server: {
+      connected: true,
+      pid: 77,
+      generation: 1,
+      inspectSources: async () => ({ generation: 1, pid: 77, cwd: dir, scripts: servedScripts }),
+    },
+  } as unknown as Project;
+  projects.set(project.name, project);
+
+  // Cas nominal : TS transpilé avec sourcesContent + module type-only vide attestés.
+  const proof = await baselineSources([project]);
+  assert.equal(proof.versions[0]?.project, 'ts-app');
+  await proof.verify(true);
+
+  // Encodage URI non-base64 également accepté.
+  servedScripts = [
+    {
+      url: pathToFileURL(serverFile).href,
+      source: `export function greet(name){return \`bonjour \${name}\`}\n//# sourceMappingURL=${inlineMapDataUri({
+        version: 3,
+        mappings: 'AAAA',
+        sources: ['src/server.ts'],
+        sourcesContent: [serverSource],
+      }, 'utf8')}`,
+    },
+  ];
+  await baselineSources([project]);
+
+  // Fichier .ts modifié sur disque alors que le processus sert encore l'ancienne version → refusé.
+  servedScripts = [{ url: pathToFileURL(serverFile).href, source: validTranspiled }];
+  fs.writeFileSync(serverFile, 'export function greet(name: string): string {\n  return `salut ${name}`;\n}\n');
+  await assert.rejects(baselineSources([project]), /le processus sert une autre version de ts-app\/src\/server\.ts/);
+  fs.writeFileSync(serverFile, serverSource);
+
+  // Fichier type-only modifié sur disque avec du code exécutable alors que V8 sert le module vide → refusé.
+  servedScripts = [
+    { url: pathToFileURL(serverFile).href, source: validTranspiled },
+    { url: pathToFileURL(typesFile).href, source: emptyTypeOnlyTranspiled },
+  ];
+  fs.writeFileSync(typesFile, typesSource + 'export const added = 1;\n');
+  await assert.rejects(baselineSources([project]), /le processus sert une autre version de ts-app\/src\/types\.ts/);
+  fs.writeFileSync(typesFile, typesSource);
+
+  // Source map sans sourcesContent (null) → refusé (pas de contournement silencieux).
+  servedScripts = [
+    {
+      url: pathToFileURL(serverFile).href,
+      source: `export function greet(name){return \`bonjour \${name}\`}\n//# sourceMappingURL=${inlineMapDataUri({
+        version: 3,
+        mappings: 'AAAA',
+        sources: [serverFile],
+        sourcesContent: [null],
+      })}`,
+    },
+  ];
+  await assert.rejects(baselineSources([project]), /le processus sert une autre version de ts-app\/src\/server\.ts/);
+
+  // Source map pointant vers un autre fichier → refusé même si sourcesContent coïncide.
+  servedScripts = [
+    {
+      url: pathToFileURL(serverFile).href,
+      source: `export function greet(name){return \`bonjour \${name}\`}\n//# sourceMappingURL=${inlineMapDataUri({
+        version: 3,
+        mappings: 'AAAA',
+        sources: ['src/other.ts'],
+        sourcesContent: [serverSource],
+      })}`,
+    },
+  ];
+  await assert.rejects(baselineSources([project]), /le processus sert une autre version de ts-app\/src\/server\.ts/);
+});
+
+test('baselineSources : navigateur bundlé sans urlPrefix accepté avec intégrité disque et santé ; urlPrefix reste vérifié par HTTP', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-baseline-browser-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const spec: ContractFile = {
+    name: 'web-app',
+    baseUrl: 'http://127.0.0.1:8890',
+    health: '/health',
+    start: { cwd: '.', command: ['node', '--inspect=127.0.0.1:9232', 'server.js'], env: {} },
+    traces: { protocol: 'otlp-http-json', propagation: 'w3c-traceparent' },
+    coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9232' }, browser: { adapter: 'chromium-v8' } },
+    sources: [
+      { dir: 'server', side: 'server', extensions: ['.js'] },
+      { dir: 'client/src', side: 'browser', extensions: ['.ts', '.tsx', '.css'] },
+      { dir: 'public', side: 'browser', extensions: ['.js'], urlPrefix: '/static/' },
+    ],
+    rules: 'bench/rules.json',
+    invariants: 'bench/invariants.json',
+  };
+  fs.mkdirSync(path.join(dir, 'bench'));
+  fs.mkdirSync(path.join(dir, 'server'));
+  fs.mkdirSync(path.join(dir, 'client/src'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'public'));
+  fs.writeFileSync(path.join(dir, 'bench/contract.json'), JSON.stringify(spec));
+  fs.writeFileSync(path.join(dir, 'bench/rules.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'bench/invariants.json'), '{}');
+
+  const serverFile = path.join(dir, 'server/index.js');
+  const serverCode = 'export const ok = true;\n';
+  const bundledFile = path.join(dir, 'client/src/App.tsx');
+  const bundledCode = 'export const App = () => null;\n';
+  const unbundledFile = path.join(dir, 'public/widget.js');
+  const unbundledCode = 'window.widget = 1;\n';
+  fs.writeFileSync(serverFile, serverCode);
+  fs.writeFileSync(bundledFile, bundledCode);
+  fs.writeFileSync(unbundledFile, unbundledCode);
+
+  const fetchedUrls: string[] = [];
+  let healthStatus = 204;
+  let servedWidget = unbundledCode;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+    const url = String(input);
+    fetchedUrls.push(url);
+    if (url.endsWith('/health')) return new Response(null, { status: healthStatus });
+    if (url.endsWith('/static/widget.js')) return new Response(servedWidget, { status: 200 });
+    return new Response(null, { status: 404 });
+  });
+
+  const projects = new Map<string, Project>();
+  const project = {
+    name: spec.name,
+    shared: { projects },
+    contract: loadProject(dir),
+    activitySeq: 0,
+    lastDownAt: 0,
+    changeRunning: false,
+    queuedPaths: [],
+    server: {
+      connected: true,
+      pid: 88,
+      generation: 1,
+      inspectSources: async () => ({
+        generation: 1,
+        pid: 88,
+        cwd: dir,
+        scripts: [{ url: pathToFileURL(serverFile).href, source: serverCode }],
+      }),
+    },
+  } as unknown as Project;
+  projects.set(project.name, project);
+
+  // Bundled client/src/App.tsx (sans urlPrefix) ne bloque pas ; /health et /static/widget.js sont bien vérifiés.
+  const proof = await baselineSources([project]);
+  assert.ok(fetchedUrls.some((u) => u.endsWith('/health')));
+  assert.ok(fetchedUrls.some((u) => u.endsWith('/static/widget.js')));
+  assert.ok(!fetchedUrls.some((u) => u.includes('App.tsx')));
+
+  // Toute modification disque d'un fichier navigateur bundlé reste détectée par assertUnchanged().
+  fs.writeFileSync(bundledFile, 'export const App = () => "changed";\n');
+  await assert.rejects(proof.verify(), /sources modifiées pendant la baseline/);
+  fs.writeFileSync(bundledFile, bundledCode);
+
+  // Fichier navigateur AVEC urlPrefix servi avec un autre contenu → toujours refusé.
+  servedWidget = 'window.widget = 2;\n';
+  await assert.rejects(baselineSources([project]), /l’application sert une autre version de web-app\/public\/widget\.js/);
+  servedWidget = unbundledCode;
+
+  // Application injoignable → toujours refusée même avec des sources navigateur bundlées.
+  healthStatus = 503;
+  await assert.rejects(baselineSources([project]), /application injoignable/);
+});

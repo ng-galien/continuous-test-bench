@@ -1078,7 +1078,7 @@ export function renderHurl(entries: HurlEntry[], baseUrl: string, account?: stri
     if (r.cookies) lines.push('[Cookies]', ...Object.entries(r.cookies).map(([k, v]) => `${k}: ${toHurl(v)}`));
     if (r.form) lines.push('[Form]', ...Object.entries(r.form).map(([k, v]) => `${k}: ${toHurl(v)}`));
     if (r.json !== undefined) lines.push(renderJson(JSON.stringify(r.json)));
-    else if (r.body !== undefined) lines.push(r.bodyType === 'json' ? renderJson(r.body) : ['```', toHurl(r.body), '```'].join('\n'));
+    else if (r.body !== undefined && r.body !== '') lines.push(r.bodyType === 'json' ? renderJson(r.body) : ['```', toHurl(r.body), '```'].join('\n'));
     if (e.status !== undefined) {
       lines.push(`HTTP ${e.status}`);
       if (e.capture && Object.keys(e.capture).length) lines.push('[Captures]', ...Object.entries(e.capture).map(([k, c]) => `${k}: ${captureText(c)}`));

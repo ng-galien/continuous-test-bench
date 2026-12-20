@@ -264,3 +264,55 @@ test('accolades doubles d\'une réponse écrites \\u{7b}, relues comme du texte 
   const login1 = { status: 201, headers: [] as [string, string][], setCookies: [], text: '{"token":"jeton"}', json: { token: 'jeton' } };
   assert.deepEqual(rereadText(text, app, [{ response: login1, vars: {} }, { response: response(second), vars: { ...second.vars, y: 'piège', b: 'piège', z: 'piège', t: 'piège' } }]), []);
 });
+
+test('corps texte vide omis dans renderHurl (pas de bloc ```\\n\\n```) et relu proprement', async () => {
+  const { requestBlock, rereadText } = await import('../src/hurl.ts');
+  const emptyEntry = {
+    alias: 'Import maket vide refusé',
+    request: { method: 'POST', path: '/api/import-maket', headers: { 'content-type': 'application/octet-stream' }, body: '', bodyType: 'text' as const },
+    status: 400,
+    asserts: ['jsonpath "$.error" == "Empty upload"'],
+  };
+  const nonEmptyEntry = {
+    alias: 'Import maket invalide refusé',
+    request: { method: 'POST', path: '/api/import-maket', headers: { 'content-type': 'application/octet-stream' }, body: 'not-a-valid-bundle', bodyType: 'text' as const },
+    status: 400,
+    asserts: ['jsonpath "$.error" exists'],
+  };
+  const rendered = renderHurl([emptyEntry, nonEmptyEntry], base);
+  assert.doesNotMatch(rendered, /```\n\n```/);
+  assert.equal(
+    rendered,
+    [
+      '# Import maket vide refusé',
+      `POST ${base}/api/import-maket`,
+      'content-type: application/octet-stream',
+      'HTTP 400',
+      '[Asserts]',
+      'jsonpath "$.error" == "Empty upload"',
+      '',
+      '# Import maket invalide refusé',
+      `POST ${base}/api/import-maket`,
+      'content-type: application/octet-stream',
+      '```',
+      'not-a-valid-bundle',
+      '```',
+      'HTTP 400',
+      '[Asserts]',
+      'jsonpath "$.error" exists',
+      '',
+    ].join('\n'),
+  );
+  const reparsed = parseHurl(rendered, base);
+  assert.equal(reparsed[0].request.body, undefined);
+  assert.equal(reparsed[1].request.body, 'not-a-valid-bundle');
+  assert.equal(renderHurl(reparsed, base), rendered);
+  assert.equal(requestBlock(emptyEntry, base), requestBlock(reparsed[0], base));
+  assert.deepEqual(
+    rereadText(rendered, base, [
+      { response: response({ error: 'Empty upload' }, { status: 400 }), vars: {} },
+      { response: response({ error: 'Invalid bundle' }, { status: 400 }), vars: {} },
+    ]),
+    [],
+  );
+});
