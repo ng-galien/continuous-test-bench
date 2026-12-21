@@ -406,6 +406,28 @@
                 },
                 {
                   "required": [
+                    "back"
+                  ],
+                  "properties": {
+                    "back": {
+                      "const": true
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "required": [
+                    "forward"
+                  ],
+                  "properties": {
+                    "forward": {
+                      "const": true
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "required": [
                     "revisit"
                   ],
                   "properties": {

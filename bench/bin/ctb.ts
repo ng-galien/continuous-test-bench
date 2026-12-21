@@ -1719,6 +1719,7 @@ async function hurlText() {
       by: { type: 'string' },
       reason: { type: 'string' },
       'propose-only': { type: 'boolean' },
+      'force-loss': { type: 'string' },
       json: { type: 'boolean' },
       check: { type: 'string' },
       exclusive: { type: 'boolean' },
@@ -1730,7 +1731,7 @@ async function hurlText() {
   if (!target) {
     throw new UsageError(
       'Usage : ctb hurl <parcours@compte | proposition> [--project <nom>] [--run]\n' +
-        '        ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--title <titre>] [--vars \'<json>\'] [--nature nominal|other] [--intent "..."] [--by <acteur>] [--reason "..."] [--propose-only]',
+        '        ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--title <titre>] [--vars \'<json>\'] [--nature nominal|other] [--intent "..."] [--by <acteur>] [--reason "..."] [--propose-only] [--force-loss "<raison>"]',
     );
   }
   if (values.apply) {
@@ -1756,6 +1757,7 @@ async function hurlText() {
       ...(values.nature ? { nature: values.nature } : {}),
       ...(values.intent ? { intent: values.intent } : {}),
       ...(values['propose-only'] ? { proposeOnly: true } : {}),
+      ...(values['force-loss'] ? { forceLoss: values['force-loss'] } : {}),
       ...(values.exclusive ? { exclusive: true } : {}),
       ...(values.group ? { group: values.group } : {}),
       ...(values.restore ? { restore: Number(values.restore) } : {}),

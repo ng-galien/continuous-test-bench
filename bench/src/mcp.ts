@@ -59,7 +59,7 @@ const action = z
   .describe(
     'Une action sémantique, une seule clé : {"goto": "/chemin"}, {"click": {"role": "button", "name": "Enregistrer"}}, ' +
       '{"fill": {"label": "Titre", "value": "Dune"}}, {"select": {"label": "…", "option": "…"}}, {"press": {"key": "Enter", "label": "…"}}, {"hold": {"role": "button", "name": "…", "ms": 1500}}, ' +
-      '{"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} ou {"upload": {"files": ["…"], "role": "button", "name": "…"}} (fichiers relatifs au dossier bench/ du projet), {"reload": true}, {"revisit": 3}, {"wait": {"request": {"method": "GET", "path": "/api/state"}, "visible": {"text": "Enregistré"}, "maxMs": 8000}}. Aucune coordonnée.',
+      '{"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} ou {"upload": {"files": ["…"], "role": "button", "name": "…"}} (fichiers relatifs au dossier bench/ du projet), {"reload": true}, {"back": true}, {"forward": true}, {"revisit": 3}, {"wait": {"request": {"method": "GET", "path": "/api/state"}, "visible": {"text": "Enregistré"}, "maxMs": 8000}}. Aucune coordonnée.',
   );
 
 /** JSON indenté, les listes de nombres sur une ligne ; `dense` : sans indentation. */
@@ -350,6 +350,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         exclusive: z.boolean().optional().describe('Le parcours tourne seul dans son projet'),
         group: z.string().optional().describe("Groupe d'état : ses parcours ne se chevauchent pas entre eux"),
         restore: z.number().int().min(1).optional().describe('Nombre de derniers pas de remise en état, toujours joués'),
+        forceLoss: z.string().optional().describe('Raison écrite de remplacer une référence en perdant des lignes couvertes ; gardée sur la proposition'),
       },
     },
     guarded(async ({ project: name, restore, ...a }: any) => {

@@ -43,6 +43,8 @@ export type BrowserAction =
   | { hold: { role: string; name: string; ms: number; frame?: FrameDesignation } }
   | { upload: UploadTarget }
   | { reload: true }
+  | { back: true }
+  | { forward: true }
   | { revisit: number }
   | { wait: WaitFor };
 
@@ -168,6 +170,8 @@ export const browserActionSchema = {
       additionalProperties: false,
     },
     { required: ['reload'], properties: { reload: { const: true } }, additionalProperties: false },
+    { required: ['back'], properties: { back: { const: true } }, additionalProperties: false },
+    { required: ['forward'], properties: { forward: { const: true } }, additionalProperties: false },
     { required: ['revisit'], properties: { revisit: { type: 'integer', minimum: 1 } }, additionalProperties: false },
     {
       required: ['wait'],
@@ -207,6 +211,8 @@ export function describeBrowserAction(action: BrowserAction): string {
     return `déposer ${files.join(', ')} dans ${label !== undefined ? `« ${label} »` : `${role} « ${name} »`}${inFrame(frame)}`;
   }
   if ('reload' in action) return 'recharger la page';
+  if ('back' in action) return 'revenir en arrière (navigateur)';
+  if ('forward' in action) return 'avancer (navigateur)';
   if ('revisit' in action) return `revenir à l'adresse du pas ${action.revisit}`;
   if ('wait' in action) return describeWait(action.wait);
   return `appuyer sur ${action.press.key}${action.press.label ? ` dans « ${action.press.label} »` : ''}${inFrame(action.press.frame)}`;
@@ -680,6 +686,11 @@ async function performAction(page: Page, action: BrowserAction, baseUrl: string,
   if ('wait' in action) return waitState(page, action.wait, waitCapMs(action.wait), rules, answered);
   if ('goto' in action) await page.goto(baseUrl + action.goto, { timeout });
   else if ('reload' in action) await page.reload({ timeout });
+  else if ('back' in action) {
+    // Retour du navigateur : popstate pour une page à une seule adresse, document précédent sinon ; refusé sans historique.
+    if (!(await page.evaluate(() => history.length > 1))) throw new Error("retour impossible : aucune page avant celle-ci dans l'historique");
+    await page.goBack({ timeout, waitUntil: 'commit' });
+  } else if ('forward' in action) await page.goForward({ timeout, waitUntil: 'commit' });
   else if ('revisit' in action) {
     const url = visited[action.revisit - 1];
     if (!url) throw new Error(`aucun pas ${action.revisit} avant ce pas : revisit nomme un pas précédent de l'exécution (1 à ${visited.length})`);

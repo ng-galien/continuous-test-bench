@@ -126,7 +126,10 @@ export type CoverageLoss = { files: { file: string; lines: number }[]; steps: st
 
 /**
  * Perte de couverture d'un remplacement de référence : lignes de la mesure de sélection active (à la version que la
- * nouvelle capture a vue, ou à toute version si elle ne voit plus le fichier) absentes de la nouvelle capture. Null sans perte.
+ * nouvelle capture a vue, ou à toute version si elle ne voit plus le fichier) absentes de la nouvelle capture et
+ * qu'aucune autre référence active du projet n'exerce à la même version : seules comptent les lignes dont le taux du
+ * projet baisserait. Une ligne de code partagé exercée selon l'ordre ou l'état du serveur (démarrage paresseux, cache)
+ * l'est par d'autres parcours et ne compte pas. Null sans perte.
  */
 export async function coverageLoss(pool: Project['pool'], projectId: number, journey: string, captureId: number): Promise<CoverageLoss | null> {
   type Row = { ordinal: number; action: unknown; coverage: Record<string, { hash: string; lines: number[] }> | null };
@@ -139,6 +142,17 @@ export async function coverageLoss(pool: Project['pool'], projectId: number, jou
   );
   if (!old.length) return null;
   const fresh = await all<Row>(pool, 'select ordinal, action, coverage from capture_step where capture_id = $1 and ordinal > 0', [captureId]);
+  const files = [...new Set(old.flatMap((r) => Object.keys(r.coverage ?? {})))];
+  const elsewhere = await all<{ file: string; hash: string; line: number }>(
+    pool,
+    `select distinct f.key as file, f.value->>'hash' as hash, l::int as line
+       from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
+       join capture_step s on s.capture_id = coalesce(r.selection_capture_id, r.capture_id) and s.ordinal > 0
+       cross join lateral jsonb_each(s.coverage) f cross join lateral jsonb_array_elements_text(f.value->'lines') l
+      where j.project_id = $1 and j.name <> $2 and f.key = any($3::text[])`,
+    [projectId, journey, files],
+  );
+  const coveredElsewhere = new Set(elsewhere.map((e) => `${e.file}|${e.hash}|${e.line}`));
   const kept = new Map<string, { hashes: Set<string>; lines: Set<number> }>();
   for (const r of fresh) {
     for (const [file, c] of Object.entries(r.coverage ?? {})) {
@@ -154,7 +168,7 @@ export async function coverageLoss(pool: Project['pool'], projectId: number, jou
     for (const [file, c] of Object.entries(r.coverage ?? {})) {
       const k = kept.get(file);
       if (k && !k.hashes.has(c.hash)) continue;
-      const missing = c.lines.filter((l) => !k?.lines.has(l));
+      const missing = c.lines.filter((l) => !k?.lines.has(l) && !coveredElsewhere.has(`${file}|${c.hash}|${l}`));
       if (!missing.length) continue;
       const set = lost.get(file) ?? new Set<number>();
       missing.forEach((l) => set.add(l));
@@ -182,7 +196,7 @@ export async function proposeReference(b: Project, sessionId: string, agent: str
   if (loss && !forceLoss?.trim()) {
     throw new BenchError(
       `Remplacement refusé : la nouvelle référence de ${s.journey} ne couvre plus des lignes que l'active couvre : ${lossText(loss)}. ` +
-        'Complétez la session avec ces pas (la session reste ouverte), ou forcez par forceLoss : "<raison écrite>", gardée sur la proposition.',
+        'Complétez le parcours avec ces pas, ou forcez avec une raison écrite, gardée sur la proposition : forceLoss (session_propose, hurl_apply) ou --force-loss "<raison>" (ctb hurl --apply).',
     );
   }
   if (loss) reason = `${reason} · remplacement avec perte de couverture, forcé : ${forceLoss!.trim()} (${lossText(loss)})`;
@@ -744,6 +758,7 @@ export async function applyHurl(
     mission?: number | null;
     exclusive?: boolean;
     group?: string | null;
+    forceLoss?: string;
   },
 ) {
   if (!input.agent?.trim()) throw new BenchError("Le nom de l'acteur (--by / agent) est obligatoire.");
@@ -806,6 +821,7 @@ export async function applyHurl(
         intent: input.intent ?? existing?.intent ?? undefined,
         labels: input.steps ?? (input.nature === 'nominal' || existing?.nature === 'nominal' ? autoLabels : undefined),
       },
+      input.forceLoss,
     );
     if (input.proposeOnly) {
       return { ...created, journey: fullJourney, steps: inputEntries.length, text: finalText };

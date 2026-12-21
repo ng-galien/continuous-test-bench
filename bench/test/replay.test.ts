@@ -132,7 +132,7 @@ test('pendant l\'attente le banc ne se rejoint pas à l\'ancien processus, qui s
 });
 
 /** Projet simulé pour un rejeu HTTP : base en mémoire qui consigne ses requêtes, application locale, inspecteur réglé. */
-async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string; restore?: boolean; stopAt?: string; atRunInsert?: () => void; brokenAt?: string; brokenPolls?: number; slowMs?: number; journey3?: boolean }) {
+async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string; restore?: boolean; stopAt?: string; atRunInsert?: () => void; brokenAt?: string; brokenPolls?: number; slowMs?: number; journey3?: boolean; browserJourney?: object[] }) {
   const { parseHurl } = await import('../src/hurl.ts');
   const { HttpClient } = await import('../src/http.ts');
   const { Browsers, Tab } = await import('../src/browser.ts');
@@ -168,6 +168,11 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
     hits.push(req.url ?? '');
     if (req.url === options.stopAt) stop();
     if (req.url === '/casse') return res.end(options.stopAt ? '{"jeton":"j"}' : '{"ok":false}');
+    if (options.browserJourney) {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      if (req.url === '/supprimer') return res.end('{}');
+      return res.end(`<!doctype html><html lang="fr"><body><h1>${req.url}</h1>${req.url === '/note' ? '<button onclick="fetch(\'/supprimer\')">Supprimer</button>' : ''}</body></html>`);
+    }
     if (options.browser) {
       res.setHeader('content-type', 'text/html; charset=utf-8');
       return res.end('<!doctype html><html lang="fr"><body><h1>Lire</h1></body></html>');
@@ -189,14 +194,16 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
     name: 'essai', dir, baseUrl: origin, health: '/health', sources: [{ dir: 'essai/srv', side: 'server' }],
     ...(options.declared ? { coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9' } } } : {}),
   } as any;
-  const entries = options.browser
+  const entries = options.browserJourney
+    ? (options.browserJourney as any[])
+    : options.browser
     ? [{ goto: '/' } as any]
     : parseHurl(options.brokenAt || options.journey3 ? `# Créer\nGET ${origin}/creer\nHTTP 200\n\n# Lire\nGET ${origin}/lire\nHTTP 200\n\n# Remettre\nGET ${origin}/remettre\nHTTP 200\n` : options.restore ? `# Casser\nGET ${origin}/casse\nHTTP 200\n[Captures]\njeton: jsonpath "$.jeton"\n\n# Remettre\nGET ${origin}/remettre\nHTTP 200\n` : `# Lire\nGET ${origin}${options.route ?? '/x'}\nHTTP 200\n`, origin);
   const [entry] = entries;
   const queries: { sql: string; params: unknown[] }[] = [];
   let refMeasures: unknown[] = [];
   const rows = (sql: string): unknown[] => {
-    if (/from journey where name/.test(sql)) return [{ id: 1, name: 'lire', definition: { variables: {}, ...(options.restore || options.brokenAt || options.journey3 ? { restore: 1 } : {}) }, project_id: 1, nature: options.nature ?? 'other' }];
+    if (/from journey where name/.test(sql)) return [{ id: 1, name: 'lire', definition: { variables: {}, ...(options.restore || options.brokenAt || options.journey3 || options.browserJourney ? { restore: 1 } : {}) }, project_id: 1, nature: options.nature ?? 'other' }];
     if (/from reference where journey_id/.test(sql)) return [{ id: 10, capture_id: 20, selection_capture_id: 20 }];
     if (/select variables from capture/.test(sql)) return [{ variables: {} }];
     if (/from capture_step where capture_id/.test(sql)) return entries.map((action: unknown, i: number) => ({ ordinal: i + 1, action, measures: refMeasures[i], trace_id: 't' }));
@@ -218,7 +225,11 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
     },
   } as any;
   const browsers = new Browsers();
-  if (options.browser) {
+  if (options.browserJourney) {
+    const tab = await Tab.open(await browsers.get(false));
+    for (const action of entries) refMeasures.push((await tab.step({ action, contract, pool, server: server as any, variables: {} })).measures);
+    await tab.close();
+  } else if (options.browser) {
     const tab = await Tab.open(await browsers.get(false));
     refMeasures = [(await tab.step({ action: entry, contract, pool, server: server as any, variables: {} })).measures];
     await tab.close();
@@ -570,6 +581,20 @@ test('un rejeu qui avance n est pas coupé par le plafond sans pas terminé, mê
     assert.ok(Date.now() - t0 > 3000, `rejeu de ${Date.now() - t0} ms`);
     assert.equal(r.outcome, 'clean', r.error ?? '');
     assert.deepEqual(hits, ['/creer', '/lire', '/remettre']);
+  } finally {
+    close();
+  }
+});
+
+test('un rejeu de navigateur coupé avant la page de sa remise en état y est ramené, puis la joue', async () => {
+  const { replay } = await import('../src/replay.ts');
+  const journey = [{ goto: '/liste' }, { goto: '/note' }, { click: { role: 'button', name: 'Supprimer' } }];
+  const { b, hits, close } = await replayBench({ coverage: 'server', browserJourney: journey, stopAt: '/liste' });
+  try {
+    const r = (await replay(b, 'lire', 'agent')) as any;
+    assert.equal(r.outcome, 'interrupted', r.error ?? '');
+    assert.deepEqual(r.restored, [{ step: 3, outcome: 'done' }]);
+    assert.deepEqual(hits.filter((h) => !h.includes('favicon')), ['/liste', '/note', '/supprimer']);
   } finally {
     close();
   }

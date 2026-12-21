@@ -32,6 +32,8 @@ export function sourceOfAction(action: BrowserAction, baseUrl: string, resolver:
   if ('select' in action) return field(action.select.label, action.select.frame) + '.then((target) => target.selectOption({ label: ' + value(action.select.option) + ' }))';
   if ('hold' in action) return found('getByRole(' + JSON.stringify(action.hold.role) + ', { name: ' + value(action.hold.name) + ', exact: true })', action.hold.frame) + '.then((target) => runner.hold(page, target, ' + action.hold.ms + '))';
   if ('reload' in action) return 'page.reload()';
+  if ('back' in action) return "page.goBack({ waitUntil: 'commit' })";
+  if ('forward' in action) return "page.goForward({ waitUntil: 'commit' })";
   if ('revisit' in action) return 'page.goto(runner.visited(' + action.revisit + '))';
   if ('upload' in action) throw new BenchError('Projection Playwright refusée · dépôt de fichier non projeté');
   if ('wait' in action) {

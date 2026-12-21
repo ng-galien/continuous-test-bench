@@ -71,3 +71,19 @@ test('une action refusée ne laisse pas enregistrer l action suivante d une autr
   assert.equal(s.steps.length, 1);
   assert.deepEqual(queries[0][1], [7, 2]);
 });
+
+test('session_undo dit en clair que les écritures du pas retiré ne sont pas défaites et les nomme', async () => {
+  const { undo } = await import('../src/sessions.ts');
+  const { Live } = await import('../src/live.ts');
+  const vote = { method: 'POST', path: '/api/votes?x=1', status: 201, type: 'fetch', durationMs: 4 };
+  const s: any = { id: 'v', journey: 'j', agent: 'a', captureId: 8, values: {}, steps: [
+    { action: { goto: '/a' }, measures: { url: 'http://h/a', network: [] } },
+    { action: { click: { role: 'button', name: 'Voter' } }, measures: { url: 'http://h/a', network: [{ method: 'GET', path: '/api/a', status: 200 }, vote] } },
+  ] };
+  const b: any = { id: 1, sessions: new Map([['v', s]]), pool: { query: async () => ({ rows: [] }) }, shared: { publish: async () => {} }, live: new Live() };
+  const removed: any = await undo(b, 'v');
+  assert.deepEqual(removed.notUndone, ['POST /api/votes → 201']);
+  assert.match(removed.note, /^Les effets de ce pas sur l'application ne sont pas défaits : POST \/api\/votes → 201 a écrit ses données, qui restent/);
+  const plain: any = await undo(b, 'v');
+  assert.equal(plain.notUndone, undefined);
+});

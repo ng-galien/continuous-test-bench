@@ -23,6 +23,13 @@ test('un remplacement de référence qui ne couvre plus des lignes de l active l
     await seed.step(complete, 1, { coverage: wallet([1, 2, 3, 10, 11, 12]) });
     assert.equal(await coverageLoss(db.pool, project, 'portefeuille', complete), null);
 
+    // Ligne exercée aussi par un autre parcours actif (code partagé, démarrage paresseux) : le taux du projet ne baisse pas.
+    const other = await seed.activeJourney('profil', project);
+    await seed.step(other.capture, 1, { coverage: wallet([10]) });
+    assert.deepEqual(await coverageLoss(db.pool, project, 'portefeuille', shorter), { files: [{ file: 'essai/browser/wallet.ts', lines: 1 }], steps: ['pas 2 (cliquer sur button « Daylight theme »)'] });
+    await seed.step(other.capture, 2, { coverage: wallet([11]) });
+    assert.equal(await coverageLoss(db.pool, project, 'portefeuille', shorter), null);
+
     const changed = await seed.capture(journey, 'portefeuille', project);
     await seed.step(changed, 1, { coverage: wallet([1], 'h2') });
     assert.equal(await coverageLoss(db.pool, project, 'portefeuille', changed), null, 'fichier modifié depuis : ses lignes ne se comparent pas');

@@ -65,6 +65,7 @@ export const actionVocabulary =
   'hold {"hold": {"role": "button", "name": "Hold to delete", "ms": 1500}} (appui maintenu ms millisecondes, 100 à 10000, puis relâché) ; ' +
   'upload {"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} (dépose un ou plusieurs fichiers dans le champ de fichier de ce nom accessible ; ' +
   'ou {"upload": {"files": ["fixtures/a.png", "fixtures/b.jpg"], "role": "button", "name": "Drag or click to import"}} : le bouton qui ouvre le sélecteur ; chemins relatifs au dossier bench/ du projet, sans en sortir ; glisser-déposer non traité) ; ' +
+  'back {"back": true} et forward {"forward": true} (retour et avance du navigateur, popstate compris) ; ' +
   'revisit {"revisit": 3} (revient à l\'adresse du pas 3 de l\'exécution, page créée pendant le parcours comprise) ; ' +
   'wait {"wait": {"visible": {"role": "button", "name": "Rejouer"}}} ou {"wait": {"gone": {"text": "Chargement"}}} ou {"wait": {"request": {"method": "GET", "path": "/api/apps/2048/state", "status": 200}, "visible": {"text": "Partie enregistrée"}, "maxMs": 8000}} ' +
   '(attend, sans durée fixe, que tous les critères donnés soient remplis : élément visible, élément disparu, requête répondue pendant le pas ; au plus maxMs, 10 s par défaut ; en échec, nomme le critère manquant ; les requêtes observées pendant ce pas lui appartiennent) ; ' +
@@ -476,11 +477,21 @@ export async function undo(b: Project, sessionId: string) {
   await event(b, 'session-step-removed', { journey: s.journey, actor: s.agent, detail: { session: s.id, step: ordinal, action: describeAction(last.action) } });
   await publishState(b);
   const previous = s.steps.at(-1);
+  // Requêtes d'écriture du pas retiré : leurs effets restent dans l'application, rien ne les défait.
+  const reads = ['GET', 'HEAD', 'OPTIONS'];
+  const http = kindOf(last.action) === 'http' ? (last.action as HttpAction) : null;
+  const writes = http
+    ? reads.includes(http.request.method.toUpperCase()) ? [] : [`${http.request.method.toUpperCase()} ${http.request.path}`]
+    : [...new Set((last.measures.network ?? []).filter((n) => !reads.includes(n.method) && !n.failure).map((n) => `${n.method} ${n.path.split('?')[0]} → ${n.status}`))];
   return {
     removed: { step: ordinal, action: describeAction(last.action) },
     steps: s.steps.length,
     previousUrl: previous?.measures.url ?? null,
+    ...(writes.length ? { notUndone: writes } : {}),
     note:
+      (writes.length
+        ? `Les effets de ce pas sur l'application ne sont pas défaits : ${writes.join(', ')} a écrit ses données, qui restent ; défaites-les par un pas de l'application si le parcours doit les retrouver absentes. `
+        : '') +
       "Pas retiré de l'enregistrement. La page et les données de l'application restent dans l'état après ce pas : " +
       (previous ? `si le pas retiré a changé de page, revenez par goto sur l'adresse du pas ${s.steps.length} ; ` : '') +
       'session_observe montre la page.',

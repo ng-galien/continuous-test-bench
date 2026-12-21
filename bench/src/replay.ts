@@ -10,7 +10,7 @@ import { asAccountOf, describeAction, kindOf, openRunner, type Action, type Runn
 import { hiddenValues, hideIn, HttpClient, loadSecrets, sensitiveNames, type HttpAction } from './http.ts';
 export { withTimeout } from './common.ts';
 import { keepScreens, saveScreen } from './journey-description.ts';
-import { activeReference, BenchError, withTimeout, capturedNames, generateValues, journeyByName, saveDisplay, saveStep, sleep, substitute, type ChangedFile, type RunDefect } from './common.ts';
+import { activeReference, BenchError, withTimeout, capturedNames, generateValues, journeyByName, placeholders, saveDisplay, saveStep, sleep, substitute, type ChangedFile, type RunDefect } from './common.ts';
 import { observe } from './perf-metrics.ts';
 import { resolveRules, type DisplayConfig } from './display/config.ts';
 import { evaluateComponentSizeConsistency, evaluateComponentUnity, type SnapshotView, type UnityMeasure } from './display/unity.ts';
@@ -487,6 +487,19 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
       if (toRestore.length && (unreachable || !b.app.reachable) && !(await waitRepaired(b, restoreWaitMs(), () => Boolean(b.stopping)))) {
         for (const ref of toRestore) restored.push({ step: ref.ordinal, outcome: 'failed', error: `remise en état non jouée : ${appDownError(b, b.stopping ? `à l'arrêt du banc` : `après ${restoreWaitMs()} ms d'attente`)}` });
       } else if (outcome === 'failed' || outcome === 'interrupted' || outcome === 'error') {
+        // Rejeu coupé avant la page de sa remise en état : la page y est ramenée (adresse de la référence après le pas qui
+        // précède la remise en état, variables du rejeu), pour que la remise en état y trouve ce que le rejeu a créé.
+        const from = toRestore[0]?.ordinal ?? 0;
+        const before = refSteps.find((r) => r.ordinal === from - 1);
+        if (from > 1 && reached < from - 1 && kindOf(toRestore[0]!.action) === 'browser' && before?.measures.url) {
+          const url = new URL(substitute(placeholders(before.measures.url, refCapture!.variables), values));
+          const base = new URL(b.contract.baseUrl);
+          if (url.origin === base.origin) {
+            const prefix = base.pathname.replace(/\/$/, '');
+            const goto = { goto: (url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) || '/' : url.pathname) + url.search } as Action;
+            await drivers.of(goto).then((driver) => withTimeout(driver.runner.step({ action: goto, contract: b.contract, pool: b.pool, server: b.server, rules: b.rules, visited, variables: { ...values, ...driver.vars } }), stepTimeoutMs)).catch(() => null);
+          }
+        }
         for (const ref of toRestore) {
           b.live.stepStart(live, ref.ordinal, describeAction(ref.action));
           const step = await drivers
