@@ -339,3 +339,32 @@ test('le balayage repasse du doigt à la souris dans Chromium, et une mesure int
   assert.equal(failed.error, 'Touch points must be between 1 and 16');
   assert.deepEqual(failed.findings.map((f) => [f.rule, f.width, f.touch, f.value, f.severity]), [['display-measure', 390, true, 'Touch points must be between 1 and 16', undefined]]);
 });
+
+test('un texte tronqué par points de suspension compte pour sa boîte visible ; un vrai recouvrement reste un chevauchement', async (t) => {
+  const { Browsers, Tab } = await import('../src/browser.ts');
+  const browsers = new Browsers();
+  const tab = await Tab.open(await browsers.get(false));
+  t.after(async () => {
+    await tab.close();
+    await browsers.close();
+  });
+  const row = (inner: string) =>
+    `<!doctype html><html lang="fr"><body style="margin:0"><main style="padding:40px 140px"><div style="display:flex;gap:8px;width:200px;font:13px sans-serif">${inner}</div></main></body></html>`;
+  const config = parseDisplayConfig({ ...base, widths: [1100] });
+  const overlaps = async (html: string) => {
+    await tab.page.setContent(html);
+    const res = await tab.display(config);
+    assert.equal(res.error, undefined);
+    return res.findings.filter((f) => f.rule === 'overlap' || f.rule === 'off-screen');
+  };
+  const truncated = await overlaps(
+    row(
+      '<button style="flex:1;min-width:0;display:flex"><span id="long" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Hold to delete "ctb-doc-un-nom-de-document-bien-trop-long-bis"</span></button><button id="cancel">Cancel</button>',
+    ),
+  );
+  assert.deepEqual(truncated, []);
+  const real = await overlaps(
+    row('<span id="long" style="white-space:nowrap;min-width:0;flex:1">Hold to delete "ctb-doc-un-nom-de-document-bien-trop-long-bis"</span><button id="cancel">Cancel</button>'),
+  );
+  assert.ok(real.some((f) => f.rule === 'overlap' && /cancel|long/.test(`${f.element} ${f.detail}`)), JSON.stringify(real));
+});

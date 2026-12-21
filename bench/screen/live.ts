@@ -29,7 +29,7 @@ export type LiveHelpers = {
   dur: (ms: number | null | undefined) => string;
   tag: (text: unknown, color?: string) => string;
   plural: (n: number, one: string, many: string) => string;
-  thread: { html: (scope: string, steps: ThreadStep[]) => string };
+  thread: { html: (scope: string, steps: ThreadStep[], trace?: (step: number) => string) => string };
   defects: (list: Defect[]) => string;
   /** Sorte du parcours d'une exécution : celle du parcours inscrit, sinon celle de ses pas. */
   kindOf: (project: string | null, journey: string, http: boolean) => string;
@@ -37,6 +37,8 @@ export type LiveHelpers = {
   agent: (name: string) => string;
   /** Détail complet des écarts d'une exécution (groupes Avant/Après, erreurs, propositions). */
   runDetail: (runId: number) => string;
+  /** Entrée « Trace » d'un rejeu, ouverte sur un pas. */
+  trace: (runId: number, step: number | null) => string;
   onChange: () => void;
 };
 
@@ -57,37 +59,6 @@ const OUTCOME: Record<string, [string, string]> = {
 /** Une reconnexion plus courte ne compte pas comme une liaison perdue. */
 const lostAfterMs = 4000;
 const STEP_DOT: Record<string, string> = { 'en cours': 'busy pulse', fait: 'ok', écarts: 'bad', impossible: 'bad', 'non enregistré': 'hollow' };
-
-function spanLabel(s: Span): string {
-  if (s.name.startsWith('pg.query')) return 'SQL';
-  if (s.name.startsWith('pg-pool.connect') || s.name.startsWith('pg.connect')) return 'connexion';
-  if (s.kind === 2) return 'requête';
-  if (s.kind === 3) return 'appel';
-  return 'traitement';
-}
-
-/** Spans d'un pas dans l'ordre de leur début, chacun avec sa profondeur sous son parent. */
-function spanTree(spans: Span[]): { span: Span; depth: number }[] {
-  const byId = new Map(spans.map((s) => [s.id, s]));
-  const depth = (s: Span, seen = 0): number => {
-    const p = s.parent ? byId.get(s.parent) : undefined;
-    return p && seen < 8 ? 1 + depth(p, seen + 1) : 0;
-  };
-  const children = new Map<string | null, Span[]>();
-  for (const s of spans) {
-    const key = s.parent && byId.has(s.parent) ? s.parent : null;
-    children.set(key, [...(children.get(key) || []), s]);
-  }
-  const out: { span: Span; depth: number }[] = [];
-  const walk = (key: string | null) => {
-    for (const s of (children.get(key) || []).sort((a, b) => a.startMs - b.startMs)) {
-      out.push({ span: s, depth: depth(s) });
-      walk(s.id);
-    }
-  };
-  walk(null);
-  return out;
-}
 
 export function createLive(h: LiveHelpers) {
   const { esc, time, dur, tag, plural } = h;
@@ -225,30 +196,15 @@ export function createLive(h: LiveHelpers) {
     return `<div class="lv-bar" aria-hidden="true">${cells.join('')}</div>`;
   }
 
-  function spansHtml(step: Step | null) {
-    if (!step) return '';
-    if (!step.spans.length) return `<div class="lv-traces-empty faint">${step.state === 'en cours' ? 'aucune trace reçue' : 'aucune trace'}</div>`;
-    const t0 = Math.min(...step.spans.map((s) => s.startMs));
-    const t1 = Math.max(...step.spans.map((s) => s.startMs + s.durationMs));
-    const range = Math.max(1, t1 - t0);
-    const rows = spanTree(step.spans).map(({ span: s, depth }) => {
-      const left = ((s.startMs - t0) / range) * 100;
-      const width = Math.max(0.8, (s.durationMs / range) * 100);
-      const bad = s.status === 2;
-      return `<div class="lv-span ${bad ? 'bad' : ''}" style="--depth:${Math.min(depth, 4)}">
-        <span class="lv-span-kind">${esc(spanLabel(s))}</span>
-        <span class="lv-span-text mono" data-tip="${esc(s.detail || s.name)}">${esc(s.detail || s.name)}</span>
-        <span class="lv-span-bar"><i style="left:${left.toFixed(2)}%;width:${Math.min(100 - left, width).toFixed(2)}%"></i></span>
-        <span class="lv-span-ms num">${esc(s.durationMs < 10 ? `${s.durationMs.toFixed(1).replace('.', ',')} ms` : dur(s.durationMs))}</span>
-      </div>`;
-    });
-    return `<div class="lv-spans">${rows.join('')}</div>`;
+  /** Requêtes servies et SQL d'un pas, en une ligne. */
+  function stepFacts(s: Step) {
+    const server = s.spans.filter((x) => x.kind === 2).length;
+    const sql = s.spans.filter((x) => x.name.startsWith('pg.query')).length;
+    return [server ? plural(server, 'requête', 'requêtes') : '', sql ? `${sql} SQL` : ''].filter(Boolean).join(', ');
   }
 
   function stepRow(e: Execution, s: Step, selected: boolean, now: boolean) {
-    const server = s.spans.filter((x) => x.kind === 2);
-    const sql = s.spans.filter((x) => x.name.startsWith('pg.query')).length;
-    const facts = [server.length ? plural(server.length, 'requête', 'requêtes') : '', sql ? `${sql} SQL` : ''].filter(Boolean).join(', ');
+    const facts = stepFacts(s);
     return `<div class="lv-step ${now ? 'now' : ''}" role="button" tabindex="0" data-live-step="${esc(e.id)}|${s.step}" ${selected ? 'aria-current="true"' : ''}>
       <span class="step-n num">${s.step}</span>
       <span class="lv-step-action">${esc(s.action)}</span>
@@ -305,22 +261,22 @@ export function createLive(h: LiveHelpers) {
     return `<article class="lv-card ${e.finishedAt ? '' : 'running'} ${isHttp ? 'is-http' : 'is-browser'}">
       <header class="lv-head">
         <div class="lv-title">${kindBadge}<strong class="mono">${esc(baseName(e.journey))}</strong>${accountTag(e.journey)}${proj(e)}<span class="faint">${esc(trigger(e))}</span>${by(e)}</div>
-        <div class="lv-side">${outcomeHtml}<span class="num faint">${elapsed(e)}</span></div>
+        <div class="lv-side">${outcomeHtml}<span class="num faint">${elapsed(e)}</span>${isHttp && e.run ? h.trace(e.run, null) : ''}</div>
         <div class="lv-now">${nowLine}</div>
         ${e.error ? `<div class="lv-error warn">${esc(e.error)}</div>` : ''}
         ${progress(e)}
       </header>
       ${devPanel}
-      ${isHttp ? `<div class="lv-thread">${h.thread.html(`live-${e.id}`, e.steps.filter((s) => s.http) as ThreadStep[])}</div>` : `<div class="lv-body">
+      ${isHttp ? `<div class="lv-thread">${h.thread.html(`live-${e.id}`, e.steps.filter((s) => s.http) as ThreadStep[], e.run ? (n) => h.trace(e.run!, n) : undefined)}</div>` : `<div class="lv-body">
         <div class="lv-screen">
           <div class="lv-screen-head"><span class="lv-screen-title">${esc(screenTitle)}</span>${place ? `<span class="lv-place mono" data-tip="${place}">${place}</span>` : ''}</div>
           <div class="lv-frame"><img id="live-frame" alt="${esc(screenTitle)}" hidden><div class="lv-frame-empty" id="live-frame-empty">${finishedMsg}</div></div>
           ${filmstrip}
         </div>
-        <section class="lv-traces" aria-label="Traces du pas">
+        <section class="lv-traces" aria-label="Pas choisi">
           ${traced?.display?.length ? `<div class="block-title">Affichage du pas ${traced.step}</div>${h.defects(traced.display)}` : ''}
-          <div class="block-title">${traced ? `Traces du pas ${traced.step}<span class="faint">${esc(traced.action)}</span>` : 'Traces'}</div>
-          ${spansHtml(traced)}
+          <div class="block-title lv-trace-title">${traced ? `Pas ${traced.step}<span class="faint">${esc(traced.action)}</span>` : 'Pas'}${e.run ? h.trace(e.run, traced?.step ?? null) : ''}</div>
+          ${traced ? `<div class="lv-trace-facts faint">${esc(stepFacts(traced) || (traced.state === 'en cours' ? 'aucune trace reçue' : 'aucune trace'))}</div>` : ''}
         </section>
         <section class="lv-steps" aria-label="Pas">
           <div class="block-title">${plural(e.steps.length, 'pas', 'pas')}${e.total ? `<span class="faint">sur ${e.total}</span>` : ''}</div>

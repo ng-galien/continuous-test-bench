@@ -44,6 +44,7 @@ dist/screen/search.ts
 dist/screen/source-tree.ts
 dist/screen/thread.ts
 dist/screen/trace-model.ts
+dist/screen/trace.ts
 dist/screen/tree-view.ts
 dist/screen/ui.ts
 dist/sql/migrations/0001-initial.sql

@@ -741,6 +741,7 @@ async function status() {
       if (st) {
         console.log(`phase        ${st.phase} depuis ${new Date(st.phase_since).toLocaleTimeString('fr-FR')}`);
         for (const p of st.projects ?? []) if (p.app?.coverage) console.log(`couverture   ${p.project} : ${p.app.coverage}`);
+        for (const p of st.projects ?? []) if (p.app?.broken) console.log(`cassée       ${p.project} : application en construction cassée : ${p.app.broken} ; aucun rejeu ne la vise avant qu'elle se reconstruise`);
         for (const p of st.projects ?? []) {
           const server = Object.entries(p.serverLoaded?.unmapped ?? {});
           const browser: { url: string; reason: string }[] = p.unmappedBrowser ?? [];

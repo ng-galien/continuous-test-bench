@@ -180,29 +180,14 @@ export function createThread(h: ThreadHelpers) {
     return `<div class="th-pane th-diff"><div class="th-code">${out.join('')}</div></div>`;
   }
 
-  /** Route, fonctions du serveur et requêtes SQL du pas ; durées et barres tirées des traces. */
-  function serverTable(v: HttpView, spans: Span[]) {
-    const useful = spans.filter((s) => s.kind === 2 || s.name.startsWith('pg.query'));
-    const t0 = useful.length ? Math.min(...useful.map((s) => s.startMs)) : 0;
-    const range = Math.max(1, ...useful.map((s) => s.startMs + s.durationMs - t0));
-    const bar = (s: Span | undefined, cls = '') =>
-      s ? `<span class="th-wf"><i class="${cls}" style="left:${(((s.startMs - t0) / range) * 100).toFixed(1)}%;width:${Math.max(1, (s.durationMs / range) * 100).toFixed(1)}%"></i></span>` : '<span class="th-slot"></span>';
-    const ms = (s: Span | undefined) => `<span class="th-ed num">${s ? esc(s.durationMs < 10 ? `${s.durationMs.toFixed(1).replace('.', ',')} ms` : dur(s.durationMs)) : ''}</span>`;
-    const server = useful.find((s) => s.kind === 2);
-    const fnRow = (f: Fn, span?: Span) =>
-      `<span class="th-en ${f.designated ? 'hot' : ''}">${esc(f.name)}</span><span class="th-el"><a href="#couverture" class="src-link" data-source="${esc(f.file)}|${f.line}">${esc(short(f.file))}:${f.line}</a>${f.designated && f.change ? tag(`changement ${f.change}`) : ''}</span>${bar(span, f.designated ? 'hot' : '')}${ms(span)}`;
-    const route = v.functions.find((f) => / \//.test(f.name));
-    const rows: string[] = [];
-    if (route) rows.push(fnRow(route, server));
-    else if (server) rows.push(`<span class="th-en">${esc(server.detail || server.name)}</span><span class="th-el"></span>${bar(server)}${ms(server)}`);
-    for (const f of v.functions) if (f !== route) rows.push(fnRow(f));
-    for (const s of useful.filter((x) => x.name.startsWith('pg.query'))) {
-      const db = /^pg\.query:\S+ (\S+)/.exec(s.name)?.[1];
-      const sql = (s.detail || s.name).split(/\s+/);
-      rows.push(`<span class="th-en" data-tip="${esc(s.detail)}">${esc(sql.slice(0, 4).join(' '))}${sql.length > 4 ? ' …' : ''}</span><span class="th-el">${db ? `base ${esc(db)}` : 'base'}</span>${bar(s, 'sql')}${ms(s)}`);
-    }
-    if (!rows.length) return '';
-    return `<div class="th-sv"><span class="th-svh">Exécuté sur le serveur</span><span class="th-svh">Fichier</span><span class="th-svh">Durée</span><span class="th-svh"></span>${rows.join('')}</div>`;
+  /** Pied du pas : fonctions modifiées par un changement, entrée « Trace » ouverte sur le pas. */
+  function stepFoot(v: HttpView, s: ThreadStep, trace?: (step: number) => string) {
+    const changed = v.functions.filter((f) => f.designated);
+    const links = changed
+      .map((f) => `<a href="#couverture" class="src-link th-fn" data-source="${esc(f.file)}|${f.line}"><span class="mono">${esc(f.name)}</span><span class="faint">${esc(short(f.file))}:${f.line}</span>${f.change ? tag(`changement ${f.change}`) : ''}</a>`)
+      .join('');
+    const link = trace ? trace(s.step) : '';
+    return links || link ? `<div class="th-foot">${links}${link}</div>` : '';
   }
 
   const key = (scope: string, s: ThreadStep) => `${scope}|${s.step}`;
@@ -211,14 +196,14 @@ export function createThread(h: ThreadHelpers) {
     return opened.has(k) || (s.state === 'écarts' && !closed.has(k)) || (s.state === 'impossible' && !closed.has(k));
   };
 
-  function stepHtml(scope: string, s: ThreadStep) {
+  function stepHtml(scope: string, s: ThreadStep, trace?: (step: number) => string) {
     const v = s.http;
     const open = isOpen(scope, s);
     const bad = s.state === 'écarts' || s.state === 'impossible';
     const measures = [...new Set(v.diffs.map((d) => MEASURE[d.measure] || d.measure))];
     const captured = Object.entries(v.captured).map(([k, x]) => `<span class="th-capt-tag mono">${esc(k)} = ${esc(x)}</span>`).join('');
     const detail = open
-      ? `${s.error ? `<div class="warn">${esc(s.error)}</div>` : ''}${bad && v.diffs.length ? diffPane(v) : `<div class="th-two">${requestPane(v)}${responsePane(v)}</div>`}${serverTable(v, s.spans)}`
+      ? `${s.error ? `<div class="warn">${esc(s.error)}</div>` : ''}${bad && v.diffs.length ? diffPane(v) : `<div class="th-two">${requestPane(v)}${responsePane(v)}</div>`}${stepFoot(v, s, trace)}`
       : '';
     const statusBadge = v.status !== null && v.status !== undefined
       ? `<span class="http-status num ${statusClass(v.status)}">${v.status}</span>`
@@ -236,9 +221,9 @@ export function createThread(h: ThreadHelpers) {
     </div>`;
   }
 
-  /** Fil entier ; scope distingue les fils affichés ensemble (parcours, exécution). */
-  function html(scope: string, steps: ThreadStep[]) {
-    return `<div class="th-card">${steps.map((s) => stepHtml(scope, s)).join('')}</div>`;
+  /** Fil entier ; scope distingue les fils affichés ensemble (parcours, exécution) ; trace donne l'entrée « Trace » d'un pas. */
+  function html(scope: string, steps: ThreadStep[], trace?: (step: number) => string) {
+    return `<div class="th-card">${steps.map((s) => stepHtml(scope, s, trace)).join('')}</div>`;
   }
 
   function click(target: HTMLElement): boolean {

@@ -83,9 +83,10 @@ async function storeRuleset(b: Project, kind: string, content: unknown): Promise
 export const appRestartPhase = "redémarrage de l'application";
 
 /** Applications qu'un banc en marche ne tient pas pour prêtes : redémarrage en cours, ou injoignables. */
-export function appsNotReady(projects: { project: string; phase?: string; since?: string; app?: { reachable?: boolean } }[]): string[] {
+export function appsNotReady(projects: { project: string; phase?: string; since?: string; app?: { reachable?: boolean; broken?: string } }[]): string[] {
   return projects.flatMap((p) =>
     p.phase === appRestartPhase ? [`${p.project} : redémarrage de l'application en cours${p.since ? ` depuis ${new Date(p.since).toTimeString().slice(0, 8)}` : ''}`]
+    : p.app?.broken ? [`${p.project} : application en construction cassée : ${p.app.broken}`]
     : p.app && p.app.reachable === false ? [`${p.project} : application injoignable pour le banc`]
     : [],
   );

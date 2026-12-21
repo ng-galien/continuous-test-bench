@@ -1,6 +1,7 @@
 import { createExplorer, sharePercent, type Explorer } from './explorer.ts';
 import { applyTheme, coverageDecorations, coverageLenses, diffOptions, editorOptions, flashLine, fontsReady, loadedMonaco, loadMonaco, modelFor, quietLanguages, repaintWhenTokenized, setDecorations, setLenses, themeApplied, themeName, uncoveredBlocks } from './code-editor.ts';
 import { createLive } from './live.ts';
+import { createTrace } from './trace.ts';
 import { createThread, type ThreadStep } from './thread.ts';
 import { defectsHtml, mergeSteps, type Defect } from './display.ts';
 import { accountTag, baseName, kindGlyph, kindName, kindTag, KINDS } from './kind.ts';
@@ -27,6 +28,7 @@ const views = [
   { id: 'couverture', name: 'Couverture du code', group: 'projet' },
   { id: 'agents', name: 'Agents connectés', group: 'banc' },
   { id: 'retours', name: 'Retours sur le banc', group: 'banc' },
+  { id: 'trace', name: 'Trace', group: 'objet' },
 ];
 const LEGACY: Record<string, string> = { validations: 'propositions', delais: 'boucle', propositions: 'propositions' };
 /** Rubriques communes aux projets : leur adresse est #/banc/<rubrique>. */
@@ -313,6 +315,7 @@ const ICON: Record<string, any> = {
   drawer: '<path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13"/>',
   close: '<path d="m5 5 10 10M15 5 5 15"/>',
   rejouer: '<circle cx="10" cy="10" r="7"/><path d="m8.5 7 4.5 3-4.5 3z"/>',
+  trace: '<path d="M3 4.5h6M6 8.5h7M9 12.5h8M5 16.5h5"/><path d="M3 4.5v12"/>',
 };
 const svg = (name: any) => `<svg viewBox="0 0 20 20" aria-hidden="true">${ICON[name]}</svg>`;
 
@@ -646,7 +649,7 @@ function blame(fns: any) {
 /** Écart nommé par l'adresse (?ecart=<id>), donnée par un rapport ; 0 sans écart nommé. */
 const namedDeviation = () => (route().view === 'boucle' ? Number(route().q.get('ecart')) || 0 : 0);
 
-function groupHtml(g: any, explanation: any) {
+function groupHtml(g: any, explanation: any, runId?: number) {
   const steps = g.steps.length > 1 ? `pas ${g.steps.join(', ')}` : `pas ${g.steps[0]}`;
   const named = namedDeviation();
   const hit = named && (g.ids || []).includes(named);
@@ -654,7 +657,7 @@ function groupHtml(g: any, explanation: any) {
     <div class="group-head"><strong>${esc(MEASURE[g.measure] || g.measure)} ${esc(KIND[g.kind] || g.kind)}</strong>
       <span>${esc(steps)}</span><span class="faint">${esc(CLASS[g.class] || g.class)}</span>
       ${g.ids.length > 1 ? `<span class="faint">${g.ids.length} écarts</span>` : ''}
-      ${g.firstAction ? `<span class="muted">${esc(g.firstAction)}</span>` : ''}</div>
+      ${g.firstAction ? `<span class="muted">${esc(g.firstAction)}</span>` : ''}${runId ? traceLink(String(runId), null, g.steps[0]) : ''}</div>
     <div class="diff"><div><div class="diff-name">Avant</div>${value(g.reference ?? g.before)}</div><div><div class="diff-name">Après</div>${value(g.observed ?? g.after)}</div></div>
     <div class="group-foot"><div><span class="explain-name">Fonction désignée</span><br>${blame(g.changedFunctions || g.functions)}</div>
     ${explanation !== undefined ? `<div><span class="explain-name">Explication de l'agent</span><br><span class="explain">${explanation ? esc(explanation) : '<span class="warn">aucune</span>'}</span></div>` : ''}</div>
@@ -684,7 +687,7 @@ function runDetailHtml(runId: any) {
   if (d.run.error) html += `<div class="block-title">Erreur</div><div class="warn">${esc(clean(d.run.error))}</div>`;
   if (d.groups.length) {
     html += `<div class="block-title">${plural(d.groups.length, "groupe d'écarts", "groupes d'écarts")}<span>${plural(d.groups.reduce((n: any, g: any) => n + g.ids.length, 0), 'écart', 'écarts')}</span></div>`;
-    html += d.groups.map((g: any) => groupHtml(g, hasExplain ? explain.get(g.ids[0]) ?? null : undefined)).join('');
+    html += d.groups.map((g: any) => groupHtml(g, hasExplain ? explain.get(g.ids[0]) ?? null : undefined, Number(runId))).join('');
   } else if (d.run.outcome === 'clean') html += `<div class="block-title">Aucun écart, ${plural(d.run.steps, 'pas rejoué', 'pas rejoués')}</div>`;
   if (d.volatileIgnored.length) {
     html += `<div class="block-title">Valeurs ignorées au rejeu ${info('Valeurs désignées par les règles volatiles : remplacées avant la comparaison, présence de l\'élément vérifiée.')}</div>
@@ -1215,7 +1218,7 @@ function threadSection(j: any) {
   const head = `<div class="block-title th-line"><span>${esc(title)}</span>${accountTag(j.name, j.account)}<span>${plural(x.steps.length, 'pas', 'pas')}</span><span class="num">${esc(dur(x.durationMs))}</span>${
     src.kind === 'run' ? (bad ? tag(plural(bad, 'écart', 'écarts'), 'amber') : outcomeTag(src.outcome)) : ''
   }${x.designated ? `<span class="mono">${esc(short(x.designated.file))}${x.designated.line ? ` · ligne ${x.designated.line}` : ''}</span>` : ''}</div>`;
-  return `${head}${src.error ? `<div class="warn">${esc(clean(src.error))}</div>` : ''}${thread.html(`journey-${j.name}`, x.steps)}`;
+  return `${head}${src.error ? `<div class="warn">${esc(clean(src.error))}</div>` : ''}${thread.html(`journey-${j.name}`, x.steps, src.kind === 'run' && src.run ? (n: number) => traceLink(String(src.run), j.project ?? null, n) : undefined)}`;
 }
 
 async function loadThread(name: string, key: string) {
@@ -1515,7 +1518,7 @@ function journeyRow(j: any, scope: string | null) {
         ${kindTag(j.kind)}
         ${j.nature === 'nominal' ? tag('Nominal') : ''}
         ${j.steps ? `<span class="faint num">${plural(j.steps, 'étape', 'étapes')}</span>` : ''}
-        ${j.lastRun ? `<a class="jr-last-link num" href="${esc(href('boucle', `rejeu-${j.lastRun.id}`))}">Dernière exécution #${j.lastRun.id}</a>` : '<span class="faint">Jamais rejoué</span>'}
+        ${j.lastRun ? `<a class="jr-last-link num" href="${esc(href('boucle', `rejeu-${j.lastRun.id}`))}">Dernière exécution #${j.lastRun.id}</a>${traceLink(`parcours/${j.name}`, scope, null, 'Trace')}` : '<span class="faint">Jamais rejoué</span>'}
         ${statusPill}
         ${lastDurMs !== null ? `<span class="faint num">${esc(dur(lastDurMs))}</span>` : ''}
       </div>
@@ -1541,13 +1544,13 @@ function journeyRow(j: any, scope: string | null) {
       const ref = muted ? refForRun(r.at) : null;
       const trig = triggerLabel(r);
       const refTag = ref && ref.id !== activeRef?.id ? ` · Réf. #${ref.id}` : '';
-      return `<a class="jr-hist-row ${muted ? 'is-prior' : ''}" href="${esc(href('boucle', `rejeu-${r.id}`, scope))}">
+      return `<div class="jr-hist-line"><a class="jr-hist-row ${muted ? 'is-prior' : ''}" href="${esc(href('boucle', `rejeu-${r.id}`, scope))}">
         <span class="num faint jr-hist-time">${esc(time(r.at))}</span>
         <span class="mono num jr-hist-id">#${r.id}</span>
         <span class="jr-hist-trig">${esc(trig)}${refTag ? `<span class="faint">${esc(refTag)}</span>` : ''}</span>
         <span class="num faint jr-hist-dur">${r.durationMs != null ? esc(dur(r.durationMs)) : '—'}</span>
         <span class="jr-hist-st">${pillFor(r.outcome)}</span>
-      </a>`;
+      </a><a class="icon-btn sm jr-hist-trace" href="${esc(traceHref(String(r.id), scope))}" aria-label="Trace du rejeu ${r.id}" data-tip="Trace">${svg('trace')}</a></div>`;
     };
     if (runsDesc.length) {
       const curGroupHtml = currentRuns.length
@@ -1898,6 +1901,31 @@ function saveSrc() {
   try {
     localStorage.setItem(SRC_STORE, JSON.stringify({ path: src.path, exWidth: src.exWidth, exWide: src.exWide }));
   } catch {}
+}
+
+/* Trace d'un rejeu : la vue est un élément gardé d'un rendu à l'autre, posé dans sa place. */
+const trace = createTrace({ link: (obj, query = '') => href('trace', obj, null, query), outcome: (o) => outcomeTag(o), time: (t) => time(t) });
+/** Adresse de la trace d'un rejeu, ou du dernier rejeu d'un parcours ; pas et nœud désignés en option. */
+function traceHref(obj: string, project: string | null = null, step?: number | null) {
+  return href('trace', obj, project, step ? `pas=${step}` : '');
+}
+/** Entrée « Trace » : icône et libellé. */
+function traceLink(obj: string, project: string | null = null, step?: number | null, label = 'Trace') {
+  return `<a class="btn sm tr-entry" href="${esc(traceHref(obj, project, step))}" data-tip="${esc(label === 'Trace' ? 'Trace du rejeu' : label)}">${svg('trace')}<span>${esc(label)}</span></a>`;
+}
+function viewTrace() {
+  return '<div id="trace-slot" class="trace-slot"></div>';
+}
+function mountTrace() {
+  const slot = byId('trace-slot');
+  if (!slot) return;
+  const r = route();
+  trace.show({ obj: r.obj, project: r.project, q: r.q });
+  if (trace.el.parentElement !== slot) {
+    slot.textContent = '';
+    slot.appendChild(trace.el);
+    trace.attached();
+  }
 }
 
 let explorer: Explorer | null = null;
@@ -2592,6 +2620,7 @@ const live = createLive({
   kindOf: (project, journey, http) => journeyKind(project, journey, http),
   agent: agentName,
   runDetail: (runId: number) => runDetailHtml(runId),
+  trace: (runId: number, step: number | null) => traceLink(String(runId), null, step),
   onChange: () => render(),
 });
 
@@ -2658,7 +2687,7 @@ function searchItems(all: boolean): SearchItem[] {
   for (const a of snap.agents || []) items.push({ group: 'Agents', glyph: icon('agents'), title: agentName(a.agent), detail: `<span>${time(a.last)}</span>`, href: href('agents'), text: a.agent });
   for (const f of (snap.feedback || []).filter((x: any) => !p || !x.project || x.project === p))
     items.push({ group: 'Retours', glyph: icon('retours'), title: `Retour ${f.id}`, detail: `<span>${esc(f.nature)}</span><span class="sr-clip">${esc(String(f.text).slice(0, 90))}</span>`, num: fbStatusOf(f), href: href('retours', String(f.id)), text: `${f.id} retour ${f.text} ${f.agent}` });
-  for (const v of views) items.push({ group: 'Rubriques', glyph: icon(v.id), title: v.name, href: href(v.id), text: v.name });
+  for (const v of views.filter((x) => x.group !== 'objet')) items.push({ group: 'Rubriques', glyph: icon(v.id), title: v.name, href: href(v.id), text: v.name });
   return items;
 }
 
@@ -2680,6 +2709,7 @@ function remember(r: Route) {
   else if (r.view === 'direct') item = { group: 'Exécutions', glyph: icon('direct'), title: `Exécution ${r.obj}`, href: h, text: r.obj };
   else if (r.view === 'couverture') item = { group: 'Fichiers', glyph: raw(FILE_ICON), title: covPath(r).split('/').pop() || r.obj, detail: `<span class="mono">${esc(covPath(r))}</span>`, href: h, text: r.obj };
   else if (r.view === 'retours') item = { group: 'Retours', glyph: icon('retours'), title: `Retour ${r.obj}`, href: h, text: r.obj };
+  else if (r.view === 'trace') item = { group: 'Exécutions', glyph: icon('trace'), title: r.obj.startsWith('parcours/') ? `Trace de ${r.obj.slice(9)}` : `Trace du rejeu ${r.obj}`, href: h.split('?')[0], text: r.obj };
   if (!item) return;
   const list = [item, ...recentItems().filter((x) => x.href !== item!.href)].slice(0, 8);
   try {
@@ -2940,11 +2970,12 @@ function render() {
   else {
     const v = currentView();
     const common = v === 'agents' || v === 'retours';
-    html = ({ synthese: viewSynthese, boucle: viewBoucle, direct: viewDirect, parcours: viewParcours, couverture: viewCouverture, agents: viewAgents, retours: viewRetours } as Record<string, (s: any) => string>)[v](common ? state.snap : s);
+    html = ({ synthese: viewSynthese, boucle: viewBoucle, direct: viewDirect, parcours: viewParcours, couverture: viewCouverture, agents: viewAgents, retours: viewRetours, trace: viewTrace } as Record<string, (s: any) => string>)[v](common ? state.snap : s);
   }
   if (html === state.rendered) {
     if (currentView() === 'couverture' && explorer && !explorer.el.isConnected) mountExplorer();
     if (currentView() === 'couverture' && ed.host && !ed.host.isConnected) mountEditor();
+    if (currentView() === 'trace') mountTrace();
     return;
   }
   const active = document.activeElement as HTMLInputElement | null;
@@ -2971,6 +3002,7 @@ function render() {
     mountExplorer();
     mountEditor();
   }
+  if (currentView() === 'trace') mountTrace();
   if (activeId) {
     const el = byId(activeId) as HTMLInputElement | null;
     if (el) {
@@ -3292,6 +3324,7 @@ window.addEventListener('hashchange', () => {
 
 /** Objet ouvert par l'adresse, amené dans la vue : parcours, ligne de Boucle, carte de proposition. */
 function revealObject(r: Route) {
+  if (r.view === 'trace') return true;
   const named = r.view === 'boucle' ? Number(r.q.get('ecart')) || 0 : 0;
   const deviation = named ? document.getElementById(`ecart-${named}`) : null;
   if (deviation) {

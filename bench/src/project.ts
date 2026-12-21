@@ -41,7 +41,8 @@ export interface Project {
   sources: SourceProvider;
 
   status: { phase: string; since: Date };
-  app: { reachable: boolean; since: Date };
+  /** broken : la santé répond, mais en erreur (construction cassée) ; son texte. */
+  app: { reachable: boolean; since: Date; broken?: string };
   lastDownAt: number;
   downWaiters: (() => void)[];
   appFailure: { message: string; cause: string | null; at: Date } | null;

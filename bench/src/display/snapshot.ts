@@ -403,6 +403,12 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
     const visible = !hidden && !screenReaderOnly && geometry.w > 0 && geometry.h > 0 && visibleBox.w > 0 && visibleBox.h > 0;
     const parentPointer = element.parentElement ? getComputedStyle(element.parentElement).cursor === 'pointer' : false;
     const interactive = safeMatches(element, interactiveSelector) || (style.cursor === 'pointer' && !parentPointer && !interactiveAncestor);
+    const cutsX = ['hidden', 'clip'].includes(style.overflowX);
+    const cutsY = ['hidden', 'clip'].includes(style.overflowY);
+    const ownClip =
+      cutsX || cutsY
+        ? intersect(clip, { x: cutsX ? geometry.x : page.x, y: cutsY ? geometry.y : page.y, w: cutsX ? geometry.w : page.w, h: cutsY ? geometry.h : page.h })
+        : clip;
     if (visible) {
       const text = isSvg ? '' : ownText(element);
       const checkable = tag === 'input' && ['checkbox', 'radio'].includes((element as HTMLInputElement).type);
@@ -448,7 +454,7 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
         insideInteractive: interactiveAncestor,
         text: text.slice(0, 300),
         textRect: own,
-        visibleTextRect: own ? box(intersect(own, clip)) : null,
+        visibleTextRect: own ? box(intersect(own, ownClip)) : null,
         lines: interactive ? lineCount(element, secondarySelector || undefined) : 0,
         fontSize: Number.parseFloat(style.fontSize),
         lineHeight: Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2,
@@ -505,11 +511,9 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
     if (isSvg) return;
     let nextClip = clip;
     let nextOwner = clipOwner;
-    const cutsX = ['hidden', 'clip'].includes(style.overflowX);
-    const cutsY = ['hidden', 'clip'].includes(style.overflowY);
     const scrolls = ['auto', 'scroll'].includes(style.overflowX) || ['auto', 'scroll'].includes(style.overflowY);
     if (cutsX || cutsY) {
-      nextClip = intersect(clip, { x: cutsX ? geometry.x : page.x, y: cutsY ? geometry.y : page.y, w: cutsX ? geometry.w : page.w, h: cutsY ? geometry.h : page.h });
+      nextClip = ownClip;
       nextOwner = visible && index >= 0 && !scrolls ? index : clipOwner;
     } else if (scrolls) {
       nextClip = page;
