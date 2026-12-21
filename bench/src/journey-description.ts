@@ -189,6 +189,36 @@ export async function saveScreen(pool: Pick<pg.Pool, 'query'>, capture: number, 
   );
 }
 
+/**
+ * Écran d'un pas à une largeur : l'écran du pas s'il a cette largeur, sinon l'image que la mesure d'affichage garde à
+ * cette largeur, qu'elle ne garde que pour une largeur en défaut.
+ */
+async function runScreenAt(pool: Pick<pg.Pool, 'query'>, run: number, ordinal: number, width: number): Promise<StepScreen> {
+  const { rows } = await pool.query(
+    `select r.capture_id, j.name as journey, x.name as project, c.display, s.width as screen_width
+       from run r join journey j on j.id = r.journey_id join project x on x.id = r.project_id
+       left join capture_step c on c.capture_id = r.capture_id and c.ordinal = $2
+       left join step_screen s on s.capture_id = r.capture_id and s.ordinal = $2
+      where r.id = $1`,
+    [run, ordinal],
+  );
+  const r = rows[0];
+  if (!r) throw new BenchError(`Rejeu inconnu : ${run}.`);
+  if (r.screen_width === width) return runScreen(pool, run, ordinal);
+  const display = (r.display ?? {}) as { widths?: { width: number }[]; defects?: { width: number; image?: { id: number; width: number; height: number } }[] };
+  const measured = (display.widths ?? []).map((w) => w.width);
+  const image = (display.defects ?? []).find((d) => d.width === width && d.image)?.image;
+  if (image) {
+    const { rows: img } = await pool.query('select jpeg from display_image where id = $1', [image.id]);
+    if (img[0]) return { run, capture: r.capture_id, journey: r.journey, project: r.project, step: ordinal, jpeg: img[0].jpeg, width: image.width, height: image.height };
+  }
+  const withImage = [...new Set([...(r.screen_width ? [r.screen_width] : []), ...(display.defects ?? []).filter((d) => d.image).map((d) => d.width)])].sort((a, b) => a - b);
+  const why = !measured.length ? "affichage non mesuré à ce pas"
+    : !measured.includes(width) ? `largeur non mesurée ; largeurs mesurées : ${measured.join(', ')} px`
+    : `aucun défaut d'affichage à ${width} px, et la mesure ne garde d'image qu'aux largeurs en défaut`;
+  throw new BenchError(`Rejeu ${run} (${r.journey}), pas ${ordinal} : pas d'image à ${width} px ; ${why}${withImage.length ? ` ; images disponibles : ${withImage.join(', ')} px` : ''}.`);
+}
+
 /** Écran d'un pas d'un parcours, du dernier rejeu propre de la référence active qui en a ; null sans copie. */
 export async function screenOf(pool: Pick<pg.Pool, 'query'>, project: string, name: string, ordinal: number) {
   const { rows } = await pool.query(
@@ -210,7 +240,8 @@ export type StepScreen = { run: number; capture: number; journey: string; projec
  * Écran d'un pas d'un rejeu. Le banc ne garde que les écrans du dernier rejeu propre de chaque parcours de navigateur :
  * un rejeu sans écran est refusé avec sa raison et le rejeu qui a l'écran, quand il y en a un.
  */
-export async function runScreen(pool: Pick<pg.Pool, 'query'>, run: number, ordinal: number): Promise<StepScreen> {
+export async function runScreen(pool: Pick<pg.Pool, 'query'>, run: number, ordinal: number, width?: number): Promise<StepScreen> {
+  if (width !== undefined) return runScreenAt(pool, run, ordinal, width);
   const { rows } = await pool.query(
     `select r.capture_id, r.outcome, r.journey_id, j.name as journey, x.name as project,
             (select count(*)::int from capture_step c where c.capture_id = r.capture_id and c.ordinal > 0) as steps,

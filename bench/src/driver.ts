@@ -2,6 +2,7 @@ import type pg from 'pg';
 import type { Contract, Rules } from './config.ts';
 import type { Measures } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
+import { mergeStepCoverage } from './step-trace.ts';
 import type { ServerCoverage } from './inspector.ts';
 import type { FrameSource } from './live.ts';
 import type { DisplayConfig } from './display/config.ts';
@@ -67,11 +68,37 @@ export interface Runner {
   /** Images de la page pilotée ; null pour un pilote sans page. */
   frames(): FrameSource | null;
   observe(): Promise<unknown>;
+  /**
+   * Couverture du code de la page exécuté depuis le pas précédent, une fois l'écran stable : réaction de la page à un pas
+   * joué à côté d'elle (pas HTTP sous un compte). Absent pour un pilote sans page.
+   */
+  reactionCoverage?(contract: Contract, pool: pg.Pool): Promise<StepCoverage>;
   /** Pose les cookies d'une session de compte renouvelée ; absent pour un pilote sans navigateur. */
   setCookies?(cookies: SessionCookie[]): Promise<void>;
   /** Remet le pilote sur l'adresse d'un pas après un redémarrage de l'application ; rend l'adresse rechargée. */
   restore(url: string | null): Promise<string | null>;
   close(): Promise<void>;
+}
+
+/**
+ * Pilote d'un pas HTTP joué à côté d'une page (compte `as` dans un parcours de navigateur) : le code que la page exécute
+ * en réaction (notification poussée, rendu) est attribué à ce pas.
+ */
+export function besidePage(client: Runner, page: Runner): Runner {
+  return {
+    kind: client.kind,
+    frames: () => client.frames(),
+    observe: () => client.observe(),
+    restore: (url) => client.restore(url),
+    close: () => client.close(),
+    waitingOn: () => client.waitingOn?.() ?? 'la réponse du serveur',
+    async step(options) {
+      const result = await client.step(options);
+      if (result.outcome !== 'done' || !page.reactionCoverage) return result;
+      const reaction = await page.reactionCoverage(options.contract, options.pool).catch(() => null);
+      return reaction ? { ...result, coverage: mergeStepCoverage(result.coverage, reaction) } : result;
+    },
+  };
 }
 
 /** Pas d'un parcours enregistré : action de navigateur, ou pas HTTP lu d'un texte Hurl. */

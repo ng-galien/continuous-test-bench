@@ -104,7 +104,7 @@ const keys: KeySpec[] = [
   { key: 'limits.stopTimeoutMs', env: 'CTB_STOP_TIMEOUT_MS', kind: 'ms', def: 10000 },
   { key: 'limits.startTimeoutMs', env: 'CTB_START_TIMEOUT_MS', kind: 'ms', def: 20000 },
   { key: 'limits.sessionIdleMs', env: 'CTB_SESSION_IDLE_MS', kind: 'ms', def: 300000 },
-  { key: 'limits.sessionCloseIdleMs', env: 'CTB_SESSION_CLOSE_IDLE_MS', kind: 'ms0', def: 90000 },
+  { key: 'limits.sessionCloseIdleMs', env: 'CTB_SESSION_CLOSE_IDLE_MS', kind: 'ms0', def: 300000 },
   { key: 'limits.maxAgentSessions', env: 'CTB_MAX_AGENT_SESSIONS', kind: 'count0', def: 8 },
   { key: 'limits.maxAgentReplays', env: 'CTB_MAX_AGENT_REPLAYS', kind: 'count0', def: 6 },
   { key: 'limits.placeWaitMs', env: 'CTB_PLACE_WAIT_MS', kind: 'ms0', def: 600000 },

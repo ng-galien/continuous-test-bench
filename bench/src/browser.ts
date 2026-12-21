@@ -5,6 +5,7 @@ import { mask, type Measures, type NetworkEntry, type SettleTime } from './compa
 import type { V8Script } from './coverage.ts';
 import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspector.ts';
 import type { Runner, StepOptions, StepResult } from './driver.ts';
+import type { StepCoverage } from './coverage.ts';
 import { insertSpans, type SpanRow } from './otlp.ts';
 import { urlToSource } from './sources.ts';
 import { extractSourceMapUrl, inlineSourceMap } from './sourcemap.ts';
@@ -773,6 +774,12 @@ async function performAction(page: Page, action: BrowserAction, baseUrl: string,
 export type SessionCookie = { name: string; value: string; domain: string; path: string; expires: number; httpOnly?: boolean; secure?: boolean; sameSite?: 'Strict' | 'Lax' | 'None' };
 
 /**
+ * Permissions accordées aux pages d'un rejeu, d'une session et de leur page de mesure : le presse-papiers, comme un
+ * utilisateur qui l'a autorisé ; une copie se confirme alors par navigator.clipboard plutôt que par son repli.
+ */
+export const pagePermissions = ['clipboard-read', 'clipboard-write'];
+
+/**
  * Connexion de navigateur d'un compte : les actions jouées une fois dans un contexte neuf, sans mesure ; rend les cookies
  * du contexte. Une action impossible lève une erreur qui nomme son rang et `shown`, sa description sans valeur secrète.
  */
@@ -955,7 +962,7 @@ export class Tab implements Runner {
    * textes des scripts initiaux du projet, installés dans chaque page avant ses propres scripts.
    */
   static async open(browser: Browser, cookies: SessionCookie[] = [], initScripts: string[] = []): Promise<Tab> {
-    const context = await browser.newContext({ viewport: { width: 1100, height: 800 }, locale: 'fr-FR' });
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 }, locale: 'fr-FR', permissions: pagePermissions });
     for (const content of initScripts) await context.addInitScript({ content });
     if (cookies.length) await context.addCookies(cookies);
     const page = await context.newPage();
@@ -1164,7 +1171,7 @@ export class Tab implements Runner {
   private async openMirror(): Promise<Mirror> {
     const browser = this.context.browser();
     if (!browser) throw new Error('navigateur de la page du parcours introuvable');
-    const context = await browser.newContext({ viewport: this.page.viewportSize() ?? { width: 1100, height: 800 }, locale: 'fr-FR', serviceWorkers: 'block' });
+    const context = await browser.newContext({ viewport: this.page.viewportSize() ?? { width: 1100, height: 800 }, locale: 'fr-FR', serviceWorkers: 'block', permissions: pagePermissions });
     try {
       for (const content of this.initScripts) await context.addInitScript({ content });
       if (this.cookies.length) await context.addCookies(this.cookies);
@@ -1515,6 +1522,11 @@ export class Tab implements Runner {
       this.sourceMapBodies.set(resolvedUrl, null);
       return null;
     }
+  }
+
+  async reactionCoverage(contract: Contract, pool: pg.Pool): Promise<StepCoverage> {
+    await this.awaitStableScreen(browserScreenWaitMs()).catch(() => null);
+    return mapCoverage(pool, contract, await this.takeBrowserCoverage(contract));
   }
 
   async takeBrowserCoverage(contract: Contract): Promise<(V8Script & { source?: string; sourceMap?: string })[]> {

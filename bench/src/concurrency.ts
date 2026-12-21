@@ -18,29 +18,50 @@ export const conflicts = (a: Concurrency, b: Concurrency) => a.exclusive || b.ex
 export const concurrencyText = (c: Concurrency) => (c.exclusive ? 'exclusif' : c.group ? `groupe ${c.group}` : 'parallèle');
 
 /**
- * Verrous des rejeux d'un projet. Un rejeu démarre quand aucun rejeu en cours ni aucun rejeu qui attend avant lui n'entre
- * en conflit avec lui : un parcours exclusif en attente fait attendre les suivants, il n'est jamais affamé.
+ * Verrous des rejeux et des sessions d'enregistrement d'un projet. Un rejeu ou une session démarre quand rien en cours ni
+ * rien qui attend avant lui n'entre en conflit avec lui : un parcours exclusif en attente fait attendre les suivants, il
+ * n'est jamais affamé. Chaque place porte un libellé (« session … », « rejeu de … ») qu'un refus nomme.
  */
 export class JourneyLocks {
-  private running: Concurrency[] = [];
-  private queue: { want: Concurrency; start: () => void }[] = [];
+  private running: { want: Concurrency; label: string }[] = [];
+  private queue: { want: Concurrency; label: string; entry: { want: Concurrency; label: string }; start: () => void }[] = [];
 
   /** Vrai quand un rejeu de cette déclaration attendrait. */
   blocked(want: Concurrency): boolean {
-    return this.queue.some((q) => conflicts(q.want, want)) || this.running.some((r) => conflicts(r, want));
+    return this.queue.some((q) => conflicts(q.want, want)) || this.running.some((r) => conflicts(r.want, want));
   }
 
-  async take(want: Concurrency): Promise<() => void> {
+  /** Libellés des places en cours ou en attente qui entrent en conflit avec cette déclaration. */
+  holders(want: Concurrency): string[] {
+    return [...this.running, ...this.queue].filter((r) => conflicts(r.want, want)).map((r) => r.label);
+  }
+
+  /** Prend une place ; avec `maxWaitMs`, l'attente bornée finit par un refus qui nomme ce qui la tient. */
+  async take(want: Concurrency, label = 'rejeu', maxWaitMs?: number): Promise<() => void> {
+    const entry = { want, label };
     if (!this.blocked(want)) {
-      this.running.push(want);
+      this.running.push(entry);
     } else {
-      await new Promise<void>((start) => this.queue.push({ want, start }));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await new Promise<void>((start, refuse) => {
+        const queued = { want, label, entry, start: () => (clearTimeout(timer), start()) };
+        this.queue.push(queued);
+        if (maxWaitMs !== undefined)
+          timer = setTimeout(() => {
+            const at = this.queue.indexOf(queued);
+            if (at < 0) return;
+            const held = this.holders(want).filter((h) => h !== label);
+            this.queue.splice(at, 1);
+            this.admit();
+            refuse(new BenchError(`${label} : place de concurrence (${concurrencyText(want)}) non libérée en ${Math.ceil(maxWaitMs / 1000)} s, tenue par ${held.join(', ') || 'un rejeu'}.`));
+          }, maxWaitMs);
+      });
     }
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      this.running.splice(this.running.indexOf(want), 1);
+      this.running.splice(this.running.indexOf(entry), 1);
       this.admit();
     };
   }
@@ -53,9 +74,9 @@ export class JourneyLocks {
   private admit() {
     const ahead: Concurrency[] = [];
     for (const q of [...this.queue]) {
-      if (!ahead.some((a) => conflicts(a, q.want)) && !this.running.some((r) => conflicts(r, q.want))) {
+      if (!ahead.some((a) => conflicts(a, q.want)) && !this.running.some((r) => conflicts(r.want, q.want))) {
         this.queue.splice(this.queue.indexOf(q), 1);
-        this.running.push(q.want);
+        this.running.push(q.entry);
         q.start();
       } else {
         ahead.push(q.want);

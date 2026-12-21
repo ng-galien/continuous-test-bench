@@ -590,16 +590,17 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       description:
         'Copie de la fenêtre après un pas d\'un parcours de navigateur (image JPEG), avec rejeu, capture, largeur et hauteur. ' +
         'run : l\'écran de ce rejeu, s\'il le garde encore ; journey : l\'écran du dernier rejeu propre du parcours. Le banc ne garde que les écrans ' +
-        'du dernier rejeu propre de chaque parcours ; un rejeu sans écran est refusé avec sa raison et le rejeu qui l\'a. Arguments : step, et run ou journey.',
-      inputSchema: { step: z.number().int().min(1), run: z.number().int().optional(), journey: z.string().optional() },
+        'du dernier rejeu propre de chaque parcours ; un rejeu sans écran est refusé avec sa raison et le rejeu qui l\'a. width (avec run) : image de la mesure d\'affichage à cette largeur, gardée aux largeurs en défaut ; sinon refus qui nomme les largeurs disponibles. Arguments : step, et run ou journey, width.',
+      inputSchema: { step: z.number().int().min(1), run: z.number().int().optional(), journey: z.string().optional(), width: z.number().int().min(1).optional() },
     },
     async (a: any) => {
       try {
         if ((a.run === undefined) === (a.journey === undefined)) throw new BenchError('step_screen : donnez run ou journey, un seul des deux.');
+        if (a.width !== undefined && a.run === undefined) throw new BenchError('step_screen : width va avec run.');
         let shot: StepScreen;
         if (a.run !== undefined) {
           const p = await bench.owner('run', a.run, a.project);
-          shot = await runScreen(p.pool, a.run, a.step);
+          shot = await runScreen(p.pool, a.run, a.step, a.width);
         } else {
           const p = bench.pick(a.project);
           const journey = await resolveJourneyName(p.pool, a.journey, p.id);

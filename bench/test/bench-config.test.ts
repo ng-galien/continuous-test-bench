@@ -120,7 +120,7 @@ test('réglages du moteur, des missions et de l\'API : valeurs d\'aujourd\'hui, 
   assert.deepEqual(d.replay, { parallel: 4, runTimeoutMs: 60000, stepTimeoutMs: 20000, restartWaitMs: 60000 });
   assert.deepEqual(d.sessions, { restartWaitMs: 15000, headless: false });
   assert.deepEqual(d.browser, { quietMs: 60, minWaitMs: 40, actionTimeoutAfterCauseMs: 400, screenWaitMs: 5000, renderingWaitMs: 2000 });
-  assert.equal(d.limits.sessionCloseIdleMs, 90000);
+  assert.equal(d.limits.sessionCloseIdleMs, 300000);
   assert.equal(d.limits.maxAgentSessions, 8);
   assert.equal(d.limits.maxAgentReplays, 6);
   assert.equal(d.missions.required, false);

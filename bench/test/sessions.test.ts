@@ -87,3 +87,12 @@ test('session_undo dit en clair que les écritures du pas retiré ne sont pas d�
   const plain: any = await undo(b, 'v');
   assert.equal(plain.notUndone, undefined);
 });
+
+test('une variable se capture une fois par parcours : la seconde capture du même nom est refusée en nommant les deux pas', async () => {
+  const { refuseRecapture } = await import('../src/sessions.ts');
+  const share = { as: 'admin', alias: "L'admin partage", request: { method: 'POST', path: '/api/live' }, capture: { live_id: { query: 'jsonpath "$.id"' } } };
+  const s: any = { steps: [{ action: { goto: '/' } }, { action: share }] };
+  assert.throws(() => refuseRecapture(s, [{ line: 3, alias: "L'admin relance", capture: { live_id: { query: 'jsonpath "$.id"' } } } as any]), /ligne 3 \(L'admin relance\) : live_id est déjà capturée au pas 2 \(L'admin partage\) ; .* \(live_id_2\)/);
+  assert.throws(() => refuseRecapture({ steps: [] }, [{ line: 1, alias: 'a', capture: { x: {} } }, { line: 5, alias: 'b', capture: { x: {} } }] as any), /ligne 5 \(b\) : x est déjà capturée au texte ligne 1 \(a\)/);
+  refuseRecapture(s, [{ line: 3, alias: "L'admin relance", capture: { live_id_2: {} } } as any]);
+});

@@ -6,7 +6,7 @@ import { checkInvariants, compareStep, screenMatches, type Deviation, type Measu
 import { undetailedNote, type StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { actionTimeoutAfterCauseMs } from './browser.ts';
-import { asAccountOf, describeAction, kindOf, openRunner, type Action, type Runner } from './driver.ts';
+import { asAccountOf, besidePage, describeAction, kindOf, openRunner, type Action, type Runner } from './driver.ts';
 import { hiddenValues, hideIn, HttpClient, loadSecrets, sensitiveNames, type HttpAction } from './http.ts';
 export { withTimeout } from './common.ts';
 import { keepScreens, saveScreen } from './journey-description.ts';
@@ -129,9 +129,9 @@ export function stepDrivers(b: Project, tab: Runner, journeyVars: Record<string,
     async of(action: Action): Promise<{ runner: Runner; vars: Record<string, string> }> {
       const as = asAccountOf(action);
       if (!as) return { runner: tab, vars: journeyVars };
-      client ??= new HttpClient();
+      const runner = (client ??= tab.kind === 'browser' ? besidePage(new HttpClient(), tab) : new HttpClient());
       if (!sessions.has(as)) sessions.set(as, accountVariables(await accountSession(b, as, 'http'), b.contract.baseUrl));
-      return { runner: client, vars: sessions.get(as)! };
+      return { runner, vars: sessions.get(as)! };
     },
     /** Valeurs des sessions des autres comptes, masquées comme celles du compte du parcours. */
     hidden: (): Record<string, string> => Object.assign({}, ...sessions.values()),
@@ -177,7 +177,7 @@ export async function replay(b: Project, journeyName: string, trigger: 'change' 
   const want = row ? concurrencyOf(row as { exclusive?: boolean; state_group?: string | null }) : parallel;
   const locks = locksOf(b);
   if (locks.blocked(want)) await event(b, 'replay-waiting', { journey: journeyName, actor: options.by, detail: { concurrency: concurrencyText(want), ...locks.state } }).catch(() => {});
-  const release = await locks.take(want);
+  const release = await locks.take(want, `rejeu de ${journeyName}`);
   let first: Awaited<ReturnType<typeof replayHeld>>;
   try {
     first = await replayHeld(b, journeyName, trigger, options);
@@ -923,6 +923,9 @@ export async function waitForRestart(b: Project, superseded: () => string | null
  * navigateur visible, avec des variables neuves, et comparés aux pas de l'enregistrement. Aucune exécution, aucune
  * référence ni aucun écart n'est écrit en base.
  */
+/** Défaut d'affichage qui retient une proposition : relevé sur un pas, hors indicateur (comme captureDefects). */
+const holding = (d: { step: number; severity?: string }) => d.step > 0 && (d.severity ?? 'error') !== 'indicator';
+
 export async function rehearse(b: Project, input: { session?: string; proposal?: number }) {
   if ((input.session === undefined) === (input.proposal === undefined)) throw new BenchError('rehearse : donnez session ou proposal, l\'un des deux.');
   let journey: string;
@@ -1136,11 +1139,14 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
         }
       }
     }
-    b.live.end(live, { outcome: outcome === 'clean' && (deviations.length || displayed.some((d) => d.severity !== 'indicator')) ? 'deviations' : outcome, error });
+    b.live.end(live, { outcome: outcome === 'clean' && (deviations.length || displayed.some(holding)) ? 'deviations' : outcome, error });
     await withTimeout(tab.close(), 3000).catch(() => {});
     await drivers.close().catch(() => {});
   }
-  if (outcome === 'clean' && (deviations.length || displayed.some((d) => d.severity !== 'indicator'))) outcome = 'deviations';
+  if (outcome === 'clean' && (deviations.length || displayed.some(holding))) outcome = 'deviations';
+  // Mêmes défauts que la proposition (captureDefects) : ceux d'un pas, hors indicateurs ; les autres sont rendus à part.
+  const blocking = displayed.filter(holding);
+  const other = displayed.filter((d) => !holding(d));
   designation.settleDesignations(b.contract, deviations, changedFiles);
   const groups = zoneGroups(groupDeviations(deviations, b.rules)).map(({ ids, traceIds, ...g }: any) => g);
   return {
@@ -1154,8 +1160,9 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
     durationMs: Date.now() - t0,
     deviationCount: deviations.length,
     deviations: groups,
-    displayCount: displayed.length,
-    ...(displayed.length ? { display: groupDefects(displayed) } : {}),
+    displayCount: blocking.length,
+    ...(blocking.length ? { display: groupDefects(blocking) } : {}),
+    ...(other.length ? { displayNotHolding: { count: other.length, groups: groupDefects(other), note: "indicateurs et règles entre vues (pas 0) : ils ne retiennent pas la proposition, qui ne les compte pas" } } : {}),
     ...(Object.keys(volatile).length ? { volatileIgnored: volatile } : {}),
     note: 'Rejeu d\'essai comparé aux pas enregistrés : aucune exécution, référence ni écart écrits en base ; fonctions désignées sur les fichiers changés depuis l\'enregistrement.' +
       (display ? ' display : défauts d\'affichage à toutes les largeurs, sans image.' : ''),

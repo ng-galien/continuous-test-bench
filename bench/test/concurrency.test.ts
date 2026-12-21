@@ -124,3 +124,23 @@ test('la déclaration se pose et se lit sur un parcours existant, avec son auteu
   await assert.rejects(applyConcurrency(pool, project, 'absent', { exclusive: true }, 'agent-1', 'cli'), /Parcours inconnu/);
   await assert.rejects(pool.query("update journey set exclusive = true, state_group = 'x' where name = 'langue'"), /journey_concurrency_check/);
 });
+
+test('une session d enregistrement tient la place de son parcours : un rejeu en conflit l attend, une session en conflit est refusée en la nommant', async () => {
+  const locks = new JourneyLocks();
+  const releaseSession = await locks.take(X, 'session s1 (vue-en-direct-spectateur@bob, agent-v)');
+  let replayed = false;
+  const replay = locks.take(P, 'rejeu de player-balltrap-partie@bob').then((release) => {
+    replayed = true;
+    release();
+  });
+  await assert.rejects(locks.take(P, 'session s2 (player-balltrap-partie@bob, agent-l)', 100), (e: Error) => {
+    assert.match(e.message, /^session s2 \(player-balltrap-partie@bob, agent-l\) : place de concurrence \(parallèle\) non libérée en 1 s, tenue par session s1 \(vue-en-direct-spectateur@bob, agent-v\)\.$/);
+    return true;
+  });
+  assert.equal(replayed, false);
+  assert.deepEqual(locks.holders(G('cercles')), ['session s1 (vue-en-direct-spectateur@bob, agent-v)']);
+  releaseSession();
+  await replay;
+  assert.equal(replayed, true);
+  assert.deepEqual(locks.state, { running: 0, waiting: 0 });
+});

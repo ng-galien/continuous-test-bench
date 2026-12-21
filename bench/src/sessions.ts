@@ -4,7 +4,7 @@ import { filterTargets, parseTargets } from './targets.ts';
 import { checkInvariants, lineChanges, type Deviation, type Variables } from './compare.ts';
 import type pg from 'pg';
 import { all, one } from './db.ts';
-import { asAccountOf, describeAction, kindOf, openRunner, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
+import { asAccountOf, besidePage, describeAction, kindOf, openRunner, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
 import { hiddenValues, hideIn, HttpClient, hurlVocabulary, loadSecrets, receivedText, sensitiveNames, type HttpAction } from './http.ts';
 import { checkedPath, HurlError, inferAsserts, literalBraces, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, rereadText, sameShape, type HurlEntry } from './hurl.ts';
 import { ajv, BenchError, generateValues, journeyByName, placeholders, saveDisplay, saveStep, substitute, validateAction, validateVariables, type JourneyDefinition } from './common.ts';
@@ -15,7 +15,8 @@ import type { Project } from './project.ts';
 import { event, publishState } from './state.ts';
 import { placeOf } from './live.ts';
 import { checkSessionOpen } from './limits.ts';
-import { initScriptsOf, loadDisplay, sessionRestartWaitMs } from './config.ts';
+import { initScriptsOf, loadDisplay, runTimeoutMs, sessionRestartWaitMs } from './config.ts';
+import { concurrencyOf, concurrencyText, locksOf, parallel } from './concurrency.ts';
 import { httpStepView, plumbing, plumbingShare, responseOf, serverFunctions } from './thread.ts';
 import { accountOf, accountSession, accountVariableNames, accountVariables, coupleName, splitCouple, withAccount, type AccountSession } from './accounts.ts';
 import { accountOfText } from './hurl.ts';
@@ -56,6 +57,8 @@ export type Session = {
   live?: string;
   /** Dernière action refusée ou impossible, non enregistrée : l'action suivante d'une autre sorte est retenue une fois. */
   refused?: { action: string; kind: string } | null;
+  /** Place de concurrence du parcours enregistré (exclusif, groupe), rendue à la fermeture. */
+  releasePlace?: () => void;
 };
 
 /** Vocabulaire des actions de session_act, un exemple par action. */
@@ -225,6 +228,25 @@ async function openWithinCaps(b: Project, input: OpenSessionInput) {
     throw new BenchError(`Variables invalides : ${ajv.errorsText(validateVariables.errors)} (prefix attendu : minuscules, chiffres et tirets).`);
   }
   const values = generateValues(variables);
+  // La session prend la place de concurrence de son parcours, comme un rejeu : elle attend les rejeux et sessions en
+  // conflit au plus la durée d'un rejeu, puis est refusée en les nommant ; tant qu'elle est ouverte, ils l'attendent.
+  const id = crypto.randomBytes(6).toString('hex');
+  const want = existing ? concurrencyOf(existing as { exclusive?: boolean; state_group?: string | null }) : parallel;
+  const releasePlace = await locksOf(b).take(want, `session ${id} (${input.journey}, ${input.agent})`, runTimeoutMs());
+  try {
+    return await openHeld(b, input, { id, title, variables, values, account: account ?? null, existing, releasePlace, want });
+  } catch (e) {
+    releasePlace();
+    throw e;
+  }
+}
+
+async function openHeld(
+  b: Project,
+  input: OpenSessionInput,
+  o: { id: string; title: string; variables: Session['variables']; values: Variables; account: string | null; existing: Awaited<ReturnType<typeof journeyByName>>; releasePlace: () => void; want: ReturnType<typeof concurrencyOf> },
+) {
+  const { id, title, variables, values, account, existing, releasePlace } = o;
   const capture = await one<{ id: number }>(
     b.pool,
     `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash, project_id, state) values ($1, $2, 'session', $3, $4, $5, $6, $7) returning id`,
@@ -232,9 +254,8 @@ async function openWithinCaps(b: Project, input: OpenSessionInput) {
   );
   const mission = input.mission ?? null;
   if (mission !== null) await b.pool.query('update capture set mission_id = $2 where id = $1', [capture!.id, mission]);
-  const id = crypto.randomBytes(6).toString('hex');
   const live = b.live.begin({ project: b.name, kind: 'session', journey: input.journey, by: input.agent });
-  b.sessions.set(id, { id, agent: input.agent, mission, journey: input.journey, account: account ?? null, title, variables, values, generated: { ...values }, captureId: capture!.id, tab: null, kind: null, headed: Boolean(input.headed), steps: [], startedAt: new Date(), lastActionAt: null, live });
+  b.sessions.set(id, { id, agent: input.agent, mission, journey: input.journey, account: account ?? null, title, variables, values, generated: { ...values }, captureId: capture!.id, tab: null, kind: null, headed: Boolean(input.headed), steps: [], startedAt: new Date(), lastActionAt: null, live, releasePlace });
   await event(b, 'session-opened', { journey: input.journey, actor: input.agent, mission, detail: { session: id, capture: capture!.id, ...(mission === null ? { identity: 'declared' } : {}) } });
   await publishState(b);
   return {
@@ -242,6 +263,7 @@ async function openWithinCaps(b: Project, input: OpenSessionInput) {
     journey: input.journey,
     ...(account ? { account } : {}),
     existingReference: Boolean(existing),
+    ...(o.want.exclusive || o.want.group ? { concurrency: `${concurrencyText(o.want)} : les rejeux et sessions en conflit attendent la fermeture de cette session` } : {}),
     variables: values,
     hint: 'Écrivez ${nom} dans les actions pour une variable du parcours ; le banc la remplace à chaque exécution.',
   };
@@ -285,7 +307,7 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
   }
   const recorded = placeholders(rawAction as Action, s.generated);
   const acc = await accountValues(b, asAccount ?? s.account, kind);
-  if (asAccount) s.aside ??= new HttpClient();
+  if (asAccount) s.aside ??= s.tab?.kind === 'browser' ? besidePage(new HttpClient(), s.tab) : new HttpClient();
   else if (!s.tab) {
     s.tab = await openRunner(kind, b.browsers, Boolean(s.headed), acc.session?.cookies, kind === 'browser' ? initScriptsOf(b.contract) : []);
     s.kind = kind;
@@ -541,6 +563,7 @@ export function closedNote(sessionId: string): string | undefined {
 export async function closeSession(b: Project, sessionId: string, reason: CloseReason = 'fermée', idleMs?: number) {
   const s = session(b, sessionId);
   b.sessions.delete(sessionId);
+  s.releasePlace?.();
   if (reason === 'inactive' || reason === 'mission finie') {
     closedByBench.set(sessionId, { reason, at: new Date(), ...(idleMs !== undefined ? { idleMs } : {}) });
     if (closedByBench.size > closedKept) closedByBench.delete(closedByBench.keys().next().value!);
@@ -737,6 +760,7 @@ async function actHurlAs(b: Project, s: Session, sessionId: string, text: string
     throw e;
   }
   entries = entries.map((e) => withAccount(e, acc.session, b.contract.baseUrl));
+  refuseRecapture(s, entries);
   const known = new Set([...Object.keys(s.values), ...Object.keys(loadSecrets(b.contract)), ...Object.keys(acc.vars)]);
   for (const e of entries) {
     for (const name of requestVariables(e.request)) {
@@ -773,6 +797,26 @@ export const sessionText = (b: Project, s: Session) => renderHurl(s.steps.filter
  * Parcours HTTP en texte Hurl : les entrées sont jouées dans l'ordre et ajoutées à la session, puis toute la session
  * est rejouée une seconde fois avec des variables neuves ; la réponse rend le texte complété des assertions déduites.
  */
+/**
+ * Une variable ne se capture qu'une fois par parcours : l'enregistrement garde une valeur par nom, et le pas qui a capturé
+ * la première serait comparé à la seconde à chaque rejeu. Refus avant tout pas joué, qui nomme les deux pas.
+ */
+export function refuseRecapture(s: Pick<Session, 'steps'>, entries: Pick<HurlEntry, 'capture' | 'line' | 'alias'>[]) {
+  const first = new Map<string, string>();
+  s.steps.forEach((st, i) => {
+    if (kindOf(st.action) !== 'http') return;
+    const a = st.action as HttpAction;
+    for (const name of Object.keys(a.capture ?? {})) if (!first.has(name)) first.set(name, `pas ${i + 1} (${a.alias})`);
+  });
+  for (const e of entries) {
+    for (const name of Object.keys(e.capture ?? {})) {
+      const earlier = first.get(name);
+      if (earlier) throw new BenchError(`Texte refusé, aucun pas joué : ligne ${e.line} (${e.alias}) : ${name} est déjà capturée au ${earlier} ; une variable se capture une fois par parcours, nommez la seconde autrement (${name}_2) et utilisez ce nom dans les pas suivants.`);
+      first.set(name, `texte ligne ${e.line} (${e.alias})`);
+    }
+  }
+}
+
 export async function actHurl(b: Project, sessionId: string, text: string) {
   const s = session(b, sessionId);
   const stated = accountOfText(text);
@@ -787,6 +831,7 @@ export async function actHurl(b: Project, sessionId: string, text: string) {
     throw e;
   }
   entries = entries.map((e) => withAccount(e, acc.session, b.contract.baseUrl));
+  refuseRecapture(s, entries);
   const known = new Set([...Object.keys(s.values), ...Object.keys(loadSecrets(b.contract)), ...Object.keys(acc.vars)]);
   const bound: Awaited<ReturnType<typeof autoBind>> = [];
   for (const e of entries) {

@@ -132,16 +132,34 @@ export type CoverageLoss = { files: { file: string; lines: number }[]; steps: st
  * l'est par d'autres parcours et ne compte pas. Null sans perte.
  */
 export async function coverageLoss(pool: Project['pool'], projectId: number, journey: string, captureId: number): Promise<CoverageLoss | null> {
-  type Row = { ordinal: number; action: unknown; coverage: Record<string, { hash: string; lines: number[] }> | null };
+  type Row = { ordinal: number; action: unknown; started_at: Date; coverage: Record<string, { hash: string; lines: number[]; side?: string }> | null };
   const old = await all<Row>(
     pool,
-    `select s.ordinal, s.action, s.coverage from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
+    `select s.ordinal, s.action, s.started_at, s.coverage from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
        join capture_step s on s.capture_id = coalesce(r.selection_capture_id, r.capture_id) and s.ordinal > 0
       where j.name = $1 and j.project_id = $2 order by s.ordinal`,
     [journey, projectId],
   );
   if (!old.length) return null;
-  const fresh = await all<Row>(pool, 'select ordinal, action, coverage from capture_step where capture_id = $1 and ordinal > 0', [captureId]);
+  const fresh = await all<Row>(pool, 'select ordinal, action, started_at, coverage from capture_step where capture_id = $1 and ordinal > 0', [captureId]);
+  /**
+   * Lignes d'un fichier serveur, à cette version, déjà exécutées par un pas du projet dans le processus de l'application
+   * en cours à `at` (depuis le dernier démarrage du projet ou relance de l'application). Une ligne qu'un processus
+   * n'exécute qu'une fois (chargement paresseux d'un module, constante calculée au premier appel) n'apparaît qu'au premier
+   * pas qui la déclenche.
+   */
+  const ranBefore = async (file: string, hash: string, at: Date) =>
+    new Set(
+      (await all<{ line: number }>(
+        pool,
+        `select distinct l::int as line from capture_step s join capture c on c.id = s.capture_id
+           cross join lateral jsonb_array_elements_text(s.coverage->$2->'lines') l
+          where c.project_id = $1 and s.started_at < $4 and s.coverage->$2->>'hash' = $3
+            and s.started_at >= coalesce((select max(e.at) from loop_event e where e.project_id = $1 and e.kind in ('project-started', 'app-restarted') and e.at <= $4), '-infinity')`,
+        [projectId, file, hash, at],
+      )).map((r) => r.line),
+    );
+  const freshStart = fresh.reduce<Date | null>((m, r) => (m === null || r.started_at < m ? r.started_at : m), null);
   const files = [...new Set(old.flatMap((r) => Object.keys(r.coverage ?? {})))];
   const elsewhere = await all<{ file: string; hash: string; line: number }>(
     pool,
@@ -168,7 +186,12 @@ export async function coverageLoss(pool: Project['pool'], projectId: number, jou
     for (const [file, c] of Object.entries(r.coverage ?? {})) {
       const k = kept.get(file);
       if (k && !k.hashes.has(c.hash)) continue;
-      const missing = c.lines.filter((l) => !k?.lines.has(l) && !coveredElsewhere.has(`${file}|${c.hash}|${l}`));
+      let missing = c.lines.filter((l) => !k?.lines.has(l) && !coveredElsewhere.has(`${file}|${c.hash}|${l}`));
+      if (missing.length && c.side === 'server' && freshStart) {
+        // Exécutée une fois par processus : première fois au pas de la référence, déjà faite avant la nouvelle capture.
+        const [inReference, inFresh] = await Promise.all([ranBefore(file, c.hash, r.started_at), ranBefore(file, c.hash, freshStart)]);
+        missing = missing.filter((l) => inReference.has(l) || !inFresh.has(l));
+      }
       if (!missing.length) continue;
       const set = lost.get(file) ?? new Set<number>();
       missing.forEach((l) => set.add(l));
