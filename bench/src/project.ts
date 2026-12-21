@@ -44,6 +44,9 @@ export interface Project {
   /** broken : la santé répond, mais en erreur (construction cassée) ; son texte. */
   app: { reachable: boolean; since: Date; broken?: string };
   lastDownAt: number;
+  /** Dernière fois où la santé a répondu en erreur (construction cassée), et son texte : un pas qui la chevauche n'est pas imputé au parcours. */
+  lastBrokenAt: number;
+  lastBroken?: string;
   downWaiters: (() => void)[];
   appFailure: { message: string; cause: string | null; at: Date } | null;
   active: Map<number, ActiveRun>;

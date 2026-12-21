@@ -192,10 +192,44 @@ export async function saveScreen(pool: Pick<pg.Pool, 'query'>, capture: number, 
 /** Écran d'un pas d'un parcours, du dernier rejeu propre de la référence active qui en a ; null sans copie. */
 export async function screenOf(pool: Pick<pg.Pool, 'query'>, project: string, name: string, ordinal: number) {
   const { rows } = await pool.query(
-    `select s.capture_id, s.jpeg, s.width, s.height from journey j join project x on x.id = j.project_id
+    `select s.capture_id, s.jpeg, s.width, s.height, (select max(r.id) from run r where r.capture_id = s.capture_id) as run
+       from journey j join project x on x.id = j.project_id
        join step_screen s on s.capture_id = (${lastCleanCapture('j.id')}) and s.ordinal = $3
       where x.name = $1 and j.name = $2`,
     [project, name, ordinal],
   );
-  return rows[0] ? { capture: rows[0].capture_id as number, jpeg: rows[0].jpeg as Buffer, width: rows[0].width as number, height: rows[0].height as number } : null;
+  return rows[0]
+    ? { run: rows[0].run as number, capture: rows[0].capture_id as number, jpeg: rows[0].jpeg as Buffer, width: rows[0].width as number, height: rows[0].height as number }
+    : null;
+}
+
+/** Écran d'un pas : copie de la fenêtre au format JPEG, avec le rejeu et la capture d'où elle vient. */
+export type StepScreen = { run: number; capture: number; journey: string; project: string; step: number; jpeg: Buffer; width: number; height: number };
+
+/**
+ * Écran d'un pas d'un rejeu. Le banc ne garde que les écrans du dernier rejeu propre de chaque parcours de navigateur :
+ * un rejeu sans écran est refusé avec sa raison et le rejeu qui a l'écran, quand il y en a un.
+ */
+export async function runScreen(pool: Pick<pg.Pool, 'query'>, run: number, ordinal: number): Promise<StepScreen> {
+  const { rows } = await pool.query(
+    `select r.capture_id, r.outcome, r.journey_id, j.name as journey, x.name as project,
+            (select count(*)::int from capture_step c where c.capture_id = r.capture_id and c.ordinal > 0) as steps,
+            s.jpeg, s.width, s.height
+       from run r join journey j on j.id = r.journey_id join project x on x.id = r.project_id
+       left join step_screen s on s.capture_id = r.capture_id and s.ordinal = $2
+      where r.id = $1`,
+    [run, ordinal],
+  );
+  const r = rows[0];
+  if (!r) throw new BenchError(`Rejeu inconnu : ${run}.`);
+  if (r.jpeg) return { run, capture: r.capture_id, journey: r.journey, project: r.project, step: ordinal, jpeg: r.jpeg, width: r.width, height: r.height };
+  if (ordinal < 1 || ordinal > r.steps) throw new BenchError(`Rejeu ${run} : pas ${ordinal} hors du rejeu, qui a ${r.steps} pas joués.`);
+  const { rows: last } = await pool.query(`select max(q.id) as run from run q where q.capture_id = (${lastCleanCapture('$1')})`, [r.journey_id]);
+  const other = last[0]?.run && last[0].run !== run ? ` ; écran du dernier rejeu propre : ctb run ${last[0].run} --screen ${ordinal}` : '';
+  const why =
+    r.outcome === null ? 'rejeu en cours, écran pas encore enregistré'
+    : r.outcome !== 'clean' ? `rejeu ${r.outcome}, ses écrans sont retirés à sa fin`
+    : last[0]?.run && last[0].run !== run ? 'écrans remplacés par ceux d\'un rejeu propre plus récent'
+    : 'aucun écran pour ce pas (pas HTTP, ou copie manquée)';
+  throw new BenchError(`Rejeu ${run} (${r.journey}), pas ${ordinal} : pas d'écran ; ${why}${other}.`);
 }

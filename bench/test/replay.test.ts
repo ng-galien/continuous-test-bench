@@ -130,13 +130,31 @@ test('pendant l\'attente le banc ne se rejoint pas à l\'ancien processus, qui s
 });
 
 /** Projet simulé pour un rejeu HTTP : base en mémoire qui consigne ses requêtes, application locale, inspecteur réglé. */
-async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string; restore?: boolean; stopAt?: string; atRunInsert?: () => void }) {
+async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string; restore?: boolean; stopAt?: string; atRunInsert?: () => void; brokenAt?: string; brokenPolls?: number }) {
   const { parseHurl } = await import('../src/hurl.ts');
   const { HttpClient } = await import('../src/http.ts');
   const { Browsers, Tab } = await import('../src/browser.ts');
   const hits: string[] = [];
   let stop = () => {};
+  // Construction cassée simulée : armée après la référence, elle tombe à la première requête sur brokenAt ; la santé répond
+  // 503 avec la pile de l'erreur, les autres routes 500, jusqu'à ce que la santé ait été lue brokenPolls fois.
+  let armed = false;
+  let brokenPolls = -1;
   const app = http.createServer((req, res) => {
+    if (req.url === '/health') {
+      if (brokenPolls > 0) {
+        brokenPolls--;
+        res.statusCode = 503;
+        return res.end(`module load failed:\nfile://${dir}/srv/a.ts:3\n  }}\n  ^\n\nSyntaxError: Unexpected token '}'\n    at compileSourceTextModule (node:internal)`);
+      }
+      return res.end('{"ok":true}');
+    }
+    if (armed && req.url === options.brokenAt && brokenPolls < 0) brokenPolls = options.brokenPolls ?? 2;
+    if (brokenPolls > 0) {
+      hits.push(`${req.url} (500)`);
+      res.statusCode = 500;
+      return res.end('hot reload error');
+    }
     hits.push(req.url ?? '');
     if (req.url === options.stopAt) stop();
     if (req.url === '/casse') return res.end(options.stopAt ? '{"jeton":"j"}' : '{"ok":false}');
@@ -163,12 +181,12 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
   } as any;
   const entries = options.browser
     ? [{ goto: '/' } as any]
-    : parseHurl(options.restore ? `# Casser\nGET ${origin}/casse\nHTTP 200\n[Captures]\njeton: jsonpath "$.jeton"\n\n# Remettre\nGET ${origin}/remettre\nHTTP 200\n` : `# Lire\nGET ${origin}${options.route ?? '/x'}\nHTTP 200\n`, origin);
+    : parseHurl(options.brokenAt ? `# Créer\nGET ${origin}/creer\nHTTP 200\n\n# Lire\nGET ${origin}/lire\nHTTP 200\n\n# Remettre\nGET ${origin}/remettre\nHTTP 200\n` : options.restore ? `# Casser\nGET ${origin}/casse\nHTTP 200\n[Captures]\njeton: jsonpath "$.jeton"\n\n# Remettre\nGET ${origin}/remettre\nHTTP 200\n` : `# Lire\nGET ${origin}${options.route ?? '/x'}\nHTTP 200\n`, origin);
   const [entry] = entries;
   const queries: { sql: string; params: unknown[] }[] = [];
   let refMeasures: unknown[] = [];
   const rows = (sql: string): unknown[] => {
-    if (/from journey where name/.test(sql)) return [{ id: 1, name: 'lire', definition: { variables: {}, ...(options.restore ? { restore: 1 } : {}) }, project_id: 1, nature: options.nature ?? 'other' }];
+    if (/from journey where name/.test(sql)) return [{ id: 1, name: 'lire', definition: { variables: {}, ...(options.restore || options.brokenAt ? { restore: 1 } : {}) }, project_id: 1, nature: options.nature ?? 'other' }];
     if (/from reference where journey_id/.test(sql)) return [{ id: 10, capture_id: 20, selection_capture_id: 20 }];
     if (/select variables from capture/.test(sql)) return [{ variables: {} }];
     if (/from capture_step where capture_id/.test(sql)) return entries.map((action: unknown, i: number) => ({ ordinal: i + 1, action, measures: refMeasures[i], trace_id: 't' }));
@@ -197,12 +215,13 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
   } else for (const action of entries) refMeasures.push((await new HttpClient().step({ action, contract, pool, server: server as any, variables: {} })).measures);
   hits.length = 0;
   queries.length = 0;
+  armed = true;
   const noop = () => {};
   const b = {
     id: 1, name: 'essai', pool, contract, server, rulesHash: 'r',
     rules: { version: 1, volatile: [{ name: 'duree', description: '', pattern: '\\d+', measures: ['latencyMs'] }], budgets: { requests: { ratio: 10, absolute: 10 }, latencyMs: { ratio: 1000, absolute: 100000 }, pageHeight: { ratio: 1, absolute: 1000 } } },
     invariants: { version: 1, consoleErrors: { max: 0 }, failedRequests: { minStatus: 500 }, requestsPerStep: { max: 10 }, latencyPerStepMs: { max: 100000 } },
-    active: new Map(), downWaiters: [], lastDownAt: 0, app: { reachable: true, since: new Date() }, changeRunning: false, status: { phase: 'au repos', since: new Date() },
+    active: new Map(), downWaiters: [], lastDownAt: 0, lastBrokenAt: 0, app: { reachable: true, since: new Date() }, changeRunning: false, status: { phase: 'au repos', since: new Date() },
     shared: { publish: async () => {} },
     live: { begin: () => ({}), attach: noop, stepStart: noop, stepEnd: noop, trace: noop, end: noop },
     accountSessions: new Map(),
@@ -434,6 +453,38 @@ test('un rejeu dont un pas échoue joue quand même ses pas de remise en état e
   } finally {
     close();
   }
+});
+
+test('un rejeu surpris par une construction cassée est interrompu sans écart, remis en état quand l application répond, puis repris une fois', async () => {
+  const { replay } = await import('../src/replay.ts');
+  const { b, queries, hits, close } = await replayBench({ coverage: 'server', brokenAt: '/lire' });
+  try {
+    const run = await replay(b, 'lire', 'agent');
+    assert.deepEqual(hits, ['/creer', '/lire (500)', '/remettre', '/creer', '/lire', '/remettre']);
+    assert.equal(run.outcome, 'clean', JSON.stringify(run));
+    assert.equal(run.retriedAfter?.run, 40);
+    assert.match(run.retriedAfter?.error ?? '', /^application en construction cassée pendant le pas 2 \(Lire \(GET \/lire\)\) : HTTP 503 · essai\/srv\/a\.ts:3 · SyntaxError: Unexpected token '\}'$/);
+    assert.deepEqual(run.retriedAfter?.restored, [{ step: 3, outcome: 'done' }]);
+    const outcomes = queries.filter((q) => /^update run set outcome/.test(q.sql)).map((q) => q.params[1]);
+    assert.deepEqual(outcomes, ['interrupted', 'clean']);
+    assert.equal(queries.filter((q) => /insert into deviation/.test(q.sql)).length, 0);
+    assert.ok(queries.some((q) => /insert into loop_event/.test(q.sql) && q.params.includes('replay-retried')));
+  } finally {
+    close();
+  }
+});
+
+test('la santé d une construction cassée donne fichier et message ; ctb status dit depuis quand', async () => {
+  const { brokenCause } = await import('../src/replay.ts');
+  const { brokenLine } = await import('../src/state.ts');
+  const body = "module load failed:\nfile:///srv/token-hub/store/lib/x.ts:12\n  }\n  ^\n\nSyntaxError: Unexpected token '}'\n    at compileSourceTextModule (node:internal)";
+  assert.equal(brokenCause(503, body, '/srv/token-hub', 'token-hub'), "HTTP 503 · token-hub/store/lib/x.ts:12 · SyntaxError: Unexpected token '}'");
+  assert.equal(brokenCause(503, 'build failed', '/srv/token-hub', 'token-hub'), 'HTTP 503 · build failed');
+  const since = new Date(2026, 11, 21, 20, 41, 3);
+  assert.equal(
+    brokenLine('token-hub', { broken: 'HTTP 503 · token-hub/store/lib/x.ts:12 · SyntaxError: x', since: since.toISOString() }),
+    "cassée       token-hub : construction cassée depuis 20:41:03 (HTTP 503 · token-hub/store/lib/x.ts:12 · SyntaxError: x) ; un rejeu qu'elle surprend est interrompu sans écart ni échec, remis en état et repris dès qu'elle répond",
+  );
 });
 
 test('un rejeu coupé par l arrêt du banc s arrête avant son pas suivant et joue sa remise en état', async () => {

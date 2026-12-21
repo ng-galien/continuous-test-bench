@@ -17,7 +17,7 @@ import * as concurrency from './concurrency.ts';
 import { fileView } from './concurrency-file.ts';
 import { products } from './products.ts';
 import { coverage, coverageDigest, deviationDetail, listJourneys, query } from './readings.ts';
-import { natures } from './journey-description.ts';
+import { natures, runScreen, screenOf, type StepScreen } from './journey-description.ts';
 import { coverageLines } from './coverage-lines.ts';
 import { runReading } from './run-reading.ts';
 import { readRunTrace } from './run-trace.ts';
@@ -565,6 +565,43 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       const p = await bench.owner('run', a.run, a.project);
       return runReading({ pool: p.pool, rulesOf: async () => p.rules }, a.run, { allElements: a.allElements });
     }),
+  );
+
+  register(
+    'step_screen',
+    {
+      title: 'Écran d\'un pas',
+      description:
+        'Copie de la fenêtre après un pas d\'un parcours de navigateur (image JPEG), avec rejeu, capture, largeur et hauteur. ' +
+        'run : l\'écran de ce rejeu, s\'il le garde encore ; journey : l\'écran du dernier rejeu propre du parcours. Le banc ne garde que les écrans ' +
+        'du dernier rejeu propre de chaque parcours ; un rejeu sans écran est refusé avec sa raison et le rejeu qui l\'a. Arguments : step, et run ou journey.',
+      inputSchema: { step: z.number().int().min(1), run: z.number().int().optional(), journey: z.string().optional() },
+    },
+    async (a: any) => {
+      try {
+        if ((a.run === undefined) === (a.journey === undefined)) throw new BenchError('step_screen : donnez run ou journey, un seul des deux.');
+        let shot: StepScreen;
+        if (a.run !== undefined) {
+          const p = await bench.owner('run', a.run, a.project);
+          shot = await runScreen(p.pool, a.run, a.step);
+        } else {
+          const p = bench.pick(a.project);
+          const journey = await resolveJourneyName(p.pool, a.journey, p.id);
+          const found = await screenOf(p.pool, p.name, journey, a.step);
+          if (!found) throw new BenchError(`${journey} : pas d'écran du pas ${a.step} ; le banc garde les écrans du dernier rejeu propre d'un parcours de navigateur, et ce parcours n'en a pas pour ce pas.`);
+          shot = { ...found, journey, project: p.name, step: a.step };
+        }
+        const { jpeg, ...facts } = shot;
+        return {
+          content: [
+            { type: 'image' as const, data: jpeg.toString('base64'), mimeType: 'image/jpeg' },
+            { type: 'text' as const, text: replyText(facts) },
+          ],
+        };
+      } catch (error) {
+        return failure(error);
+      }
+    },
   );
 
   register(

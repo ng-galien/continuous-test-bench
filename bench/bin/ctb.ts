@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -58,7 +59,7 @@ import { runText } from '../src/run-reading.ts';
 import { runTraceText } from '../src/run-trace.ts';
 import { statusText } from '../src/project-status.ts';
 import { pauseText } from '../src/watch-pause.ts';
-import { appsNotReady } from '../src/state.ts';
+import { appsNotReady, brokenLine } from '../src/state.ts';
 import { proposalDisplayLines } from '../src/display-defects.ts';
 import { defectRows, lastBrowserRuns, runPeriod, summarizeDefects, summaryText } from '../src/display-summary.ts';
 import { observedLine } from '../src/observed-search.ts';
@@ -784,7 +785,7 @@ async function status() {
       if (st) {
         console.log(`phase        ${st.phase} depuis ${new Date(st.phase_since).toLocaleTimeString('fr-FR')}`);
         for (const p of st.projects ?? []) if (p.app?.coverage) console.log(`couverture   ${p.project} : ${p.app.coverage}`);
-        for (const p of st.projects ?? []) if (p.app?.broken) console.log(`cassée       ${p.project} : application en construction cassée : ${p.app.broken} ; aucun rejeu ne la vise avant qu'elle se reconstruise`);
+        for (const p of st.projects ?? []) if (p.app?.broken) console.log(brokenLine(p.project, p.app));
         for (const p of st.projects ?? []) {
           const server = Object.entries(p.serverLoaded?.unmapped ?? {});
           const browser: { url: string; reason: string }[] = p.unmappedBrowser ?? [];
@@ -1868,8 +1869,22 @@ async function hurlCheckCommand(values: { check?: string; project?: string; vars
 
 /** Détail d'une exécution : pas, échec et son arbre d'accessibilité, écarts par pas, défauts d'affichage par règle et largeur. */
 async function runCommand() {
-  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' }, all: { type: 'boolean' }, trace: { type: 'boolean' } } });
-  if (positionals.length !== 1 || !/^\d+$/.test(positionals[0])) throw new UsageError('Usage : ctb run <rejeu> [--json] [--all] [--trace]');
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: { json: { type: 'boolean' }, all: { type: 'boolean' }, trace: { type: 'boolean' }, screen: { type: 'string' }, out: { type: 'string' } },
+  });
+  if (positionals.length !== 1 || !/^\d+$/.test(positionals[0])) throw new UsageError('Usage : ctb run <rejeu> [--json] [--all] [--trace] | ctb run <rejeu> --screen <pas> [--out <fichier>]');
+  if (values.out !== undefined && values.screen === undefined) throw new UsageError('--out va avec --screen <pas>.');
+  if (values.screen !== undefined) {
+    if (!/^\d+$/.test(values.screen)) throw new UsageError(`--screen <pas> : numéro de pas attendu, reçu ${values.screen}.`);
+    const shot = await withReader((db) => description.runScreen(db, Number(positionals[0]), Number(values.screen)).catch((e: Error) => Promise.reject(new UsageError(e.message))));
+    const file = path.resolve(values.out ?? path.join(os.tmpdir(), `ctb-rejeu-${shot.run}-pas-${shot.step}.jpg`));
+    fs.writeFileSync(file, shot.jpeg);
+    const { jpeg: _jpeg, ...facts } = shot;
+    if (values.json) return print({ ...facts, file });
+    return console.log(`${file} · rejeu ${shot.run} · ${shot.journey} · ${shot.project} · pas ${shot.step} · ${shot.width}×${shot.height}`);
+  }
   if (values.trace) {
     const t = await callTool('run_trace', { run: Number(positionals[0]) });
     if (values.json) return print(t);
@@ -2074,7 +2089,8 @@ ctb hurl <parcours[@compte] | proposition> [--project <nom>] [--run]   texte Hur
 ctb hurl [<parcours[@compte]>] --check <fichier.hurl | -> [--project <nom>] [--vars '<json>']   tous les refus de lecture, sans jouer ni écrire
 ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--title <titre>] [--vars '<json>'] [--nature nominal|other] [--intent "…"] [--exclusive | --group <nom>] [--restore <n>] [--by <acteur>] [--reason "..."] [--propose-only]   injecte et active un parcours Hurl en 1 étape ; --unit : unité d'un nouveau parcours
 ctb accept <run_id...> [--journey <parcours...>] [--project <nom>] --by "<acteur>" --reason "<raison>"   accepte en lot les runs en écart sans défaut d'affichage
-ctb run <rejeu> [--json] [--all]   détail d'un rejeu : pas, échec et son arbre, écarts par pas, défauts d'affichage (trois éléments par groupe, tous avec --all ou --json)
+ctb run <rejeu> [--json] [--all]   détail d'un rejeu : pas, échec et son arbre, écarts par pas, temps de mesure d'affichage, défauts d'affichage (trois éléments par groupe, tous avec --all ou --json)
+ctb run <rejeu> --screen <pas> [--out <fichier>] [--json]   écrit l'écran du pas (JPEG) et affiche son chemin ; le banc garde les écrans du dernier rejeu propre
 ctb coverage [<fichier>] [--project <nom>] [--lines <n | a-b>] [--json]   sans fichier : résumé du projet ; avec : lignes non couvertes par fonction ; --lines : parcours qui les exécutent
 ctb search "<texte>" [--project <nom>] [--json]   lignes des pas des parcours actifs qui contiennent le texte, puis valeurs observées par les dernières exécutions (variables, arbre, textes, HTTP) : parcours, rejeu, pas
 ctb texts [--project <nom>] [--out <dossier>] [--json]   texte de tous les parcours actifs ; --out : un fichier par parcours

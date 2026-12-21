@@ -11,11 +11,13 @@ type Reading = Pick<Project, 'id' | 'pool' | 'contract' | 'sources'>;
 /** Parcours d'un projet : référence active, rejeux, et description (nature, phrase, pas lisibles avec leur écran). */
 /** Parcours d'un projet ; avec `activeOnly`, seulement ceux qui ont une référence active (ni retirés ni encore à valider). */
 export async function listJourneys(b: Reading, activeOnly = false) {
-  const rows = await all<{ id: number; unit_id: number; name: string }>(
+  const rows = await all<{ id: number; unit_id: number; name: string; last_clean_replay: { run: number; capture: number; at: string } | null }>(
     b.pool,
     `select j.id, j.unit_id, j.name, j.account, j.title, j.exclusive, j.state_group, jsonb_array_length(j.definition->'actions') as steps, r.id as reference, r.created_at as reference_since,
             v.validated_by, (select count(*) from proposal p where p.journey_name = j.name and p.project_id = j.project_id and p.status = 'pending')::int as pending_proposals,
             case when r.id is null then null else jsonb_build_object('capture', c.id, 'run', run.id, 'at', c.finished_at) end as seen_by_reference,
+            (select jsonb_build_object('run', q.id, 'capture', q.capture_id, 'at', q.finished_at) from run q
+              where q.journey_id = j.id and q.reference_id = r.id and q.outcome = 'clean' order by q.id desc limit 1) as last_clean_replay,
             x.replays, x.clean_share, x.last_replay_at, (select max(a.created_at) from reference a where a.journey_id = j.id) as last_reference_at
        from journey j left join reference r on r.journey_id = j.id and r.replaced_at is null
        cross join lateral (select count(*)::int as replays, round(100.0 * count(*) filter (where x.outcome = 'clean') / nullif(count(*), 0), 1)::float8 as clean_share,

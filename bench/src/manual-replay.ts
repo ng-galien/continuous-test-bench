@@ -98,6 +98,7 @@ export function replayText(reply: any, project: string, ms: number): string[] {
   const count = run.deviationCount ?? 0;
   const lines = [`${reply.journey} · ${project} · ${outcomeText(reply.outcome)} · rejeu ${reply.run ?? '—'} · ${ms} ms${count ? ` · ${count} écart${count > 1 ? 's' : ''}` : ''}`];
   if (reply.error) lines.push(`  ${reply.error}`);
+  if (reply.retriedAfter) lines.push(`  repris après le rejeu ${reply.retriedAfter.run}, interrompu sans écart ni échec et remis en état : ${reply.retriedAfter.error ?? 'construction cassée'}`);
   for (const d of run.deviations ?? []) lines.push(...zoneLines(d, '  '));
   if (run.displayCount) lines.push(`  ${run.displayCount} défaut${run.displayCount > 1 ? 's' : ''} d'affichage : ${(run.display ?? []).map((g: any) => `${g.rule} ${g.width} px × ${g.count}`).join(', ')}`);
   if (reply.outcome !== 'clean' && typeof reply.run === 'number') lines.push(`  détail : ctb run ${reply.run}`);

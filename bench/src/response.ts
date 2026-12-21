@@ -284,6 +284,7 @@ export function replayReply(run: any, files: ChangedFile[], detail = false, rule
     ...(run.state ? { state: run.state } : {}),
     outcome: run.outcome,
     ...(run.error ? { error: run.error } : {}),
+    ...(run.retriedAfter ? { retriedAfter: run.retriedAfter } : {}),
     designatedFiles: files.map((f) => ({ path: f.path, ...(f.change ? { change: f.change } : {}), ...(f.standing ? { standing: true } : {}), ...(f.toHash ? {} : { deleted: true }) })),
     ...(causes.length ? { causes } : {}),
     ...(inEveryGroup.length ? { changedFunctionsInEveryGroup: inEveryGroup } : {}),
@@ -291,6 +292,7 @@ export function replayReply(run: any, files: ChangedFile[], detail = false, rule
     note:
       'Rejeu demandé : state est l\'état des sources du projet au départ du rejeu ; désignations sur les fichiers changés depuis la version vue par la référence (designatedFiles). Écarts identiques regroupés : ids et steps listent chaque écart du groupe ; deviation_read donne le détail d\'un id.' +
       (causes.length ? ' causes : fichier supprimé ou script qui ne s\'exécute plus, dit une fois ; fromCause résume les écarts qui en découlent.' : '') +
+      (run.retriedAfter ? ` Rejeu ${run.retriedAfter.run} surpris par une construction cassée : interrompu sans écart ni échec, remis en état, puis repris (ce rejeu-ci).` : '') +
       coverageMissingNote(runs),
   };
   if (detail) return full;

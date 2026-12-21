@@ -149,13 +149,24 @@ export type ReplayVerification = {
   sourceState?: { project: string; fingerprint: string; pid: number | null; generation: number | null; state?: string; algorithm?: string; untracked?: string[] }[];
 };
 
-type ReplayOptions = ReplayVerification & { change?: { id: number; files: ChangedFile[] }; files?: ChangedFile[]; by?: string };
+type ReplayOptions = ReplayVerification & {
+  change?: { id: number; files: ChangedFile[] };
+  files?: ChangedFile[];
+  by?: string;
+  /** Rejeu repris après un rejeu surpris par une construction cassée : il n'est pas repris une seconde fois. */
+  retryOf?: number;
+};
+
+/** Reprise d'un rejeu d'agent surpris par une construction cassée : le rejeu interrompu, sa cause, sa remise en état. */
+export type BrokenRetry = { run: number; error: string | null; restored?: { step: number; outcome: 'done' | 'failed'; error?: string }[] };
 
 /**
  * Rejeu d'un parcours, une fois sa déclaration de concurrence respectée : un parcours exclusif attend que le projet n'ait
  * aucun autre rejeu en cours, un parcours d'un groupe d'état que les autres parcours de son groupe aient fini.
  */
-export async function replay(b: Project, journeyName: string, trigger: 'change' | 'agent', options: ReplayOptions = {}) {
+export type ReplayResult = Awaited<ReturnType<typeof replayHeld>> & { retriedAfter?: BrokenRetry };
+
+export async function replay(b: Project, journeyName: string, trigger: 'change' | 'agent', options: ReplayOptions = {}): Promise<ReplayResult> {
   // Relance du banc annoncée : aucun nouveau rejeu ne démarre, il attend le banc relancé ou s'arrête avec celui-ci.
   await waitWhileDraining(() => b.stopping);
   await waitWhileDraining(() => b.stopping, appDrainFile(b.name));
@@ -167,12 +178,23 @@ export async function replay(b: Project, journeyName: string, trigger: 'change' 
   const locks = locksOf(b);
   if (locks.blocked(want)) await event(b, 'replay-waiting', { journey: journeyName, actor: options.by, detail: { concurrency: concurrencyText(want), ...locks.state } }).catch(() => {});
   const release = await locks.take(want);
+  let first: Awaited<ReturnType<typeof replayHeld>>;
   try {
-    return await replayHeld(b, journeyName, trigger, options);
+    first = await replayHeld(b, journeyName, trigger, options);
   } finally {
     release();
   }
+  // Rejeu d'agent surpris par une construction cassée, remise en état jouée : repris une fois, l'application répondant.
+  const restoredOk = (first.restored ?? []).every((r) => r.outcome === 'done');
+  if (!first.brokenBuild || trigger !== 'agent' || options.retryOf !== undefined || b.stopping || !restoredOk || !b.app.reachable) return first;
+  await event(b, 'replay-retried', { run: first.run, journey: journeyName, actor: options.by, detail: { error: first.error } }).catch(() => {});
+  const retried = await replay(b, journeyName, trigger, { ...options, shouldAbort: asked, retryOf: first.run });
+  const retriedAfter: BrokenRetry = { run: first.run, error: first.error ?? null, ...(first.restored?.length ? { restored: first.restored } : {}) };
+  return { ...retried, retriedAfter };
 }
+
+/** Attente d'une application tombée avant de jouer la remise en état d'un rejeu coupé (CTB_RESTORE_WAIT_MS, 10 min par défaut). */
+export const restoreWaitMs = () => Number(process.env.CTB_RESTORE_WAIT_MS) || 600000;
 
 async function replayHeld(b: Project, journeyName: string, trigger: 'change' | 'agent', options: ReplayOptions) {
   const changedFiles = options.change?.files ?? options.files;
@@ -282,6 +304,8 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     const displayConfigKey = display ? JSON.stringify(display) : '';
     let compared = 0;
     let unreachable = false;
+    /** Rejeu surpris en cours de route par une construction cassée : interrompu, remise en état attendue, repris. */
+    let brokenBuild = false;
     let reached = 0;
     const restored: { step: number; outcome: 'done' | 'failed'; error?: string }[] = [];
     try {
@@ -289,8 +313,9 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
         outcome = 'interrupted';
         error = initialAbort;
       } else if (startDown || !b.app.reachable) {
-        // Construction cassée ou redémarrage au-delà de l'attente bornée : refus nommé, pas un écart du parcours.
-        outcome = 'error';
+        // Construction cassée ou redémarrage au-delà de l'attente bornée : refus nommé, pas un écart du parcours ; une
+        // construction cassée ne compte pas non plus comme une erreur du parcours.
+        outcome = b.app.broken ? 'interrupted' : 'error';
         error = appDownError(b, 'au début du rejeu');
         unreachable = true;
       } else if (startError) {
@@ -356,11 +381,14 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
           b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error });
           break;
         }
-        // Une réponse 5xx relit la santé : une construction cassée n'est pas un écart du parcours.
-        if (step !== 'down' && b.app.reachable && step.measures.network.some((n) => n.status >= 500)) await monitorApp(b).catch(() => {});
+        // Une réponse 5xx ou un pas impossible relit la santé : une construction cassée n'est ni un écart ni un échec du parcours.
+        if (step !== 'down' && b.app.reachable && (step.outcome === 'failed' || step.measures.network.some((n) => n.status >= 500))) await monitorApp(b).catch(() => {});
         if (step === 'down' || !b.app.reachable || b.lastDownAt >= stepStart || unreachableIn(step.measures, step.error)) {
-          outcome = 'error';
-          error = appDownError(b, `pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`);
+          brokenBuild = Boolean(b.app.broken) || b.lastBrokenAt >= stepStart;
+          outcome = brokenBuild ? 'interrupted' : 'error';
+          error = brokenBuild && !b.app.broken
+            ? `application en construction cassée pendant le pas ${ref.ordinal} (${describeAction(ref.action)}) : ${b.lastBroken ?? 'santé en erreur'}`
+            : appDownError(b, `pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`);
           unreachable = true;
           b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error });
           break;
@@ -450,10 +478,10 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
         ]);
       }
       // Un rejeu coupé (arrêt du banc, changement arrivé, application tombée) remet aussi l'état qu'il a changé ;
-      // application tombée : dès qu'elle répond de nouveau, dans l'attente bornée.
+      // application tombée ou en construction cassée : dès qu'elle répond de nouveau, dans l'attente CTB_RESTORE_WAIT_MS.
       const toRestore = outcome === 'clean' ? [] : stepsToRestore(refSteps, restoreFrom({ actions: refSteps.map((r) => r.action), restore: journey.definition.restore }), reached);
-      if (unreachable && toRestore.length && !(await waitRepaired(b, brokenWaitMs()))) {
-        for (const ref of toRestore) restored.push({ step: ref.ordinal, outcome: 'failed', error: `remise en état non jouée : ${appDownError(b, `après ${brokenWaitMs()} ms d'attente`)}` });
+      if (toRestore.length && (unreachable || !b.app.reachable) && !(await waitRepaired(b, restoreWaitMs(), () => Boolean(b.stopping)))) {
+        for (const ref of toRestore) restored.push({ step: ref.ordinal, outcome: 'failed', error: `remise en état non jouée : ${appDownError(b, b.stopping ? `à l'arrêt du banc` : `après ${restoreWaitMs()} ms d'attente`)}` });
       } else if (outcome === 'failed' || outcome === 'interrupted' || outcome === 'error') {
         for (const ref of toRestore) {
           b.live.stepStart(live, ref.ordinal, describeAction(ref.action));
@@ -626,6 +654,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
       ...(account ? { account } : {}),
       outcome,
       ...(restored.length ? { restored } : {}),
+      ...(brokenBuild ? { brokenBuild: true as const } : {}),
       ...(selectionKept ? { selectionKept } : {}),
       ...(undetailed ? { coverageNote: undetailed } : {}),
       ...(error ? { error } : {}),
@@ -667,6 +696,16 @@ export function brokenText(status: number, body: string): string {
   return text ? `HTTP ${status} · ${text}` : `HTTP ${status}`;
 }
 
+/**
+ * Texte d'une construction cassée : statut, puis fichier et message de l'erreur quand le corps de la santé porte une pile
+ * (chemin rendu relatif au projet), sinon ses premières lignes.
+ */
+export function brokenCause(status: number, body: string, dir: string, name: string): string {
+  const found = failureFromLog(body.replace(/file:\/\//g, ''), dir, name);
+  if (!found || found.startsWith('processus arrêté')) return brokenText(status, body);
+  return `HTTP ${status} · ${found.split('\n').join(' · ').slice(0, 300)}`;
+}
+
 /** Erreur d'un rejeu contre une application qui ne répond pas, ou dont la construction est cassée. */
 export function appDownError(b: Pick<Project, 'app' | 'contract'>, when: string): string {
   return b.app.broken
@@ -686,11 +725,15 @@ export async function monitorApp(b: Project): Promise<void> {
       signal: AbortSignal.timeout(1500),
     });
     reachable = res.ok;
-    if (!res.ok) broken = brokenText(res.status, await res.text().catch(() => ''));
+    if (!res.ok) broken = brokenCause(res.status, await res.text().catch(() => ''), b.contract.dir, b.name);
   } catch {
     reachable = false;
   }
   if (!reachable) b.lastDownAt = Date.now();
+  if (broken) {
+    b.lastBrokenAt = Date.now();
+    b.lastBroken = broken;
+  }
   if (reachable !== b.app.reachable || broken !== b.app.broken) {
     const was = b.app;
     b.app = { reachable, since: reachable === was.reachable ? was.since : new Date(), ...(broken ? { broken } : {}) };
@@ -745,13 +788,13 @@ export function unreachableIn(measures: Pick<Measures, 'url' | 'network'>, error
   return null;
 }
 
-/** Attend que la santé réponde de nouveau sans erreur (état publié tenu à jour) ; rend false après le délai. */
-export async function waitRepaired(b: Project, ms: number): Promise<boolean> {
+/** Attend que la santé réponde de nouveau sans erreur (état publié tenu à jour) ; rend false après le délai ou à l'abandon. */
+export async function waitRepaired(b: Project, ms: number, abandon: () => boolean = () => false): Promise<boolean> {
   const deadline = Date.now() + ms;
   for (;;) {
     await monitorApp(b).catch(() => {});
     if (b.app.reachable) return true;
-    if (Date.now() >= deadline) return false;
+    if (Date.now() >= deadline || abandon()) return false;
     await sleep(500);
   }
 }

@@ -77,9 +77,16 @@ Le bloc `start` est facultatif :
 La route `health` distingue trois états. Sans réponse, l'application est injoignable. Une réponse 2xx la dit prête. Une
 réponse d'un autre statut la dit en construction cassée : un serveur à rechargement à chaud dont la reconstruction a
 échoué répond par exemple 503 avec le texte de l'erreur. Le banc publie alors ce texte (`ctb status`, `--wait-ready`),
-attend au plus `CTB_BROKEN_WAIT_MS` (60 s par défaut) avant chaque rejeu, puis le refuse en erreur « application en
-construction cassée : <erreur> », sans écart imputé au parcours. Une réponse 5xx pendant un pas relit la santé de la même
-façon. Un rejeu coupé ainsi joue sa remise en état dès que la santé répond 2xx, dans la même attente.
+attend au plus `CTB_BROKEN_WAIT_MS` (60 s par défaut) avant chaque rejeu, puis le clôt « application en construction
+cassée : <erreur> », interrompu (`interrupted`) : ni écart ni échec n'est imputé au parcours, et le rejeu
+ne compte pas dans sa part de rejeux propres. Quand le corps de la santé porte une pile, le banc en tire le fichier et le
+message (`HTTP 503 · token-hub/store/lib/x.ts:12 · SyntaxError: …`) ; `ctb status` dit « construction cassée depuis
+<heure> (<fichier, message>) ». Une réponse 5xx ou un pas impossible pendant un rejeu relit la santé de la même façon : un
+rejeu surpris en cours de route par une construction cassée (même brève, vue par la surveillance pendant le pas) est
+interrompu, joue sa remise en état dès que la santé répond de nouveau 2xx (au plus `CTB_RESTORE_WAIT_MS`, 10 min par défaut,
+abandon à l'arrêt du banc), puis, demandé par un agent (`ctb replay`, outil `replay`), il est rejoué une fois : la réponse
+est celle du second rejeu, avec `retriedAfter` (rejeu interrompu, cause, remise en état). Un rejeu après changement
+interrompu ainsi laisse le changement reporté au suivant, qui rejoue ses parcours.
 Une application injoignable au début d'un rejeu (redémarrage, relance du banc), ou dont la connexion d'un compte est
 refusée faute de réponse, est attendue de la même façon ; au-delà, le rejeu sort en erreur « application injoignable … au
 début du rejeu », sans écart imputé au parcours.

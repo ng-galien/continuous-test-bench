@@ -92,6 +92,12 @@ export function appsNotReady(projects: { project: string; phase?: string; since?
   );
 }
 
+/** Ligne de ctb status d'une application en construction cassée : depuis quand, fichier et message de l'erreur. */
+export function brokenLine(project: string, app: { broken?: string; since?: string | Date }): string {
+  const since = app.since ? ` depuis ${new Date(app.since).toLocaleTimeString('fr-FR')}` : '';
+  return `cassée       ${project} : construction cassée${since} (${app.broken}) ; un rejeu qu'elle surprend est interrompu sans écart ni échec, remis en état et repris dès qu'elle répond`;
+}
+
 export function event(b: Project, kind: string, fields: EventFields) {
   return insertEvent(b.pool, b.id, kind, fields);
 }

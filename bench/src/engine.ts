@@ -50,6 +50,7 @@ export function createProject(shared: Shared, row: ProjectRow): Project {
     status: { phase: 'au repos', since: new Date() },
     app: { reachable: false, since: new Date() },
     lastDownAt: 0,
+    lastBrokenAt: 0,
     downWaiters: [],
     appFailure: null,
     active: new Map(),
