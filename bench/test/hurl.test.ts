@@ -537,6 +537,43 @@ test('corps texte sur une ligne : `…` lu, rejoué, réécrit et envoyé par hu
   }
 });
 
+test('pot à cookies comme hurl 8 : Max-Age=0 et Expires passée retirent le cookie ; chemin ; en-tête Cookie écrit et [Cookies] mêlés au pot', { skip: !hasHurl() && 'hurl absent' }, async () => {
+  const http = await import('node:http');
+  const { HttpClient } = await import('../src/http.ts');
+  const received: string[] = [];
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url!, 'http://x');
+    if (url.pathname !== '/set') received.push(`${url.pathname} [${req.headers.cookie ?? ''}]`);
+    res.setHeader('set-cookie', url.searchParams.getAll('c'));
+    res.end('ok');
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const set = (...cookies: string[]) => `${origin}/set?${cookies.map((c) => `c=${encodeURIComponent(c)}`).join('&')}`;
+  const source = [
+    `# Poser les cookies\nGET ${set('etat=abc; Path=/', 'garde=1; Path=/', 'vieux=1; Path=/', 'sous=1; Path=/sous')}\nHTTP 200`,
+    `# Lire le pot\nGET ${origin}/lire\nHTTP 200`,
+    `# Effacer l etat\nGET ${set('etat=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0', 'vieux=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT')}\nHTTP 200`,
+    `# Lire sous le chemin\nGET ${origin}/sous/page\nHTTP 200`,
+    `# En-tête Cookie écrit\nGET ${origin}/ecrit\nCookie: etat=explicite\nHTTP 200`,
+    `# Section Cookies\nGET ${origin}/section\n[Cookies]\ngarde: 2\nHTTP 200`,
+    `# Les deux\nGET ${origin}/deux\nCookie: x=9\n[Cookies]\na: 2\nHTTP 200`,
+  ].join('\n\n') + '\n';
+  try {
+    const run = await runHurl(source);
+    assert.equal(run.status, 0, run.stderr);
+    const byHurl = received.splice(0);
+    const pool = { query: async () => ({ rows: [{ n: 1 }] }) } as any;
+    const coverage = { hold: async () => {}, release: async () => [] } as any;
+    const client = new HttpClient();
+    for (const entry of parseHurl(source, origin)) await client.step({ action: entry, contract: { baseUrl: origin, sources: [] } as any, pool, server: coverage, variables: {} });
+    assert.deepEqual(received, byHurl);
+    assert.deepEqual(byHurl, ['/lire [vieux=1; garde=1; etat=abc]', '/sous/page [sous=1; garde=1]', '/ecrit [garde=1; etat=explicite]', '/section [garde=1; garde=2]', '/deux [garde=1; x=9]']);
+  } finally {
+    server.close();
+  }
+});
+
 /** hurl lancé sans bloquer la boucle du test, qui sert les requêtes. */
 async function runHurl(text: string): Promise<{ status: number | null; stderr: string }> {
   const { spawn } = await import('node:child_process');

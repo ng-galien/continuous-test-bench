@@ -151,6 +151,12 @@ ctb replay --product <produit> && ctb replay --product <produit>
 
 ---
 
+## Rappel — Refus légitime en 5xx
+
+Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s'écrit sur la ligne de statut du pas : `HTTP 503`. Ce statut écrit est attendu et ne viole pas l'invariant « aucune réponse 500 ou plus » ; un 5xx non écrit le viole, et la référence ne s'active pas.
+
+---
+
 ## Rappel — Bouchonnage local sans état global
 
 - Zéro appel Internet et zéro identifiant tiers réel (fournisseurs de paiement, OAuth/SSO tiers, API externes) dans un parcours.

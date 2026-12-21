@@ -109,6 +109,16 @@ test('les invariants globaux signalent une erreur console et une requête en sta
   assert.deepEqual(checkInvariants(measures({ network: [{ method: 'POST', path: '/api/x', status: 422, type: 'fetch', durationMs: 3 }] }), invariants), []);
 });
 
+test('un statut 5xx écrit par l auteur du pas HTTP ne viole pas l invariant ; un autre 5xx le viole', () => {
+  const http = (status: number) =>
+    measures({ aria: [], text: [], network: [{ method: 'POST', path: '/api/pay', status, type: 'fetch', durationMs: 3 }], http: { method: 'POST', path: '/api/pay', status, headers: {}, body: '', captured: {} } });
+  const step = (status?: number) => ({ alias: 'Payer', request: { method: 'POST', path: '/api/pay' }, ...(status ? { status } : {}) });
+  assert.deepEqual(checkInvariants(http(503), invariants, step(503)), []);
+  assert.deepEqual(checkInvariants(http(503), invariants, step()).map((b) => b.kind), ['failed-request']);
+  assert.deepEqual(checkInvariants(http(500), invariants, step(503)).map((b) => b.kind), ['failed-request']);
+  assert.deepEqual(checkInvariants(http(503), invariants).map((b) => b.kind), ['failed-request']);
+});
+
 const table = (header: string[]) => [
   '- main:',
   '  - table:',

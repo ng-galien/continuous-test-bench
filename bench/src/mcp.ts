@@ -269,6 +269,8 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       if (!a.proposeOnly && typeof created?.proposal === 'number') {
         const propRow = await one<{ capture_id: number; journey_name: string }>(owner.pool, 'select capture_id, journey_name from proposal where id = $1', [created.proposal]);
         const defectCount = propRow ? await proposals.displayDefectCount(owner.pool, propRow.capture_id) : 0;
+        const refused = propRow ? await review.activationRefusal(owner.pool, propRow.capture_id) : null;
+        if (refused) return { ...created, notActivated: refused };
         if (defectCount === 0) {
           const actor = m?.agent || a.agent;
           const applied = await review.decide(

@@ -13,7 +13,7 @@ import { accountOfText, HurlError, parseHurl, portableHurl, renderHurl, requestB
 import { accountSession, coupleName, operatorHurl, splitCouple, withAccount } from './accounts.ts';
 import { journeyText, textCheck } from './thread.ts';
 import { accountLogin } from './account-view.ts';
-import { decide, noRules, proposalDescription, writtenIn } from './review.ts';
+import { activationRefusal, decide, noRules, proposalDescription, writtenIn } from './review.ts';
 import { hiddenValues, hideIn, loadSecrets, sensitiveNames } from './http.ts';
 export { awaitDecision, awaitProposal, capNote, decisionOf, maxWaitMs, writtenIn } from './review.ts';
 import { urlToSource } from './sources.ts';
@@ -702,6 +702,10 @@ export async function applyHurl(
     const acted = (await actHurl(b, opened.session, cleanedHurl)) as any;
     if (acted.stoppedAt) {
       throw new BenchError(`Pas arrêté (ligne ${acted.stoppedAt.line}, ${acted.stoppedAt.alias}) : ${acted.stoppedAt.reason}`);
+    }
+    if (!input.proposeOnly) {
+      const refused = await activationRefusal(b.pool, session(b, opened.session).captureId);
+      if (refused) throw new BenchError(refused);
     }
     const inferredEntries = parseHurl(acted.text, b.contract.baseUrl);
     const mergedEntries = inferredEntries.map((inf, idx) => {

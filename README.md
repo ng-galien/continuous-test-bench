@@ -102,6 +102,8 @@ Le même chemin direct existe en MCP via l'outil **`hurl_apply`**. Le banc :
 3. conserve strictement les `[Asserts]` et les commentaires `# … ignorée : …` écrits dans le fichier, et déduit les assertions manquantes (exacte `==`, liée `== "{{var}}"`, de forme `isInteger` / `isIsoDate` / `isUuid` / `matches`) ;
 4. active directement la nouvelle référence en base (ajouter `--propose-only` ou `proposeOnly: true` pour laisser la proposition en attente de validation).
 
+Les cookies d'un parcours HTTP suivent hurl 8, à l'enregistrement comme au rejeu : un `Set-Cookie` à `Max-Age=0` ou à `Expires` passée retire le cookie, le chemin du cookie borne son envoi, et un en-tête `Cookie` écrit dans la requête s'ajoute après les cookies reçus (la section `[Cookies]` est alors ignorée, comme par hurl).
+
 ### 2. Parcours Navigateur (Playwright)
 
 Les sessions navigateur s'ouvrent **headless par défaut** (comportement aligné sur `ctb replay`). Passer `headed: true` à `session_open` ouvre une fenêtre visible pour observer ou déboguer.
@@ -178,7 +180,7 @@ Chaque pas navigateur mesure l'arbre d'accessibilité visible, les textes, les r
 | **Budget** | nombre de requêtes, durée du pas, hauteur de page | signalé au-delà de la tolérance déclarée |
 | **Volatile** | valeurs dynamiques déclarées dans `rules.json` (dates, identifiants) | valeur ignorée, présence vérifiée |
 
-**Invariants globaux** (vérifiés sur chaque pas, enregistrement compris) : aucune erreur console ni exception de page, aucune requête en erreur réseau ou HTTP ≥ 500, respect des budgets.
+**Invariants globaux** (vérifiés sur chaque pas, enregistrement compris) : aucune erreur console ni exception de page, aucune requête en erreur réseau ou HTTP ≥ 500, respect des budgets. Un pas HTTP dont le texte écrit son statut (`HTTP 503`, refus légitime du produit) attend ce statut : il ne viole pas l'invariant ; tout autre 5xx le viole. Une référence dont l'enregistrement viole un invariant (requête en échec, 5xx non écrit, erreur console) ne s'active pas, par `--apply`, `session_propose` ni `ctb validate`.
 
 ### Règles d'affichage (`bench/display.json`)
 

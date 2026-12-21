@@ -289,7 +289,7 @@ export async function replay(
         }
         const stepFacts = { durationMs: step.durationMs, place: placeOf(step.measures.url) };
         step.action = ref.action;
-        const breaches = checkInvariants(step.measures, b.invariants);
+        const breaches = checkInvariants(step.measures, b.invariants, ref.action);
         const hidden = hiddenNow(step.measures.http?.captured);
         await saveStep(b.pool, capture!.id, ref.ordinal, step, breaches, hidden);
         visited.push(step.measures.url);
@@ -795,7 +795,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
       }
       if (step.measures.http) Object.assign(values, step.measures.http.captured);
       const comparison = compareStep(ref.measures, step.measures, b.rules, recordedVars, values, captured, ref.action as HttpAction);
-      const found = [...comparison.deviations, ...checkInvariants(step.measures, b.invariants)];
+      const found = [...comparison.deviations, ...checkInvariants(step.measures, b.invariants, ref.action)];
       const hidden = { ...hiddenValues(sensitive, { ...values }), ...accountVars };
       for (const d of hideIn(found, hidden)) deviations.push({ ...base, ...d });
       for (const v of comparison.volatileIgnored) for (const rule of v.rules) volatile[rule] = (volatile[rule] || 0) + 1;

@@ -424,12 +424,23 @@ export function screenMatches(ref: Pick<Measures, 'url' | 'aria' | 'text'>, obs:
   return out.deviations.length === 0;
 }
 
-export function checkInvariants(m: Measures, inv: Invariants): Deviation[] {
+/** Statut écrit par l'auteur du pas HTTP (ligne HTTP <statut> du texte Hurl) ; aucun pour un pas de navigateur. */
+function statedStatus(action: unknown): number | undefined {
+  const status = action && typeof action === 'object' && 'request' in action ? (action as { status?: unknown }).status : undefined;
+  return typeof status === 'number' ? status : undefined;
+}
+
+/**
+ * Invariants globaux d'un pas. Le statut d'un pas HTTP que l'auteur écrit (HTTP 503) est attendu : la réponse de ce
+ * statut ne viole pas l'invariant de requête en échec ; tout autre statut au-delà du seuil le viole.
+ */
+export function checkInvariants(m: Measures, inv: Invariants, action?: unknown): Deviation[] {
   const breaches: Deviation[] = [];
   if (m.console.length > inv.consoleErrors.max) {
     breaches.push({ measure: 'console', class: 'invariant', kind: 'console-error', reference: `au plus ${inv.consoleErrors.max}`, observed: m.console });
   }
-  const failed = m.network.filter((e) => e.failure || e.status >= inv.failedRequests.minStatus);
+  const expected = m.http ? statedStatus(action) : undefined;
+  const failed = m.network.filter((e) => e.failure || (e.status >= inv.failedRequests.minStatus && e.status !== expected));
   if (failed.length) {
     breaches.push({
       measure: 'network',

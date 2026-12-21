@@ -310,7 +310,7 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     b.live.stepEnd(s.live, ordinal, { state: 'non enregistré', error: unreachable, durationMs: step.durationMs });
     return refuseDuringRestart(b, s, step, unreachable);
   }
-  const breaches = checkInvariants(step.measures, b.invariants);
+  const breaches = checkInvariants(step.measures, b.invariants, httpAction);
   b.live.stepEnd(s.live, ordinal, {
     state: step.outcome === 'failed' ? 'impossible' : breaches.length ? 'écarts' : 'fait',
     error: step.error,

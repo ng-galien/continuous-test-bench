@@ -38,6 +38,25 @@ export function httpOfStep(m: Measures, action: HttpAction) {
   };
 }
 
+/**
+ * Refus d'activer l'enregistrement d'une capture : invariant global violé à un pas (requête en échec ou statut au-delà
+ * du seuil non écrit par l'auteur, erreur console), que le rejeu signalerait de même. Null quand rien ne s'y oppose.
+ */
+export async function activationRefusal(pool: Pick<pg.Pool, 'query'>, captureId: number): Promise<string | null> {
+  const { rows } = await pool.query(
+    `select s.ordinal, b->>'kind' as kind, b->'observed' as observed
+       from capture_step s cross join lateral jsonb_array_elements(coalesce(s.breaches, '[]'::jsonb)) b
+      where s.capture_id = $1 and b->>'kind' in ('failed-request', 'console-error') order by s.ordinal`,
+    [captureId],
+  );
+  if (!rows.length) return null;
+  const shown = rows.map((x: { ordinal: number; observed: unknown }) => `pas ${x.ordinal} : ${Array.isArray(x.observed) ? x.observed.join(', ') : JSON.stringify(x.observed)}`).join(' ; ');
+  return (
+    `Référence non activée : invariant global violé à l'enregistrement, le rejeu échouerait (${shown}). ` +
+    "Un statut 5xx attendu s'écrit sur la ligne HTTP du pas (HTTP 503) ; sinon corrigez l'application."
+  );
+}
+
 /** Description déclarée par le validateur à la validation : nature, phrase, libellés ; prime sur celle de la proposition. */
 export type ValidatorDescription = { nature?: unknown; intent?: unknown; labels?: unknown };
 
@@ -70,6 +89,10 @@ export async function decide(pool: pg.Pool, proposalId: number, decision: 'valid
           `L'exécution ${proposal.run_id} a été comparée à la référence ${base.reference_id}, qui n'est plus la référence active (${base.active}) : rejouez et proposez de nouveau.`,
         );
       }
+    }
+    if (decision === 'validated' && proposal.kind === 'reference') {
+      const refused = await activationRefusal(client, proposal.capture_id);
+      if (refused) throw new BenchError(refused);
     }
     if (decision === 'validated') {
       const def = proposal.definition as JourneyDefinition;

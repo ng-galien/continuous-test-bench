@@ -101,11 +101,67 @@ export function requestBody(r: HttpAction['request']): { body?: string; type?: s
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+type JarCookie = { name: string; value: string; path: string; created: number };
+
+/**
+ * Pot à cookies d'un parcours HTTP, réglé sur celui de hurl 8 : un cookie se range par nom et chemin ; Max-Age nul ou
+ * négatif, ou Expires passée, le retire ; il part vers les adresses que couvre son chemin ; ordre de curl : chemin, puis nom le plus long, puis le plus récent.
+ */
+export class CookieJar {
+  private cookies = new Map<string, JarCookie>();
+  private made = 0;
+
+  receive(setCookie: string, requestPath: string): void {
+    const [pair, ...attributes] = setCookie.split(';');
+    const at = pair.indexOf('=');
+    if (at <= 0) return;
+    const name = pair.slice(0, at).trim();
+    const value = pair.slice(at + 1).trim();
+    let path = '';
+    let maxAge: number | undefined;
+    let expires: number | undefined;
+    for (const attribute of attributes) {
+      const eq = attribute.indexOf('=');
+      const key = (eq < 0 ? attribute : attribute.slice(0, eq)).trim().toLowerCase();
+      const v = eq < 0 ? '' : attribute.slice(eq + 1).trim();
+      if (key === 'path' && v.startsWith('/')) path = v;
+      else if (key === 'max-age' && /^-?\d+$/.test(v)) maxAge = Number(v);
+      else if (key === 'expires' && !Number.isNaN(Date.parse(v))) expires = Date.parse(v);
+    }
+    if (!path) {
+      const dir = requestPath.slice(0, requestPath.lastIndexOf('/'));
+      path = requestPath.startsWith('/') && dir ? dir : '/';
+    }
+    const key = `${path}\t${name}`;
+    const expired = maxAge !== undefined ? maxAge <= 0 : expires !== undefined && expires <= Date.now();
+    if (expired) this.cookies.delete(key);
+    else this.cookies.set(key, { name, value, path, created: this.cookies.get(key)?.created ?? ++this.made });
+  }
+
+  /** Cookies dus à une adresse de ce chemin, « nom=valeur » dans l'ordre d'envoi. */
+  for(requestPath: string): string[] {
+    const covers = (path: string) => requestPath === path || (requestPath.startsWith(path) && (path.endsWith('/') || requestPath[path.length] === '/'));
+    return [...this.cookies.values()]
+      .filter((c) => covers(c.path))
+      .sort((a, b) => b.path.length - a.path.length || b.name.length - a.name.length || b.created - a.created)
+      .map((c) => `${c.name}=${c.value}`);
+  }
+}
+
+/**
+ * En-tête Cookie envoyé comme par hurl 8 : les cookies du pot, puis ceux de [Cookies] ; un en-tête Cookie écrit dans
+ * la requête suit ces cookies et, comme chez hurl, la section [Cookies] est alors laissée de côté.
+ */
+export function cookieHeader(fromJar: string[], section: Record<string, string>, written: string | undefined): string | undefined {
+  const sent = written === undefined ? [...fromJar, ...Object.entries(section).map(([k, v]) => `${k}=${v}`)] : [...fromJar, written];
+  return sent.length ? sent.join('; ') : undefined;
+}
+
 export class HttpClient implements Runner {
   readonly kind = 'http';
   private last: HttpExchange | null = null;
   /** Cookies reçus, renvoyés aux entrées suivantes. */
-  private jar = new Map<string, string>();
+  private jar = new CookieJar();
 
   frames() {
     return null;
@@ -145,14 +201,18 @@ export class HttpClient implements Runner {
     const { body: rawBody, type } = requestBody(r.form ? { ...r, form: Object.fromEntries(Object.entries(r.form).map(([k, v]) => [k, fillIn(v)])) } : r);
     const body = rawBody === undefined ? undefined : r.form ? rawBody : fillIn(rawBody);
     const given = Object.fromEntries(Object.entries(r.headers ?? {}).map(([k, v]) => [k, fillIn(v)]));
-    const cookies = new Map([...this.jar, ...Object.entries(r.cookies ?? {}).map(([k, v]) => [k, fillIn(v)] as [string, string])]);
+    const requestPath = new URL(contract.baseUrl + path).pathname;
     const givenCookie = Object.keys(given).find((k) => k.toLowerCase() === 'cookie');
-    const jarText = [...cookies].map(([k, v]) => `${k}=${v}`).join('; ');
+    const { [givenCookie ?? '']: written, ...others } = given;
+    const cookie = cookieHeader(
+      this.jar.for(requestPath),
+      Object.fromEntries(Object.entries(r.cookies ?? {}).map(([k, v]) => [k, fillIn(v)])),
+      givenCookie ? written : undefined,
+    );
     const headers: Record<string, string> = {
       ...(type ? { 'content-type': type } : {}),
-      ...(cookies.size && !givenCookie ? { cookie: jarText } : {}),
-      ...given,
-      ...(cookies.size && givenCookie ? { [givenCookie]: `${given[givenCookie]}; ${jarText}` } : {}),
+      ...(givenCookie ? others : given),
+      ...(cookie !== undefined ? { cookie } : {}),
       traceparent: `00-${traceId}-${clientSpanId}-01`,
     };
     const startedAt = new Date();
@@ -182,11 +242,7 @@ export class HttpClient implements Runner {
         status = res.status;
         const text = hideSecrets(await res.text(), secrets);
         const setCookies = res.headers.getSetCookie();
-        for (const c of setCookies) {
-          const [pair] = c.split(';');
-          const at = pair.indexOf('=');
-          if (at > 0) this.jar.set(pair.slice(0, at).trim(), pair.slice(at + 1).trim());
-        }
+        for (const c of setCookies) this.jar.receive(c, requestPath);
         const wanted = new Set([...keptHeaders, ...Object.values(action.capture ?? {}).flatMap((c) => ('header' in c ? [c.header.toLowerCase()] : 'query' in c && /^header\s/.test(c.query) ? [/"(.*)"/.exec(c.query)?.[1]?.toLowerCase() ?? ''] : []))]);
         kept = Object.fromEntries([...res.headers].filter(([k]) => wanted.has(k)).map(([k, v]) => [k, hideSecrets(v, secrets)]));
         parsed = text;
