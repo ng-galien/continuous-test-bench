@@ -49,6 +49,8 @@ import * as concurrency from '../src/concurrency.ts';
 import { fileView } from '../src/concurrency-file.ts';
 import * as manual from '../src/manual-replay.ts';
 import { runText } from '../src/run-reading.ts';
+import * as relaunch from '../src/relaunch.ts';
+import { awaitBenchBack, NotSent } from '../src/relaunch.ts';
 
 class UsageError extends Error {}
 
@@ -486,7 +488,39 @@ async function responds(url: string, init?: RequestInit): Promise<boolean> {
   }
 }
 
+/** Ce qui manque pour que le banc et les applications soient prêts ; vide quand tout répond. */
+async function notReady(): Promise<string[]> {
+  if (!clusterRunning()) return ['base arrêtée'];
+  const probe = await probeBench(benchUrl);
+  const out: string[] = [];
+  if (probe.state === 'down') out.push('banc sans réponse');
+  else if (probe.state === 'up' && !probe.readiness.ready) out.push(`banc pas prêt : ${probe.readiness.reason}`);
+  for (const p of await registered()) {
+    if (p.contract && !(await responds(p.contract.baseUrl + p.contract.health))) out.push(`${p.name} ne répond pas sur ${p.contract.health}`);
+  }
+  return out;
+}
+
+/** ctb status --wait-ready : rend la main quand banc et applications répondent, au plus --timeout secondes (120 par défaut). */
+async function waitReady(timeoutS: number): Promise<boolean> {
+  const t0 = Date.now();
+  let said = '';
+  const ready = await awaitBenchBack(async () => {
+    const missing = await notReady();
+    const line = missing.join(' ; ');
+    if (line && line !== said) console.error(`en attente : ${line}`);
+    said = line;
+    return !missing.length;
+  }, timeoutS * 1000, 500);
+  console.error(ready ? `prêt après ${Math.round((Date.now() - t0) / 1000)} s` : `toujours pas prêt après ${timeoutS} s : ${said}`);
+  return ready;
+}
+
 async function status() {
+  const { values } = parseArgs({ args: rest, options: { 'wait-ready': { type: 'boolean' }, timeout: { type: 'string' } } });
+  const timeoutS = values.timeout === undefined ? 120 : Number(values.timeout);
+  if (!(timeoutS > 0)) throw new UsageError('--timeout <secondes> : nombre positif');
+  const waited = values['wait-ready'] ? await waitReady(timeoutS) : true;
   const db = clusterRunning();
   const benchUp = Boolean(alive('bench'));
   const probe = benchUp ? await probeBench(benchUrl) : ({ state: 'down' } as const);
@@ -537,6 +571,14 @@ async function status() {
       if (st) {
         console.log(`phase        ${st.phase} depuis ${new Date(st.phase_since).toLocaleTimeString('fr-FR')}`);
         for (const p of st.projects ?? []) if (p.app?.coverage) console.log(`couverture   ${p.project} : ${p.app.coverage}`);
+        for (const p of st.projects ?? []) {
+          const server = Object.entries(p.serverLoaded?.unmapped ?? {});
+          const browser: { url: string; reason: string }[] = p.unmappedBrowser ?? [];
+          if (!server.length && !browser.length) continue;
+          console.log(`couverture   ${p.project} : ${server.length + browser.length} script${server.length + browser.length > 1 ? 's' : ''} aux lignes non rattachables, sans taux (ctb coverage --project ${p.project})`);
+          for (const x of browser) console.log(`             navigateur ${x.url} : ${x.reason}`);
+          for (const [file, reason] of server) console.log(`             serveur ${file} : ${reason}`);
+        }
         for (const r of st.active_runs) console.log(`rejeu        ${r.run} ${r.project ? `${r.project} ` : ''}${r.journey} (${r.trigger}), pas ${r.step}, depuis ${Math.round((Date.now() - new Date(r.startedAt).getTime()) / 1000)} s`);
       }
       const open = await pool.query("select id, journey_id, started_at from run where finished_at is null order by id");
@@ -550,6 +592,7 @@ async function status() {
     }
   }
   if (benchUp && !benchResponds) process.exitCode = 2;
+  if (!waited) process.exitCode = 2;
 }
 
 /** ctb --version : version du banc, schéma attendu, schéma de la base quand elle est en marche. */
@@ -602,18 +645,41 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/** Attente maximale du retour du banc par une commande tombée pendant une relance. */
+const relaunchWaitMs = 120000;
+const benchReady = async () => {
+  const p = await probeBench(benchUrl);
+  return p.state === 'legacy' || (p.state === 'up' && p.readiness.ready);
+};
+
+/** Client MCP connecté au banc ; une connexion impossible devient NotSent. */
+async function benchClient(): Promise<Client> {
+  const client = new Client({ name: 'ctb-cli', version: '0.1.0' });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${benchUrl}/mcp`)));
+  } catch (error) {
+    throw new NotSent((error as Error).message, { cause: error });
+  }
+  return client;
+}
+
+/** Appel d'outil à travers une relance du banc (bench/src/relaunch.ts). */
+const throughRelaunch = <T>(name: string, args: Record<string, unknown>, call: () => Promise<T>) =>
+  relaunch.throughRelaunch(name, args, call, { ready: benchReady, waitMs: relaunchWaitMs, say: (line) => console.error(line), refuse: (m) => new UsageError(m) });
+
 /** Appelle un outil du banc et rend son JSON ; une erreur d'outil devient l'erreur de la commande. */
 async function callTool(name: string, args: Record<string, unknown>, timeout = 180000): Promise<any> {
-  const client = new Client({ name: 'ctb-cli', version: '0.1.0' });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`${benchUrl}/mcp`)));
-  try {
-    const result: any = await client.callTool({ name, arguments: args }, undefined, { timeout });
-    const text = (result.content || []).map((c: any) => c.text).join('\n');
-    if (result.isError) throw new UsageError(text);
-    return JSON.parse(text);
-  } finally {
-    await client.close();
-  }
+  return throughRelaunch(name, args, async () => {
+    const client = await benchClient();
+    try {
+      const result: any = await client.callTool({ name, arguments: args }, undefined, { timeout });
+      const text = (result.content || []).map((c: any) => c.text).join('\n');
+      if (result.isError) throw new UsageError(text);
+      return JSON.parse(text);
+    } finally {
+      await client.close();
+    }
+  });
 }
 
 async function query() {
@@ -1175,26 +1241,32 @@ async function withdrawFeedback() {
 }
 
 async function mcpCall() {
-  const client = new Client({ name: 'ctb-cli', version: '0.1.0' });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`${benchUrl}/mcp`)));
-  try {
-    if (!rest[0] || rest[0] === '--list') {
+  if (!rest[0] || rest[0] === '--list') {
+    const client = await throughRelaunch('journeys', {}, () => benchClient());
+    try {
       const { tools } = await client.listTools();
       for (const t of tools) console.log(`${t.name.padEnd(20)} ${t.description}`);
-      return;
+    } finally {
+      await client.close();
     }
-    const timed = rest.includes('--time');
-    const [tool, json] = rest.filter((a) => a !== '--time');
-    const text = json === '-' ? await readStdin() : json;
-    const args = text?.trim() ? JSON.parse(text) : {};
-    const t0 = Date.now();
-    const result: any = await client.callTool({ name: tool, arguments: args }, undefined, { timeout: 180000 });
-    for (const c of result.content || []) console.log(c.text);
-    if (timed || process.stderr.isTTY) console.error(`(${tool} : ${Date.now() - t0} ms${result.isError ? ', erreur' : ''})`);
-    if (result.isError) process.exitCode = 1;
-  } finally {
-    await client.close();
+    return;
   }
+  const timed = rest.includes('--time');
+  const [tool, json] = rest.filter((a) => a !== '--time');
+  const text = json === '-' ? await readStdin() : json;
+  const args = text?.trim() ? JSON.parse(text) : {};
+  const t0 = Date.now();
+  const result: any = await throughRelaunch(tool, args, async () => {
+    const client = await benchClient();
+    try {
+      return await client.callTool({ name: tool, arguments: args }, undefined, { timeout: 180000 });
+    } finally {
+      await client.close();
+    }
+  });
+  for (const c of result.content || []) console.log(c.text);
+  if (timed || process.stderr.isTTY) console.error(`(${tool} : ${Date.now() - t0} ms${result.isError ? ', erreur' : ''})`);
+  if (result.isError) process.exitCode = 1;
 }
 
 async function screen() {
@@ -1509,12 +1581,22 @@ async function runCommand() {
 /** Plages de lignes d'un fichier sans exécution attestée ou au démarrage seulement ; avec --lines, parcours qui les exécutent. */
 async function coverageCommand() {
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' }, lines: { type: 'string' }, json: { type: 'boolean' } } });
-  if (positionals.length !== 1) throw new UsageError('Usage : ctb coverage <fichier> [--project <nom>] [--lines <n | a-b>] [--json]');
+  if (positionals.length > 1 || (!positionals.length && values.lines)) throw new UsageError('Usage : ctb coverage [<fichier>] [--project <nom>] [--lines <n | a-b>] [--json]');
+  if (!positionals.length) {
+    const d = await callTool('coverage_read', { summary: true, ...(values.project ? { project: values.project } : {}) });
+    if (values.json) return print(d);
+    for (const line of coverageDigestText(d)) console.log(line);
+    return;
+  }
   const r = await callTool('coverage_lines', { file: positionals[0], ...(values.project ? { project: values.project } : {}), ...(values.lines ? { lines: values.lines } : {}) });
   if (values.json) return print(r);
   if (r.script === false) return console.log(`${r.file} : sans lignes mesurées ; chargé par ${r.loadedBy.length ? r.loadedBy.join(', ') : 'aucun parcours'}`);
   const span = (x: { from: number; to: number }) => (x.from === x.to ? `${x.from}` : `${x.from}-${x.to}`);
   const rangeLine = (x: { from: number; to: number; lines: number; function: string | null }) => `  ${span(x).padEnd(11)} ${x.function ?? '(niveau module)'} · ${x.lines} ligne${x.lines > 1 ? 's' : ''}`;
+  if (r.notAttributed) {
+    console.log(`${r.file} · ${r.side === 'server' ? 'serveur' : 'navigateur'} · ${r.lines} lignes, non rattachables aux pas : ${r.notAttributed} ; classes ci-dessous sans valeur de mesure`);
+    for (const x of r.notAttributedScripts ?? []) console.log(`  ${x.url ?? x.file} : ${x.reason}`);
+  }
   console.log(`${r.file} · ${r.side === 'server' ? 'serveur' : 'navigateur'} · ${r.lines} lignes : ${r.byStep} par un pas, ${r.startupOnly} au démarrage seulement, ${r.notAttested} sans exécution attestée`);
   if (r.notAttestedRanges.length) console.log('Sans exécution attestée');
   for (const x of r.notAttestedRanges) console.log(rangeLine(x));
@@ -1525,6 +1607,33 @@ async function coverageCommand() {
     for (const j of r.range.executedBy) console.log(`  ${j.journey} · ${j.lines} ligne${j.lines > 1 ? 's' : ''} · pas ${j.steps.map((s: any) => `${s.step} (${s.action})`).join(', ')}`);
   }
   if (r.seenAtOtherVersion) console.log(`Vu à une autre version, non compté : ${r.seenAtOtherVersion.journeys.join(', ')}`);
+}
+
+/** Taux en clair, ou « sans taux ». */
+const rate = (x: number | null | undefined) => (x === null || x === undefined ? 'sans taux' : `${x} %`);
+
+/** Lignes de scripts non rattachables, pour ctb coverage et ctb status. */
+function notAttributedLines(n: any, indent = ''): string[] {
+  if (!n) return [];
+  const lines = [`${indent}${n.files} fichier${n.files > 1 ? 's' : ''} sans taux : lignes non rattachables aux pas`];
+  for (const x of n.browserScripts ?? []) lines.push(`${indent}  navigateur ${x.url} : ${x.reason}`);
+  for (const x of n.serverScripts ?? []) lines.push(`${indent}  serveur ${x.file} : ${x.reason}`);
+  return lines;
+}
+
+/** Résumé de couverture d'un projet : global, par côté, par dossier, fichiers aux plus nombreuses lignes sans exécution attestée. */
+export function coverageDigestText(d: any): string[] {
+  const out = [`Couverture : ${rate(d.exercisedShare)} exercée (${rate(d.byStepShare)} par un pas) sur ${d.lines} lignes ; ${d.notAttested} sans exécution attestée`];
+  if (d.measure) out.push(d.measure);
+  out.push(...notAttributedLines(d.notAttributed));
+  for (const [label, side] of [['serveur', d.server], ['navigateur', d.browser]] as const) {
+    if (side?.files) out.push(`  ${label.padEnd(11)} ${rate(side.exercisedShare).padStart(8)} · ${side.files} fichiers · ${side.lines} lignes · ${side.byStep} par un pas`);
+  }
+  if (d.byDirectory?.length) out.push('Par dossier');
+  for (const x of d.byDirectory ?? []) out.push(`  ${rate(d.measure ? null : x.exercisedShare).padStart(8)}  ${x.dir} · ${x.files} fichiers · ${x.lines} lignes · ${x.notAttested} sans exécution attestée`);
+  if (d.mostNotAttested?.length) out.push(`Les ${d.mostNotAttested.length} fichiers aux plus nombreuses lignes sans exécution attestée`);
+  for (const f of d.mostNotAttested ?? []) out.push(`  ${String(f.notAttested).padStart(5)} / ${String(f.lines).padEnd(5)} ${f.file}`);
+  return out;
 }
 
 /** Lignes des pas des parcours actifs qui contiennent un texte. */
@@ -1570,6 +1679,7 @@ async function sql() {
 }
 
 const usage = `ctb up | down | status   base, banc, API, applications et écran
+ctb status --wait-ready [--timeout <s>]   rend la main quand le banc et les applications répondent (120 s au plus par défaut) ; code 2 sinon
 ctb --version | config | doctor   version du banc et du schéma ; configuration effective et origine de chaque valeur ; prérequis
 ctb config check <dossier de projet>… [--product <fichier>] [--json]   vérifie les fichiers de projets et d'un produit
 ctb project add <dossier>   inscrit le projet du dossier (bench/contract.json) et lance son application
@@ -1609,7 +1719,7 @@ ctb hurl [<parcours[@compte]>] --check <fichier.hurl | -> [--project <nom>] [--v
 ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--title <titre>] [--vars '<json>'] [--nature nominal|other] [--intent "…"] [--exclusive | --group <nom>] [--by <acteur>] [--reason "..."] [--propose-only]   injecte et active un parcours Hurl en 1 étape ; --unit : unité d'un nouveau parcours
 ctb accept <run_id...> [--journey <parcours...>] [--project <nom>] --by "<acteur>" --reason "<raison>"   accepte en lot les runs en écart sans défaut d'affichage
 ctb run <rejeu> [--json]   détail d'un rejeu : pas, échec et son arbre, écarts par pas, défauts d'affichage
-ctb coverage <fichier> [--project <nom>] [--lines <n | a-b>] [--json]   lignes non couvertes d'un fichier, par fonction ; --lines : parcours qui les exécutent
+ctb coverage [<fichier>] [--project <nom>] [--lines <n | a-b>] [--json]   sans fichier : résumé du projet ; avec : lignes non couvertes par fonction ; --lines : parcours qui les exécutent
 ctb search "<texte>" [--project <nom>] [--json]   lignes des pas des parcours actifs qui contiennent le texte
 ctb texts [--project <nom>] [--out <dossier>] [--json]   texte de tous les parcours actifs ; --out : un fichier par parcours
 ctb display-rules [--project <nom>] [--json]  règles d'affichage en vigueur pour le projet, avec leurs valeurs et exceptions

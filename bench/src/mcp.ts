@@ -16,7 +16,7 @@ import * as proposals from './proposals.ts';
 import * as concurrency from './concurrency.ts';
 import { fileView } from './concurrency-file.ts';
 import { products } from './products.ts';
-import { coverage, deviationDetail, listJourneys, query } from './readings.ts';
+import { coverage, coverageDigest, deviationDetail, listJourneys, query } from './readings.ts';
 import { natures } from './journey-description.ts';
 import { coverageLines } from './coverage-lines.ts';
 import { runReading } from './run-reading.ts';
@@ -642,8 +642,14 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
 
   register(
     'coverage_read',
-    { title: 'Couverture', description: 'Part de l\'application exercée par les références actives, fonctions par parcours, code modifié non exercé au dernier changement. Aucun argument.', inputSchema: {} },
-    guarded((a: any) => coverage(bench.pick(a.project))),
+    {
+      title: 'Couverture',
+      description:
+        'Part de l\'application exercée par les références actives, par côté, fonctions par parcours, code modifié non exercé au dernier changement ; notAttributed : scripts aux lignes non rattachables et fichiers concernés, sans taux. ' +
+        'summary: true : taux global, par côté, par dossier et les 20 fichiers aux plus nombreuses lignes sans exécution attestée. Arguments : summary (facultatif).',
+      inputSchema: { summary: z.boolean().optional() },
+    },
+    guarded((a: any) => (a.summary ? coverageDigest(bench.pick(a.project)) : coverage(bench.pick(a.project)))),
   );
 
   register(

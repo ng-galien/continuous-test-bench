@@ -118,6 +118,11 @@ compilée avant la jonction du banc (application lancée avec `--inspect`, ou ba
 connue que par son appel : aucune de ses lignes n'est attestée, et un changement dans son étendue fait rejouer les
 parcours qui l'ont appelée. Relancer l'application avec `--inspect-wait` rend l'attestation à la ligne.
 
+Un module serveur dont le texte exécuté diffère du fichier (transpilé par `tsx`, types retirés) se lit par sa carte de
+sources, en ligne ou voisine, au démarrage comme aux pas, paquets du dépôt résolus par lien compris. Un module qui ne s'y
+rattache pas n'a pas son texte transpilé enregistré comme couverture du fichier : `serverLoaded.unmapped` donne son
+chemin et la raison.
+
 ## Chargement et inscription
 
 Le banc vérifie le contrat d'un projet chaque fois qu'il le charge, et `ctb project add` avant de l'inscrire ; les règles et

@@ -165,10 +165,13 @@ Le rejeu parallèle (`replay.parallel`, 4 par défaut) garantit des résultats d
 ### Trouver quoi couvrir
 
 ```sh
+ctb coverage [--project <projet>]                                 # résumé : global, par côté, par dossier, 20 fichiers les moins couverts
 ctb coverage <fichier> [--project <projet>] [--lines <n | a-b>]   # plages non couvertes d'un fichier, par fonction
 ctb search "<texte>" [--project <projet>]                         # lignes des parcours actifs qui contiennent le texte
 ctb texts [--project <projet>] [--out <dossier>]                  # texte de tous les parcours actifs
 ```
+
+Sans fichier, `ctb coverage` résume le projet (outil **`coverage_read`** avec `summary: true`). Un script du navigateur servi sans carte de sources, ou un script serveur reçu différent du disque sans carte, rend ses lignes non rattachables : `ctb coverage`, `coverage_read` et `ctb status` le nomment avec sa raison, et les fichiers concernés sortent des taux.
 
 `ctb coverage` (outil MCP **`coverage_lines`**) lit les mêmes captures que `coverage_read` et rend, pour un fichier, les plages de lignes sans exécution attestée et celles exécutées au démarrage seulement, chacune avec sa fonction englobante ; avec `--lines`, les parcours qui exécutent ces lignes et leurs pas.
 

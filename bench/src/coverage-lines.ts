@@ -2,6 +2,7 @@ import type { Project } from './project.ts';
 import { BenchError } from './common.ts';
 import { fileCoverage, type LineHit } from './source-coverage.ts';
 import { functionIndex, innermostFunction } from './sources.ts';
+import { unattributedOf, unattributedReason } from './readings.ts';
 
 type Reading = Pick<Project, 'pool' | 'contract' | 'sources'>;
 
@@ -93,9 +94,12 @@ export async function coverageLines(b: Reading, file: string, lines?: string) {
   const functionOf = (line: number) => innermostFunction(index, line)?.name ?? null;
   const significant = [...new Set([...missed, ...startup, ...Object.keys(hits).map(Number)])];
   const within = (r: LineRange) => !range || (r.to >= range.from && r.from <= range.to);
+  const unattributed = await unattributedOf(b.pool, b.contract);
+  const notAttributed = unattributedReason(unattributed, { file: path, side: fc.side, byStep: counts.byStep });
   return {
     file: path,
     side: fc.side,
+    ...(notAttributed ? { notAttributed, notAttributedScripts: fc.side === 'server' ? unattributed.server.filter((x) => x.file === path) : unattributed.browser } : {}),
     version: fc.head.version,
     lines: counts.lines,
     byStep: counts.byStep,
@@ -109,6 +113,7 @@ export async function coverageLines(b: Reading, file: string, lines?: string) {
     ...(fc.seen?.journeys.length ? { seenAtOtherVersion: { version: fc.seen.version, journeys: fc.seen.journeys } } : {}),
     note:
       'Lignes significatives de la version courante. notAttestedRanges : sans exécution attestée ; startupOnlyRanges : exécutées au démarrage seulement ; function : fonction englobante, null au niveau module. ' +
+      'notAttributed : lignes non rattachables aux pas (scripts dans notAttributedScripts) ; les classes de ce fichier ne valent pas mesure. ' +
       'range.executedBy : parcours dont un pas de la capture de sélection exécute ces lignes. seenAtOtherVersion : parcours dont la référence a vu une autre version du fichier ; leurs lignes ne comptent pas ici.',
   };
 }

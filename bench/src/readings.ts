@@ -96,27 +96,109 @@ export async function serverLoadedOf(pool: Reading['pool'], project: { id: numbe
   return row?.loaded ?? null;
 }
 
+/** Scripts non rattachables d'un projet publiés par le banc : serveur (fichier, raison), navigateur (adresse, raison). */
+export type Unattributed = { server: { file: string; reason: string }[]; browser: { url: string; reason: string }[] };
+
+export async function unattributedOf(pool: Reading['pool'], project: { name: string }): Promise<Unattributed> {
+  const row = await one<{ server: Record<string, string> | null; browser: { url: string; reason: string }[] | null }>(
+    pool,
+    `select e->'serverLoaded'->'unmapped' as server, e->'unmappedBrowser' as browser
+       from bench_state b cross join lateral jsonb_array_elements(b.projects) e where b.id = 1 and e->>'project' = $1`,
+    [project.name],
+  ).catch(() => undefined);
+  return {
+    server: Object.entries(row?.server ?? {}).map(([file, reason]) => ({ file, reason })).sort((a, b) => a.file.localeCompare(b.file)),
+    browser: (row?.browser ?? []).map(({ url, reason }) => ({ url, reason })),
+  };
+}
+
+/**
+ * Raison pour laquelle les lignes d'un fichier ne se rattachent pas aux pas, ou null : script serveur reçu différent du
+ * disque sans carte ; fichier du navigateur sans ligne par un pas quand des scripts du navigateur sont servis sans carte.
+ */
+export function unattributedReason(u: Unattributed, file: { file: string; side: string; byStep: number }): string | null {
+  if (file.side === 'server') return u.server.find((x) => x.file === file.file)?.reason ?? null;
+  return u.browser.length && file.byStep === 0 ? `${u.browser.length} script${u.browser.length > 1 ? 's' : ''} du navigateur ${u.browser[0].reason}` : null;
+}
+
+/** Résumé des scripts non rattachables pour une lecture : nombre de fichiers concernés, scripts et raisons ; null sans aucun. */
+export function unattributedSummary(u: Unattributed, concerned: string[]) {
+  if (!u.server.length && !u.browser.length) return null;
+  return {
+    files: concerned.length,
+    note: `${concerned.length} fichier(s) aux lignes non rattachables, sans taux : leurs lignes ne comptent dans aucune part.`,
+    ...(u.browser.length ? { browserScripts: u.browser } : {}),
+    ...(u.server.length ? { serverScripts: u.server } : {}),
+  };
+}
+
+type CountedFile = { file: string; lines: number; byStep: number; startupOnly: number; notAttested: number };
+
+/** Résumé de couverture : par dossier, puis les fichiers au plus grand nombre de lignes sans exécution attestée. */
+export function coverageSummary(files: CountedFile[], top = 20) {
+  const dirs = new Map<string, { dir: string; files: number; lines: number; byStep: number; exercised: number; notAttested: number }>();
+  for (const f of files) {
+    const dir = f.file.includes('/') ? f.file.slice(0, f.file.lastIndexOf('/')) : '.';
+    const d = dirs.get(dir) ?? { dir, files: 0, lines: 0, byStep: 0, exercised: 0, notAttested: 0 };
+    d.files++;
+    d.lines += f.lines;
+    d.byStep += f.byStep;
+    d.exercised += f.byStep + f.startupOnly;
+    d.notAttested += f.notAttested;
+    dirs.set(dir, d);
+  }
+  return {
+    byDirectory: [...dirs.values()].sort((a, b) => a.dir.localeCompare(b.dir)).map(({ exercised, ...d }) => ({ ...d, exercisedShare: share(exercised, d.lines) })),
+    mostNotAttested: [...files].filter((f) => f.notAttested > 0).sort((a, b) => b.notAttested - a.notAttested || a.file.localeCompare(b.file)).slice(0, top)
+      .map((f) => ({ file: f.file, notAttested: f.notAttested, lines: f.lines, exercisedShare: share(f.byStep + f.startupOnly, f.lines) })),
+  };
+}
+
 export async function coverage(b: Reading) {
   const map = await coverageMap(b);
+  const unattributed = await unattributedOf(b.pool, b.contract);
+  const reasons = new Map(map.files.flatMap((f) => {
+    const r = unattributedReason(unattributed, f);
+    return r ? [[f.file, r] as const] : [];
+  }));
   const pending = await pendingCoverage(b, new Map(map.files.map((f) => [f.file, f.byStep])));
-  const sum = (k: 'lines' | 'byStep' | 'startupOnly' | 'notAttested') => map.files.reduce((n, f) => n + f[k], 0);
+  const counted = map.files.filter((f) => !reasons.has(f.file));
+  const sum = (k: 'lines' | 'byStep' | 'startupOnly' | 'notAttested') => counted.reduce((n, f) => n + f[k], 0);
   const undetailed = map.withoutDetail.length > 0;
-  return {
+  const notAttributed = unattributedSummary(unattributed, [...reasons.keys()]);
+  const bySide = (side: string) => {
+    const fs = counted.filter((f) => f.side === side);
+    const lines = fs.reduce((n, f) => n + f.lines, 0);
+    return { files: fs.length, lines, byStep: fs.reduce((n, f) => n + f.byStep, 0), exercisedShare: undetailed ? null : share(fs.reduce((n, f) => n + f.byStep + f.startupOnly, 0), lines) };
+  };
+  const head = {
     // Mesure sans détail : la part serait fausse ; elle n'est pas donnée tant que l'application n'a pas redémarré.
     ...(undetailed ? { measure: `${lateJoinNote} : ${map.withoutDetail.length} fichier(s) mesurés sans détail de blocs par une capture de référence`, withoutDetail: map.withoutDetail } : {}),
-    exercisedShare: undetailed ? null : map.exercisedShare,
+    ...(notAttributed ? { notAttributed } : {}),
+    exercisedShare: undetailed ? null : share(sum('byStep') + sum('startupOnly'), sum('lines')),
     byStepShare: undetailed ? null : share(sum('byStep'), sum('lines')),
+    server: bySide('server'),
+    browser: bySide('browser'),
     lines: sum('lines'),
     byStep: sum('byStep'),
     startupOnly: sum('startupOnly'),
     notAttested: sum('notAttested'),
-    files: map.files.map(({ file, lines, exercised, byStep, startupOnly, notAttested }) => ({ file, lines, exercised, byStep, startupOnly, notAttested })),
+  };
+  return {
+    ...head,
+    files: map.files.map(({ file, side, lines, exercised, byStep, startupOnly, notAttested }) => ({ file, side, lines, exercised, byStep, startupOnly, notAttested, ...(reasons.has(file) ? { notAttributed: reasons.get(file) } : {}) })),
     otherFiles: map.otherFiles,
     journeys: map.journeys,
     lastUncovered: map.lastUncovered,
     ...(pending.length ? { pendingProposals: pending } : {}),
     note: (pending.length ? 'pendingProposals : couverture des exécutions en attente de validation (proposition N), au-delà de celle des références ; elle compte une fois la proposition validée. ' : '') + 'Version vue par une référence : celle de son dernier passage propre, l\'enregistrement validé puis chaque rejeu sans écart (vue reference_seen_source). Chaque ligne significative d\'un script, à la version courante, est dans une classe : byStep, exécutée par un pas de ces passages ; startupOnly, niveau module d\'un script serveur que le processus observé a chargé à cette version, sans exécution par un pas ; notAttested, ni l\'un ni l\'autre. Le corps d\'une fonction appelée au chargement d\'un script serveur n\'est pas mesuré tant que l\'inspecteur se joint après le démarrage de l\'application : il est notAttested même s\'il a été exécuté. Part exercée (exercisedShare) : byStep et startupOnly ; byStepShare : byStep seul. Les autres fichiers (feuilles de style, schéma SQL) sont dans otherFiles.',
   };
+}
+
+/** Couverture résumée : taux global, par côté, par dossier, et les fichiers aux plus nombreuses lignes sans exécution attestée. */
+export async function coverageDigest(b: Reading) {
+  const { files, otherFiles, journeys, lastUncovered, pendingProposals, note, ...head } = await coverage(b);
+  return { ...head, ...coverageSummary(files.filter((f) => !f.notAttributed)) };
 }
 
 export async function coverageMap(b: Reading) {
