@@ -233,8 +233,15 @@ s'authentifie comme pour un parcours HTTP, une fois par rejeu, et la page n'est 
 Son compte se lit partout où le pas est montré : `ctb journey`, `ctb run`, la vue en direct, la fiche du parcours et la
 trace du rejeu (nom du span et attribut `enduser.id`).
 
-Le compte `as` doit être déclaré dans `bench/accounts.json` et différent de celui du parcours. L'enregistrement le refuse
-sinon, et `ctb config check` le signale en faute pour les parcours en base, quand la base du banc est en marche. La
+Le compte `as` peut aussi être celui du parcours : `# compte : alice` dans un parcours d'alice joue la requête par le
+client HTTP à côté de la page, sous la session HTTP d'alice ; c'est la forme d'une remise en état que l'écran n'offre pas
+(supprimer par l'API la suggestion qu'alice a envoyée par l'écran). Dans un parcours de navigateur, le texte nomme
+toujours son compte en tête, celui du parcours compris. Un parcours HTTP accepte de même un pas sous un autre compte
+déclaré : un texte `# compte : carole` dans la session d'un administrateur joue le refus 403 d'un membre au milieu du
+parcours, avec `"as": "carole"`.
+
+Le compte `as` doit être déclaré dans `bench/accounts.json`. L'enregistrement le refuse sinon, et `ctb config check` le
+signale en faute pour les parcours en base, quand la base du banc est en marche. La
 sélection par les sources ne change pas : la couverture serveur du pas compte dans celle du parcours. La concurrence non
 plus : la déclaration reste celle du fichier du produit. `ctb config check` avertit un parcours à pas `as` qui reste
 `"parallel"` sans groupe, et `ctb concurrency <parcours>` nomme ces comptes.

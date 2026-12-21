@@ -27,7 +27,7 @@ test('un pas HTTP sous un autre compte : forme enregistrée, description et text
   assert.equal(text.split('\n')[1], '2. Partager en direct (POST /api/live-share) · compte dora');
 });
 
-test('config check refuse un compte non déclaré ou celui du parcours, et avertit un parcours parallèle sans groupe', () => {
+test('config check refuse un compte non déclaré, accepte celui du parcours, et avertit un parcours parallèle sans groupe', () => {
   const journey = { name: 'player-partage-suivi@eve', account: 'eve', actions, exclusive: false, group: null };
   assert.deepEqual(checkJourneyAccounts([journey], ['eve', 'dora']), {
     faults: [],
@@ -36,7 +36,8 @@ test('config check refuse un compte non déclaré ou celui du parcours, et avert
   assert.deepEqual(checkJourneyAccounts([{ ...journey, group: 'partage' }], ['eve', 'dora']).warnings, []);
   assert.deepEqual(checkJourneyAccounts([{ ...journey, exclusive: true }], ['eve']).faults, ['player-partage-suivi@eve : pas 2 : compte dora absent du fichier des comptes (eve)']);
   const same = [{ ...journey, exclusive: true, actions: [{ ...share, as: 'eve' }] }];
-  assert.deepEqual(checkJourneyAccounts(same, ['eve', 'dora']).faults, ['player-partage-suivi@eve : pas 1 : eve est le compte du parcours ; un pas « as » part sous un autre compte']);
+  assert.deepEqual(checkJourneyAccounts(same, ['eve', 'dora']), { faults: [], warnings: [] });
+  assert.deepEqual(checkJourneyAccounts([{ ...same[0]!, exclusive: false }], ['eve', 'dora']).warnings, [], 'un pas sous le compte du parcours ne croise pas un autre compte');
 });
 
 test('au rejeu, le pas sous dora part par un client HTTP avec la session de dora ; les pas de navigateur restent sur la page', async (t) => {
@@ -79,7 +80,7 @@ test('au rejeu, le pas sous dora part par un client HTTP avec la session de dora
   assert.equal((await drivers.of(step)).runner, aside.runner, 'un seul client par rejeu');
 });
 
-test('en session de navigateur, un texte Hurl part sous un autre compte déclaré nommé en tête, jamais celui du parcours', async (t) => {
+test('un texte Hurl part sous un compte déclaré nommé en tête : en navigateur celui du parcours compris, en HTTP un autre que celui de la session', async (t) => {
   const { actHurl } = await import('../src/sessions.ts');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-as-session-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -90,7 +91,13 @@ test('en session de navigateur, un texte Hurl part sous un autre compte déclar�
   const s = { kind: 'browser', account: 'eve', values: {}, steps: [] };
   const b = { id: 1, name: 'hub', contract, pool: { query: async () => ({ rows: [] }) }, sessions: new Map([['s1', s]]), accountSessions: new Map(), server: { pid: null }, shared: { projects: new Map() } } as any;
   const text = (account: string | null) => `${account ? `# compte : ${account}\n\n` : ''}# Partager en direct\nPOST ${origin}/api/live-share\nHTTP 200\n`;
-  await assert.rejects(actHurl(b, 's1', text(null)), /une requête HTTP part sous un autre compte déclaré du projet ; le texte commence par « # compte : <nom> »/);
-  await assert.rejects(actHurl(b, 's1', text('eve')), /eve est le compte du parcours/);
+  await assert.rejects(actHurl(b, 's1', text(null)), /une requête HTTP part sous un compte déclaré du projet, celui du parcours compris ; le texte commence par « # compte : <nom> »/);
   await assert.rejects(actHurl(b, 's1', text('zoe')), /Texte refusé, aucun pas joué : .*zoe/);
+  // Le compte du parcours est accepté : le texte va jusqu'à la vérification de ses variables, sous la session d'eve.
+  const unknownVariable = (account: string) => `# compte : ${account}\n\n# Supprimer\nDELETE ${origin}/api/suggestions/{{inconnue}}\nHTTP 204\n`;
+  await assert.rejects(actHurl(b, 's1', unknownVariable('eve')), /variable inconnue \{\{inconnue\}\}/);
+  // Parcours HTTP d'un administrateur : un pas sous un autre compte déclaré est accepté, le compte inconnu refusé.
+  b.sessions.set('s2', { kind: 'http', account: 'eve', values: {}, steps: [] });
+  await assert.rejects(actHurl(b, 's2', unknownVariable('dora')), /variable inconnue \{\{inconnue\}\}/);
+  await assert.rejects(actHurl(b, 's2', text('zoe')), /Texte refusé, aucun pas joué : .*zoe/);
 });
