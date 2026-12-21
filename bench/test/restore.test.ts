@@ -85,6 +85,28 @@ test('une remise en état déclarée à la proposition est refusée avec les num
   );
 });
 
+test('une remise en état est acceptée quand ses gestes sont ceux de la référence active, quel que soit l’ordre de leurs clés ou leur position', () => {
+  const previous = {
+    actions: [{ goto: '/' }, { click: { name: '4 stars', role: 'radio' } }, { click: { name: 'Mettre à jour', role: 'button' } }, { click: { name: '5 stars', role: 'radio' } }, { click: { name: 'Mettre à jour', role: 'button' } }],
+    restore: 2,
+  } as JourneyDefinition;
+  const longer = [
+    { goto: '/play/sudoku' },
+    { click: { role: 'button', name: 'Menu' } },
+    { click: { role: 'link', name: 'Noter' } },
+    { click: { role: 'radio', name: '4 stars' } },
+    { click: { role: 'button', name: 'Mettre à jour' } },
+    { click: { role: 'radio', name: '5 stars' } },
+    { click: { role: 'button', name: 'Mettre à jour' } },
+  ] as JourneyDefinition['actions'];
+  assert.equal(restoreAtProposal(2, longer, previous), null, 'déclarée, pas 6 à 7 contre 4 à 5');
+  assert.equal(inheritedRestoreRefusal(longer, previous, 'session ouverte'), null, 'héritée');
+  const other = [...longer.slice(0, 5), { click: { role: 'radio', name: '3 stars' } }, longer[6]] as JourneyDefinition['actions'];
+  assert.match(restoreAtProposal(2, other, previous)!, /^Remise en état refusée/, 'gestes différents');
+  assert.match(restoreAtProposal(7, longer, previous)!, /les prend tous/);
+  assert.match(restoreAtProposal(8, longer, previous)!, /dépasse ses pas/);
+});
+
 test('une remise en état héritée est contrôlée comme une déclarée : mêmes gestes, sinon refus avec les numéros et la demande de la redéclarer', () => {
   const remettre = { click: { role: 'button', name: 'Remettre en français' } };
   const previous = { actions: [{ goto: '/a' }, { goto: '/b' }, remettre], restore: 1 } as JourneyDefinition;

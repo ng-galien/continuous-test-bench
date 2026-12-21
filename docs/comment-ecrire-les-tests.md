@@ -206,6 +206,50 @@ Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s
 
 ---
 
+## Rappel — Pas HTTP sous un autre compte dans un parcours de navigateur
+
+- Un second compte agit pendant que la page du parcours reste ouverte : l'admin partage un jeu, le spectateur le voit apparaître.
+- Le pas s'écrit en texte Hurl, dans le champ `hurl` de `session_act`, jamais dans `action`.
+- La première ligne est `# compte : <nom>`, un compte déclaré du projet (celui du parcours compris). Sans elle, le texte est refusé.
+- La ligne `# …` juste au-dessus d'une requête donne le libellé du pas. Chaque requête devient un pas `as`.
+- Le cookie ou le jeton du compte est ajouté par le banc. Ne l'écrivez pas.
+- Une capture (`[Captures]`) devient une variable du parcours : `{{live_id}}` dans un texte Hurl suivant, `${live_id}` dans une action de navigateur.
+
+Exemple tiré de `vue-en-direct-spectateur@bob` (token-hub). Bob est sur l'accueil ; l'admin relance le partage :
+
+```json
+{"session": "<session>", "hurl": "# compte : admin\n\n# L'admin relance le partage\nPOST http://127.0.0.1:4466/api/live\n{\"slug\": \"sudoku\", \"target_type\": \"community\", \"target_id\": \"comm-alpha\"}\nHTTP 200\n[Captures]\nlive_id: jsonpath \"$.id\""}
+```
+
+Le texte Hurl, lisible :
+
+```hurl
+# compte : admin
+
+# L'admin relance le partage
+POST http://127.0.0.1:4466/api/live
+{"slug": "sudoku", "target_type": "community", "target_id": "comm-alpha"}
+HTTP 200
+[Captures]
+live_id: jsonpath "$.id"
+```
+
+Bob ouvre ensuite le partage dans sa page (`{"goto": "/watch/${live_id}"}`), puis l'admin l'arrête :
+
+```hurl
+# compte : admin
+
+# L'admin arrête le partage
+DELETE http://127.0.0.1:4466/api/live/{{live_id}}
+HTTP 200
+[Asserts]
+jsonpath "$.ok" == true
+```
+
+`ctb journey vue-en-direct-spectateur@bob --project token-hub` montre ces pas : « L'admin relance le partage (POST /api/live) · compte admin ».
+
+---
+
 ## Rappel — État global du serveur
 
 - Certains réglages sont globaux et le parcours ne peut pas les isoler : sans compte, ou diffusés à toutes les pages ouvertes (langue, thème, position d'une barre). Pendant qu'un parcours les change, les autres parcours voient l'état changé.

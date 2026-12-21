@@ -251,7 +251,11 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         'la réponse résume chaque pas enregistré (recorded) et donne le détail du dernier (last). ' +
         'Parcours HTTP : hurl, un texte Hurl ; ses requêtes sont jouées et ajoutées à la session, puis toute la session est rejouée avec des variables neuves ; ' +
         'la réponse rend chaque pas (statut, corps, captured), les valeurs liées d\'elles-mêmes (bound) et text, le parcours complété des assertions déduites : exacte (==), liée (== {{variable}}), de forme (isInteger, isIsoDate, isUuid, matches). ' +
-        'Corrigez text puis passez-le à session_propose. Arguments : session, et action, actions ou hurl.',
+        'Corrigez text puis passez-le à session_propose. ' +
+        'Parcours de navigateur, requête jouée par un autre compte pendant que la page reste ouverte : hurl commençant par « # compte : <nom> » (compte déclaré du projet), ' +
+        'une ligne « # libellé » au-dessus de chaque requête ; chaque requête devient un pas as, le cookie ou le jeton du compte est ajouté par le banc, une capture devient une variable du parcours. ' +
+        'Exemple : {"session": "…", "hurl": "# compte : admin\\n\\n# L\'admin arrête le partage\\nDELETE <origine du projet>/api/live/{{live_id}}\\nHTTP 200"}. ' +
+        'Arguments : session, et action, actions ou hurl.',
       inputSchema: {
         session: z.string(),
         action: actionOrText.optional(),
