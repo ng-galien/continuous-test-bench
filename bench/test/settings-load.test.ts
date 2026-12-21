@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { loadInvariants, loadProject, loadRules, ports } from '../src/config.ts';
+import { createRulesLoader, loadInvariants, loadProject, loadRules, ports } from '../src/config.ts';
 import { loadSecrets } from '../src/http.ts';
 import { checkContract } from '../src/settings/contract.ts';
 import { initProject } from '../src/settings/init.ts';
@@ -104,4 +104,28 @@ test('secrets du moteur par readSecrets : fichier invalide nommé, environnement
 test('le test projeté lit les secrets sous le préfixe de readSecrets', () => {
   const runtime = fs.readFileSync(path.join(repo, 'bench/bin/browser-projection-runtime.ts'), 'utf8');
   assert.ok(runtime.includes(`process.env['${secretEnvPrefix}' + name]`));
+});
+
+test('createRulesLoader recharge bench/rules.json dès que mtimeMs change et garde la dernière version valide si invalide', () => {
+  const dir = project('theta');
+  const c = loadProject(dir);
+  const rulesPath = c.rules;
+  const getRules = createRulesLoader(c);
+  const initial = getRules();
+  assert.equal(getRules(), initial); // même référence tant que mtimeMs ne bouge pas
+
+  // Modification sur disque avec nouveau mtimeMs
+  const updated = { ...initial, volatile: [...(initial.volatile || []), { name: 'jeton-test', pattern: 'tok_[0-9]+', measures: ['network'] }] };
+  fs.writeFileSync(rulesPath, JSON.stringify(updated, null, 2));
+  const future = new Date(Date.now() + 2000);
+  fs.utimesSync(rulesPath, future, future);
+  const reloaded = getRules();
+  assert.notEqual(reloaded, initial);
+  assert.ok(reloaded.volatile.some((r) => r.name === 'jeton-test'));
+
+  // Fichier temporairement invalide pendant une édition : conserve la dernière version valide
+  fs.writeFileSync(rulesPath, '{ json casse');
+  const later = new Date(Date.now() + 4000);
+  fs.utimesSync(rulesPath, later, later);
+  assert.equal(getRules(), reloaded);
 });

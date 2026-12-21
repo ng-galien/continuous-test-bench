@@ -9,7 +9,8 @@ import { readings } from './journey-description.ts';
 type Reading = Pick<Project, 'id' | 'pool' | 'contract' | 'sources'>;
 
 /** Parcours d'un projet : référence active, rejeux, et description (nature, phrase, pas lisibles avec leur écran). */
-export async function listJourneys(b: Reading) {
+/** Parcours d'un projet ; avec `activeOnly`, seulement ceux qui ont une référence active (ni retirés ni encore à valider). */
+export async function listJourneys(b: Reading, activeOnly = false) {
   const rows = await all<{ id: number; unit_id: number; name: string }>(
     b.pool,
     `select j.id, j.unit_id, j.name, j.account, j.title, jsonb_array_length(j.definition->'actions') as steps, r.id as reference, r.created_at as reference_since,
@@ -22,8 +23,8 @@ export async function listJourneys(b: Reading) {
                              from run x where x.journey_id = j.id and x.finished_at is not null and x.outcome is distinct from 'interrupted') x
        left join validation v on v.id = r.validation_id
        left join capture c on c.id = r.selection_capture_id
-       left join run on run.capture_id = c.id where j.project_id = $1 order by j.name`,
-    [b.id],
+       left join run on run.capture_id = c.id where j.project_id = $1 and (not $2::boolean or r.id is not null) order by j.name`,
+    [b.id, activeOnly],
   );
   const described = await readings(b.pool, rows.map((r) => r.id));
   return rows.map(({ id, ...r }) => ({ ...r, ...(described.get(id) ?? { nature: 'other' as const, intent: null, walkthrough: [] }) }));

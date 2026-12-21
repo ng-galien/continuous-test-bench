@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
 import * as acorn from 'acorn';
 import * as walk from 'acorn-walk';
@@ -242,18 +243,24 @@ function braceLanguageFunctionIndex(source: string): FunctionSpan[] {
   return spans.sort((a, b) => a.start - b.start);
 }
 
-export function functionIndex(source: string, filePath?: string): FunctionSpan[] {
-  if (filePath && braceLanguageExt.test(filePath)) return braceLanguageFunctionIndex(source);
-  let ast: acorn.Node;
-  try {
-    ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true, allowHashBang: true });
-  } catch {
+/** Arbre d'un source JavaScript ou TypeScript (types effacés, positions conservées) ; null s'il ne se lit pas. */
+function parseFunctions(source: string, filePath?: string): acorn.Node | null {
+  const untyped = filePath && typeScriptExt.test(filePath) ? linesWithoutTypes(source) : null;
+  const text = untyped ? untyped.join('\n') : source;
+  for (const sourceType of ['module', 'script'] as const) {
     try {
-      ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', locations: true, allowHashBang: true });
+      return acorn.parse(text, { ecmaVersion: 'latest', sourceType, locations: true, allowHashBang: true });
     } catch {
-      return [];
+      /* essai suivant */
     }
   }
+  return null;
+}
+
+export function functionIndex(source: string, filePath?: string): FunctionSpan[] {
+  if (filePath && braceLanguageExt.test(filePath)) return braceLanguageFunctionIndex(source);
+  const ast = parseFunctions(source, filePath);
+  if (!ast) return [];
   const spans: FunctionSpan[] = [];
   const nameOf = (node: any, ancestors: any[]): string => {
     if (node.id?.name) return node.id.name;
@@ -269,6 +276,25 @@ export function functionIndex(source: string, filePath?: string): FunctionSpan[]
     },
   });
   return spans.sort((a, b) => a.start - b.start);
+}
+
+/** Signature d'une fonction : de sa première ligne (nom de méthode compris) à la ligne où commence son corps. */
+export type FunctionSignature = { start: number; body: number; end: number };
+
+/** Signatures des fonctions d'un source JavaScript ou TypeScript ; aucune pour Java, Kotlin, Dart ou un source illisible. */
+export function functionSignatures(source: string, filePath?: string): FunctionSignature[] {
+  if (filePath && braceLanguageExt.test(filePath)) return [];
+  const ast = parseFunctions(source, filePath);
+  if (!ast) return [];
+  const out: FunctionSignature[] = [];
+  walk.ancestor(ast, {
+    Function(node: any, _state: unknown, ancestors: any[]) {
+      const parent = ancestors[ancestors.length - 2];
+      const named = parent && (parent.type === 'MethodDefinition' || (parent.type === 'Property' && (parent.method || parent.kind !== 'init'))) ? parent : node;
+      out.push({ start: Math.min(named.loc.start.line, node.loc.start.line), body: node.body.loc.start.line, end: node.loc.end.line });
+    },
+  });
+  return out.sort((a, b) => a.start - b.start);
 }
 
 export function innermostFunction(index: FunctionSpan[], line: number): FunctionSpan | undefined {
@@ -370,13 +396,34 @@ function braceNonExecutableLines(all: string[]): Set<number> {
   return skip;
 }
 
+const typeScriptExt = /\.(?:ts|tsx|mts|cts)$/i;
+
+/** Lignes d'un source TypeScript une fois les types effacés, numéros conservés ; null si le retrait échoue (enum, namespace, JSX, source invalide). */
+function linesWithoutTypes(source: string): string[] | null {
+  const emit = process.emitWarning;
+  process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
+    const type = typeof rest[0] === 'string' ? rest[0] : (rest[0] as { type?: string } | undefined)?.type;
+    if (type !== 'ExperimentalWarning') emit.call(process, warning, ...(rest as []));
+  }) as typeof process.emitWarning;
+  try {
+    return stripTypeScriptTypes(source).split('\n');
+  } catch {
+    return null;
+  } finally {
+    process.emitWarning = emit;
+  }
+}
+
 export function significantLines(source: string, lines: number[], filePath?: string): number[] {
   const all = source.split('\n');
   if (filePath && braceLanguageExt.test(filePath)) {
     const skip = braceNonExecutableLines(all);
     return lines.filter((l) => l >= 1 && l <= all.length && !skip.has(l));
   }
-  return lines.filter((l) => l >= 1 && l <= all.length && !insignificant.test(all[l - 1]));
+  const kept = lines.filter((l) => l >= 1 && l <= all.length && !insignificant.test(all[l - 1]));
+  const untyped = filePath && typeScriptExt.test(filePath) ? linesWithoutTypes(source) : null;
+  if (!untyped || untyped.length !== all.length) return kept;
+  return kept.filter((l) => !/^[\s,;]*$/.test(untyped[l - 1]));
 }
 
 /** Lignes inchangées d'une version à l'autre : numéro dans l'ancienne version → numéro dans la nouvelle. */

@@ -52,11 +52,15 @@ type Current = { nature: Nature; intent: string | null; step_labels: (string | n
  * parcours existant garde sa description quand son nombre de pas ne change pas. Une phrase ou des libellés absents
  * reprennent ceux du parcours existant au même nombre de pas.
  */
-export function declaredDescription(input: { nature?: unknown; intent?: unknown; labels?: unknown }, existing: Current | null, steps: number): Description {
+export function declaredDescription(input: { nature?: unknown; intent?: unknown; labels?: unknown }, existing: Current | null, steps: number, fallbackLabels?: (string | null)[]): Description {
   const same = existing && existing.steps === steps ? existing : null;
   const nature = input.nature ?? existing?.nature ?? 'other';
   const intent = input.intent ?? existing?.intent ?? null;
-  const labels = input.labels ?? same?.step_labels;
+  const autoLabels =
+    input.labels === undefined && !same && nature === 'nominal' && fallbackLabels?.length === steps
+      ? fallbackLabels
+      : undefined;
+  const labels = input.labels ?? same?.step_labels ?? autoLabels;
   try {
     return checkDescription({ nature, intent, labels }, steps);
   } catch (error) {

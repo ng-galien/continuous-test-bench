@@ -7,13 +7,24 @@ const GLYPH: Record<string, string> = {
 const OTHER = '<circle cx="10" cy="10" r="6.5"/>';
 
 export const KIND_NAME: Record<string, string> = { browser: 'navigateur', http: 'HTTP' };
+export const KIND_LABEL: Record<string, string> = { browser: 'Navigateur', http: 'HTTP' };
+export const KIND_TITLE: Record<string, string> = { browser: 'Parcours Navigateur (Playwright)', http: 'Parcours HTTP' };
 export const KINDS = ['browser', 'http'];
 
 export const kindName = (kind: string) => KIND_NAME[kind] || kind;
+export const kindLabel = (kind: string) => KIND_LABEL[kind] || kind;
 
 export function kindGlyph(kind: string) {
   const name = kindName(kind);
-  return `<span class="kd" role="img" aria-label="${name}"><svg viewBox="0 0 20 20" aria-hidden="true">${GLYPH[kind] || OTHER}</svg></span>`;
+  const tip = KIND_TITLE[kind] || name;
+  return `<span class="kd" role="img" aria-label="${name}" title="${tip}"><svg viewBox="0 0 20 20" aria-hidden="true">${GLYPH[kind] || OTHER}</svg></span>`;
+}
+
+/** Badge neutre (gris ardoise) : icône + libellé unifié « Navigateur » ou « HTTP », jamais coloré en vert/bleu. */
+export function kindTag(kind: string) {
+  const label = kindLabel(kind);
+  const tip = KIND_TITLE[kind] || label;
+  return `<span class="tag kind-tag" title="${tip}">${kindGlyph(kind)}<span>${label}</span></span>`;
 }
 
 /* Compte d'un parcours : un couple parcours@compte se lit par le nom du parcours et l'étiquette de son compte. */

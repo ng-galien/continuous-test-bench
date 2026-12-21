@@ -17,6 +17,7 @@ import {
   listen,
   loadDisplay,
   loadProject,
+  parallelReplays,
   pgEnv,
   ports,
   root,
@@ -25,6 +26,8 @@ import {
   version,
   type Contract,
 } from '../src/config.ts';
+import { splitCouple } from '../src/accounts.ts';
+import { runByAccount } from '../src/selection.ts';
 import { accountLine } from '../src/account-view.ts';
 import { doctor } from '../src/doctor.ts';
 import { probeBench } from '../src/health.ts';
@@ -843,6 +846,15 @@ async function withdrawProposal() {
   print(await withPool((pool) => review.withdraw(pool, id, values.by!)));
 }
 
+/** Retire un parcours de son projet : sa référence active cesse de l'être, son historique reste en base. */
+async function retireCommand() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' }, by: { type: 'string' }, reason: { type: 'string' }, json: { type: 'boolean' } } });
+  if (positionals.length !== 1 || !values.by || !values.reason) throw new UsageError('Usage : ctb retire <parcours[@compte]> [--project <nom>] --by "<nom>" --reason "<raison>"');
+  const res = await callTool('journey_retire', { journey: positionals[0], ...(values.project ? { project: values.project } : {}), agent: values.by, reason: values.reason });
+  if (values.json) return print(res);
+  console.log(`${res.journey} · ${res.project} : retiré (référence ${res.reference} désactivée).`);
+}
+
 const show = (v: unknown) => (v === null || v === undefined ? '(absent)' : typeof v === 'string' ? v : JSON.stringify(v));
 
 async function proposal() {
@@ -1134,27 +1146,34 @@ async function replayCommand() {
   if (r.reply.outcome !== 'clean') process.exitCode = 1;
 }
 
-/** Rejoue chaque parcours à référence active d'un produit, un à la fois ; au plafond de rejeux, attend une place. */
+/** Rejoue chaque parcours à référence active d'un produit en parallèle (sérialisé par @compte) ; au plafond, attend une place. */
 async function replayProduct(name: string, json: boolean) {
   const product = (await withReader((db) => listProducts(db))).find((p) => p.name === name);
   if (!product) throw new UsageError(`Produit inconnu : ${name}.`);
   const journeys = await withReader((db) => manual.productJourneys(db, product.id));
   if (!journeys.length) throw new UsageError(`Aucun parcours à référence active dans le produit ${name}.`);
-  const results: manual.ProductReplay[] = [];
-  for (const j of journeys) {
-    const t0 = Date.now();
-    let r = await replayOnce(j.name, j.project);
-    let said = false;
-    while (r.refused && manual.waitsForPlace(r.refused)) {
-      if (!said && !json) console.error(`${j.name} : ${r.refused} Attente d'une place.`);
-      said = true;
-      await sleep(2000);
-      r = await replayOnce(j.name, j.project);
-    }
-    const result = { journey: j.name, project: j.project, ms: r.ms, waitedMs: said ? Date.now() - t0 - r.ms : 0, reply: r.reply, refused: r.refused };
-    results.push(result);
-    if (!json) console.log(manual.productLine(result));
-  }
+  const results: manual.ProductReplay[] = new Array(journeys.length);
+  const indexed = journeys.map((j, idx) => ({ ...j, idx }));
+  const concurrency = Math.max(1, parallelReplays());
+  await runByAccount(
+    indexed,
+    concurrency,
+    (j) => splitCouple(j.name).account,
+    async (j) => {
+      const t0 = Date.now();
+      let r = await replayOnce(j.name, j.project);
+      let said = false;
+      while (r.refused && manual.waitsForPlace(r.refused)) {
+        if (!said && !json) console.error(`${j.name} : ${r.refused} Attente d'une place.`);
+        said = true;
+        await sleep(1000);
+        r = await replayOnce(j.name, j.project);
+      }
+      const result = { journey: j.name, project: j.project, ms: r.ms, waitedMs: said ? Date.now() - t0 - r.ms : 0, reply: r.reply, refused: r.refused };
+      results[j.idx] = result;
+      if (!json) console.log(manual.productLine(result));
+    },
+  );
   if (json) print({ product: name, results });
   else console.log(manual.productSummary(name, results));
   process.exitCode = manual.exitCodeOf(results);
@@ -1204,9 +1223,60 @@ async function displayCheck() {
  * par l'entrée standard et les secrets du projet par un tube (--secrets-file /dev/fd/3), ni sur le disque ni dans les arguments.
  */
 async function hurlText() {
-  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' }, run: { type: 'boolean' } } });
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      project: { type: 'string' },
+      run: { type: 'boolean' },
+      apply: { type: 'boolean' },
+      unit: { type: 'string' },
+      title: { type: 'string' },
+      vars: { type: 'string' },
+      nature: { type: 'string' },
+      intent: { type: 'string' },
+      by: { type: 'string' },
+      reason: { type: 'string' },
+      'propose-only': { type: 'boolean' },
+      json: { type: 'boolean' },
+    },
+  });
   const target = positionals[0];
-  if (!target) throw new UsageError('Usage : ctb hurl <parcours@compte | proposition> [--project <nom>] [--run]');
+  if (!target) {
+    throw new UsageError(
+      'Usage : ctb hurl <parcours@compte | proposition> [--project <nom>] [--run]\n' +
+        '        ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--title <titre>] [--vars \'<json>\'] [--nature nominal|other] [--intent "..."] [--by <acteur>] [--reason "..."] [--propose-only]',
+    );
+  }
+  if (values.apply) {
+    const src = positionals[1];
+    const hurl = !src || src === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(src, 'utf8');
+    let variables: Record<string, { kind: 'unique'; prefix: string }> | undefined;
+    if (values.vars) {
+      try {
+        variables = JSON.parse(values.vars);
+      } catch (e) {
+        throw new UsageError(`--vars : JSON invalide : ${(e as Error).message}`);
+      }
+    }
+    const res = await callTool('hurl_apply', {
+      ...(values.project ? { project: values.project } : {}),
+      journey: target,
+      hurl,
+      agent: values.by || process.env.USER || 'cli',
+      ...(values.reason ? { reason: values.reason } : {}),
+      ...(values.unit ? { unit: values.unit } : {}),
+      ...(values.title ? { title: values.title } : {}),
+      ...(variables ? { variables } : {}),
+      ...(values.nature ? { nature: values.nature } : {}),
+      ...(values.intent ? { intent: values.intent } : {}),
+      ...(values['propose-only'] ? { proposeOnly: true } : {}),
+    });
+    if (values.json) return console.log(JSON.stringify(res, null, 2));
+    if (res.autoApplied) console.log(`${res.journey} : référence ${res.reference} activée (proposition ${res.proposal}, ${res.steps} pas).`);
+    else console.log(`${res.journey} : proposition ${res.proposal} en attente (${res.steps} pas).`);
+    return;
+  }
   let proposalId = /^\d+$/.test(target) ? Number(target) : null;
   let p: Registered & { contract: Contract };
   if (proposalId === null) {
@@ -1253,6 +1323,38 @@ async function hurlText() {
   process.exitCode = await done;
 }
 
+async function acceptCommand() {
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      project: { type: 'string' },
+      journey: { type: 'string', multiple: true },
+      by: { type: 'string' },
+      reason: { type: 'string' },
+      json: { type: 'boolean' },
+    },
+  });
+  const runs = positionals.map((x) => {
+    if (!/^\d+$/.test(x)) throw new UsageError(`Numéro de run attendu : ${x}`);
+    return Number(x);
+  });
+  const journeys = values.journey ?? [];
+  if (!runs.length && !journeys.length) throw new UsageError('Usage : ctb accept <run_id...> [--journey <parcours...>] [--project <nom>] --by "<acteur>" --reason "<raison>"');
+  if (!values.reason?.trim()) throw new UsageError('Une raison est obligatoire (--reason).');
+  const res = await callTool('accept_runs', {
+    ...(values.project ? { project: values.project } : {}),
+    ...(runs.length ? { runs } : {}),
+    ...(journeys.length ? { journeys } : {}),
+    agent: values.by || process.env.USER || 'cli',
+    reason: values.reason,
+  });
+  if (values.json) return console.log(JSON.stringify(res, null, 2));
+  for (const a of res.accepted ?? []) {
+    console.log(`run ${a.run} (${a.journey}) : référence ${a.reference} activée (proposition ${a.proposal}).`);
+  }
+}
+
 async function displayRules() {
   const { values } = parseArgs({ args: rest, options: { project: { type: 'string' }, json: { type: 'boolean' } } });
   const config = loadDisplay((await pickProject(values.project)).contract);
@@ -1296,13 +1398,16 @@ ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--
 ctb validate <id> --by "<nom>" --reason "<raison>" [--nature nominal|other] [--intent "…"] [--step "<n>=<libellé>"]…
 ctb reject <id> --by "<nom>" --reason "<raison>"
 ctb withdraw <id> --by "<nom>"   retire une proposition en attente (son proposant seulement)
+ctb retire <parcours[@compte]> [--project <nom>] --by "<nom>" --reason "<raison>"   retire un parcours : plus listé, rejoué ni projeté ; son historique reste en base
 ctb feedbacks [--all] [--json]   retours ouverts (--all : tous, avec leur suite)
 ctb follow-up <retour> (--fixed <commit> | --dismissed "<raison>" | --reopen) --by "<nom>"
 ctb feedback-withdraw <retour> --by "<nom de son auteur>"   retire un retour d'essai et ses événements"
 ctb mcp [--list | <outil> '<arguments JSON>' [--time]]   sortie : le JSON seul ; durée sur la sortie d'erreur au terminal ou avec --time
 ctb mcp <outil> - <<'JSON' … JSON   arguments lus sur l'entrée standard (libellés avec apostrophe)
 ctb display-check [--project <nom>] [parcours…]   rejoue les parcours de navigateur nommés, ou tous, et résume leurs défauts d'affichage
-ctb hurl <parcours@compte | proposition> [--project <nom>] [--run]   texte Hurl rejouable seul, connexion du compte en tête ; --run le rejoue par hurl --test
+ctb hurl <parcours@compte | proposition> [--project <nom>] [--run]   texte Hurl rejouable seul ; --run le rejoue par hurl --test
+ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--by <acteur>] [--reason "..."] [--propose-only]   injecte et active un parcours Hurl en 1 étape
+ctb accept <run_id...> [--journey <parcours...>] [--project <nom>] --by "<acteur>" --reason "<raison>"   accepte en lot les runs en écart sans défaut d'affichage
 ctb display-rules [--project <nom>] [--json]  règles d'affichage en vigueur pour le projet, avec leurs valeurs et exceptions
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
 ctb sql "<requête en lecture seule>"`;
@@ -1345,6 +1450,8 @@ if (import.meta.main) {
     else if (command === 'state') await stateCommand();
     else if (command === 'display-check') await displayCheck();
     else if (command === 'hurl') await hurlText();
+    else if (command === 'accept') await acceptCommand();
+    else if (command === 'retire') await retireCommand();
     else console.log(usage);
   } catch (error) {
     console.error((error as Error).message);

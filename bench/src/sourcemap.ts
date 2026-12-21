@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileOf, relOf, type Contract } from './config.ts';
-import { lineStarts, type V8Function, type V8Range } from './coverage.ts';
+import { attestingRanges, coarselyExecuted, lineOf, lineStarts, type ExecutedFunction, type V8Function } from './coverage.ts';
 import { functionIndex, innermostFunction, listSources, sourceDirOf } from './sources.ts';
 
 /**
@@ -226,8 +226,8 @@ export function executedLinesViaSourceMap(
   functions: V8Function[],
   rawSourceMap: string,
   contract: Contract,
-): Map<string, { content: string; lines: number[]; functions: { name: string; start: number; end: number }[] }> {
-  const out = new Map<string, { content: string; lines: number[]; functions: { name: string; start: number; end: number }[] }>();
+): Map<string, { content: string; lines: number[]; functions: ExecutedFunction[] }> {
+  const out = new Map<string, { content: string; lines: number[]; functions: ExecutedFunction[] }>();
   const decoded = decodeSourceMap(rawSourceMap);
   if (!decoded || !decoded.sources.length) return out;
 
@@ -243,11 +243,7 @@ export function executedLinesViaSourceMap(
 
   // Construit le masque d'octets exécutés (même algorithme V8 nested-range que `executedLines`).
   const state = new Int8Array(scriptSource.length).fill(-1);
-  const ranges: V8Range[] = [];
-  for (const fn of functions) {
-    if (!fn.ranges?.length) continue;
-    ranges.push(...fn.ranges);
-  }
+  const ranges = attestingRanges(functions.filter((fn) => fn.ranges?.length));
   ranges.sort((a, b) => a.startOffset - b.startOffset || b.endOffset - a.endOffset);
   for (const r of ranges) {
     const end = Math.min(r.endOffset, scriptSource.length);
@@ -256,6 +252,20 @@ export function executedLinesViaSourceMap(
 
   const starts = lineStarts(scriptSource);
   const linesByFile = new Map<string, Set<number>>();
+  /** Fichier et ligne d'origine (base 1) d'une position du bundle, par le dernier segment qui la précède sur sa ligne. */
+  const originOf = (offset: number): { file: string; line: number } | null => {
+    const genLine = lineOf(starts, offset) - 1;
+    const col = offset - starts[genLine]!;
+    const seg = (decoded.segmentsByLine[genLine] ?? []).filter((x) => x.genCol <= col).at(-1);
+    const file = seg ? resolvedByIdx.get(seg.sourceIdx) : undefined;
+    return seg && file ? { file, line: seg.origLine + 1 } : null;
+  };
+  const coarseByFile = new Map<string, number[]>();
+  for (const fn of functions) {
+    if (!fn.ranges?.length || !coarselyExecuted(fn)) continue;
+    const at = originOf(fn.ranges[0].startOffset);
+    if (at) coarseByFile.set(at.file, [...(coarseByFile.get(at.file) ?? []), at.line]);
+  }
 
   for (let genLine = 0; genLine < decoded.segmentsByLine.length; genLine++) {
     const segs = decoded.segmentsByLine[genLine];
@@ -293,18 +303,23 @@ export function executedLinesViaSourceMap(
     }
   }
 
-  for (const [relPath, lineSet] of linesByFile) {
+  for (const relPath of new Set([...linesByFile.keys(), ...coarseByFile.keys()])) {
     const abs = fileOf(contract, relPath);
     if (!fs.existsSync(abs)) continue;
     const content = fs.readFileSync(abs, 'utf8');
     const maxLine = content.split('\n').length;
-    const lines = [...lineSet].filter((l) => l >= 1 && l <= maxLine).sort((a, b) => a - b);
-    if (!lines.length) continue;
+    const lines = [...(linesByFile.get(relPath) ?? [])].filter((l) => l >= 1 && l <= maxLine).sort((a, b) => a - b);
+    const coarse = coarseByFile.get(relPath) ?? [];
+    if (!lines.length && !coarse.length) continue;
     const index = functionIndex(content, relPath);
-    const fnMap = new Map<string, { name: string; start: number; end: number }>();
+    const fnMap = new Map<string, ExecutedFunction>();
     for (const l of lines) {
       const fn = innermostFunction(index, l);
       if (fn) fnMap.set(`${fn.name}:${fn.start}:${fn.end}`, fn);
+    }
+    for (const l of coarse) {
+      const fn = innermostFunction(index, l);
+      if (fn) fnMap.set(`${fn.name}:${fn.start}:${fn.end}`, { ...fn, coarse: true });
     }
     const fns = [...fnMap.values()].sort((a, b) => a.start - b.start);
     out.set(relPath, { content, lines, functions: fns });

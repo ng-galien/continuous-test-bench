@@ -229,10 +229,15 @@ function signature(e: NetworkEntry, rules: Rules, vars: Variables): { key: strin
   return { key: `${e.method} ${mask(e.path, 'network', rules, vars).masked}`, status: e.failure ? `échec ${e.failure}` : String(e.status) };
 }
 
+/** Requêtes d'icône navigateur automatiques (headed vs headless) : ignorées à la comparaison réseau. */
+export function isBrowserIconRequest(e: Pick<NetworkEntry, 'method' | 'path'>): boolean {
+  return e.method === 'GET' && /^\/(?:favicon\.ico|icon\.svg|apple-touch-icon[^/]*)(?:[?#]|$)/i.test(e.path);
+}
+
 function compareNetwork(ref: NetworkEntry[], obs: NetworkEntry[], rules: Rules, refVars: Variables, obsVars: Variables, out: StepComparison) {
-  const pending = obs.map((e) => signature(e, rules, obsVars));
+  const pending = obs.filter((e) => !isBrowserIconRequest(e)).map((e) => signature(e, rules, obsVars));
   const unmatched: { key: string; status: string }[] = [];
-  for (const r of ref.map((e) => signature(e, rules, refVars))) {
+  for (const r of ref.filter((e) => !isBrowserIconRequest(e)).map((e) => signature(e, rules, refVars))) {
     const exact = pending.findIndex((o) => o.key === r.key && o.status === r.status);
     if (exact >= 0) {
       pending.splice(exact, 1);

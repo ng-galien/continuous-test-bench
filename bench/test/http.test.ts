@@ -85,3 +85,29 @@ test('un pas porteur d\'assertions garde la forme de sa réponse enregistrée : 
   ]);
   assert.deepEqual(pick({ asserts: ['jsonpath "$.items" count == 2'], ignored: [{ query: 'jsonpath "$.isbn"' }, { query: "jsonpath \"$.items[?@.id=='c'].rank\"" }] }), []);
 });
+
+test('un pas vers une route du banc n attend aucune trace serveur, un pas local attend au plus 200 ms', async () => {
+  const http = await import('node:http');
+  const { HttpClient } = await import('../src/http.ts');
+  const { parseHurl } = await import('../src/hurl.ts');
+  const server = http.createServer((_req, res) => res.end('{}'));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  // Aucune trace serveur ne parvient jamais au banc.
+  const pool = { query: async () => ({ rows: [{ n: 0 }] }) } as any;
+  const coverage = { hold: async () => {}, release: async () => [] } as any;
+  const contract = { baseUrl: origin, sources: [] } as any;
+  const [stub, app] = parseHurl(`# Payer au bouchon\nPOST ${origin}/__ctb/stubs/stripe/complete/s1\nHTTP 200\n\n# Lire\nGET ${origin}/api/x\nHTTP 200\n`, origin);
+  try {
+    let t = performance.now();
+    const a = await new HttpClient().step({ action: stub, contract, pool, server: coverage, variables: {} });
+    assert.ok(performance.now() - t < 150, `bouchon : ${performance.now() - t} ms`);
+    assert.deepEqual(a.warnings.filter((w) => w.startsWith('traces serveur')), []);
+    t = performance.now();
+    const b = await new HttpClient().step({ action: app, contract, pool, server: coverage, variables: {} });
+    assert.ok(performance.now() - t < 1000, `application : ${performance.now() - t} ms`);
+    assert.ok(b.warnings.includes("traces serveur : 0 reçue(s) sur 1 requête(s) vers l'application après 200 ms"), b.warnings.join(' | '));
+  } finally {
+    server.close();
+  }
+});

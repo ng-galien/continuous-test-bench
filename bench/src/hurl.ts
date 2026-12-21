@@ -328,12 +328,12 @@ export type Query =
   | { kind: 'cookie'; arg: string }
   | { kind: 'jsonpath'; arg: string }
   | { kind: 'regex'; arg: string };
-export type Filter = { name: 'count' | 'first' | 'last' | 'toInt' | 'toFloat' | 'toString' } | { name: 'nth'; n: number };
+export type Filter = { name: 'count' | 'first' | 'last' | 'toInt' | 'toFloat' | 'toString' } | { name: 'nth'; n: number } | { name: 'regex'; arg: string };
 export type Predicate = { not: boolean; func: string; value?: PredicateValue };
 export type PredicateValue = { type: 'literal'; value: unknown } | { type: 'regex'; source: string } | { type: 'placeholder'; name: string } | { type: 'template'; text: string };
 export type Assert = { query: Query; filters: Filter[]; predicate: Predicate };
 
-const filterNames = ['count', 'first', 'last', 'toInt', 'toFloat', 'toString', 'nth'];
+const filterNames = ['count', 'first', 'last', 'toInt', 'toFloat', 'toString', 'nth', 'regex'];
 const valuePredicates = ['==', '!=', '<', '<=', '>', '>=', 'contains', 'startsWith', 'endsWith', 'matches', 'includes'];
 const plainPredicates = ['exists', 'isEmpty', 'isInteger', 'isFloat', 'isNumber', 'isString', 'isBoolean', 'isList', 'isCollection', 'isObject', 'isIsoDate', 'isUuid'];
 
@@ -388,6 +388,24 @@ export function parseQueryWithFilters(text: string, line: number): { query: Quer
       if (!k) throw new HurlError(line, 'nth : rang attendu.');
       filters.push({ name: 'nth', n: Number(k[1]) });
       rest = rest.slice(k[0].length);
+    } else if (m[1] === 'regex') {
+      rest = rest.trimStart();
+      let source: string;
+      if (rest.startsWith('/')) {
+        const r = regexLiteral(rest, 0, line);
+        source = r.source;
+        rest = rest.slice(r.end);
+      } else {
+        const q = parseQuoted(rest, 0, line);
+        source = q.value;
+        rest = rest.slice(q.end);
+      }
+      try {
+        new RegExp(source);
+      } catch (e) {
+        throw new HurlError(line, `regex : expression régulière invalide : ${(e as Error).message}`);
+      }
+      filters.push({ name: 'regex', arg: source });
     } else filters.push({ name: m[1] as any });
   }
   return { query, filters, rest };
@@ -704,7 +722,23 @@ function cookieQuery(setCookies: string[], arg: string): Found {
   return { found: false, value: undefined };
 }
 
-export function runQuery(q: Query, r: Response): Found {
+/** Chemin singulier (RFC 9535) : noms et index seuls, sans descendant, joker, filtre ni liste ; il désigne au plus un nœud. */
+export function singularPath(path: string): boolean {
+  return parsePath(path.replace(/\{\{\s*[A-Za-z0-9_-]+\s*\}\}/g, '0')).every(
+    (s) => !s.descendant && s.selectors.length === 1 && (s.selectors[0].kind === 'name' || s.selectors[0].kind === 'index'),
+  );
+}
+
+const listFilters = new Set(['count', 'nth', 'first', 'last']);
+
+/** Requête jsonpath non singulière lue par count, nth, first ou last : la liste de ses nœuds, vide comprise. */
+const readsNodeList = (q: Query, filters: Filter[]) => q.kind === 'jsonpath' && listFilters.has(filters[0]?.name ?? '') && !singularPath(q.arg);
+
+/**
+ * Résultat d'une requête. Comme hurl, un chemin JSONPath qui désigne un seul nœud rend sa valeur et aucun nœud rend une
+ * valeur absente ; avec `nodeList`, un chemin non singulier rend toujours la liste de ses nœuds.
+ */
+export function runQuery(q: Query, r: Response, nodeList = false): Found {
   if (q.kind === 'status') return { found: true, value: r.status };
   if (q.kind === 'body') return { found: true, value: r.text };
   if (q.kind === 'header') {
@@ -718,6 +752,7 @@ export function runQuery(q: Query, r: Response): Found {
   }
   if (r.json === undefined) return { found: false, value: undefined };
   const nodes = jsonPathNodes(r.json, q.arg);
+  if (nodeList) return { found: true, value: nodes.map((n) => n.value) };
   if (!nodes.length) return { found: false, value: undefined };
   return { found: true, value: nodes.length === 1 ? nodes[0].value : nodes.map((n) => n.value) };
 }
@@ -738,6 +773,12 @@ export function applyFilters(found: Found, filters: Filter[]): Found {
     } else if (f.name === 'toInt') value = Math.trunc(Number(value));
     else if (f.name === 'toFloat') value = Number(value);
     else if (f.name === 'toString') value = typeof value === 'string' ? value : JSON.stringify(value);
+    else if (f.name === 'regex') {
+      if (typeof value !== 'string') return { found: false, value: undefined };
+      const m = new RegExp(f.arg).exec(value);
+      if (!m) return { found: false, value: undefined };
+      value = m[1] !== undefined ? m[1] : m[0];
+    }
   }
   return { found: true, value };
 }
@@ -819,7 +860,8 @@ const shown = (v: unknown) => (v === undefined ? 'absent' : JSON.stringify(v));
 export function check(text: string, r: Response, vars: Record<string, string>): CheckResult {
   const a = parseAssert(text, 0);
   if (a.query.kind !== 'status' && a.query.kind !== 'body') (a.query as any).arg = fill((a.query as any).arg, vars);
-  const found = applyFilters(runQuery(a.query, r), a.filters);
+  const filters = a.filters.map((f) => (f.name === 'regex' ? { ...f, arg: fill(f.arg, vars) } : f));
+  const found = applyFilters(runQuery(a.query, r, readsNodeList(a.query, filters)), filters);
   const pv = a.predicate.value;
   const expected =
     pv?.type === 'placeholder' ? (pv.name in vars ? typed(vars[pv.name]) : undefined) : pv?.type === 'template' ? fill(pv.text, vars) : pv?.type === 'regex' ? pv.source : pv?.value;
@@ -833,8 +875,66 @@ export function captureValue(c: HurlCapture, r: Response, vars: Record<string, s
   const text = 'query' in c ? c.query : 'json' in c ? `jsonpath ${quote(c.json)}` : `header ${quote(c.header)}`;
   const q = parseQueryWithFilters(text, 0);
   if (q.query.kind !== 'status' && q.query.kind !== 'body') (q.query as any).arg = fill((q.query as any).arg, vars);
-  const found = applyFilters(runQuery(q.query, r), q.filters);
+  const filters = q.filters.map((f) => (f.name === 'regex' ? { ...f, arg: fill(f.arg, vars) } : f));
+  const found = applyFilters(runQuery(q.query, r, readsNodeList(q.query, filters)), filters);
   return found.found ? found.value : undefined;
+}
+
+/**
+ * Assertion écrite pour le banc rendue en assertions de même verdict sous hurl. hurl ramène un chemin JSONPath non
+ * singulier à la valeur de son nœud quand il en désigne un seul, et à une valeur absente quand il n'en désigne aucun :
+ * count s'y écrit autrement ; nth, first et last n'y ont pas d'équivalent et lèvent HurlError.
+ */
+export function portableAssert(text: string, line = 0): string[] {
+  const a = parseAssert(text, line);
+  if (!readsNodeList(a.query, a.filters)) return [text];
+  const head = /^\s*jsonpath\s+/.exec(text)![0];
+  const q = text.slice(0, head.length + parseQuoted(text.slice(head.length), 0, line).end).trim();
+  const f = a.filters[0];
+  const n = a.predicate.value?.type === 'literal' ? a.predicate.value.value : undefined;
+  if (f.name === 'count' && a.filters.length === 1 && !a.predicate.not && typeof n === 'number' && Number.isInteger(n)) {
+    const op = a.predicate.func;
+    if (op === '==' && n === 0) return [`${q} not exists`];
+    if (op === '==' && n === 1) return [`${q} exists`, `${q} not isList`];
+    if ((op === '>=' && n === 1) || ((op === '>' || op === '!=') && n === 0)) return [`${q} exists`];
+    if (((op === '==' || op === '>=') && n >= 2) || (op === '>' && n >= 1)) return [text];
+  }
+  throw new HurlError(
+    line,
+    `« ${text} » : sans équivalent sous hurl, qui ramène un filtre JSONPath d'un seul nœud à sa valeur et sans nœud à une valeur absente. ` +
+      `Écrivez count == 0, count == 1, count >= 1 ou count == N (N ≥ 2), ou désignez la valeur par le filtre : jsonpath "$.liste[?@.cle=='{{cle}}'].champ" == …`,
+  );
+}
+
+/**
+ * Texte Hurl dont chaque assertion se juge sous hurl comme au banc (voir portableAssert) ; une capture qui lit par count,
+ * nth, first ou last un chemin JSONPath non singulier lève HurlError.
+ */
+export function portableHurl(text: string): string {
+  let section: string | null = null;
+  return text
+    .split('\n')
+    .flatMap((raw, i) => {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) return [raw];
+      if (methodLine.test(line) && !statusLine.test(line)) section = null;
+      const sec = sectionLine.exec(line);
+      if (sec) section = sec[1];
+      else if (section === 'Asserts') {
+        const assert = stripComment(line);
+        const comment = line.slice(assert.length);
+        const out = portableAssert(assert, i + 1);
+        return out.length === 1 && out[0] === assert ? [raw] : out.map((x, k) => (k ? x : x + comment));
+      } else if (section === 'Captures') {
+        const kv = /^([^:\s]+)\s*:\s?(.*)$/.exec(stripComment(line));
+        const q = kv ? parseQueryWithFilters(kv[2], i + 1) : null;
+        if (q && readsNodeList(q.query, q.filters)) {
+          throw new HurlError(i + 1, `capture « ${line} » : sans équivalent sous hurl, qui ramène un filtre JSONPath d'un seul nœud à sa valeur ; capturez la valeur par le filtre : jsonpath "$.liste[?@.cle=='{{cle}}'].champ".`);
+        }
+      }
+      return [raw];
+    })
+    .join('\n');
 }
 
 export const captureText = (c: HurlCapture) => ('query' in c ? c.query : 'json' in c ? `jsonpath ${quote(c.json)}` : `header ${quote(c.header)}`);
@@ -897,6 +997,71 @@ function literal(v: unknown): string {
 type Vars = Record<string, string>;
 export type Pass = { body: unknown; headers: Record<string, string>; vars: Vars };
 
+const isoTimestampInText = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+
+/** Chaîne contenant un objet/tableau JSON sérialisé qui porte un horodatage ISO (ex. réponse texte MCP). */
+function isVolatileJsonString(v: string): boolean {
+  const trimmed = v.trim();
+  if (trimmed.length < 2 || !((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']')))) return false;
+  if (!isoTimestampInText.test(trimmed)) return false;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed !== null && typeof parsed === 'object';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Retire le bloc de connexion préfixé par `ctb hurl` (`POST .../__ctb/login` ou capture `account_token` / `token_endpoint`)
+ * afin qu'un texte exporté par `ctb hurl <parcours>` puisse être réinjecté tel quel par `ctb hurl --apply`.
+ */
+export function stripExportedLogin(text: string): string {
+  const normalized = text.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const headerLines: string[] = [];
+  const blocks: { start: number; end: number; text: string }[] = [];
+  let currentStart = -1;
+  let pendingComment = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (currentStart < 0 && !blocks.length && accountLine.test(line)) {
+      headerLines.push(lines[i]);
+      continue;
+    }
+    if (line.startsWith('#')) {
+      if (pendingComment < 0) pendingComment = i;
+      continue;
+    }
+    if (!line) {
+      if (currentStart < 0) pendingComment = -1;
+      continue;
+    }
+    if (!statusLine.test(line) && methodLine.test(line)) {
+      const blockStart = pendingComment >= 0 ? pendingComment : i;
+      if (currentStart >= 0) {
+        blocks.push({ start: currentStart, end: blockStart, text: lines.slice(currentStart, blockStart).join('\n').trim() });
+      }
+      currentStart = blockStart;
+      pendingComment = -1;
+    } else {
+      pendingComment = -1;
+    }
+  }
+  if (currentStart >= 0) {
+    blocks.push({ start: currentStart, end: lines.length, text: lines.slice(currentStart).join('\n').trim() });
+  }
+  const isLoginBlock = (block: string) =>
+    /^[A-Z]+\s+\S+\/__ctb\/login(?:[?\s#]|$)/m.test(block) ||
+    /^\s*account_token\s*:/m.test(block) ||
+    /^\s*token_endpoint\s*:/m.test(block);
+  let cut = 0;
+  while (cut < blocks.length - 1 && isLoginBlock(blocks[cut].text)) cut++;
+  if (cut === 0) return text;
+  const kept = blocks.slice(cut).map((b) => b.text).join('\n\n');
+  return (headerLines.length ? headerLines.join('\n') + '\n\n' : '') + kept + '\n';
+}
+
 const idKey = /^(id|uuid|key|token)$|(Id|_id|Uuid|Token|_token)$/;
 
 /**
@@ -953,6 +1118,7 @@ export function inferAsserts(first: Pass, second: Pass | null, options: { skip?:
     if (t) return void out.push(`${q} == ${quote(t)}`);
     if (hasSecond && !deepEqual(v1, v2)) return void out.push(`${q} ${v1 === null || v2 === null ? 'exists' : shapeOf(v1)}`);
     if (v1 && typeof v1 === 'object') return void out.push(`${q} isEmpty`);
+    if (typeof v1 === 'string' && isVolatileJsonString(v1)) return void out.push(`${q} isString`);
     out.push(`${q} == ${literal(v1)}`);
   };
 
@@ -989,8 +1155,12 @@ export function inferAsserts(first: Pass, second: Pass | null, options: { skip?:
     if (Array.isArray(v1)) {
       const a2 = hasSecond && Array.isArray(v2) ? v2 : null;
       if (hasSecond && (!a2 || a2.length !== v1.length)) return void out.push(`jsonpath ${quote(path)} isList`);
-      out.push(`jsonpath ${quote(path)} count == ${v1.length}`);
-      if (!v1.length) return;
+      if (!v1.length) {
+        out.push(`jsonpath ${quote(path)} count == 0`);
+        return;
+      }
+      const objectArray = v1.every((x) => x && typeof x === 'object' && !Array.isArray(x));
+      out.push(`jsonpath ${quote(path)} ${objectArray ? 'count >= 1' : `count == ${v1.length}`}`);
       if (!options.ordered && v1.every((x) => x === null || typeof x !== 'object')) {
         const stable = !a2 || v1.every((x) => a2.some((y) => deepEqual(x, y)));
         if (stable) {

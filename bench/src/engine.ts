@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { loadInvariants, loadProject, loadRules, type Contract } from './config.ts';
+import { createRulesLoader, loadInvariants, loadProject, type Contract } from './config.ts';
 import { originalSourceOf } from './baseline-sources.ts';
 import { hashOf, urlToSource } from './sources.ts';
 import type { ServerLoaded } from './coverage.ts';
@@ -24,6 +24,7 @@ export function createProject(shared: Shared, row: ProjectRow): Project {
   const contract = loadProject(row.dir);
   if (contract.name !== row.name) throw new Error(`Le contrat de ${row.dir} nomme le projet ${contract.name}, inscrit sous le nom ${row.name}.`);
   loadAccounts({ contract });
+  const getRules = createRulesLoader(contract);
   return {
     id: row.id,
     name: row.name,
@@ -33,7 +34,9 @@ export function createProject(shared: Shared, row: ProjectRow): Project {
     browsers: shared.browsers,
     live: shared.live,
     contract,
-    rules: loadRules(contract),
+    get rules() {
+      return getRules();
+    },
     invariants: loadInvariants(contract),
     rulesHash: '',
     invariantsHash: '',

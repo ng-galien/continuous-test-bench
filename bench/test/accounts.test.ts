@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { accountSession, accountVariables, coupleName, parseAccounts, splitCouple, stillValid, withAccount, type AccountSession } from '../src/accounts.ts';
+import { accountSession, accountVariables, coupleName, operatorHurl, parseAccounts, splitCouple, stillValid, withAccount, type AccountSession } from '../src/accounts.ts';
 import { accountOfText, parseHurl, renderHurl } from '../src/hurl.ts';
 import type { Project } from '../src/project.ts';
 
@@ -152,4 +153,44 @@ test('un jeton fixe se lit du fichier des secrets ; un compte sans cookie est re
   assert.equal((await accountSession(b, 'anonyme', 'browser')).method, 'anonyme');
   const missing = project({ cle: { token: '{{absent}}' } }, {});
   await assert.rejects(accountSession(missing, 'cle', 'http'), { message: 'compte cle : connexion impossible : secret inconnu : {{absent}}' });
+});
+
+test('le texte exporté sous un compte se rejoue seul ou dit pourquoi : cookie de session, jeton, navigateur', async () => {
+  const journey = (origin: string) => `# compte : lecteur\n\n# Lire son profil\nGET ${origin}/me\nCookie: {{account_cookie}}\nHTTP 200\n[Asserts]\njsonpath "$.user" == "lecteur"\n`;
+  fs.writeFileSync(path.join(dir, 'bench', 'session.hurl'), `# Se connecter\nPOST ${base}/login\nHTTP 200\n`);
+  const withCookie = operatorHurl(project({ lecteur: { hurl: 'bench/session.hurl' } }, {}), 'lecteur', journey(base));
+  assert.ok(!/account_cookie/.test(withCookie.text), withCookie.text);
+  assert.match(withCookie.text, /# Se connecter\nPOST .*\/login[\s\S]*# Lire son profil\nGET .*\/me\nHTTP 200/);
+  // Le jeton d'une connexion Hurl capturé, celui d'un jeton fixe nommé {{secret}} : leurs variables ont une valeur.
+  const bearer = `# compte : agent\n\n# Lire son profil\nGET ${base}/me\nAuthorization: Bearer {{account_token}}\nHTTP 200\n`;
+  assert.ok(operatorHurl(project({ agent: { hurl: 'bench/connexion.hurl' } }, { pw: 'x' }), 'agent', bearer).text.includes('account_token: jsonpath'));
+  assert.match(operatorHurl(project({ agent: { token: '{{key}}' } }, { key: 'k' }), 'agent', bearer).text, /Bearer \{\{key\}\}/);
+  // Une session que hurl ne peut pas obtenir seul : la raison, pas une variable indéfinie.
+  assert.throws(() => operatorHurl(project({ agent: { token: '{{key}}' } }, { key: 'k' }), 'agent', journey(base).replace('lecteur', 'agent')), /\{\{account_cookie\}\} sans valeur dans le texte rejouable seul/);
+  assert.throws(() => operatorHurl(project({ web: { browser: [{ goto: '/connexion' }] } }, {}), 'web', journey(base)), /connexion de navigateur, sans équivalent Hurl : ce parcours ne se rejoue pas seul par hurl/);
+});
+
+test('hurl rejoue seul le texte exporté sous un compte de connexion Hurl à cookie', { skip: spawnSync('hurl', ['--version']).status !== 0 && 'hurl absent' }, async () => {
+  const server = http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/login') {
+      res.setHeader('set-cookie', 'sid=s-42; Path=/; HttpOnly');
+      return res.end('{"ok":true}');
+    }
+    res.writeHead(req.headers.cookie === 'sid=s-42' ? 200 : 401).end(JSON.stringify({ user: 'lecteur' }));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  try {
+    fs.writeFileSync(path.join(dir, 'bench', 'session.hurl'), `# Se connecter\nPOST ${origin}/login\nHTTP 200\n`);
+    const b = project({ lecteur: { hurl: 'bench/session.hurl' } }, {});
+    const { text } = operatorHurl(b, 'lecteur', `# compte : lecteur\n\n# Lire son profil\nGET ${origin}/me\nCookie: {{account_cookie}}\nHTTP 200\n[Asserts]\njsonpath "$.user" == "lecteur"\n`);
+    const child = spawn('hurl', ['--test', '--no-color'], { stdio: ['pipe', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (d) => (stderr += d));
+    child.stdin.end(text);
+    assert.equal(await new Promise((r) => child.on('close', r)), 0, stderr);
+  } finally {
+    server.close();
+  }
 });

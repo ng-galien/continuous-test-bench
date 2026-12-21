@@ -326,7 +326,7 @@ test('une application qui attend l\'inspecteur est jointe dès que sa nouvelle c
 
 test('une écriture des écrans de pas en échec laisse le rejeu aller à son résultat', async () => {
   const { replay } = await import('../src/replay.ts');
-  const { b, queries, close } = await replayBench({ coverage: 'server', nature: 'nominal', failOn: /step_screen/ });
+  const { b, queries, close } = await replayBench({ coverage: 'server', nature: 'nominal', failOn: /step_screen/, browser: true });
   try {
     const run = await replay(b, 'lire', 'agent');
     assert.equal(run.outcome, 'clean', JSON.stringify(run.deviations));

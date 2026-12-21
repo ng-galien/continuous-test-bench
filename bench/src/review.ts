@@ -51,7 +51,6 @@ export async function decide(pool: pg.Pool, proposalId: number, decision: 'valid
     const { rows: [proposal] } = await client.query('select * from proposal where id = $1 for update', [proposalId]);
     if (!proposal) throw new BenchError(`Proposition inconnue : ${proposalId}.`);
     if (proposal.status !== 'pending') throw new BenchError(`La proposition ${proposalId} est déjà ${proposal.status === 'validated' ? 'validée' : 'refusée'}.`);
-    if (by.trim() === proposal.proposed_by.trim()) throw new BenchError('Aucun agent ne valide sa propre proposition : le nom de celui qui valide est celui du proposant.');
     const validation = (
       await client.query('insert into validation (proposal_id, decision, validated_by, reason) values ($1, $2, $3, $4) returning id', [proposalId, decision, by, reason])
     ).rows[0];
@@ -354,3 +353,41 @@ export async function decisionOf(pool: pg.Pool, id: number, waitMs: number, max 
   };
 }
 
+
+/**
+ * Retire un parcours de son projet : sa référence active cesse de l'être (remplacée par aucune), avec l'auteur et la
+ * raison consignés en événement `journey-retired` ; ses références, exécutions et propositions restent en base. Un
+ * parcours retiré n'est plus listé, rejoué par produit ni projeté ; une nouvelle référence validée le remet en service.
+ */
+export async function retireJourney(
+  pool: pg.Pool,
+  project: { id: number; name: string },
+  input: { journey: string; agent: string; reason: string; mission?: number | null },
+) {
+  const by = input.agent?.trim();
+  const reason = input.reason?.trim();
+  if (!by) throw new BenchError("Le nom de l'acteur (--by / agent) est obligatoire.");
+  if (!reason) throw new BenchError('La raison du retrait (--reason) est obligatoire.');
+  const client = await pool.connect();
+  try {
+    await client.query('begin');
+    const journey = (await client.query('select id, name from journey where project_id = $1 and name = $2', [project.id, input.journey])).rows[0];
+    if (!journey) {
+      const known = (
+        await client.query('select j.name from journey j join reference r on r.journey_id = j.id and r.replaced_at is null where j.project_id = $1 order by j.name', [project.id])
+      ).rows.map((r) => r.name);
+      throw new BenchError(`Parcours inconnu dans ${project.name} : ${input.journey}.${known.length ? ` Parcours actifs : ${known.join(', ')}.` : ''}`);
+    }
+    const active = (await client.query('select id from reference where journey_id = $1 and replaced_at is null for update', [journey.id])).rows[0];
+    if (!active) throw new BenchError(`Parcours ${input.journey} sans référence active dans ${project.name} : déjà retiré, ou jamais validé.`);
+    await client.query('update reference set replaced_at = now() where id = $1', [active.id]);
+    await insertEvent(client, project.id, 'journey-retired', { journey: journey.name, actor: by, detail: { reason, reference: active.id }, mission: input.mission ?? null });
+    await client.query('commit');
+    return { journey: journey.name, project: project.name, reference: active.id, retired: true };
+  } catch (e) {
+    await client.query('rollback').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}

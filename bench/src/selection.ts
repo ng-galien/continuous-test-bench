@@ -11,7 +11,7 @@ import * as replays from './replay.ts';
 import * as response from './response.ts';
 import type { Project } from './project.ts';
 import { event, ofProject, setPhase } from './state.ts';
-import { loadAccounts } from './accounts.ts';
+import { loadAccounts, splitCouple } from './accounts.ts';
 import { relatedJourneys, type RelatedJourney } from './cross-project.ts';
 import { reserveAgentReplay } from './limits.ts';
 import * as states from './states.ts';
@@ -19,17 +19,80 @@ import * as states from './states.ts';
 /** Rejeux simultanés après un changement (réglage replay.parallel). */
 export const parallelReplays = Math.max(1, parallelReplaysSetting());
 
+/**
+ * Exécute un lot en parallèle (au plus `limit` simultanés) en sérialisant les entrées qui partagent le même compte
+ * non vide ; les comptes distincts et les parcours anonymes tournent en parallèle.
+ */
+export async function runByAccount<T>(
+  items: readonly T[],
+  limit: number,
+  accountOf: (item: T) => string | null | undefined,
+  run: (item: T) => Promise<void>,
+  shouldStop: () => boolean = () => false,
+): Promise<void> {
+  const pending = [...items];
+  const busyAccounts = new Set<string>();
+  const max = Math.max(1, limit);
+  let active = 0;
+  let firstError: unknown = null;
+  let hasError = false;
+  let notify: (() => void) | null = null;
+  const wake = () => {
+    const fn = notify;
+    notify = null;
+    fn?.();
+  };
+  while ((pending.length > 0 && !shouldStop() && !hasError) || active > 0) {
+    let launched = false;
+    while (active < max && pending.length > 0 && !shouldStop() && !hasError) {
+      const idx = pending.findIndex((item) => {
+        const acc = accountOf(item);
+        return !acc || !busyAccounts.has(acc);
+      });
+      if (idx < 0) break;
+      const [item] = pending.splice(idx, 1);
+      const acc = accountOf(item) || null;
+      if (acc) busyAccounts.add(acc);
+      active++;
+      launched = true;
+      void Promise.resolve()
+        .then(() => run(item))
+        .catch((err) => {
+          if (!hasError) {
+            hasError = true;
+            firstError = err;
+          }
+        })
+        .finally(() => {
+          if (acc) busyAccounts.delete(acc);
+          active--;
+          wake();
+        });
+    }
+    if (active === 0) break;
+    if (!launched || active >= max || pending.length === 0 || shouldStop() || hasError) {
+      await new Promise<void>((resolve) => {
+        notify = resolve;
+      });
+    }
+  }
+  if (hasError) throw firstError;
+}
+
 export function journeyTouched(
-  c: { hash: string; lines: number[]; functions: { start: number; end: number }[] },
+  c: { hash: string; lines: number[]; functions: { start: number; end: number; coarse?: true }[] },
   f: { toHash: string | null; newChanged: number[] },
   delta: { oldChanged: number[]; oldInsertions: number[] } | null,
 ): { line: number; inserted?: true } | null {
   const lines = new Set(c.lines);
+  // Une fonction connue seulement par son appel compte comme exécutée sur toute son étendue.
+  const coarse = c.functions.filter((fn) => fn.coarse);
+  const executed = (l: number) => lines.has(l) || coarse.some((fn) => fn.start <= l && l <= fn.end);
   if (!delta) {
-    const line = f.newChanged.find((l) => lines.has(l));
+    const line = f.newChanged.find(executed);
     return line === undefined ? null : { line };
   }
-  const line = delta.oldChanged.find((l) => lines.has(l));
+  const line = delta.oldChanged.find(executed);
   if (line !== undefined) return { line };
   const k = delta.oldInsertions.find((k) => c.functions.some((fn) => fn.start <= k && k + 1 <= fn.end));
   return k === undefined ? null : { line: k, inserted: true };
@@ -57,17 +120,24 @@ export function onSourcesChanged(b: Project, paths: string[], detectedAt: Date, 
   b.queuedPaths.push(...paths);
   b.queuedAt ||= detectedAt;
   b.queuedOrigin = origin === 'startup' || b.queuedOrigin === 'startup' ? 'startup' : 'watch';
-  if (b.changeRunning) return;
+  if (b.changeRunning || b.sessions.size > 0) return;
+  b.changeChain = b.changeChain.then(() => drainChanges(b));
+}
+
+/** Relance les changements différés pendant une session d'enregistrement une fois la dernière session fermée. */
+export function resumePendingChanges(b: Project): void {
+  if (b.changeRunning || b.sessions.size > 0 || (!b.queuedPaths.length && !b.carriedPaths.length)) return;
   b.changeChain = b.changeChain.then(() => drainChanges(b));
 }
 
 async function drainChanges(b: Project): Promise<void> {
+  if (b.changeRunning || b.sessions.size > 0) return;
   b.changeRunning = true;
   try {
-    while (b.queuedPaths.length) {
+    while ((b.queuedPaths.length || b.carriedPaths.length) && b.sessions.size === 0) {
       const carriedSet = new Set(b.carriedPaths);
       const paths = [...new Set([...b.carriedPaths, ...b.queuedPaths])];
-      const detectedAt = b.queuedAt!;
+      const detectedAt = b.queuedAt ?? new Date();
       const origin = b.queuedOrigin;
       const carriedChanges = [...b.carriedChanges];
       b.queuedPaths = [];
@@ -146,7 +216,12 @@ async function handleChange(
   const changeId = change!.id;
   await event(b, 'code-change', { change: changeId, detail: { origin, includes: carriedChanges, files: files.map((f) => ({ path: f.path, functions: f.functions })), state: sourceStates } });
   if (named?.storeError) await event(b, 'state-store-failed', { change: changeId, detail: { state: named.state, error: named.storeError } });
-  const superseded = () => (b.activitySeq !== startSeq ? 'un nouvel enregistrement de fichier est arrivé pendant le traitement' : null);
+  const superseded = () =>
+    b.activitySeq !== startSeq
+      ? 'un nouvel enregistrement de fichier est arrivé pendant le traitement'
+      : b.sessions.size > 0
+        ? "une session d'enregistrement a été ouverte pendant le traitement"
+        : null;
 
   const { selected: local, unlinked } = await select(b, files);
   const related = await relatedJourneys(b);
@@ -188,34 +263,35 @@ async function handleChange(
   }
   const done = new Map<string, { run: (typeof runs)[number]; files: ChangedFile[]; owner: Project }>();
   const running = new Set<string>();
-  const worker = async () => {
-    while (queue.length && !interruption) {
+  await runByAccount(
+    queue,
+    parallelReplays,
+    (item) => item.renewAccount || splitCouple(item.journey).account,
+    async (selected) => {
       const release = await b.shared.slots.take();
-      const selected = queue.shift();
-      if (!selected || interruption) {
-        release();
-        break;
-      }
-      const { journey, owner } = selected;
-      running.add(journey);
-      setPhase(b, `rejeu de ${[...running].join(', ')}`);
       try {
-        const current = owner === b ? files : [];
-        const standingForOwner = owner === b ? standing : await standingFiles(owner, current);
-        const since = await designation.sinceReference(owner, journey, current);
-        const runFiles = [...current, ...standingForOwner.filter((s) => !since.some((f) => f.path === s.path)), ...since];
-        const shouldAbort = () => interruption ?? superseded() ?? ownerGuards.get(owner)?.() ?? null;
-        const run = await replays.replay(owner, journey, 'change', { change: { id: changeId, files: runFiles }, shouldAbort });
-        done.set(journey, { run, files: runFiles, owner });
-        if (run.outcome === 'interrupted') interruption ||= run.error ?? 'interrompu';
+        if (interruption) return;
+        const { journey, owner } = selected;
+        running.add(journey);
+        setPhase(b, `rejeu de ${[...running].join(', ')}`);
+        try {
+          const current = owner === b ? files : [];
+          const standingForOwner = owner === b ? standing : await standingFiles(owner, current);
+          const since = await designation.sinceReference(owner, journey, current);
+          const runFiles = [...current, ...standingForOwner.filter((s) => !since.some((f) => f.path === s.path)), ...since];
+          const shouldAbort = () => interruption ?? superseded() ?? ownerGuards.get(owner)?.() ?? null;
+          const run = await replays.replay(owner, journey, 'change', { change: { id: changeId, files: runFiles }, shouldAbort });
+          done.set(journey, { run, files: runFiles, owner });
+          if (run.outcome === 'interrupted') interruption ||= run.error ?? 'interrompu';
+        } finally {
+          running.delete(journey);
+        }
       } finally {
-        running.delete(journey);
         release();
       }
-    }
-  };
-  const failed = (await Promise.allSettled(Array.from({ length: Math.min(parallelReplays, queue.length) }, worker))).find((r) => r.status === 'rejected');
-  if (failed) throw failed.reason;
+    },
+    () => Boolean(interruption),
+  );
   for (const { journey } of selected) {
     const d = done.get(journey);
     if (!d) continue;

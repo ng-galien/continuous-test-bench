@@ -1,0 +1,170 @@
+# Comment écrire les tests — Guide obligatoire
+
+> **Lecture obligatoire** pour tout développeur ou agent avant d'écrire, modifier ou recalibrer un parcours CTB.
+
+Sur **continuous-test-bench**, l'application tourne **en continu** sur une **instance vivante** et rejoue plusieurs parcours **en parallèle**, **sans jamais réinitialiser la base de données**. Un parcours qui repose sur une base vierge, un compteur global ou un ordre SQL implicite est garanti de devenir *flaky* dès le 2e passage.
+
+Un parcours CTB valide un **comportement métier** sur **sa propre ressource isolée**, de façon **strictement idempotente**.
+
+---
+
+## Les 8 pièges (gotchas) qui rendent un test flaky
+
+### Gotcha 1 — Effet de bord non restauré sur l'état du compte
+
+- **Symptôme** : le 1er rejeu passe (`Conforme`), le 2e échoue dès le pas 2 parce que la page affiche un autre contexte que celui attendu.
+- **Cause** : le parcours modifie un état persistant attaché au compte partagé (`active_workspace_id`, préférence de langue/thème, profil) sans le restaurer. Exemple classique : supprimer un espace de travail temporaire réinitialise `active_workspace_id = ""` (*Tous*) au lieu de restaurer l'espace initial (`Workspace Alpha`).
+- **Règle** : tout parcours exécuté sous un compte partagé doit laisser ce compte dans **l'état exact où il l'a trouvé** (ou s'exécuter sur un compte jetable dédié).
+
+```json
+// ❌ Flaky : crée un espace temporaire, le sélectionne, puis le supprime -> le compte reste sur "Tous"
+[
+  {"click": {"role": "button", "name": "Créer un espace"}},
+  {"fill": {"label": "Nom", "value": "${workspace}"}},
+  {"click": {"role": "button", "name": "Supprimer cet espace"}}
+]
+
+// ✅ Solide : restaure explicitement le contexte initial du compte avant de terminer
+[
+  {"click": {"role": "button", "name": "Créer un espace"}},
+  {"fill": {"label": "Nom", "value": "${workspace}"}},
+  {"click": {"role": "button", "name": "Supprimer cet espace"}},
+  {"select": {"label": "Espace actif", "option": "Workspace Alpha"}}
+]
+```
+
+---
+
+### Gotcha 2 — Requêtes SQL sans `ORDER BY` déterministe (tie-breaker manquant)
+
+- **Symptôme** : deux cartes ou deux lignes de tableau échangent aléatoirement leur position d'un rejeu à l'autre après un `UPDATE` ou un `DELETE`.
+- **Cause** : une requête SQL trie sur une colonne non unique (`ORDER BY created_at DESC`, `ORDER BY score DESC`) ou utilise `GROUP_CONCAT(...)` sans critère de départage. Deux lignes créées dans la même seconde (ou au jeu de données initial) ont un ordre indéterminé en SQLite et PostgreSQL.
+- **Règle** : ne contournez jamais un ordre instable dans le test ; **corrigez d'abord le `ORDER BY` dans le code applicatif** en ajoutant un tie-breaker unique (`, id ASC` ou `, slug ASC`).
+
+```sql
+-- ❌ Flaky : ordre indéterminé dès que deux lignes ont le même timestamp ou le même score
+SELECT slug, title FROM items ORDER BY views DESC, created_at DESC;
+
+-- ✅ Solide : tie-breaker unique garanti déterministe
+SELECT slug, title FROM items ORDER BY views DESC, created_at DESC, slug ASC;
+```
+
+---
+
+### Gotcha 3 — Fuite de visibilité entre parcours parallèles
+
+- **Symptôme** : un parcours anonyme (`/`, `/catalog`, `/login`) échoue par intermittence avec un nœud DOM supplémentaire (nouvelle carte publique ou bannière globale) alors qu'il passe seul.
+- **Cause** : un autre parcours tournant à la même seconde sous `@admin` publie une ressource temporaire en `public` ou active un état global visible publiquement.
+- **Règle** : créez toute ressource temporaire en **portée privée** (`visibility: "private"`), dans un **groupe dédié** ou sous un **`@compte` dédié**. (CTB sérialise automatiquement les parcours qui partagent le même `@compte`, mais exécute en parallèle les comptes distincts et les parcours anonymes.)
+
+```hurl
+# ❌ Flaky : apparaît fugacement sur la page d'accueil des parcours anonymes parallèles
+POST http://127.0.0.1:4460/api/items
+{"slug": "{{item}}", "visibility": "public", "title": "Test {{item}}"}
+
+# ✅ Solide : isolé en portée privée + supprimé en fin de parcours
+POST http://127.0.0.1:4460/api/items
+{"slug": "{{item}}", "visibility": "private", "title": "Test {{item}}"}
+```
+
+---
+
+### Gotcha 4 — Compteurs monotones vivants (`views`, solde, classement, `last_used_at`)
+
+- **Symptôme** : le parcours casse au 2e passage sur un chiffre incrémenté (`5` → `10`, `17` → `18`), un solde de compte ou un classement qui a grossi.
+- **Cause** : un test de facturation crédite `+5` sur `@admin` à chaque passage, un test métier incrémente un compteur de vues ou ajoute une entrée sur une ressource partagée, ou une assertion vérifie un total global (`count == 2`, `items[0]`).
+- **Règle** :
+  1. Ne jamais asserter un compteur global fixe ni un index de liste global (`items[0]`). Filtrez sur votre propre ressource (`?@.slug=='{{workspace}}'`).
+  2. Exercer facturation, crédits et scores sur un profil ou une ressource dédiée nettoyée en fin de parcours (ou vérifier l'idempotence d'un événement rejoué plutôt qu'un solde absolu).
+  3. Côté UI, découpler les compteurs du nom accessible (`<span aria-hidden="true">17</span>`) pour cliquer sur `button "Tous"` et non `button "Tous 17"`.
+  4. Déclarer les valeurs naturellement vivantes (horodatages, compteurs de vues/lectures, `last_used_at`) dans `bench/rules.json`.
+
+```hurl
+# ❌ Flaky : dépend du nombre total d'espaces et de la position 0
+GET http://127.0.0.1:4460/api/workspaces
+HTTP 200
+[Asserts]
+jsonpath "$.workspaces" count == 2
+jsonpath "$.workspaces[0].slug" == "workspace-test"
+
+# ✅ Solide : vérifie sa propre ressource unique, puis sa disparition après DELETE
+GET http://127.0.0.1:4460/api/workspaces
+HTTP 200
+[Asserts]
+jsonpath "$.workspaces[?@.slug=='{{workspace}}']" count == 1
+```
+
+---
+
+### Gotcha 5 — Variables uniques (`${nom}`), préfixes minuscules, `text-transform: uppercase` et UUIDs serveur
+
+- **Symptôme** : `session_open` rejette le préfixe de variable, ou le 2e rejeu signale un écart sur un texte en majuscules (`GÉRER « WORKSPACE-A1B2C3D4 »`) ou sur une URL contenant un UUID/jeton généré côté serveur (`/api/workspaces/550e8400-...`, `pat_9f2a...`).
+- **Cause** :
+  - Les préfixes de `variables` dans `session_open` doivent respecter `^[a-z0-9-]+$` (minuscules uniquement).
+  - CTB remplace automatiquement la valeur brute de `${nom}` par son gabarit, mais si le CSS transforme l'affichage en majuscules (`text-transform: uppercase`) ou si le serveur génère un identifiant/jeton aléatoire non lié à une variable de session, la valeur change à chaque passage.
+- **Règle** : utilisez des préfixes `^[a-z0-9-]+$` et ajoutez une règle volatile dans `bench/rules.json` pour les UUIDs, jetons générés (`pat_...`) ou formes transformées en majuscules.
+
+```json
+// ✅ bench/rules.json — exemple de règles volatiles pour identifiants générés
+{
+  "version": 1,
+  "volatile": [
+    { "name": "uuid-dans-url", "measure": "network", "pattern": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" },
+    { "name": "pat-token", "measure": "text", "pattern": "pat_[0-9a-f]+" }
+  ]
+}
+```
+
+---
+
+### Gotcha 6 — Parcours « monstres » de 30–50 pas et sessions non fermées
+
+- **Symptôme** : un parcours géant devient impossible à diagnostiquer, accumule des effets de bord croisés, et laisse la base à moitié mutée quand un script d'enregistrement plante au pas 25.
+- **Cause** : vouloir couvrir 5 fonctionnalités dans un seul parcours UI, ou oublier de fermer la session ouverte en cas d'exception.
+- **Règle** :
+  - Écrire des parcours **courts et ciblés (5 à 15 pas)**, chacun focalisé sur un comportement métier précis.
+  - Dans tout script d'enregistrement automatisé, envelopper la session dans un `try / finally` appelant `session_close` (et nettoyer les ressources créées si la session échoue avant la fin).
+
+---
+
+### Gotcha 7 — Code mort ou mal factorisé (ex. ternaires i18n `lang === 'en' ?` inline)
+
+- **Symptôme** : tentation de dupliquer tous les parcours en FR et en EN, ou d'ajouter des clics artificiels pour atteindre des branches défensives inatteignables dans la couverture V8.
+- **Cause** : la couverture met en évidence un défaut de conception du code (code mort, garde impossible, logique de traduction dupliquée dans le métier), pas un manque de tests.
+- **Règle** : **assainissez le code avant d'écrire des tests absurdes**. Remplacez les ternaires i18n dispersés par des dictionnaires déclaratifs et supprimez le code mort au lieu d'inventer des parcours redondants.
+
+---
+
+### Gotcha 8 — L'illusion de la passe unique après redémarrage
+
+- **Symptôme** : un parcours passe au vert juste après un redémarrage du serveur, puis casse 10 minutes plus tard en rejeu continu ou en baseline.
+- **Cause** : un passage unique sur un serveur fraîchement démarré masque les fuites d'état (Gotchas 1, 3, 4 et 5).
+- **Règle (porte obligatoire)** : ne considérez **jamais** un parcours ou un lot comme stable après un seul passage. Exécutez **au moins 2 à 3 `ctb replay` consécutifs sans redémarrer l'application** :
+
+```sh
+# Preuve d'idempotence sur un parcours
+ctb replay <parcours> --project <projet> && ctb replay <parcours> --project <projet>
+
+# Preuve d'idempotence sur tout le produit (sans redémarrer l'application)
+ctb replay --product <produit> && ctb replay --product <produit>
+```
+
+---
+
+## Rappel — Bouchonnage local sans état global
+
+- Zéro appel Internet et zéro identifiant tiers réel (fournisseurs de paiement, OAuth/SSO tiers, API externes) dans un parcours.
+- Les cas d'erreur ou profils d'un bouchon local (ex. `/__ctb/stubs/oauth/*`) doivent être pilotés **par requête** (en-tête HTTP ou paramètre), jamais via un flag global partagé qui polluerait les parcours parallèles.
+
+---
+
+## Checklist avant de valider ou livrer un parcours
+
+- [ ] **Zéro reset DB** : aucun appel à un endpoint de réinitialisation.
+- [ ] **Ressource unique + nettoyage** : variables `kind: "unique"` (`^[a-z0-9-]+$`), assertions filtrées sur cette ressource, suppression en fin de parcours.
+- [ ] **Compte restauré** : aucun changement persistant laissé sur un compte partagé (`active_workspace_id`, langue, thème, solde).
+- [ ] **Isolation parallèle** : ressources temporaires créées en portée privée ou sur un compte/groupe dédié.
+- [ ] **Sélecteurs stables + `bench/rules.json`** : aucun compteur dans le nom accessible cliqué ; valeurs vivantes (dates, vues, UUIDs, jetons) déclarées dans `bench/rules.json`.
+- [ ] **Parcours court** : 5 à 15 pas ciblés ; `session_close` garanti en `finally` dans les scripts.
+- [ ] **0 défaut d'affichage** : `ctb display-check --project <projet>` propre (`exceptions: []`).
+- [ ] **Preuve d'idempotence** : 2 à 3 `ctb replay` consécutifs `Conforme` **sans redémarrer l'application**.

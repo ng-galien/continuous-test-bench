@@ -5,7 +5,7 @@ import { browserLogin, describeBrowserAction, type BrowserAction, type SessionCo
 import { ajv, BenchError } from './common.ts';
 import { browserInputSchema, type DriverKind } from './driver.ts';
 import { hideSecrets, loadSecrets, requestBody, type HttpAction } from './http.ts';
-import { captureValue, check, HurlError, parseHurl, type Response } from './hurl.ts';
+import { captureValue, check, HurlError, parseHurl, portableHurl, type Response } from './hurl.ts';
 import type { Project } from './project.ts';
 import { event } from './state.ts';
 import { hex, trackTrace } from './step-trace.ts';
@@ -411,15 +411,23 @@ export function describeAccount(spec: Account): string {
 }
 
 /**
- * Texte d'un parcours HTTP rejouable seul par l'outil hurl : la connexion du compte écrite en tête (jeton OAuth 2 ou
- * suite Hurl du projet, capture account_token), secrets en {{nom}}. Rend aussi les secrets que le texte nomme.
+ * Texte d'un parcours HTTP rejouable seul par l'outil hurl : la connexion du compte écrite en tête (jeton OAuth 2,
+ * suite Hurl du projet ou jeton fixe {{secret}}), secrets en {{nom}}, assertions écrites pour leur sens sous hurl. Une
+ * session que hurl ne peut pas obtenir seul (connexion de navigateur, variable de compte sans capture) lève BenchError
+ * avec la raison. Rend aussi les secrets que le texte nomme.
  */
 export function operatorHurl(b: Pick<Project, 'contract'>, account: string | null, text: string): { text: string; secrets: string[] } {
   let login = '';
   let body = text.replace(/^#\s*compte\s*:.*\n+/, '');
+  try {
+    body = portableHurl(body);
+  } catch (e) {
+    if (e instanceof HurlError) throw new BenchError(`Texte non rejouable seul par hurl : ${e.message}`);
+    throw e;
+  }
   if (account) {
     const spec = accountOf(b, account);
-    if (spec.browser) throw new BenchError(`compte ${account} : connexion de navigateur, sans équivalent Hurl.`);
+    if (spec.browser) throw new BenchError(`compte ${account} : connexion de navigateur, sans équivalent Hurl : ce parcours ne se rejoue pas seul par hurl ; rejouez-le par ctb replay <parcours>@${account}.`);
     if (spec.oauth) {
       const o = spec.oauth;
       const lines: string[] = [];
@@ -438,13 +446,25 @@ export function operatorHurl(b: Pick<Project, 'contract'>, account: string | nul
       login = lines.join('\n');
     } else if (spec.hurl) {
       login = fs.readFileSync(path.join(b.contract.dir, spec.hurl), 'utf8').trim();
+      // hurl garde les cookies reçus pendant la connexion et les renvoie lui-même aux requêtes suivantes.
+      if (!captures(login, 'account_cookie')) body = body.replace(/^[ \t]*cookie[ \t]*:[ \t]*\{\{\s*account_cookie\s*\}\}[ \t]*\n/gim, '');
     } else if (spec.token !== undefined) {
       const named = /^\{\{\s*([A-Za-z0-9_]+)\s*\}\}$/.exec(spec.token);
       if (!named) throw new BenchError(`compte ${account} : jeton écrit en clair dans les comptes ; écrivez-le {{secret}}.`);
       body = body.split('{{account_token}}').join(`{{${named[1]}}}`);
+    }
+    const missing = accountVariableNames.filter((n) => new RegExp(`\\{\\{\\s*${n}\\s*\\}\\}`).test(body) && !captures(login, n));
+    if (missing.length) {
+      throw new BenchError(
+        `compte ${account} (${describeAccount(spec)}) : ${missing.map((n) => `{{${n}}}`).join(' et ')} sans valeur dans le texte rejouable seul : ` +
+          `la connexion ne la capture pas ; ce parcours se rejoue par ctb replay <parcours>@${account}.`,
+      );
     }
   }
   const out = [account ? `# compte : ${account}` : '', login, body.trim()].filter(Boolean).join('\n\n') + '\n';
   const secrets = Object.keys(loadSecrets(b.contract)).filter((n) => out.includes(`{{${n}}}`));
   return { text: out, secrets };
 }
+
+/** Le texte de connexion capture la variable `name`. */
+const captures = (login: string, name: string) => new RegExp(`^\\s*${name}\\s*:`, 'm').test(login);

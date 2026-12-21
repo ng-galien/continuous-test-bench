@@ -72,7 +72,9 @@ function mark(text: string, pos: number[] | undefined, offset = 0) {
 function shareHtml(e: number, l: number | null | undefined) {
   if (l === null || l === undefined) return '<span class="ex-share"></span>';
   const p = pct(e, l);
-  return `<span class="ex-share" data-tip="${e} / ${l} lignes exercées"><i class="ex-bar ${p < 50 ? 'low' : ''}"><b style="width:${p}%"></b></i><span class="num">${p}</span></span>`;
+  const tone = p < 50 ? 'low' : p < 85 ? 'mid' : '';
+  const missed = Math.max(0, l - e);
+  return `<span class="ex-share" data-tip="${e} / ${l} lignes couvertes (${missed} non couvertes)"><i class="ex-bar ${tone}"><b style="width:${p}%"></b></i><span class="num">${p}%</span></span>`;
 }
 
 /** Fichier de l'arbre servi par /api/coverage/tree (voir TreeFile côté serveur). */
@@ -87,7 +89,7 @@ export type Explorer = ReturnType<typeof createExplorer>;
 type DirNode = { dir: true; name: string; path: string; children: Map<string, TreeNode>; kids: TreeNode[]; l: number; e: number; files: number; code: number; m: number; u: number; parent?: DirNode; merged?: boolean };
 type FileNode = { dir: false; name: string; path: string; f: TreeFile; idx: number; parent: DirNode };
 type TreeNode = DirNode | FileNode;
-type Row = { kind?: undefined; node: TreeNode; depth: number; open: boolean; match: number | null };
+type Row = { kind?: undefined; node: TreeNode; depth: number; open: boolean; match: number | null; flat?: boolean };
 type Result = { kind: 'file'; node: FileNode; score: number; pos: number[] } | { kind: 'fn'; fn: TreeFunction; file: TreeFile; score: number; pos: number[] };
 type Item = Row | Result;
 
@@ -100,6 +102,8 @@ export function createExplorer(opts: ExplorerOptions) {
     expanded: Set<string>;
     closed: Set<string>;
     filter: string;
+    maxPct: number;
+    sort: 'weak' | 'missed' | 'tree';
     journey: string;
     query: string;
     rows: Row[];
@@ -121,6 +125,8 @@ export function createExplorer(opts: ExplorerOptions) {
     expanded: new Set<string>(saved.expanded || []),
     closed: new Set(),
     filter: ['tout', 'non exercé', 'modifié'].includes(saved.filter) ? saved.filter : 'tout',
+    maxPct: typeof saved.maxPct === 'number' && saved.maxPct >= 0 && saved.maxPct <= 100 ? saved.maxPct : 100,
+    sort: saved.sort === 'weak' || saved.sort === 'missed' || saved.sort === 'tree' ? saved.sort : 'weak',
     journey: saved.journey || '',
     query: '',
     rows: [],
@@ -147,6 +153,26 @@ export function createExplorer(opts: ExplorerOptions) {
         <span class="seg ex-seg" role="group" aria-label="Filtre">${['tout', 'non exercé', 'modifié'].map((f) => `<button type="button" data-ex-filter="${f}">${f}</button>`).join('')}</span>
         <span class="ex-journey"></span>
       </div>
+      <div class="ex-cov-ctrl">
+        <div class="ex-cov-head">
+          <label for="ex-max">Couverture max</label>
+          <span class="ex-cov-val num" id="ex-max-val">≤ 100 %</span>
+        </div>
+        <input type="range" id="ex-max" class="ex-range" min="0" max="100" step="1" value="100" aria-label="Seuil maximal de couverture">
+        <div class="ex-presets" role="group" aria-label="Seuils rapides">
+          <button type="button" data-ex-max="100">Tous</button>
+          <button type="button" data-ex-max="99">&lt; 100 %</button>
+          <button type="button" data-ex-max="75">≤ 75 %</button>
+          <button type="button" data-ex-max="50">≤ 50 %</button>
+        </div>
+        <div class="ex-sort-row">
+          <span class="seg ex-sort-seg" role="group" aria-label="Tri des fichiers">
+            <button type="button" data-ex-sort="weak" title="Du moins couvert au plus couvert">Points faibles (% ↑)</button>
+            <button type="button" data-ex-sort="missed" title="Par nombre de lignes non couvertes">Lignes (↓)</button>
+            <button type="button" data-ex-sort="tree" title="Arborescence des dossiers">Arbre</button>
+          </span>
+        </div>
+      </div>
     </div>
     <div class="ex-tools">
       <span class="ex-count num" id="ex-count"></span>
@@ -167,12 +193,14 @@ export function createExplorer(opts: ExplorerOptions) {
   const countEl = q('#ex-count');
   const journeySlot = q('.ex-journey');
   const clearBtn = q<HTMLButtonElement>('[data-ex-clear]');
+  const maxInput = q<HTMLInputElement>('#ex-max');
+  const maxValEl = q('#ex-max-val');
   const outlineEl = q('.ex-outline-list');
   const outlineCount = q('#ex-outline-count');
 
   function save() {
     try {
-      localStorage.setItem(STORE, JSON.stringify({ expanded: [...st.expanded].slice(-600), filter: st.filter, journey: st.journey }));
+      localStorage.setItem(STORE, JSON.stringify({ expanded: [...st.expanded].slice(-600), filter: st.filter, maxPct: st.maxPct, sort: st.sort, journey: st.journey }));
     } catch {}
   }
 
@@ -237,16 +265,45 @@ export function createExplorer(opts: ExplorerOptions) {
   function passes(f: TreeFile) {
     if (st.filter === 'non exercé' && !(f.l !== null && f.e < f.l)) return false;
     if (st.filter === 'modifié' && !f.m && !f.u) return false;
+    if (st.maxPct < 100 || st.sort !== 'tree') {
+      if (f.l === null || f.l <= 0) return false;
+      if (st.maxPct < 100 && pct(f.e, f.l) > st.maxPct) return false;
+    }
     if (st.journey) {
       const j = st.tree!.journeys.indexOf(st.journey);
       if (j < 0 || !f.j.includes(j)) return false;
     }
     return true;
   }
-  const filtering = () => st.filter !== 'tout' || Boolean(st.journey);
+  const filtering = () => st.filter !== 'tout' || st.maxPct < 100 || Boolean(st.journey);
+  const flatMode = () => st.sort !== 'tree' || st.maxPct < 100;
 
   function visibleRows() {
     const rows: Row[] = [];
+    if (!st.root) return rows;
+    if (flatMode()) {
+      const files: FileNode[] = [];
+      let totalCode = 0;
+      for (const node of st.byPath.values()) {
+        if (node.dir) continue;
+        if (node.f.l !== null && node.f.l > 0) totalCode++;
+        if (passes(node.f)) files.push(node);
+      }
+      files.sort((a, b) => {
+        const al = a.f.l || 1;
+        const bl = b.f.l || 1;
+        const aMiss = Math.max(0, al - a.f.e);
+        const bMiss = Math.max(0, bl - b.f.e);
+        if (st.sort === 'missed') {
+          return bMiss - aMiss || a.f.e / al - b.f.e / bl || a.path.localeCompare(b.path);
+        }
+        return a.f.e / al - b.f.e / bl || bMiss - aMiss || a.path.localeCompare(b.path);
+      });
+      for (const node of files) rows.push({ node, depth: 0, open: false, match: null, flat: true });
+      st.total = totalCode || st.root.files;
+      st.shown = files.length;
+      return rows;
+    }
     let shown = 0;
     const counts = new Map<TreeNode, number>();
     const count = (n: TreeNode): number => {
@@ -256,7 +313,6 @@ export function createExplorer(opts: ExplorerOptions) {
       counts.set(n, c);
       return c;
     };
-    if (!st.root) return rows;
     if (filtering()) shown = count(st.root);
     else shown = st.root.files;
     const walk = (n: DirNode, depth: number) => {
@@ -331,6 +387,10 @@ export function createExplorer(opts: ExplorerOptions) {
 
   function paintControls() {
     for (const b of el.querySelectorAll<HTMLElement>('[data-ex-filter]')) b.setAttribute('aria-pressed', String(b.dataset.exFilter === st.filter));
+    for (const b of el.querySelectorAll<HTMLElement>('[data-ex-sort]')) b.setAttribute('aria-pressed', String(b.dataset.exSort === st.sort));
+    for (const b of el.querySelectorAll<HTMLElement>('[data-ex-max]')) b.setAttribute('aria-pressed', String(Number(b.dataset.exMax) === st.maxPct));
+    if (maxInput.value !== String(st.maxPct)) maxInput.value = String(st.maxPct);
+    maxValEl.textContent = st.maxPct >= 100 ? 'Tous (≤ 100 %)' : st.maxPct === 99 ? '< 100 %' : `≤ ${st.maxPct} %`;
     const html = choice({
       id: 'ex-journey',
       label: 'Parcours',
@@ -352,11 +412,12 @@ export function createExplorer(opts: ExplorerOptions) {
     clearBtn.hidden = !st.query;
     let text;
     if (st.results) text = st.resultTotal > st.results.length ? `${nf.format(st.results.length)} sur ${nf.format(st.resultTotal)} résultats` : `${nf.format(st.resultTotal)} résultat${st.resultTotal > 1 ? 's' : ''}`;
-    else if (filtering()) text = `${nf.format(st.shown)} sur ${nf.format(st.total)} fichiers`;
+    else if (st.maxPct < 100) text = `${nf.format(st.shown)} / ${nf.format(st.total)} fichiers ${st.maxPct === 99 ? '< 100 %' : `≤ ${st.maxPct} %`}`;
+    else if (filtering() || flatMode()) text = `${nf.format(st.shown)} fichiers instrumentés`;
     else text = `${nf.format(st.total)} fichiers`;
     countEl.textContent = text;
     const items = currentItems();
-    emptyEl.innerHTML = items.length ? '' : `<strong>${st.results ? 'Aucun résultat' : 'Aucun fichier'}</strong>`;
+    emptyEl.innerHTML = items.length ? '' : `<strong>${st.results ? 'Aucun résultat' : 'Aucun fichier sous ce seuil'}</strong>`;
   }
 
   function rowHtml(x: Item, i: number) {
@@ -377,6 +438,15 @@ export function createExplorer(opts: ExplorerOptions) {
         ${svg('file', 'ex-ico')}<span class="ex-name">${mark(n.name, x.pos.filter((p) => p >= off).map((p) => p - off))}</span><span class="ex-dir">${mark(dir, x.pos.filter((p) => p < off))}</span>${marks(n.f.m, n.f.u)}${shareHtml(n.f.e, n.f.l)}</div>`;
     }
     const n = x.node;
+    if (x.flat && !n.dir) {
+      const dir = n.path.slice(0, Math.max(0, n.path.length - n.name.length - 1));
+      const shortDir = dir.split('/').slice(-2).join('/');
+      const missed = n.f.l ? Math.max(0, n.f.l - n.f.e) : 0;
+      const cls = `ex-row res${n.path === st.openPath ? ' on' : ''}${active}`;
+      const title = `${n.path} · ${n.f.e}/${n.f.l ?? 0} lignes (${missed} non couvertes)`;
+      return `<div class="${cls}" role="option" id="ex-r-${i}" aria-selected="${n.path === st.openPath}" data-i="${i}" ${top} data-tip="${esc(title)}">
+        ${svg('file', 'ex-ico')}<span class="ex-name">${esc(n.name)}</span>${shortDir ? `<span class="ex-dir">${esc(shortDir)}</span>` : ''}${missed ? `<span class="ex-flat-miss num" title="${missed} lignes non couvertes">−${missed}</span>` : ''}${marks(n.f.m, n.f.u)}${shareHtml(n.f.e, n.f.l)}</div>`;
+    }
     const changed = st.changed.get(n.dir ? 'dir:' + n.path : n.path);
     const cls = `ex-row${n.dir ? ' dir' : ''}${!n.dir && n.path === st.openPath ? ' on' : ''}${!n.dir && n.f.l === null ? ' nocode' : ''}${active}${changed && Date.now() - changed < 1600 ? ' changed' : ''}`;
     const aria = `role="treeitem" id="ex-r-${i}" aria-level="${x.depth + 1}" aria-selected="${!n.dir && n.path === st.openPath}"${n.dir ? ` aria-expanded="${x.open}"` : ''}`;
@@ -491,6 +561,7 @@ export function createExplorer(opts: ExplorerOptions) {
     save();
     if (filtering() && !passes(leaf.f)) {
       st.filter = 'tout';
+      st.maxPct = 100;
       st.journey = '';
       save();
     }
@@ -585,8 +656,38 @@ export function createExplorer(opts: ExplorerOptions) {
     ev.preventDefault();
   });
 
+  maxInput.addEventListener('input', () => {
+    st.maxPct = Math.max(0, Math.min(100, Number(maxInput.value)));
+    if (st.maxPct < 100 && st.sort === 'tree') st.sort = 'weak';
+    save();
+    list.scrollTop = 0;
+    refresh();
+    opts.onFilter?.();
+  });
+
   /* Filtres et outils */
   el.addEventListener('click', (ev) => {
+    const mBtn = (ev.target as HTMLElement).closest<HTMLElement>('[data-ex-max]');
+    if (mBtn) {
+      st.maxPct = Number(mBtn.dataset.exMax ?? 100);
+      if (st.maxPct < 100 && st.sort === 'tree') st.sort = 'weak';
+      save();
+      list.scrollTop = 0;
+      refresh();
+      opts.onFilter?.();
+      return;
+    }
+    const sBtn = (ev.target as HTMLElement).closest<HTMLElement>('[data-ex-sort]');
+    if (sBtn) {
+      const next = sBtn.dataset.exSort as 'weak' | 'missed' | 'tree';
+      st.sort = next;
+      if (next === 'tree' && st.maxPct < 100) st.maxPct = 100;
+      save();
+      list.scrollTop = 0;
+      refresh();
+      opts.onFilter?.();
+      return;
+    }
     const f = (ev.target as HTMLElement).closest<HTMLElement>('[data-ex-filter]');
     if (f) {
       st.filter = f.dataset.exFilter || 'tout';

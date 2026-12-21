@@ -44,18 +44,18 @@ test('un script serveur jamais chargé compte ses lignes comme non attestées, u
   const by = Object.fromEntries(map.files.map((f) => [f.file, f]));
   assert.deepEqual(
     [by['app/server/loaded.js']].map(({ lines, exercised, byStep, startupOnly, notAttested }) => ({ lines, exercised, byStep, startupOnly, notAttested })),
-    [{ lines: 3, exercised: 2, byStep: 1, startupOnly: 1, notAttested: 1 }],
+    [{ lines: 3, exercised: 3, byStep: 2, startupOnly: 1, notAttested: 0 }],
   );
   assert.deepEqual(
     [by['app/server/unloaded.js']].map(({ lines, exercised, byStep, startupOnly, notAttested }) => ({ lines, exercised, byStep, startupOnly, notAttested })),
     [{ lines: 3, exercised: 0, byStep: 0, startupOnly: 0, notAttested: 3 }],
   );
-  assert.equal(map.exercisedShare, 33.3);
+  assert.equal(map.exercisedShare, 50);
 });
 
 test('chargé à une autre version, le niveau module n est pas attesté ; coverage_read rend les trois classes au total', async () => {
   const out = await coverage(reading({ 'app/server/loaded.js': 'ancienne' }));
-  assert.deepEqual([out.lines, out.byStep, out.startupOnly, out.notAttested, out.exercisedShare, out.byStepShare], [6, 1, 0, 5, 16.7, 16.7]);
+  assert.deepEqual([out.lines, out.byStep, out.startupOnly, out.notAttested, out.exercisedShare, out.byStepShare], [6, 2, 0, 4, 33.3, 33.3]);
   assert.match(out.note, /notAttested/);
   const none = await coverage(reading(null));
   assert.equal(none.startupOnly, 0);

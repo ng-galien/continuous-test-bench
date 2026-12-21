@@ -192,6 +192,32 @@ export function loadRules(contract: Contract): Rules {
   return validated<Rules>(contract, contract.rules, rulesSchema, 'Règles fautives');
 }
 
+function safeMtime(file: string): number {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return -1;
+  }
+}
+
+/** Chargeur de règles avec rechargement automatique quand le mtimeMs de bench/rules.json change sur disque. */
+export function createRulesLoader(contract: Contract): () => Rules {
+  let cached = loadRules(contract);
+  let cachedMtime = safeMtime(contract.rules);
+  return () => {
+    const mtime = safeMtime(contract.rules);
+    if (mtime !== cachedMtime) {
+      try {
+        cached = loadRules(contract);
+        cachedMtime = mtime;
+      } catch {
+        // Fichier temporairement invalide pendant une édition : conserver la dernière version valide.
+      }
+    }
+    return cached;
+  };
+}
+
 export function loadInvariants(contract: Contract): Invariants {
   return validated<Invariants>(contract, contract.invariants, invariantsSchema, 'Invariants fautifs');
 }

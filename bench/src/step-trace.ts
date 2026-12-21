@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type pg from 'pg';
 import { fileOf, type Contract } from './config.ts';
-import { executedLines, type FileCoverage, type StepCoverage, type V8Script } from './coverage.ts';
+import { executedLines, type ExecutedFunction, type FileCoverage, type StepCoverage, type V8Script } from './coverage.ts';
 import { functionIndex, hashOf, innermostFunction, listSources, sourceDirOf, urlToSource } from './sources.ts';
 import { executedLinesViaSourceMap } from './sourcemap.ts';
 
@@ -173,6 +173,8 @@ export function mergeStepCoverage(base: StepCoverage, extra: StepCoverage): Step
         if (!seen.has(key)) {
           prev.functions.push(fn);
           seen.add(key);
+        } else if (fn.coarse) {
+          for (const p of prev.functions) if (`${p.name}:${p.start}:${p.end}` === key) p.coarse = true;
         }
       }
       prev.functions.sort((a, b) => a.start - b.start);
@@ -307,10 +309,21 @@ export function spansStored(rows: { trace_id: string; source: string }[]): void 
   for (const id of new Set(rows.filter((r) => r.source === 'server').map((r) => r.trace_id))) for (const wake of spanWaiters.get(id) ?? []) wake();
 }
 
-/** Attend les requêtes reçues par le serveur sous cette trace, au plus 2 s ; rend leur nombre. */
-export async function waitForServerSpans(pool: pg.Pool, traceId: string, expected: number): Promise<number> {
+/** Plafond d'attente des traces serveur : 200 ms en loopback local, 2 000 ms sur cible distante. */
+export function defaultSpanWaitMs(baseUrl?: string): number {
+  if (!baseUrl) return 2000;
+  try {
+    const host = new URL(baseUrl).hostname;
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]' ? 200 : 2000;
+  } catch {
+    return 2000;
+  }
+}
+
+/** Attend les requêtes reçues par le serveur sous cette trace, au plus `timeoutMs` ; rend leur nombre. */
+export async function waitForServerSpans(pool: pg.Pool, traceId: string, expected: number, timeoutMs = 2000): Promise<number> {
   if (!expected) return 0;
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + timeoutMs;
   let wake = () => {};
   const forget = () => {
     const set = spanWaiters.get(traceId);
@@ -331,7 +344,7 @@ export async function waitForServerSpans(pool: pg.Pool, traceId: string, expecte
       const n: number = rows[0].n;
       const left = deadline - Date.now();
       if (n >= expected || left <= 0) return n;
-      await Promise.race([arrival, sleep(Math.min(left, 250))]);
+      await Promise.race([arrival, sleep(Math.min(left, 50))]);
       forget();
     }
   } finally {
@@ -362,13 +375,13 @@ export async function storeBlob(pool: pg.Pool, relPath: string, content: string)
 
 export async function mapCoverage(pool: pg.Pool, contract: Contract, scripts: (V8Script & { source?: string; sourceMap?: string })[]): Promise<StepCoverage> {
   const coverage: StepCoverage = {};
-  const recordFile = async (relPath: string, side: 'server' | 'browser', content: string, lines: number[], functions: { name: string; start: number; end: number }[]) => {
+  const recordFile = async (relPath: string, side: 'server' | 'browser', content: string, lines: number[], functions: ExecutedFunction[]) => {
     if (!lines.length && !functions.length) return;
     const hash = await storeBlob(pool, relPath, content);
     const previous = coverage[relPath];
     if (previous && previous.hash === hash) {
       previous.lines = [...new Set([...previous.lines, ...lines])].sort((a, b) => a - b);
-      previous.functions = [...previous.functions, ...functions.filter((f) => !previous.functions.some((p) => p.name === f.name && p.start === f.start))];
+      coverage[relPath] = mergeStepCoverage({ [relPath]: previous }, { [relPath]: { hash, side, lines: [], functions } })[relPath];
     } else {
       coverage[relPath] = { hash, side, lines, functions };
     }

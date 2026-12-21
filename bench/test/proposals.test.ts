@@ -29,7 +29,9 @@ test('une nouvelle page compte les lignes de la précédente sans les répéter'
   assert.deepEqual(r.aria, { added: ['  - heading "B"'], removedFromPreviousPage: 1 });
 });
 
-import { matchesPath, proposeReplacement } from '../src/proposals.ts';
+import { checkAcceptEligibility, matchesPath, proposeReplacement } from '../src/proposals.ts';
+import { isBrowserIconRequest } from '../src/compare.ts';
+import { declaredDescription } from '../src/journey-description.ts';
 
 test('un chemin d agent désigne ses fichiers depuis la racine ou à partir d un dossier', () => {
   assert.ok(matchesPath('sample-app/features/shelf/routes.js', 'sample-app/features/shelf/'));
@@ -130,4 +132,35 @@ test('une valeur écrite dans l action du pas n est pas volatile', () => {
   const read = { alias: 'Lire le livre', request: { method: 'GET', path: '/api/books/${book}' } };
   assert.equal(writtenIn('/api/books/57', read, { book: '57' }), true);
   assert.equal(writtenIn('/books/57', { revisit: 3 }, {}), false);
+});
+
+test('proposeReplacement accepte explanations omis et applique reason à tous les écarts', async () => {
+  const { bench, inserted } = sharedRun();
+  const r: any = await proposeReplacement(bench, { run: 9, agent: 'dev-b', reason: 'évolution UI légitime' });
+  assert.equal(r.proposal, 30);
+  assert.equal(inserted[0].length, 3);
+  assert.ok(inserted[0].every((e: any) => e.explanation === 'évolution UI légitime'));
+});
+
+test('checkAcceptEligibility impose outcome === deviations et porte dure 0 défaut d affichage', () => {
+  assert.doesNotThrow(() => checkAcceptEligibility({ id: 1, outcome: 'deviations' }, 0));
+  assert.throws(() => checkAcceptEligibility({ id: 1, outcome: 'deviations' }, 2), /2 défauts d'affichage/);
+  assert.throws(() => checkAcceptEligibility({ id: 1, outcome: 'failed' }, 0), /impossible/);
+  assert.throws(() => checkAcceptEligibility({ id: 1, outcome: 'error' }, 0), /erreur technique/);
+  assert.throws(() => checkAcceptEligibility({ id: 1, outcome: 'clean' }, 0), /deviations/);
+});
+
+test('declaredDescription déduit les libellés de pas d un nominal quand le nombre de pas change', () => {
+  const existing = { nature: 'nominal' as const, intent: 'Pour gérer une ressource', step_labels: ['Créer', 'Lire'], steps: 2 };
+  const desc = declaredDescription({}, existing, 3, ['Créer', 'Lire', 'Supprimer']);
+  assert.equal(desc.nature, 'nominal');
+  assert.deepEqual(desc.labels, ['Créer', 'Lire', 'Supprimer']);
+});
+
+test('isBrowserIconRequest filtre les icônes navigateur automatiques sans toucher aux vraies routes', () => {
+  assert.equal(isBrowserIconRequest({ method: 'GET', path: '/favicon.ico' }), true);
+  assert.equal(isBrowserIconRequest({ method: 'GET', path: '/icon.svg' }), true);
+  assert.equal(isBrowserIconRequest({ method: 'GET', path: '/apple-touch-icon-180x180.png' }), true);
+  assert.equal(isBrowserIconRequest({ method: 'GET', path: '/api/icons' }), false);
+  assert.equal(isBrowserIconRequest({ method: 'POST', path: '/icon.svg' }), false);
 });

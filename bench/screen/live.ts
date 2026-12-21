@@ -4,7 +4,7 @@
 type Span = { id: string; parent: string | null; name: string; detail: string; kind: number | null; status: number | null; startMs: number; durationMs: number };
 import type { HttpView, ThreadStep } from './thread.ts';
 import type { Defect } from './display.ts';
-import { accountTag, baseName, kindGlyph } from './kind.ts';
+import { accountTag, baseName, kindGlyph, kindTag } from './kind.ts';
 
 type Step = { step: number; action: string; startedAt: string; durationMs: number | null; state: string; error: string | null; place: string | null; deviations: number; spans: Span[]; http?: HttpView; display?: Defect[] };
 type Execution = {
@@ -35,6 +35,8 @@ export type LiveHelpers = {
   kindOf: (project: string | null, journey: string, http: boolean) => string;
   /** Nom d'agent sans le préfixe commun. */
   agent: (name: string) => string;
+  /** Détail complet des écarts d'une exécution (groupes Avant/Après, erreurs, propositions). */
+  runDetail: (runId: number) => string;
   onChange: () => void;
 };
 
@@ -43,14 +45,14 @@ export type LiveView = { benchDown: string | null; project: string | null; named
 
 const TRIGGER: Record<Execution['kind'], string> = { change: 'changement', agent: 'demandé', session: 'enregistrement', rehearsal: 'essai' };
 const OUTCOME: Record<string, [string, string]> = {
-  clean: ['propre', 'green'],
-  deviations: ['écarts', 'red'],
-  failed: ['pas impossible', 'red'],
-  interrupted: ['interrompu', ''],
-  error: ['erreur', 'red'],
-  proposée: ['proposé', 'blue'],
-  fermée: ['fermé', ''],
-  'arrêt du banc': ['arrêt du banc', ''],
+  clean: ['Conforme', 'green'],
+  deviations: ['Écart', 'amber'],
+  failed: ['Échec', 'red'],
+  interrupted: ['Interrompu', ''],
+  error: ['Erreur', 'red'],
+  proposée: ['Proposé', 'blue'],
+  fermée: ['Fermé', ''],
+  'arrêt du banc': ['Arrêt du banc', ''],
 };
 /** Une reconnexion plus courte ne compte pas comme une liaison perdue. */
 const lostAfterMs = 4000;
@@ -92,6 +94,7 @@ export function createLive(h: LiveHelpers) {
   const state = {
     executions: new Map<string, Execution>(),
     frames: new Map<string, string>(),
+    stepFrames: new Map<string, string>(),
     painted: '',
     source: null as EventSource | null,
     retry: null as ReturnType<typeof setTimeout> | null,
@@ -102,6 +105,7 @@ export function createLive(h: LiveHelpers) {
     step: null as { exec: string; step: number } | null,
     wanted: false,
     pending: false,
+    drawerOpen: false,
   };
 
   const changed = () => {
@@ -136,12 +140,16 @@ export function createLive(h: LiveHelpers) {
       for (const id of ids.slice(0, Math.max(0, ids.length - 12))) {
         state.executions.delete(id);
         state.frames.delete(id);
+        for (const k of [...state.stepFrames.keys()]) if (k.startsWith(id + '|')) state.stepFrames.delete(k);
       }
       changed();
     });
     es.addEventListener('frame', (ev) => {
       const f = JSON.parse((ev as MessageEvent).data);
       state.frames.set(f.exec, f.jpeg);
+      const ex = state.executions.get(f.exec);
+      const curStep = ex?.steps.at(-1)?.step;
+      if (curStep) state.stepFrames.set(`${f.exec}|${curStep}`, f.jpeg);
       paint();
     });
     es.onerror = () => {
@@ -177,9 +185,12 @@ export function createLive(h: LiveHelpers) {
   const kindOf = (e: Execution) => h.kindOf(e.project, e.journey, e.steps.some((s) => s.http));
   const inProject = () => [...state.executions.values()].filter((e) => !scope.project || e.project === scope.project);
   const visible = () => inProject().filter((e) => !scope.kind || kindOf(e) === scope.kind);
-  const running = () => visible().filter((e) => !e.finishedAt);
   const activity = (e: Execution) =>
     Math.max(new Date(e.startedAt).getTime(), e.finishedAt ? new Date(e.finishedAt).getTime() : 0, ...e.steps.map((s) => new Date(s.startedAt).getTime()));
+  /** Une session d'enregistrement sans pas en cours et inactive depuis >15 s n'est pas un rejeu bloqué. */
+  const isIdleSession = (e: Execution) =>
+    e.kind === 'session' && !e.finishedAt && !e.steps.some((s) => s.state === 'en cours') && Date.now() - activity(e) > 15000;
+  const running = () => visible().filter((e) => !e.finishedAt && !isIdleSession(e));
 
   /** Exécution affichée : celle choisie, sinon celle dont le dernier événement (début, pas, fin) est le plus récent. */
   function shown(): Execution | null {
@@ -189,7 +200,7 @@ export function createLive(h: LiveHelpers) {
   }
 
   const outcomeTag = (e: Execution) => {
-    if (!e.finishedAt) return tag('en cours', 'blue');
+    if (!e.finishedAt) return isIdleSession(e) ? tag('session en attente', '') : tag('en cours', 'blue');
     if (e.outcome === 'clean') return `<span class="oc"><span class="dot ok"></span>propre</span>`;
     const [t, c] = OUTCOME[e.outcome || ''] || [e.outcome || 'close', ''];
     return tag(t, c);
@@ -256,18 +267,55 @@ export function createLive(h: LiveHelpers) {
       : `<span class="faint">${e.finishedAt ? 'aucun pas' : 'ouverture du navigateur'}</span>`;
     const steps = e.steps.map((s) => stepRow(e, s, traced === s, s.state === 'en cours')).join('');
     const place = esc([...e.steps].reverse().find((s) => s.place)?.place ?? '');
-    return `<article class="lv-card ${e.finishedAt ? '' : 'running'}">
+    const kind = kindOf(e);
+    const isHttp = kind === 'http' || e.steps.some((s) => s.http);
+    const kindBadge = kindTag(isHttp ? 'http' : 'browser');
+    const doneDot = e.outcome === 'clean' ? 'ok' : e.outcome === 'deviations' ? 'amber' : e.outcome === 'interrupted' ? '' : 'bad';
+    const finishedMsg = e.finishedAt
+      ? `<div class="lv-frame-done"><span class="dot ${doneDot}"></span><strong>Exécution terminée · ${esc(e.outcome === 'clean' ? 'conforme' : (OUTCOME[e.outcome || '']?.[0] || e.outcome || 'close'))}</strong><span class="faint">${plural(e.steps.length, 'pas', 'pas')} en ${elapsed(e)}</span><span class="faint lv-frame-note">Captures archivées uniquement pour la dernière exécution propre (consultables dans Parcours de test).</span></div>`
+      : `<span class="lv-frame-empty faint">En attente de capture du navigateur…</span>`;
+    const screenTitle = traced
+      ? `${e.finishedAt ? 'Capture réelle du navigateur' : 'Flux en direct'} · Étape ${traced.step}${e.total ? `/${e.total}` : ''} : ${traced.action}`
+      : e.finishedAt ? 'Capture réelle du navigateur' : 'Flux en direct · ouverture du navigateur';
+    const filmThumbs = e.steps
+      .map((s) => {
+        const jpeg = state.stepFrames.get(`${e.id}|${s.step}`);
+        if (!jpeg) return '';
+        const sel = traced === s;
+        return `<button type="button" class="lv-thumb ${sel ? 'on' : ''}" data-live-step="${esc(e.id)}|${s.step}" aria-label="Étape ${s.step} : ${esc(s.action)}"><img src="data:image/jpeg;base64,${jpeg}" alt=""><span>${s.step}</span></button>`;
+      })
+      .filter(Boolean)
+      .join('');
+    const filmstrip = filmThumbs
+      ? `<div class="lv-filmstrip" aria-label="Pellicule des captures de l'exécution">${filmThumbs}</div>`
+      : '';
+    const hasBad = Boolean(e.outcome && ['deviations', 'failed', 'error'].includes(e.outcome)) || e.steps.some((s) => s.deviations > 0 || (s.display && s.display.length > 0));
+    const allDefects = e.steps.flatMap((s) => s.display ?? []);
+    const showDevPanel = hasBad && (Boolean(e.run) || allDefects.length > 0);
+    const devPanel = showDevPanel
+      ? `<section class="lv-deviations" id="lv-deviations" aria-label="Écarts constatés et captures">
+          <div class="lv-dev-head"><h3>Écarts constatés & captures</h3>${e.run ? `<span class="faint num">Exécution #${e.run}</span>` : ''}</div>
+          ${allDefects.length ? `<div class="block-title">Défauts d’affichage (${allDefects.length})</div>${h.defects(allDefects)}` : ''}
+          ${e.run ? h.runDetail(e.run) : ''}
+        </section>`
+      : '';
+    const outcomeHtml = showDevPanel
+      ? `<button type="button" class="lv-outcome-btn" data-scroll-to="lv-deviations" title="Voir les écarts constatés">${outcomeTag(e)}</button>`
+      : outcomeTag(e);
+    return `<article class="lv-card ${e.finishedAt ? '' : 'running'} ${isHttp ? 'is-http' : 'is-browser'}">
       <header class="lv-head">
-        <div class="lv-title">${named(e)}${proj(e)}<span class="faint">${esc(trigger(e))}</span>${by(e)}</div>
-        <div class="lv-side">${outcomeTag(e)}<span class="num faint">${elapsed(e)}</span></div>
+        <div class="lv-title">${kindBadge}<strong class="mono">${esc(baseName(e.journey))}</strong>${accountTag(e.journey)}${proj(e)}<span class="faint">${esc(trigger(e))}</span>${by(e)}</div>
+        <div class="lv-side">${outcomeHtml}<span class="num faint">${elapsed(e)}</span></div>
         <div class="lv-now">${nowLine}</div>
         ${e.error ? `<div class="lv-error warn">${esc(e.error)}</div>` : ''}
         ${progress(e)}
       </header>
-      ${e.steps.some((s) => s.http) ? `<div class="lv-thread">${h.thread.html(`live-${e.id}`, e.steps.filter((s) => s.http) as ThreadStep[])}</div>` : `<div class="lv-body">
+      ${devPanel}
+      ${isHttp ? `<div class="lv-thread">${h.thread.html(`live-${e.id}`, e.steps.filter((s) => s.http) as ThreadStep[])}</div>` : `<div class="lv-body">
         <div class="lv-screen">
-          <div class="lv-place mono" data-tip="${place}">${place || '&nbsp;'}</div>
-          <div class="lv-frame"><img id="live-frame" alt="Page pilotée par le banc" hidden><span class="lv-frame-empty faint" id="live-frame-empty">${e.finishedAt ? 'image non conservée' : 'aucune image'}</span></div>
+          <div class="lv-screen-head"><span class="lv-screen-title">${esc(screenTitle)}</span>${place ? `<span class="lv-place mono" data-tip="${place}">${place}</span>` : ''}</div>
+          <div class="lv-frame"><img id="live-frame" alt="${esc(screenTitle)}" hidden><div class="lv-frame-empty" id="live-frame-empty">${finishedMsg}</div></div>
+          ${filmstrip}
         </div>
         <section class="lv-traces" aria-label="Traces du pas">
           ${traced?.display?.length ? `<div class="block-title">Affichage du pas ${traced.step}</div>${h.defects(traced.display)}` : ''}
@@ -294,25 +342,47 @@ export function createLive(h: LiveHelpers) {
     </div>`;
   }
 
-  /** Vignette d'un parcours HTTP : la dernière requête du fil, son statut et sa durée. */
+  /** Échange HTTP compact et lisible (jamais dans un cadre aspect-ratio qui rogne le texte). */
   function httpFrame(e: Execution) {
     const last = [...e.steps].reverse().find((s) => s.http);
-    if (!last?.http) return `<span class="lv-tile-kind">${kindGlyph('http')}</span>`;
+    if (!last?.http) return `<div class="lv-http-box faint">En attente de requête HTTP…</div>`;
     const x = last.http;
-    const bad = (x.status ?? 0) >= 500 || last.state === 'écarts' || last.state === 'impossible';
-    return `<div class="lv-tile-http"><span class="lv-th-alias">${esc(x.alias)}</span><span class="lv-th-req mono"><b>${esc(x.method)}</b> ${esc(x.path)}</span><span class="lv-th-status mono ${bad ? 'bad' : ''}">${x.status ?? '—'}<span class="faint">${last.durationMs === null ? '' : dur(last.durationMs)}</span></span></div>`;
+    const code = x.status ?? null;
+    const statusCls = code === null ? '' : code >= 500 ? 's5xx' : code >= 400 ? 's4xx' : code >= 300 ? 's3xx' : code >= 200 ? 's2xx' : '';
+    const m = String(x.method || '').toUpperCase();
+    const methCls = m === 'GET' || m === 'HEAD' ? 'm-get' : m === 'POST' ? 'm-post' : m === 'PUT' || m === 'PATCH' ? 'm-put' : m === 'DELETE' ? 'm-delete' : '';
+    return `<div class="lv-http-box">
+      <div class="lv-http-line"><span class="http-meth ${methCls}">${esc(x.method)}</span><span class="lv-http-path mono" title="${esc(x.path)}">${esc(x.path)}</span><span class="http-status num ${statusCls}">${code ?? '—'}</span>${last.durationMs === null ? '' : `<span class="num faint">${dur(last.durationMs)}</span>`}</div>
+      ${x.alias ? `<div class="lv-http-alias faint" title="${esc(x.alias)}">${esc(x.alias)}</div>` : ''}
+    </div>`;
   }
 
-  /** Exécution en cours : parcours, pas courant, image ; un clic l'affiche en détail, ou suit `href`. */
+  /** Exécution en cours : deux gabarits distincts pour HTTP (API) et Navigateur (Playwright). */
   function tile(e: Execution, isShown: boolean, href = '') {
     const cur = current(e);
     const kind = kindOf(e);
-    const attrs = href ? `href="${esc(href)}"` : `role="button" tabindex="0" data-live-pick="${esc(e.id)}" ${isShown ? 'aria-current="true"' : ''}`;
+    const isHttp = kind === 'http' || e.steps.some((s) => s.http);
+    const statusText = !e.finishedAt ? 'en cours' : e.outcome === 'clean' ? 'propre' : (OUTCOME[e.outcome || '']?.[0] || e.outcome || 'terminé');
+    const stepInfo = cur ? `, pas ${cur.step}${e.total ? ` sur ${e.total}` : ''}` : '';
+    const ariaLabel = `${e.journey} (${isHttp ? 'HTTP' : 'Navigateur'}) — ${statusText}${stepInfo}`;
+    const attrs = href
+      ? `href="${esc(href)}" aria-label="${esc(ariaLabel)}"`
+      : `role="button" tabindex="0" data-live-pick="${esc(e.id)}" aria-label="${esc(ariaLabel)}" ${isShown ? 'aria-current="true"' : ''}`;
     const tagName = href ? 'a' : 'div';
-    return `<${tagName} class="lv-tile" ${attrs}>
-      <div class="lv-tile-frame">${kind === 'browser' ? `<img data-live-frame="${esc(e.id)}" alt="" hidden><span class="lv-tile-kind">${kindGlyph(kind)}</span>` : httpFrame(e)}</div>
+    if (isHttp) {
+      return `<${tagName} class="lv-tile is-http" ${attrs}>
+        <div class="lv-tile-meta">${kindTag('http')}${accountTag(e.journey)}<span class="num faint lv-tile-dur">${elapsed(e)}</span></div>
+        <div class="lv-tile-name mono" data-card="exec|${esc(e.id)}" title="${esc(e.journey)}">${esc(baseName(e.journey))}</div>
+        ${httpFrame(e)}
+        <div class="lv-tile-foot">${proj(e)}${cur ? `<span class="num">pas ${cur.step}${e.total ? `/${e.total}` : ''}</span>` : '<span class="faint">démarrage</span>'}<span class="faint">${esc(trigger(e))}</span></div>
+        ${progress(e)}
+      </${tagName}>`;
+    }
+    return `<${tagName} class="lv-tile is-browser" ${attrs}>
+      <div class="lv-tile-frame" aria-hidden="true"><img data-live-frame="${esc(e.id)}" alt="" hidden><span class="lv-tile-kind">${kindGlyph(kind)}</span></div>
       <div class="lv-tile-text">
-        <span class="lv-tile-title" data-card="exec|${esc(e.id)}">${kindGlyph(kind)}<span class="mono">${esc(baseName(e.journey))}</span>${accountTag(e.journey)}<span class="num faint">${elapsed(e)}</span></span>
+        <div class="lv-tile-meta">${kindTag('browser')}${accountTag(e.journey)}<span class="num faint lv-tile-dur">${elapsed(e)}</span></div>
+        <div class="lv-tile-name mono" data-card="exec|${esc(e.id)}" title="${esc(e.journey)}">${esc(baseName(e.journey))}</div>
         <span class="lv-tile-now">${proj(e)}${cur ? `<span class="num">${cur.step}${e.total ? `/${e.total}` : ''}</span> ${esc(cur.action)}` : '<span class="faint">ouverture</span>'}</span>
         ${e.by ? `<span class="lv-tile-by faint" data-tip="${esc(e.by)}">${esc(trigger(e))} · ${esc(h.agent(e.by))}</span>` : `<span class="lv-tile-by faint">${esc(trigger(e))}</span>`}
       </div>
@@ -332,6 +402,7 @@ export function createLive(h: LiveHelpers) {
     setScope(v.project, v.named, v.kind);
     const live = running();
     const e = shown();
+    const recent = visible().sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
     const status = benchDown
       ? `<span class="lv-state"><span class="dot bad"></span>${esc(benchDown)}</span>`
       : !state.linked && state.heard && Date.now() - state.lostAt > lostAfterMs
@@ -342,12 +413,22 @@ export function createLive(h: LiveHelpers) {
             ? `<span class="lv-state"><span class="dot busy pulse"></span>${plural(live.length, 'exécution en cours', 'exécutions en cours')}</span>`
             : `<span class="lv-state"><span class="dot"></span>au repos</span>`;
     const follow = state.pinned ? `<a class="btn sm" href="${esc(v.link(''))}">Suivre le direct</a>` : '';
-    const head = `<div class="view-head"><h1>Direct</h1><div class="lv-head-side">${status}${follow}</div></div>${v.filter}`;
+    const histBtn = state.heard && recent.length
+      ? `<button type="button" class="btn sm lv-hist-btn" data-live-drawer="toggle" aria-expanded="${state.drawerOpen}" aria-controls="lv-drawer">Exécutions récentes <span class="num faint">(${recent.length})</span>${live.length > 1 ? `<span class="count blue">${live.length}</span>` : ''}</button>`
+      : '';
+    const head = `<div class="view-head"><h1>Exécutions en direct</h1><div class="lv-head-side">${status}${follow}${histBtn}</div></div>${v.filter}`;
     if (!state.heard) return `${head}<div class="loading">chargement</div>`;
     if (!e) return `${head}<div class="empty"><strong>Aucune exécution</strong></div>`;
-    const recent = visible().sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
     const together = live.length > 1 ? `<div class="lv-tiles">${[...live].sort((a, b) => a.startedAt.localeCompare(b.startedAt)).map((x) => tile(x, x === e)).join('')}</div>` : '';
-    return `${head}${together}${card(e)}<h2>Exécutions récentes</h2><div class="list">${recent.map((x) => recentRow(x, x === e)).join('')}</div>`;
+    const drawer = state.drawerOpen
+      ? `<div class="lv-backdrop" data-live-drawer="close" aria-hidden="true"></div>
+         <aside class="lv-drawer" id="lv-drawer" role="dialog" aria-label="Exécutions récentes">
+           <header class="lv-drawer-head"><h2>Exécutions récentes <span class="num faint">${recent.length}</span></h2><button type="button" class="icon-btn lv-drawer-close" data-live-drawer="close" aria-label="Fermer">✕</button></header>
+           <div class="lv-drawer-filters">${v.filter}</div>
+           <div class="lv-drawer-list">${recent.map((x) => recentRow(x, x === e)).join('')}</div>
+         </aside>`
+      : '';
+    return `${head}${together}${card(e)}${drawer}`;
   }
 
   /** Pose les images des exécutions sans refaire la rubrique. */
@@ -364,7 +445,8 @@ export function createLive(h: LiveHelpers) {
     const img = document.getElementById('live-frame') as HTMLImageElement | null;
     if (!img) return;
     const e = shown();
-    const jpeg = e ? state.frames.get(e.id) : undefined;
+    const stepKey = e && state.step && state.step.exec === e.id ? `${e.id}|${state.step.step}` : null;
+    const jpeg = e ? ((stepKey ? state.stepFrames.get(stepKey) : undefined) ?? state.frames.get(e.id)) : undefined;
     const empty = document.getElementById('live-frame-empty');
     if (!jpeg) {
       img.hidden = true;
@@ -406,7 +488,7 @@ export function createLive(h: LiveHelpers) {
     return {
       heard: state.heard,
       linked: state.wanted && state.linked && state.heard,
-      running: list.filter((e) => !e.finishedAt).sort((a, b) => a.startedAt.localeCompare(b.startedAt)),
+      running: list.filter((e) => !e.finishedAt && !isIdleSession(e)).sort((a, b) => a.startedAt.localeCompare(b.startedAt)),
       last: closed[0] ?? null,
       kindOf: (e: Execution) => kindOf(e),
       trigger: (e: Execution) => trigger(e),
@@ -414,13 +496,24 @@ export function createLive(h: LiveHelpers) {
     };
   }
 
+  function setDrawer(open: boolean) {
+    if (state.drawerOpen === open) return;
+    state.drawerOpen = open;
+    h.onChange();
+  }
+
   /** Gestes de la rubrique ; rend true quand le clic la concerne. */
   function click(target: HTMLElement): boolean {
+    const drawer = target.closest<HTMLElement>('[data-live-drawer]');
+    if (drawer) {
+      const action = drawer.dataset.liveDrawer;
+      setDrawer(action === 'close' ? false : !state.drawerOpen);
+      return true;
+    }
     const step = target.closest<HTMLElement>('[data-live-step]');
     if (step) {
       const [exec, n] = step.dataset.liveStep!.split('|');
-      const same = state.step && state.step.exec === exec && state.step.step === Number(n);
-      state.step = same ? null : { exec, step: Number(n) };
+      state.step = { exec, step: Number(n) };
       changed();
       return true;
     }
@@ -442,5 +535,36 @@ export function createLive(h: LiveHelpers) {
     return { e, kind: kindOf(e), trigger: trigger(e), step: cur?.step ?? 0, total: e.total, elapsed: elapsed(e), outcome: outcomeTag(e), key: key(e), action: cur?.action ?? '' };
   }
 
-  return { connect, disconnect, html, paint, click, pin, pickTarget, summary, setScope, tile, outcomeTag, elapsed, info, running: () => running().length };
+  /** Exécution en cours (ou la plus récente terminée) pour un parcours donné. */
+  function forJourney(project: string | null, journey: string) {
+    const matches = [...state.executions.values()].filter((e) => e.journey === journey && (!project || !e.project || e.project === project));
+    const active = matches.filter((e) => !e.finishedAt).sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
+    if (active) return active;
+    return matches.sort((a, b) => (b.finishedAt || b.startedAt).localeCompare(a.finishedAt || a.startedAt))[0] ?? null;
+  }
+
+  /** Bandeau compact de suivi en direct dans la fiche d'un parcours. */
+  function journeyLiveHtml(e: Execution, directHref: string) {
+    const cur = current(e);
+    const kind = kindOf(e);
+    const total = e.total || 0;
+    const stepText = cur ? `Pas ${cur.step}${total ? ` / ${total}` : ''}` : 'Démarrage…';
+    const actionText = cur ? cur.action : 'Ouverture du navigateur';
+    const preview = kind === 'browser'
+      ? `<div class="jr-live-frame"><img data-live-frame="${esc(e.id)}" alt="Aperçu en direct du rejeu" hidden><span class="jr-live-empty faint">Aperçu en direct…</span></div>`
+      : `<div class="jr-live-http">${httpFrame(e)}</div>`;
+    return `<div class="jr-live running" role="status" aria-live="polite">
+      <div class="jr-live-head">
+        <span class="dot busy pulse"></span>
+        <strong>Rejeu en cours</strong>
+        <span class="num">${esc(stepText)}</span>
+        <span class="jr-live-action faint">${esc(actionText)}</span>
+        <span class="jr-live-side"><span class="num faint">${elapsed(e)}</span><a class="jr-live-link" href="${esc(directHref)}">Voir en direct</a></span>
+      </div>
+      ${progress(e)}
+      ${preview}
+    </div>`;
+  }
+
+  return { connect, disconnect, html, paint, click, pin, pickTarget, summary, setScope, tile, outcomeTag, elapsed, info, forJourney, journeyLiveHtml, key, setDrawer, drawerOpen: () => state.drawerOpen, running: () => running().length };
 }

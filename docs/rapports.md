@@ -51,7 +51,7 @@ validateCtrf(document): string[]    // erreurs ; vide pour un document CTRF vali
 
 `cumulatedCoverage` vaut pour n'importe quel ensemble de captures. Les fichiers comptés sont tous les scripts déclarés dans les sources des projets des captures, à leur version courante, chargés ou non. Les autres fichiers déclarés (feuilles de style, SQL, JSON) sont dans `otherFiles` et restent hors des taux, du LCOV et du Cobertura.
 
-Chaque ligne significative d'un script entre dans une des trois classes suivantes. Ce sont les classes de `coverage_read` et de l'écran.
+Chaque ligne significative d'un script entre dans une des trois classes suivantes. Ce sont les classes de `coverage_read` et de l'écran. Dans un fichier TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`), une ligne qui ne porte que du type (interface, alias, `import type`, `declare`, annotation sur sa propre ligne) n'est pas significative : elle est effacée avant l'exécution ; quand les types du fichier ne peuvent pas être effacés (`enum`, `namespace`, JSX, source invalide), ses lignes sont comptées comme celles d'un fichier JavaScript.
 
 - `byStep` : la ligne a été exécutée par un pas d'une des captures. Une ligne vue sur une version antérieure compte à sa place dans la version courante si elle y est restée identique.
 - `startupOnly` : ligne de niveau module d'un script serveur que le processus observé a chargé à sa version courante, d'après `serverLoaded` dans `bench_state.projects`. Pour un projet lancé avec `--inspect-wait`, ce sont les lignes mesurées au démarrage (`serverLoaded.startup`), corps des fonctions d'amorçage compris ([configuration](configuration.md#mesure-du-démarrage)).

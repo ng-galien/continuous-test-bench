@@ -3,23 +3,44 @@ import { bodyEntries, compareStep, deviationKey, mask, variablesIn, type Measure
 import type { Rules } from './config.ts';
 import { zoneGroups } from './response.ts';
 import { all, one } from './db.ts';
-import { describeAction } from './driver.ts';
+import { describeAction, kindOf } from './driver.ts';
 import type { HttpAction } from './http.ts';
 import { activeReference, ajv, BenchError, validateJourney, type JourneyDefinition, capturedNames } from './common.ts';
 import type { Project } from './project.ts';
 import { event } from './state.ts';
-import { closeSession, secondPass, session } from './sessions.ts';
-import { accountOfText, HurlError, parseHurl, requestBlock, stripComment } from './hurl.ts';
-import { accountSession, operatorHurl, withAccount } from './accounts.ts';
+import { actHurl, closeSession, openSession, secondPass, session } from './sessions.ts';
+import { accountOfText, HurlError, parseHurl, portableHurl, renderHurl, requestBlock, stripComment, stripExportedLogin } from './hurl.ts';
+import { accountSession, coupleName, operatorHurl, splitCouple, withAccount } from './accounts.ts';
 import { journeyText, textCheck } from './thread.ts';
 import { accountLogin } from './account-view.ts';
-import { noRules, proposalDescription, writtenIn } from './review.ts';
+import { decide, noRules, proposalDescription, writtenIn } from './review.ts';
 import { hiddenValues, hideIn, loadSecrets, sensitiveNames } from './http.ts';
 export { awaitDecision, awaitProposal, capNote, decisionOf, maxWaitMs, writtenIn } from './review.ts';
 import { urlToSource } from './sources.ts';
 import { recordingVersions } from './sessions.ts';
 import { proposalUnit } from './products.ts';
-import { currentDescription, declaredDescription, type Description } from './journey-description.ts';
+import { currentDescription, declaredDescription, type Description, type Nature } from './journey-description.ts';
+
+/** Nombre de défauts d'affichage bloquants (hors indicateurs) sur les pas d'une capture. */
+export async function displayDefectCount(pool: Pick<Project['pool'], 'query'>, captureId: number): Promise<number> {
+  const row = await one<{ n: number }>(
+    pool as any,
+    `select count(*)::int as n
+       from capture_step cs
+       cross join lateral jsonb_array_elements(
+         case
+           when jsonb_typeof(cs.display) = 'array' then cs.display
+           when jsonb_typeof(cs.display -> 'defects') = 'array' then cs.display -> 'defects'
+           else '[]'::jsonb
+         end
+       ) as d
+      where cs.capture_id = $1
+        and cs.display is not null
+        and coalesce(d ->> 'severity', 'error') <> 'indicator'`,
+    [captureId],
+  );
+  return row?.n ?? 0;
+}
 
 /** Propositions en attente sur un parcours, pour prévenir un second proposant. */
 export async function pendingOn(b: Project, journey: string, except?: number) {
@@ -103,7 +124,8 @@ export async function proposeReference(b: Project, sessionId: string, agent: str
   const assigned = await proposalUnit(b.pool, b.id, s.journey, unit);
   if (!reason?.trim()) throw new BenchError('Une raison est obligatoire.');
   if (!s.steps.length) throw new BenchError('La session ne contient aucun pas réussi.');
-  const description: Description = declaredDescription(declared, await currentDescription(b.pool, b.id, s.journey), s.steps.length);
+  const fallbackLabels = s.steps.map((st) => (kindOf(st.action) === 'http' ? (st.action as HttpAction).alias : describeAction(st.action)));
+  const description: Description = declaredDescription(declared, await currentDescription(b.pool, b.id, s.journey), s.steps.length, fallbackLabels);
   if (text !== undefined) await applyText(b, s, text);
   const definition: JourneyDefinition = { name: s.journey, title: s.title, variables: s.variables, ...(s.account ? { account: s.account } : {}), actions: s.steps.map((st) => st.action) };
   if (!validateJourney(definition)) throw new BenchError(`Parcours invalide : ${ajv.errorsText(validateJourney.errors)}`);
@@ -215,7 +237,7 @@ export function assignExplanations(
 
 export async function proposeReplacement(
   b: Project,
-  input: { run: number; agent: string; reason: string; files?: string[]; explanations: { deviation?: number; deviations?: number[]; file?: string; explanation: string }[]; mission?: number | null },
+  input: { run: number; agent: string; reason: string; files?: string[]; explanations?: { deviation?: number; deviations?: number[]; file?: string; explanation: string }[]; mission?: number | null },
 ) {
   const mission = input.mission ?? null;
   if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
@@ -247,7 +269,11 @@ export async function proposeReplacement(
   }
   const { origins, changes, byOrigin } = await originsOf(b, run.id);
   const own = (input.files ?? []).map((p) => p.trim()).filter(Boolean);
-  const { explained, partial } = assignExplanations(origins, input.explanations || []);
+  const givenExplanations = input.explanations ?? [];
+  const { explained, partial } = assignExplanations(origins, givenExplanations);
+  if (!givenExplanations.length) {
+    for (const id of origins.keys()) explained.set(id, { explanation: input.reason.trim() });
+  }
   const foreign: number[] = [];
   if (own.length) {
     for (const [id, files] of origins) {
@@ -563,4 +589,164 @@ function byExplanation(deviations: any[], rules?: Rules) {
     const zones = zoneGroups(e.groups.map(({ key, ...g }) => g)).map((z: any) => (z.ids.every((x: unknown) => x === undefined) ? (({ ids, ...rest }) => rest)(z) : z));
     return { ...(e.explanation !== undefined ? { explanation: e.explanation } : {}), ids: e.groups.flatMap((g) => g.ids).filter((x) => x !== undefined), deviations: zones };
   });
+}
+
+/** Garde d'acceptation rapide d'une exécution : uniquement outcome === 'deviations' et 0 défaut d'affichage. */
+export function checkAcceptEligibility(run: { id: number; outcome: string | null }, displayDefects: number): void {
+  if (run.outcome === 'failed') {
+    throw new BenchError(`Exécution ${run.id} refusée : un pas est impossible (failed) ; réenregistrez ou corrigez le parcours.`);
+  }
+  if (run.outcome === 'error') {
+    throw new BenchError(`Exécution ${run.id} refusée : exécution en erreur technique ; rejouez le parcours.`);
+  }
+  if (run.outcome !== 'deviations') {
+    throw new BenchError(`Exécution ${run.id} refusée : issue « ${run.outcome ?? 'en cours'} », seuls les rejeux avec écarts (deviations) s'acceptent.`);
+  }
+  if (displayDefects > 0) {
+    throw new BenchError(`Exécution ${run.id} refusée : ${displayDefects} défaut${displayDefects > 1 ? 's' : ''} d'affichage bloquant${displayDefects > 1 ? 's' : ''} (porte dure : 0 défaut d'affichage requis).`);
+  }
+}
+
+/**
+ * Acceptation rapide (unitaire ou en lot) d'exécutions en écart sans défaut d'affichage :
+ * vérifie outcome === 'deviations' et 0 défaut d'affichage, crée la proposition de remplacement avec la raison
+ * et active immédiatement la nouvelle référence en base.
+ */
+export async function acceptRuns(
+  b: Project,
+  input: { runs?: number[]; journeys?: string[]; agent: string; reason: string; mission?: number | null },
+) {
+  if (!input.agent?.trim()) throw new BenchError("Le nom de l'acteur (--by / agent) est obligatoire.");
+  if (!input.reason?.trim()) throw new BenchError('Une raison (--reason) est obligatoire.');
+  const runIds = new Set<number>(input.runs ?? []);
+  for (const jName of input.journeys ?? []) {
+    const latest = await one<{ id: number }>(
+      b.pool,
+      `select r.id from run r join journey j on j.id = r.journey_id
+        where j.project_id = $1 and j.name = $2 and r.finished_at is not null
+        order by r.id desc limit 1`,
+      [b.id, jName],
+    );
+    if (!latest) throw new BenchError(`Aucune exécution terminée trouvée pour le parcours ${jName} dans ${b.name}.`);
+    runIds.add(latest.id);
+  }
+  if (!runIds.size) throw new BenchError('Donnez au moins un numéro de run ou un nom de parcours (--journey).');
+  const accepted: { run: number; journey: string; proposal: number; reference: number | null; status: string }[] = [];
+  for (const runId of runIds) {
+    const run = await one<{ id: number; journey_id: number; capture_id: number; outcome: string | null; project_id: number; journey: string }>(
+      b.pool,
+      'select r.id, r.journey_id, r.capture_id, r.outcome, r.project_id, j.name as journey from run r join journey j on j.id = r.journey_id where r.id = $1',
+      [runId],
+    );
+    if (!run || run.project_id !== b.id) throw new BenchError(`Exécution inconnue dans ${b.name} : ${runId}.`);
+    const defects = await displayDefectCount(b.pool, run.capture_id);
+    checkAcceptEligibility(run, defects);
+    const created = await proposeReplacement(b, { run: run.id, agent: input.agent, reason: input.reason, mission: input.mission ?? null });
+    const applied = await decide(b.pool, created.proposal, 'validated', input.agent, input.reason);
+    accepted.push({ run: run.id, journey: run.journey, proposal: created.proposal, reference: applied.reference, status: 'validated' });
+  }
+  return { count: accepted.length, accepted };
+}
+
+/**
+ * Injection Hurl directe en une étape : retire le bloc de login exporté si présent, exécute le Hurl contre l'instance
+ * vivante, conserve strictement les [Asserts] et # ignorée écrits dans le Hurl injecté, déduit les libellés depuis les
+ * alias `# ...`, et active directement la nouvelle référence en base (sauf si proposeOnly vaut true).
+ */
+export async function applyHurl(
+  b: Project,
+  input: {
+    journey: string;
+    account?: string;
+    hurl: string;
+    agent: string;
+    reason?: string;
+    title?: string;
+    unit?: string;
+    variables?: JourneyDefinition['variables'];
+    nature?: Nature;
+    intent?: string;
+    steps?: string[];
+    proposeOnly?: boolean;
+    mission?: number | null;
+  },
+) {
+  if (!input.agent?.trim()) throw new BenchError("Le nom de l'acteur (--by / agent) est obligatoire.");
+  if (!input.hurl?.trim()) throw new BenchError('Le texte Hurl est vide.');
+  const cleanedHurl = stripExportedLogin(input.hurl);
+  const named = splitCouple(input.journey);
+  const account = input.account ?? named.account ?? accountOfText(cleanedHurl) ?? undefined;
+  const fullJourney = coupleName(named.journey, account);
+  let inputEntries;
+  try {
+    inputEntries = parseHurl(cleanedHurl, b.contract.baseUrl);
+    portableHurl(cleanedHurl);
+  } catch (e) {
+    if (e instanceof HurlError) throw new BenchError(`Texte Hurl invalide : ${e.message}`);
+    throw e;
+  }
+  const existing = await one<{ id: number; title: string; definition: JourneyDefinition; nature: Nature; intent: string | null }>(
+    b.pool,
+    'select id, title, definition, nature, intent from journey where project_id = $1 and name = $2',
+    [b.id, fullJourney],
+  );
+  const opened = await openSession(b, {
+    journey: named.journey,
+    account,
+    agent: input.agent,
+    title: input.title ?? existing?.title ?? `Parcours ${named.journey}`,
+    variables: input.variables ?? existing?.definition.variables,
+    mission: input.mission ?? null,
+  });
+  try {
+    const acted = (await actHurl(b, opened.session, cleanedHurl)) as any;
+    if (acted.stoppedAt) {
+      throw new BenchError(`Pas arrêté (ligne ${acted.stoppedAt.line}, ${acted.stoppedAt.alias}) : ${acted.stoppedAt.reason}`);
+    }
+    const inferredEntries = parseHurl(acted.text, b.contract.baseUrl);
+    const mergedEntries = inferredEntries.map((inf, idx) => {
+      const user = inputEntries[idx];
+      if (!user) return inf;
+      const hasExplicitAsserts = Boolean(user.asserts?.length || user.ignored?.length);
+      return {
+        ...inf,
+        alias: user.alias,
+        ...(user.status !== undefined ? { status: user.status } : {}),
+        ...(hasExplicitAsserts ? { asserts: user.asserts ?? [], ignored: user.ignored } : {}),
+      };
+    });
+    const finalText = renderHurl(mergedEntries, b.contract.baseUrl, account ?? null);
+    const reason = input.reason?.trim() || `Mise à jour Hurl de ${fullJourney}`;
+    const autoLabels = inputEntries.map((e) => e.alias);
+    const created = await proposeReference(
+      b,
+      opened.session,
+      input.agent,
+      reason,
+      finalText,
+      input.unit,
+      input.mission ?? null,
+      {
+        nature: input.nature ?? existing?.nature,
+        intent: input.intent ?? existing?.intent ?? undefined,
+        labels: input.steps ?? (input.nature === 'nominal' || existing?.nature === 'nominal' ? autoLabels : undefined),
+      },
+    );
+    if (input.proposeOnly) {
+      return { ...created, journey: fullJourney, steps: inputEntries.length, text: finalText };
+    }
+    const applied = await decide(b.pool, created.proposal, 'validated', input.agent, reason);
+    return {
+      ...created,
+      journey: fullJourney,
+      steps: inputEntries.length,
+      status: 'validated',
+      reference: applied.reference,
+      autoApplied: true,
+      text: finalText,
+    };
+  } catch (err) {
+    if (b.sessions.has(opened.session)) await closeSession(b, opened.session, 'fermée').catch(() => {});
+    throw err;
+  }
 }

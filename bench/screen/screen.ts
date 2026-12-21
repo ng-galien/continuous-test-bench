@@ -2,7 +2,7 @@ import { createExplorer, sharePercent, type Explorer } from './explorer.ts';
 import { createLive } from './live.ts';
 import { createThread, type ThreadStep } from './thread.ts';
 import { defectsHtml, mergeSteps, type Defect } from './display.ts';
-import { accountTag, baseName, kindGlyph, kindName, KINDS } from './kind.ts';
+import { accountTag, baseName, kindGlyph, kindName, kindTag, KINDS } from './kind.ts';
 import { choice, initUi, refreshCard, hideCard, type Card } from './ui.ts';
 import { ruleCard } from './display.ts';
 import { createSearch, type SearchItem } from './search.ts';
@@ -20,13 +20,13 @@ declare global {
 
 /** Rubriques : le premier groupe suit le projet choisi, le groupe Banc est commun aux projets ; Propositions n'a pas d'entrée de menu. */
 const views = [
-  { id: 'synthese', name: 'Synthèse', group: 'projet' },
-  { id: 'direct', name: 'Direct', group: 'projet' },
-  { id: 'boucle', name: 'Boucle', group: 'projet' },
-  { id: 'parcours', name: 'Parcours', group: 'projet' },
-  { id: 'couverture', name: 'Couverture', group: 'projet' },
-  { id: 'agents', name: 'Agents', group: 'banc' },
-  { id: 'retours', name: 'Retours', group: 'banc' },
+  { id: 'synthese', name: 'Vue d’ensemble', group: 'projet' },
+  { id: 'direct', name: 'Exécutions en direct', group: 'projet' },
+  { id: 'boucle', name: 'Changements & rejeux', group: 'projet' },
+  { id: 'parcours', name: 'Parcours de test', group: 'projet' },
+  { id: 'couverture', name: 'Couverture du code', group: 'projet' },
+  { id: 'agents', name: 'Agents connectés', group: 'banc' },
+  { id: 'retours', name: 'Retours sur le banc', group: 'banc' },
 ];
 const LEGACY: Record<string, string> = { validations: 'propositions', delais: 'boucle', propositions: 'propositions' };
 /** Rubriques communes aux projets : leur adresse est #/banc/<rubrique>. */
@@ -46,6 +46,7 @@ const state: { [k: string]: any; open: Set<string>; runs: Map<number, any>; runs
   busy: new Set(),
   formErrors: new Map(),
   replays: new Map(),
+  vsteps: new Map<string, number>(),
   agentRange: 0,
   loopLimit: 40,
   feedbackNature: '',
@@ -59,12 +60,12 @@ const state: { [k: string]: any; open: Set<string>; runs: Map<number, any>; runs
 };
 
 const OUTCOME: Record<string, any> = {
-  clean: ['propre', 'green'],
-  deviations: ['écarts', 'red'],
-  failed: ['pas impossible', 'red'],
-  interrupted: ['interrompu', ''],
-  error: ['erreur', 'red'],
-  null: ['en cours', 'blue'],
+  clean: ['Conforme', 'green'],
+  deviations: ['Écart', 'amber'],
+  failed: ['Échec', 'red'],
+  interrupted: ['Interrompu', ''],
+  error: ['Erreur', 'red'],
+  null: ['En cours', 'blue'],
 };
 const MEASURE: Record<string, any> = { status: 'statut', body: 'corps', headers: 'en-têtes', aria: "arbre d'accessibilité", text: 'texte', network: 'réseau', action: 'action', latencyMs: 'durée du pas', requests: 'requêtes', pageHeight: 'hauteur de page', console: 'console' };
 const CLASS: Record<string, any> = { strict: 'invariant strict', budget: 'budget', invariant: 'invariant global' };
@@ -404,7 +405,10 @@ function initMenu() {
     saveMenu();
   });
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') setDrawer(false);
+    if (ev.key === 'Escape') {
+      setDrawer(false);
+      live.setDrawer(false);
+    }
   });
 }
 
@@ -455,7 +459,7 @@ function currentRuns(s: any): { project: string; journey: string; step: number; 
   return (s?.activeRuns || []).map((r: any) => ({ project: r.project, journey: r.journey, step: r.step, steps: r.steps || 0, key: r.run ? String(r.run) : '' }));
 }
 
-/** Bandeau d'une ligne : banc, un point par instance, rejeu en cours avec son pas, dernier changement. */
+/** Bandeau d'état supérieur : application supervisée, exécution en cours, dernière détection. */
 function renderBand() {
   const s = scoped(state.snap);
   const band = byId('band');
@@ -471,22 +475,28 @@ function renderBand() {
   const benchOk = benchState === 'en marche';
   const baseOk = ls.base === 'en marche';
   const dc = (ok: any, extra = 'ok') => (stale ? 'hollow' : ok ? extra : 'bad');
-  const benchValue = !benchOk ? `banc ${benchState}` : !baseOk ? BASE[ls.base] || `base ${ls.base}` : 'Banc';
-  const items = [
-    `<span class="bd-item bd-bench ${benchOk && baseOk ? '' : 'bad'}" data-tip="${esc(['banc', benchState, b.phase, b.phase_since ? `depuis ${time(b.phase_since)}` : ''].filter(Boolean).join(', '))}"><span class="dot ${dc(benchOk && baseOk)}"></span><b>${esc(benchValue)}</b></span>`,
-  ];
+  const items: string[] = [];
+
+  if (!benchOk || !baseOk) {
+    const benchValue = !benchOk ? `Banc ${benchState}` : BASE[ls.base] || `Base ${ls.base}`;
+    items.push(
+      `<span class="bd-item bd-bench bad" data-tip="${esc(['banc', benchState, b.phase, b.phase_since ? `depuis ${time(b.phase_since)}` : ''].filter(Boolean).join(', '))}"><span class="dot ${dc(false)}"></span><b>${esc(benchValue)}</b></span>`,
+    );
+  }
 
   const apps = projectsOf(state.snap)
     .filter((p) => !chosen() || p.name === chosen())
     .map((p) => {
       const st = probeState(ls.probes.apps?.[p.name]) || 'inconnue';
-      return `<a class="bd-inst ${st === 'en marche' ? '' : 'bad'}" tabindex="-1" href="${esc(href('synthese', '', p.name))}" data-card="projet|${esc(p.name)}"><span class="dot ${dc(st === 'en marche')}"></span><span class="bd-inst-name mono">${esc(p.name)}</span><span class="bd-inst-init mono">${esc(initials(p.name))}</span>${st === 'en marche' ? '' : `<span class="bd-inst-state">${esc(FEMININE[st] || st)}</span>`}</a>`;
+      const online = st === 'en marche';
+      const label = online ? 'en ligne' : (FEMININE[st] || st);
+      return `<a class="bd-inst ${online ? '' : 'bad'}" tabindex="-1" href="${esc(href('synthese', '', p.name))}" data-card="projet|${esc(p.name)}"><span class="dot ${dc(online)}"></span><span class="bd-inst-label">Application</span><span class="bd-inst-name mono">${esc(p.name)}</span><span class="bd-inst-init mono">${esc(initials(p.name))}</span><span class="bd-inst-state">${esc(label)}</span></a>`;
     });
   if (apps.length) items.push(`<span class="bd-item bd-insts">${apps.join('')}</span>`);
 
   const known = benchOk && baseOk && !stale;
   const runs = known ? currentRuns(s) : [];
-  if (!known) items.push(`<span class="bd-item bd-run stale"><span class="dot hollow"></span>rejeu inconnu</span>`);
+  if (!known) items.push(`<span class="bd-item bd-run stale"><span class="dot hollow"></span>État des rejeux inconnu</span>`);
   else if (runs.length) {
     const r = runs[0];
     const total = r.steps || 0;
@@ -494,19 +504,20 @@ function renderBand() {
     const bar = total && runs.length === 1 ? `<span class="stepbar">${Array.from({ length: total }, (_, i) => `<i class="${i + 1 < r.step ? 'done' : i + 1 === r.step ? 'now' : ''}"></i>`).join('')}</span>` : '';
     const text =
       runs.length > 1
-        ? `<b>${plural(runs.length, 'rejeu', 'rejeux')}</b><span class="bd-run-names mono">${esc(runs.map((x: any) => x.journey).join(', '))}</span>`
-        : `${kindGlyph(journeyKind(r.project, r.journey))}<b class="mono bd-run-name">${esc(r.journey)}</b><span class="num bd-step">pas ${r.step}${total ? `/${total}` : ''}</span>`;
+        ? `<b>Rejeux en cours : ${runs.length}</b>`
+        : `<b>Rejeu en cours</b><span class="num bd-step">${r.step}${total ? `/${total}` : ''}</span><span class="mono bd-run-name">${esc(baseName(r.journey))}</span>`;
     items.push(`<a class="bd-item bd-run run" href="${esc(href('direct', runs.length === 1 ? runs[0].key : ''))}" aria-label="${esc(list)}"><span class="dot busy pulse"></span>${text}${bar}</a>`);
-  } else items.push(`<span class="bd-item bd-run faint"><span class="dot"></span>aucun rejeu</span>`);
+  } else items.push(`<span class="bd-item bd-run faint"><span class="dot"></span>Au repos</span>`);
 
   const lc = s.lastChange;
-  const noData = s.error && !Array.isArray(s.loop);
   if (lc) {
-    const files = lc.files.map(short).join(', ');
+    const fileCount = (lc.files || []).length;
+    const filesInfo = fileCount ? ` (${plural(fileCount, 'fichier', 'fichiers')})` : '';
+    const atShort = time(lc.at).slice(0, 5) || time(lc.at);
     items.push(
-      `<a class="bd-item bd-change ${stale ? 'stale' : ''}" href="${esc(href('boucle', `changement-${lc.id}`, lc.project && chosen() ? lc.project : null))}" data-card="change|${lc.id}"><span class="dot ${stale ? 'hollow' : !lc.responded ? 'busy pulse' : ''}"></span><span class="num">n° ${lc.id}</span><span class="num faint">${time(lc.at)}</span><span class="mono bd-file">${esc(files)}</span></a>`,
+      `<a class="bd-item bd-change ${stale ? 'stale' : ''}" href="${esc(href('boucle', `changement-${lc.id}`, lc.project && chosen() ? lc.project : null))}" data-card="change|${lc.id}"><span class="dot ${stale ? 'hollow' : !lc.responded ? 'busy pulse' : ''}"></span><span>Dernière détection à <span class="num">${esc(atShort)}</span>${esc(filesInfo)}</span></a>`,
     );
-  } else items.push(`<span class="bd-item bd-change faint">${noData ? 'changement inconnu' : 'aucun changement'}</span>`);
+  }
 
   const sim = simulated ? `<span class="tag sim-tag" data-tip="?panne=${esc(simulated)}">simulé : ${esc(SIMULATED[simulated])}</span>` : '';
   const staleRow = stale
@@ -518,8 +529,17 @@ function renderBand() {
   if (band.innerHTML !== html) band.innerHTML = html;
 }
 
-/** Nombre de parcours en écart d'un projet, ou de tous. */
-const deviantCount = (project: string) => (state.snap?.journeys || []).filter((j: any) => (!project || j.project === project) && deviant(j.lastRun?.outcome)).length;
+/** Teinte unique de gravité sur tout l'écran : rouge pour un vrai échec/erreur, ambre pour de simples écarts. */
+const severityTone = (hardFailures: number, deviations: number): 'red' | 'amber' | '' =>
+  hardFailures > 0 ? 'red' : deviations > 0 ? 'amber' : '';
+
+/** Décompte unifié des anomalies d'un projet (ou de tous) : vrais échecs vs écarts à vérifier. */
+function projectIssues(project: string) {
+  const list = (state.snap?.journeys || []).filter((j: any) => !project || j.project === project);
+  const hard = list.filter((j: any) => j.lastRun?.outcome === 'failed' || j.lastRun?.outcome === 'error').length;
+  const devs = list.filter((j: any) => j.lastRun?.outcome === 'deviations').length;
+  return { hard, devs, total: hard + devs, tone: severityTone(hard, devs) };
+}
 const initials = (name: string) =>
   name
     .split(/[-_ ]+/)
@@ -535,37 +555,55 @@ function renderNav() {
   const pending = s?.pending?.length || 0;
   const uncovered = s?.coverage?.uncovered?.length || 0;
   const runningNow = currentRuns(s).length + (s?.bench?.sessions?.length || 0);
-  const devs = (s?.journeys || []).filter((j: any) => deviant(j.lastRun?.outcome)).length;
+  const hardFails = (s?.journeys || []).filter((j: any) => j.lastRun?.outcome === 'failed' || j.lastRun?.outcome === 'error').length;
+  const softDevs = (s?.journeys || []).filter((j: any) => j.lastRun?.outcome === 'deviations').length;
+  const issueTotal = hardFails + softDevs;
+  const issueTone = severityTone(hardFails, softDevs);
+  const issueTip = [
+    hardFails ? plural(hardFails, 'échec ou erreur', 'échecs ou erreurs') : '',
+    softDevs ? plural(softDevs, 'écart à vérifier', 'écarts à vérifier') : '',
+  ].filter(Boolean).join(' · ');
   const counts: Record<string, string> = {
     direct: runningNow ? `<span class="count blue">${runningNow}</span>` : '',
     boucle: pending ? `<span class="count blue" data-tip="${plural(pending, 'proposition en attente', 'propositions en attente')}">${pending}</span>` : '',
-    parcours: devs ? `<span class="count red" data-tip="${plural(devs, 'parcours en écart', 'parcours en écart')}">${devs}</span>` : '',
+    parcours: issueTotal ? `<span class="count ${issueTone}" data-tip="${esc(issueTip)}">${issueTotal}</span>` : '',
     couverture: uncovered ? `<span class="count red">${uncovered}</span>` : '',
   };
   const gutter = menu.mode === 'gouttière';
   const link = (v: any) => `<a href="${esc(href(v.id))}" ${v.id === current ? 'aria-current="page"' : ''} ${gutter ? `data-tip="${v.name}"` : ''}>${svg(v.id)}<span>${v.name}</span>${counts[v.id] || ''}</a>`;
   const list = projectsOf(state.snap);
   const pick = r.banc ? null : chosen();
+  const projectEntries = list.length > 1
+    ? [{ name: '', label: 'Vue multi-projets' }, ...list.map((p) => ({ name: p.name, label: p.name }))]
+    : list.map((p) => ({ name: p.name, label: p.name }));
   const projects =
-    list.length > 1
-      ? `<div class="nav-projects" aria-label="Projets">${[{ name: '', label: 'Tous les projets' }, ...list.map((p) => ({ name: p.name, label: p.name }))]
+    projectEntries.length
+      ? `<div class="nav-projects" aria-label="Espace / Projet"><div class="nav-title">Espace / Projet</div>${projectEntries
           .map((p) => {
-            const n = deviantCount(p.name);
+            const active = p.name === pick || (list.length === 1 && !r.banc);
+            const iss = projectIssues(p.name);
+            const tip = [
+              iss.hard ? plural(iss.hard, 'échec ou erreur', 'échecs ou erreurs') : '',
+              iss.devs ? plural(iss.devs, 'écart à vérifier', 'écarts à vérifier') : '',
+            ].filter(Boolean).join(' · ');
             const st = p.name ? probeState(liveStatus().probes.apps?.[p.name]) : null;
             const dot = p.name ? `<span class="dot ${st === 'en marche' ? 'ok' : st ? 'bad' : 'hollow'}"></span>` : '';
             const ico = p.name ? `<span class="np-ico"><span class="np-init">${esc(initials(p.name))}</span>${dot}</span>` : `<span class="np-ico">${svg('tous')}</span>`;
-            return `<a class="np" href="${esc(projectHref(p.name))}" ${p.name === pick ? 'aria-current="true"' : ''} ${p.name ? `data-card="projet|${esc(p.name)}"` : 'data-tip="Tous les projets"'}>${ico}<span class="np-name ${p.name ? 'mono' : ''}">${esc(p.label)}</span>${n ? `<span class="count red" data-tip="${plural(n, 'parcours en écart', 'parcours en écart')}">${n}</span>` : ''}</a>`;
+            const right = `${iss.total ? `<span class="count ${iss.tone}" data-tip="${esc(tip)}">${iss.total}</span>` : ''}${active ? '<span class="np-check" aria-hidden="true">✓</span>' : ''}`;
+            return `<a class="np" href="${esc(projectHref(p.name))}" ${active ? 'aria-current="true"' : ''} ${p.name ? `data-card="projet|${esc(p.name)}"` : 'data-tip="Vue multi-projets"'}>${ico}<span class="np-name ${p.name ? 'mono' : ''}">${esc(p.label)}</span><span class="np-right">${right}</span></a>`;
           })
           .join('')}</div>`
       : '';
-  const html = `${projects}<div class="nav-group">${views.filter((v) => v.group === 'projet').map(link).join('')}</div><div class="nav-group banc"><div class="nav-title">Banc</div>${views.filter((v) => v.group === 'banc').map(link).join('')}</div>`;
+  const activeScope = pick || (list.length === 1 ? list[0].name : '');
+  const scopeTitle = activeScope ? `Suivi — ${activeScope}` : 'Suivi global';
+  const html = `${projects}<div class="nav-group views"><div class="nav-title">${esc(scopeTitle)}</div>${views.filter((v) => v.group === 'projet').map(link).join('')}</div><div class="nav-group banc"><div class="nav-title">Supervision du banc</div>${views.filter((v) => v.group === 'banc').map(link).join('')}</div>`;
   const nav = byId('nav');
   if (nav.innerHTML !== html) nav.innerHTML = html;
   const name = views.find((v) => v.id === current)!.name;
   const title = byId('topbar-title');
   if (title.textContent !== name) title.textContent = name;
   const pb = byId('topbar-project');
-  const pt = list.length < 2 ? '' : r.banc ? '<span>Banc</span>' : pick ? `<span class="np-init">${esc(initials(pick))}</span><span class="mono">${esc(pick)}</span>` : '<span>Tous les projets</span>';
+  const pt = list.length < 2 ? '' : r.banc ? '<span>Supervision</span>' : pick ? `<span class="np-init">${esc(initials(pick))}</span><span class="mono">${esc(pick)}</span>` : '<span>Vue multi-projets</span>';
   pb.hidden = !pt;
   if (pb.innerHTML !== pt) pb.innerHTML = pt;
 }
@@ -706,11 +744,15 @@ const reprise = (label: string) => `<span class="tag reprise">${esc(label)}</spa
 /** Bilan d'un changement : « 13 propres » ou « 3 en écart sur 12 » ; gris quand ses écarts sont repris. */
 function balance(runs: any[], rec?: { all: boolean; label: string }) {
   const done = runs.filter((r) => r.outcome && r.outcome !== 'interrupted');
-  const bad = done.filter((r) => r.outcome !== 'clean').length;
+  const devs = done.filter((r) => r.outcome === 'deviations').length;
+  const broken = done.filter((r) => r.outcome === 'failed' || r.outcome === 'error').length;
+  const bad = devs + broken;
   if (!runs.length) return '';
   if (!done.length) return tag(runs.some((r) => !r.outcome) ? 'rejeu en cours' : 'interrompu', runs.some((r) => !r.outcome) ? 'blue' : '');
   if (bad && rec?.all) return reprise(rec.label);
-  return bad ? tag(`${bad} en écart sur ${done.length}`, 'red') : okMark(`${done.length} ${done.length > 1 ? 'propres' : 'propre'}`);
+  if (broken) return tag(`${broken} en échec${devs ? ` · ${devs} écart${devs > 1 ? 's' : ''}` : ''} sur ${done.length}`, 'red');
+  if (devs) return tag(`${devs} en écart sur ${done.length}`, 'amber');
+  return okMark(`${done.length} ${done.length > 1 ? 'conformes' : 'conforme'}`);
 }
 
 /** Parcours propres d'un changement en bande : une cellule par parcours, son nom au survol. */
@@ -724,12 +766,45 @@ const propTags = (props: any[]) => props.map((p: any) => `<a class="tag ${(PROPO
 
 const otherRunProject = (project: string | undefined, changed: string) => project && project !== changed ? `<span class="proj">${esc(project)}</span>` : '';
 
-/** Parcours d'un changement en écart, nommés : glyphe, nom, issue, groupes, propositions. */
-function deviantRuns(project: string, runs: any[], back = new Set<string>()) {
-  return runs
-    .filter((r) => runBad(r.outcome))
-    .map((r) => `<span class="run-chip" data-card="run|${esc(r.project ?? project ?? '')}|${esc(r.journey)}|${r.run}">${kindGlyph(journeyKind(r.project ?? project, r.journey))}<span class="mono">${esc(baseName(r.journey))}</span>${journeyAccount(r.project ?? project, r.journey)}${otherRunProject(r.project, project)}${back.has(r.journey) ? tag(OUTCOME[r.outcome][0]) : outcomeTag(r.outcome)}${r.groups ? `<span class="faint nowrap">${plural(r.groups, 'groupe', 'groupes')}</span>` : ''}${propTags(r.proposals)}</span>`)
-    .join('');
+/** Tronque par le milieu un nom long à préfixe commun (ex. api-communautes-et-isolement -> api-comm…-isolement). */
+function midName(name: string): string {
+  if (name.length <= 16) return esc(name);
+  const tailLen = Math.min(12, Math.max(7, Math.floor(name.length * 0.4)));
+  const dash = name.lastIndexOf('-', name.length - 4);
+  const split = dash > 6 && name.length - dash <= 14 ? dash : name.length - tailLen;
+  return `<span class="mid-name" title="${esc(name)}"><span class="mid-start">${esc(name.slice(0, split))}</span><span class="mid-end">${esc(name.slice(split))}</span></span>`;
+}
+
+/** Résumé concis d'une liste de noms (évite un pavé de slugs illisibles). */
+function briefNames(names: string[], max = 3): string {
+  if (!names.length) return '';
+  if (names.length <= max) return names.join(', ');
+  return `${names.slice(0, max).join(', ')} (+${names.length - max})`;
+}
+
+/** Ligne alignée (1 parcours par ligne) d'un parcours en anomalie dans une carte de changement. */
+function deviantRunLine(project: string, r: any, back = new Set<string>()) {
+  const proj = r.project ?? project ?? '';
+  return `<div class="ch-run-row" data-card="run|${esc(proj)}|${esc(r.journey)}|${r.run}">
+    <span class="ch-run-main">${kindGlyph(journeyKind(proj, r.journey))}<span class="mono ch-run-name">${midName(baseName(r.journey))}</span>${journeyAccount(proj, r.journey)}${otherRunProject(r.project, project)}</span>
+    <span class="ch-run-meta">${back.has(r.journey) ? tag(OUTCOME[r.outcome][0]) : outcomeTag(r.outcome)}${r.groups ? `<span class="faint nowrap">${plural(r.groups, 'groupe', 'groupes')}</span>` : ''}${propTags(r.proposals)}</span>
+  </div>`;
+}
+
+/** Compteurs ventilés d'un changement : propres, écarts, pas impossibles, erreurs. */
+function changeSummaryTags(runs: any[], rec: ReturnType<typeof recovery>) {
+  if (!runs.length) return '<span class="faint">Aucun rejeu</span>';
+  const clean = runs.filter((r) => r.outcome === 'clean').length;
+  const devs = runs.filter((r) => r.outcome === 'deviations').length;
+  const failed = runs.filter((r) => r.outcome === 'failed').length;
+  const errs = runs.filter((r) => r.outcome === 'error').length;
+  const parts: string[] = [];
+  if (clean) parts.push(`<span class="ch-stat ok"><span class="dot ok"></span>${plural(clean, 'conforme', 'conformes')}</span>`);
+  if (devs) parts.push(tag(plural(devs, 'écart', 'écarts'), rec.all ? '' : 'amber'));
+  if (failed) parts.push(tag(plural(failed, 'échec', 'échecs'), rec.all ? '' : 'red'));
+  if (errs) parts.push(tag(plural(errs, 'erreur', 'erreurs'), rec.all ? '' : 'red'));
+  if (!parts.length) return tag(runs.some((r) => !r.outcome) ? 'rejeu en cours' : 'interrompu', runs.some((r) => !r.outcome) ? 'blue' : '');
+  return `<span class="ch-stats">${parts.join('')}</span>`;
 }
 
 /** Erreur commune à tous les rejeux en écart d'un changement, dite une fois. */
@@ -742,25 +817,48 @@ function sharedError(runs: any[]) {
 function changeRow(c: any) {
   const key = `changement-${c.id}`;
   const open = boucleOpen(key) || state.open.has(key);
+  const showAllKey = `ch-all-${c.id}`;
+  const showCleanKey = `ch-clean-${c.id}`;
+  const showAll = open || state.open.has(showAllKey);
   const first = c.files[0] ? inProject(c.project, c.files[0].path) : '';
-  const more = c.files.length > 1 ? ` <span class="faint">+${c.files.length - 1}</span>` : '';
+  const more = c.files.length > 1 ? ` (+${plural(c.files.length - 1, 'fichier', 'fichiers')})` : '';
   const side = [];
   const rec = recovery(c);
   if (c.appDown && !rec.all) side.push(tag('application en panne', 'red'));
   if (!c.responded) side.push(tag('rejeu en cours', 'blue'));
   else if (c.interrupted) side.push(tag('interrompu'));
   else {
-    side.push(c.runs.length ? balance(c.runs, rec) : `<span class="faint">aucun rejeu</span>`);
+    side.push(changeSummaryTags(c.runs, rec));
     side.push(`<span class="num faint">${dur(c.delayMs)}</span>`);
   }
-  const lines = [];
-  const devs = deviantRuns(c.project, c.runs, rec.journeys);
-  const strip = cleanStrip(c.project, c.runs);
-  if (devs || strip) lines.push(`<div class="runs">${devs}${strip}</div>`);
-  const fnBlamed = c.runs.flatMap((r: any) => r.functions).filter((f: any, i: any, a: any) => a.findIndex((x: any) => x.file === f.file && x.function === f.function) === i);
-  if (fnBlamed.length) lines.push(`<div class="blame"><span class="faint">désignée</span> ${fnBlamed.map((f: any) => fnLink(f)).join(', ')}</div>`);
+  const severity = (o: string) => (o === 'error' ? 0 : o === 'failed' ? 1 : 2);
+  const badRuns = c.runs
+    .filter((r: any) => runBad(r.outcome))
+    .sort((a: any, b: any) => severity(a.outcome) - severity(b.outcome) || a.journey.localeCompare(b.journey));
+  const cleanRuns = c.runs.filter((r: any) => r.outcome === 'clean');
+  const lines: string[] = [];
+  if (first) {
+    lines.push(`<div class="ch-trigger"><span class="faint">Déclencheur : modification de</span> <span class="mono">${esc(first)}</span>${more ? `<span class="faint">${esc(more)}</span>` : ''}${c.uncovered.length ? ` <a class="ch-uncov" href="${esc(href('couverture'))}">${plural(c.uncovered.length, 'fonction modifiée non couverte', 'fonctions modifiées non couvertes')}</a>` : ''}</div>`);
+  } else if (c.uncovered.length) {
+    lines.push(`<div class="ch-trigger"><a class="ch-uncov" href="${esc(href('couverture'))}">${plural(c.uncovered.length, 'fonction modifiée non couverte', 'fonctions modifiées non couvertes')}</a></div>`);
+  }
+  if (badRuns.length) {
+    const visible = showAll ? badRuns : badRuns.slice(0, 4);
+    const hidden = badRuns.length - visible.length;
+    const moreBtn = hidden > 0
+      ? `<button type="button" class="ch-more-btn" data-toggle="${showAllKey}">Afficher les ${hidden} autres parcours en anomalie…</button>`
+      : !open && badRuns.length > 4
+        ? `<button type="button" class="ch-more-btn" data-toggle="${showAllKey}">Réduire la liste</button>`
+        : '';
+    lines.push(`<div class="ch-runs-list">${visible.map((r: any) => deviantRunLine(c.project, r, rec.journeys)).join('')}${moreBtn}</div>`);
+  }
+  if (cleanRuns.length && open) {
+    const cleanOpen = state.open.has(showCleanKey);
+    lines.push(
+      `<div class="ch-clean-wrap"><button type="button" class="ch-more-btn" data-toggle="${showCleanKey}">${cleanOpen ? 'Masquer' : 'Afficher'} les ${plural(cleanRuns.length, 'parcours propre', 'parcours propres')}</button>${cleanOpen ? `<div class="ch-clean-list">${cleanRuns.map((r: any) => `<span class="ch-clean-item mono" data-card="run|${esc(r.project ?? c.project ?? '')}|${esc(r.journey)}|${r.run}"><span class="dot ok"></span>${esc(baseName(r.journey))}</span>`).join('')}</div>` : ''}</div>`,
+    );
+  }
   if (c.appDown?.cause) lines.push(causeHtml(c.appDown.cause));
-  if (c.uncovered.length) lines.push(`<div class="warn">${plural(c.uncovered.length, 'fonction non exercée', 'fonctions non exercées')}</div>`);
   let body = '';
   if (open) {
     body += `<div class="block-title">Fichiers modifiés</div><ul class="plain-list">${c.files.map((f: any) => `<li class="file">${esc(f.path)} ${f.functions?.length ? `<span class="fn">${esc(f.functions.join(', '))}</span>` : ''} <span class="faint">${f.lines?.length ? `lignes ${esc(f.lines.join(', '))}` : 'aucune ligne'}</span></li>`).join('')}</ul>`;
@@ -770,17 +868,17 @@ function changeRow(c: any) {
     if (c.appDown && (c.appDown.cause || !common)) body += `<div class="block-title">Application en panne</div>${c.appDown.cause ? causeHtml(c.appDown.cause) : '<div class="muted">aucune cause lue</div>'}`;
     if (c.responded) body += `<div class="block-title">Réponse</div><div>${time(c.responseAt)}, ${dur(c.delayMs)} après la détection${c.notReplayed.length ? `<span class="muted">, non rejoués : ${esc(c.notReplayed.join(', '))}</span>` : ''}</div>`;
     if (common) body += `<div class="block-title">Cause commune<span class="faint">${plural(c.runs.filter((r: any) => runBad(r.outcome)).length, 'rejeu', 'rejeux')}</span></div><div class="warn">${esc(clean(common))}</div>`;
-    for (const r of c.runs.filter((r: any) => r.outcome !== 'clean' && !(common && r.error === common))) {
+    for (const r of badRuns.filter((r: any) => !(common && r.error === common))) {
       body += `<h3 style="margin-top:16px" class="run-chip">${kindGlyph(journeyKind(r.project ?? c.project, r.journey))}<span class="mono">${esc(baseName(r.journey))}</span>${journeyAccount(r.project ?? c.project, r.journey)}${otherRunProject(r.project, c.project)}<span class="faint">exécution ${r.run}</span>${outcomeTag(r.outcome)}</h3>`;
       body += r.outcome === null ? '<div class="loading">rejeu en cours</div>' : runDetailHtml(r.run);
     }
-    if (c.uncovered.length) body += `<div class="block-title">Code modifié non exercé</div><ul class="plain-list">${c.uncovered.map((u: any) => `<li class="blame">${fnLink(u)} <span class="faint">lignes ${esc(u.lines.join(', '))}</span></li>`).join('')}</ul>`;
+    if (c.uncovered.length) body += `<div class="block-title">Code modifié non couvert</div><ul class="plain-list">${c.uncovered.map((u: any) => `<li class="blame">${fnLink(u)} <span class="faint">lignes ${esc(u.lines.join(', '))}</span></li>`).join('')}</ul>`;
     if (c.unlinked.length) body += `<div class="block-title">Fichiers reliés à aucun parcours</div><ul class="plain-list">${c.unlinked.map((u: any) => `<li><span class="file">${esc(short(u.file))}</span> <span class="faint">${esc(u.reason)}</span></li>`).join('')}</ul>`;
   }
   return `<div class="row ${open ? 'open' : ''}" id="${key}">
     <div class="row-head" role="button" tabindex="0" aria-expanded="${open}" ${goAttr('boucle', key)}>
       <span class="row-time">${time(c.at)}</span>
-      <span class="row-title" data-card="change|${c.id}">${svg('change')}<strong>Changement ${c.id}</strong>${projTag(c.project)}<span class="file">${esc(first)}${more}</span>${c.origin === 'startup' ? tag('au démarrage') : ''}${c.includes?.length ? `<span class="faint">reprend ${esc(c.includes.join(', '))}</span>` : ''}</span>
+      <span class="row-title" data-card="change|${c.id}">${svg('change')}<strong>Changement #${c.id}</strong>${projTag(c.project)}${c.origin === 'startup' ? tag('au démarrage') : ''}${c.includes?.length ? `<span class="faint">reprend ${esc(c.includes.join(', '))}</span>` : ''}</span>
       <span class="row-side">${side.join('')}</span>
       ${lines.length ? `<span class="row-lines">${lines.join('')}</span>` : ''}
     </div>
@@ -806,28 +904,57 @@ function replayRow(r: any) {
 /** Délais de réponse : nuage des réponses par changement, avec la médiane. */
 function delaysChart(all: any[], med: number | null) {
   const width = Math.max(320, (byId('main').clientWidth || 900) - 26 - 48);
-  const height = 170;
+  const height = 180;
   const left = 46;
+  const top = 20;
   const bottom = 22;
   const cap = Math.max(quantile(all.map((d: any) => d.delayMs), 0.95) * 1.4, 5000);
   const maxV = Math.min(Math.max(...all.map((d: any) => d.delayMs), 1000), cap);
   const niceMax = Math.ceil(maxV / 1000 / 5) * 5 * 1000 || 5000;
-  const plotW = width - left - 6;
-  const plotH = height - bottom - 8;
+  const plotW = width - left - 10;
+  const plotH = height - bottom - top;
   const t0 = new Date(all[0].at).getTime();
   const t1 = Math.max(new Date(all[all.length - 1].at).getTime(), t0 + 60000);
   const x = (t: any) => left + ((new Date(t).getTime() - t0) / (t1 - t0)) * plotW;
-  const y = (v: any) => 8 + plotH - (Math.min(v, niceMax) / niceMax) * plotH;
+  const y = (v: any) => top + plotH - (Math.min(v, niceMax) / niceMax) * plotH;
   let svg = '';
   for (let i = 0; i <= 5; i++) {
     const v = (niceMax * i) / 5;
-    svg += `<line class="grid" x1="${left}" x2="${width - 6}" y1="${y(v)}" y2="${y(v)}"/><text x="${left - 6}" y="${y(v) + 4}" text-anchor="end">${nf.format(v / 1000)} s</text>`;
+    svg += `<line class="grid" x1="${left}" x2="${width - 10}" y1="${y(v)}" y2="${y(v)}"/><text x="${left - 6}" y="${y(v) + 4}" text-anchor="end">${nf.format(v / 1000)} s</text>`;
   }
-  for (let i = 0; i <= 4; i++) {
-    const t = t0 + ((t1 - t0) * i) / 4;
-    svg += `<text x="${left + (plotW * i) / 4}" y="${height - 5}" text-anchor="${i === 0 ? 'start' : i === 4 ? 'end' : 'middle'}">${esc(time(t).slice(0, -3) || time(t))}</text>`;
+  const tickLabel = (t: number) => time(t).slice(0, -3) || time(t);
+  const sampleW = Math.max(tickLabel(t0).length, tickLabel(t1).length) * 6.5 + 18;
+  const steps = Math.max(1, Math.min(4, Math.floor(plotW / Math.max(84, sampleW))));
+  for (let i = 0; i <= steps; i++) {
+    const t = t0 + ((t1 - t0) * i) / steps;
+    svg += `<text x="${left + (plotW * i) / steps}" y="${height - 5}" text-anchor="${i === 0 ? 'start' : i === steps ? 'end' : 'middle'}">${esc(tickLabel(t))}</text>`;
   }
-  if (med !== null) svg += `<line x1="${left}" x2="${width - 6}" y1="${y(med)}" y2="${y(med)}" stroke="var(--blue)" stroke-dasharray="5 4" stroke-width="1"/><text class="halo" x="${width - 10}" y="${y(med) - 6}" text-anchor="end" style="fill:var(--blue)">médiane ${dur(med)}</text>`;
+  const pts = all.map((d: any) => ({ px: x(d.at), py: y(d.delayMs) }));
+  if (med !== null) {
+    const ym = y(med);
+    const label = `médiane ${dur(med)}`;
+    const lw = label.length * 6.4 + 10;
+    const collides = (lx: number, ly: number, align: 'start' | 'end') => {
+      const x0 = align === 'end' ? lx - lw : lx;
+      const x1 = align === 'end' ? lx + 4 : lx + lw;
+      return pts.some((p) => p.px >= x0 - 6 && p.px <= x1 + 6 && p.py >= ly - 12 && p.py <= ly + 6);
+    };
+    const rightY = Math.max(top + 11, ym - 6);
+    let lx = width - 10;
+    let ly = rightY;
+    let anchor: 'start' | 'end' = 'end';
+    if (collides(lx, ly, 'end')) {
+      if (!collides(left + 6, rightY, 'start')) {
+        lx = left + 6;
+        anchor = 'start';
+      } else {
+        lx = width - 10;
+        ly = 12;
+        anchor = 'end';
+      }
+    }
+    svg += `<line x1="${left}" x2="${width - 10}" y1="${ym}" y2="${ym}" stroke="var(--blue)" stroke-dasharray="5 4" stroke-width="1"/><text class="halo" x="${lx}" y="${ly}" text-anchor="${anchor}" style="fill:var(--blue)">${label}</text>`;
+  }
   for (const d of all) {
     const link = `data-go="${esc(href('boucle', `changement-${d.change}`))}"`;
     if (d.delayMs > niceMax) {
@@ -922,7 +1049,7 @@ function viewBoucle(s: any) {
       ? `<div class="list">${rows}</div>${items.length > state.loopLimit ? `<div class="more-row"><button type="button" class="btn" data-more>${Math.min(40, items.length - state.loopLimit)} plus anciens</button></div>` : ''}`
       : empty(type === 'rejeux' ? 'Aucun rejeu demandé' : 'Aucun changement');
   }
-  return `<div class="view-head"><h1>Boucle</h1></div><div class="filters">${seg}</div>${type === 'changements' ? figures + chart : ''}${list}`;
+  return `<div class="view-head"><h1>Changements & rejeux</h1><span class="faint">Historique des modifications de code détectées et des rejeux déclenchés</span></div><div class="filters">${seg}</div>${type === 'changements' ? figures + chart : ''}${list}`;
 }
 
 /* Validations */
@@ -1086,7 +1213,7 @@ function threadSection(j: any) {
     src.kind === 'run' ? (src.trigger === 'change' && src.change ? `Changement ${src.change}` : 'Rejeu demandé') : src.kind === 'reference' ? 'Référence' : 'Proposition';
   const bad = x.steps.reduce((n: number, s: ThreadStep) => n + s.http.diffs.length, 0);
   const head = `<div class="block-title th-line"><span>${esc(title)}</span>${accountTag(j.name, j.account)}<span>${plural(x.steps.length, 'pas', 'pas')}</span><span class="num">${esc(dur(x.durationMs))}</span>${
-    src.kind === 'run' ? (bad ? tag(plural(bad, 'écart', 'écarts'), 'red') : outcomeTag(src.outcome)) : ''
+    src.kind === 'run' ? (bad ? tag(plural(bad, 'écart', 'écarts'), 'amber') : outcomeTag(src.outcome)) : ''
   }${x.designated ? `<span class="mono">${esc(short(x.designated.file))}${x.designated.line ? ` · ligne ${x.designated.line}` : ''}</span>` : ''}</div>`;
   return `${head}${src.error ? `<div class="warn">${esc(clean(src.error))}</div>` : ''}${thread.html(`journey-${j.name}`, x.steps)}`;
 }
@@ -1117,11 +1244,14 @@ function kindFilter(counts: Record<string, number>) {
 const watched = (j: any) => deviant(j.lastRun?.outcome) || j.state !== 'référence' || j.pending.length > 0;
 const VOIR: Record<string, [string, (j: any) => boolean]> = {
   ecart: ['en écart', (j) => deviant(j.lastRun?.outcome)],
+  deviations: ['écarts métier', (j) => j.lastRun?.outcome === 'deviations'],
+  impossible: ['pas impossibles', (j) => j.lastRun?.outcome === 'failed'],
+  erreur: ['erreurs techniques', (j) => j.lastRun?.outcome === 'error'],
   jamais: ['jamais rejoués', (j) => !j.lastRun],
 };
 
 /** Demande de rejeu faite depuis cette page : envoi en cours, tâche inscrite, refus de l'écran. */
-type ReplayAsk = { busy: boolean; job?: number; error?: string };
+type ReplayAsk = { busy: boolean; job?: number; error?: string; startedAt?: number; reloaded?: number };
 const replayKey = (j: any) => `${j.project || ''}|${j.name}`;
 
 /** Raison d'un refus du banc pour la dernière demande faite depuis cette page. */
@@ -1139,53 +1269,307 @@ function replayRefusal(j: any): string {
 function replayButton(j: any) {
   if (j.state === 'candidat') return '';
   const ask: ReplayAsk | undefined = state.replays.get(replayKey(j));
-  const waiting = Boolean(ask?.busy || j.running || ['queued', 'running'].includes(j.request?.state));
-  return `<button type="button" class="btn sm jr-replay" data-replay="${esc(j.name)}" data-project="${esc(j.project || '')}" ${waiting ? 'disabled' : ''}>${svg('rejouer')}<span>Rejouer</span></button>`;
+  const liveExec = live.forJourney(j.project || null, j.name);
+  const liveRunning = Boolean(liveExec && !liveExec.finishedAt);
+  const queued = Boolean(!liveRunning && !j.running && (j.request?.state === 'queued' || (ask?.job && j.request?.job !== ask.job && Date.now() - (ask.startedAt ?? 0) < 15000)));
+  const running = Boolean(liveRunning || j.running || j.request?.state === 'running');
+  const waiting = Boolean(ask?.busy || queued || running);
+  let label = 'Rejouer';
+  if (ask?.busy) label = 'Lancement…';
+  else if (running) {
+    const curStep = liveExec?.steps.at(-1)?.step ?? j.running?.step ?? 0;
+    const total = liveExec?.total ?? j.running?.steps ?? j.steps ?? 0;
+    label = curStep ? `Rejeu (${curStep}${total ? `/${total}` : ''})…` : 'Rejeu en cours…';
+  } else if (queued) label = 'En file d’attente…';
+  return `<button type="button" class="btn sm jr-replay${waiting ? ' is-busy' : ''}" data-replay="${esc(j.name)}" data-project="${esc(j.project || '')}" ${waiting ? 'disabled' : ''}>${waiting ? '<span class="spinner" aria-hidden="true"></span>' : svg('rejouer')}<span>${esc(label)}</span></button>`;
 }
 
 async function requestReplay(project: string, name: string) {
   const key = `${project}|${name}`;
-  state.replays.set(key, { busy: true });
+  const startedAt = Date.now();
+  state.replays.set(key, { busy: true, startedAt });
   render();
   try {
     const res = await fetch(`/api/journey/${encodeURIComponent(name)}/replay`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ project }) });
     const body = await res.json();
-    if (!res.ok) state.replays.set(key, { busy: false, error: res.status >= 500 ? 'Base du banc injoignable : rejeu non demandé.' : body.error || 'Rejeu refusé.' });
-    else state.replays.set(key, { busy: false, job: body.job });
+    if (!res.ok) state.replays.set(key, { busy: false, startedAt, error: res.status >= 500 ? 'Base du banc injoignable : rejeu non demandé.' : body.error || 'Rejeu refusé.' });
+    else state.replays.set(key, { busy: false, startedAt, job: body.job });
   } catch {
-    state.replays.set(key, { busy: false, error: 'Écran de suivi injoignable : rejeu non demandé.' });
+    state.replays.set(key, { busy: false, startedAt, error: 'Écran de suivi injoignable : rejeu non demandé.' });
   } finally {
     render();
   }
 }
 
+function journeyLivePanel(j: any) {
+  const ask: ReplayAsk | undefined = state.replays.get(replayKey(j));
+  const liveExec = live.forJourney(j.project || null, j.name);
+  if (liveExec && !liveExec.finishedAt) {
+    return live.journeyLiveHtml(liveExec, href('direct', live.key(liveExec)));
+  }
+  if (ask?.busy) {
+    return `<div class="jr-live" role="status" aria-live="polite"><div class="jr-live-head"><span class="spinner" aria-hidden="true"></span><strong>Envoi de la demande de rejeu…</strong></div></div>`;
+  }
+  if (j.running) {
+    const stepText = j.running.step ? `Pas ${j.running.step}${j.running.steps ? ` / ${j.running.steps}` : ''}` : 'Démarrage…';
+    return `<div class="jr-live running" role="status" aria-live="polite"><div class="jr-live-head"><span class="dot busy pulse"></span><strong>Rejeu en cours</strong><span class="num">${esc(stepText)}</span><span class="jr-live-side"><a class="jr-live-link" href="${esc(href('direct'))}">Voir en direct</a></span></div></div>`;
+  }
+  const queued = j.request?.state === 'queued' || (ask?.job && j.request?.job !== ask.job && Date.now() - (ask.startedAt ?? 0) < 15000);
+  if (queued) {
+    return `<div class="jr-live" role="status" aria-live="polite"><div class="jr-live-head"><span class="spinner" aria-hidden="true"></span><strong>Rejeu en file d’attente…</strong><span class="faint">démarrage imminent</span></div></div>`;
+  }
+  const finishedRecent = Boolean(
+    ask?.startedAt &&
+    ((liveExec?.finishedAt && new Date(liveExec.finishedAt).getTime() >= ask.startedAt) ||
+      (j.request?.state === 'succeeded' && j.request?.job === ask.job)),
+  );
+  if (finishedRecent) {
+    const runId = liveExec?.run ?? j.request?.run ?? j.lastRun?.id ?? null;
+    if (runId && ask && ask.reloaded !== runId) {
+      ask.reloaded = runId;
+      threads.delete(j.name);
+    }
+    const outcome = liveExec?.outcome ?? j.request?.outcome ?? j.lastRun?.outcome ?? 'clean';
+    const ms = liveExec?.finishedAt ? new Date(liveExec.finishedAt).getTime() - new Date(liveExec.startedAt).getTime() : null;
+    const ok = outcome === 'clean';
+    const summary = ok ? 'propre' : (OUTCOME[outcome]?.[0] || outcome);
+    const link = runId ? `<a class="jr-live-link" href="${esc(href('boucle', `rejeu-${runId}`))}">Voir le détail</a>` : '';
+    return `<div class="jr-live done ${ok ? 'ok' : 'bad'}" role="status" aria-live="polite"><div class="jr-live-head"><span class="dot ${ok ? 'ok' : 'bad'}"></span><strong>Terminé · ${esc(summary)}</strong>${ms !== null ? `<span class="num faint">en ${esc(dur(ms))}</span>` : ''}<span class="jr-live-side">${link}</span></div></div>`;
+  }
+  return '';
+}
+
+const ACTION_ICON: Record<string, string> = { goto: '↗', click: '◎', fill: '✎', select: '▾', press: '⏎', action: '•' };
+
+/** Explorateur visuel pas-à-pas d'un parcours Playwright : liste des étapes à gauche, capture + pellicule à droite. */
+function browserExplorer(j: any, liveSteps: Map<number, string> | null) {
+  const d = threadData(j);
+  if (d.error) return `<div class="warn">${esc(d.error)}</div>`;
+  if (!d.data) return '<div class="loading">Chargement des étapes et captures…</div>';
+  const steps: any[] = d.data.browserSteps?.length
+    ? d.data.browserSteps
+    : (j.labels || []).map((l: string | null, idx: number) => ({ step: idx + 1, action: l || `Étape ${idx + 1}`, actionKind: 'action', label: l, state: 'fait', durationMs: null, error: null, url: null, screen: null, defects: 0 }));
+  if (!steps.length) return '';
+  const withScreens = steps.filter((s) => s.screen);
+  const pickedNum = state.vsteps.get(j.name) ?? withScreens[0]?.step ?? steps[0].step;
+  const curIdx = Math.max(0, steps.findIndex((s) => s.step === pickedNum));
+  const cur = steps[curIdx] ?? steps[0];
+  const prevStep = curIdx > 0 ? steps[curIdx - 1].step : null;
+  const nextStep = curIdx < steps.length - 1 ? steps[curIdx + 1].step : null;
+  const listHtml = steps
+    .map((s) => {
+      const liveSt = liveSteps?.get(s.step);
+      const cls = [
+        s.step === cur.step ? 'on' : '',
+        liveSt === 'en cours' ? 'step-now' : liveSt === 'fait' ? 'step-done' : liveSt === 'écarts' || liveSt === 'impossible' || s.state === 'écarts' || s.state === 'impossible' ? 'step-bad' : '',
+      ].filter(Boolean).join(' ');
+      const title = s.label || s.action;
+      return `<button type="button" class="jr-vstep ${cls}" data-vstep="${esc(j.name)}|${s.step}" aria-current="${s.step === cur.step ? 'true' : 'false'}">
+        <span class="jr-vs-num num">${s.step}</span>
+        <span class="jr-vs-ico" aria-hidden="true">${ACTION_ICON[s.actionKind] || '•'}</span>
+        <span class="jr-vs-text" title="${esc(s.action)}">${esc(title)}</span>
+        <span class="jr-vs-meta">${s.screen ? '<span class="jr-vs-cam" title="Capture disponible" aria-label="Capture disponible">📷</span>' : ''}${s.durationMs !== null ? `<span class="num faint">${esc(dur(s.durationMs))}</span>` : ''}</span>
+      </button>`;
+    })
+    .join('');
+  const stageBody = cur.screen
+    ? `<div class="jr-vimg-wrap"><img src="${esc(cur.screen.url)}" alt="Capture de l'étape ${cur.step} : ${esc(cur.label || cur.action)}" loading="lazy"></div>`
+    : withScreens.length
+      ? `<div class="jr-vempty"><p>Aucune capture enregistrée sur cette étape précise.</p><button type="button" class="btn sm" data-vstep="${esc(j.name)}|${withScreens[0].step}">Voir l’étape ${withScreens[0].step} avec capture</button></div>`
+      : `<div class="jr-vempty"><p>Aucune capture d’écran enregistrée pour ce parcours pour l’instant.</p><p class="faint">Les captures sont conservées automatiquement pour la dernière exécution propre de chaque parcours Navigateur.</p><button type="button" class="btn sm" data-replay="${esc(j.name)}" data-project="${esc(j.project || '')}">▶ Rejouer pour capturer les écrans</button></div>`;
+  const filmstrip = withScreens.length
+    ? `<div class="jr-filmstrip" aria-label="Pellicule des captures">${withScreens.map((s) => `<button type="button" class="lv-thumb ${s.step === cur.step ? 'on' : ''}" data-vstep="${esc(j.name)}|${s.step}" aria-label="Étape ${s.step} : ${esc(s.label || s.action)}"><img src="${esc(s.screen.url)}" alt="" loading="lazy"><span>${s.step}</span></button>`).join('')}</div>`
+    : '';
+  const policyNote = d.data.screensInfo?.fromLastClean
+    ? '<span class="faint jr-vpolicy">Captures issues de la dernière exécution propre</span>'
+    : withScreens.length
+      ? `<span class="faint jr-vpolicy">${plural(withScreens.length, 'capture disponible', 'captures disponibles')}</span>`
+      : '';
+  return `<div class="jr-visual">
+    <div class="jr-vsteps" aria-label="Étapes du parcours">${listHtml}</div>
+    <div class="jr-vstage">
+      <div class="jr-vstage-head">
+        <div class="jr-vstage-title"><strong>Page vue à l’étape ${cur.step} / ${steps.length}</strong><span class="faint">${esc(cur.label || cur.action)}</span></div>
+        <div class="jr-vstage-nav">
+          ${policyNote}
+          <button type="button" class="btn sm" ${prevStep ? `data-vstep="${esc(j.name)}|${prevStep}"` : 'disabled'}>◀ Précédent</button>
+          <button type="button" class="btn sm" ${nextStep ? `data-vstep="${esc(j.name)}|${nextStep}"` : 'disabled'}>Suivant ▶</button>
+        </div>
+      </div>
+      ${stageBody}
+      ${filmstrip}
+    </div>
+  </div>`;
+}
+
 function journeyRow(j: any, scope: string | null) {
   const open = route().view === 'parcours' && route().obj === j.name;
-  const hist = j.history.slice(-20);
-  const strip = `${hist.map((r: any, i: number) => `<i class="${r.outcome ?? 'running'} ${r.trigger === 'agent' ? 'agent' : ''}" tabindex="${i === hist.length - 1 ? 0 : -1}" data-card="run|${esc(j.project || '')}|${esc(j.name)}|${r.id}"></i>`).join('')}`;
+  const histAll = [...(j.history || [])];
+  const prevOutcome = histAll.length >= 2 ? histAll[histAll.length - 2]?.outcome : null;
+  const curOutcome = j.lastRun?.outcome ?? null;
+  const lastHist = j.lastRun ? j.history.find((h: any) => h.id === j.lastRun.id) : null;
+  const lastDurMs = j.lastRun
+    ? (j.lastRun.durationMs ?? (lastHist?.at && j.lastRun.at ? Math.max(0, new Date(j.lastRun.at).getTime() - new Date(lastHist.at).getTime()) : null))
+    : null;
+  const trend =
+    curOutcome === 'clean' && prevOutcome && prevOutcome !== 'clean'
+      ? '<span class="jr-trend up" title="Était en anomalie au rejeu précédent">↑ Rétabli</span>'
+      : curOutcome === 'deviations' && (prevOutcome === 'failed' || prevOutcome === 'error')
+        ? '<span class="jr-trend up" title="N’est plus en échec">↑ Plus d’échec</span>'
+        : '';
   const marks = [];
+  if (trend) marks.push(trend);
   if (j.state !== 'référence') marks.push(tag(j.state, JSTATE[j.state]));
   if (j.pending.length) marks.push(tag(plural(j.pending.length, 'proposition', 'propositions'), 'blue'));
   if (j.running) marks.push(tag(`pas ${j.running.step}`, 'blue'));
-  const last = j.lastRun ? `<span class="num faint">${time(j.lastRun.at)}</span>${outcomeTag(j.lastRun.outcome)}` : '<span class="faint">jamais rejoué</span>';
+  const pillFor = (outcome: string | null, devCount?: number | null) =>
+    !outcome
+      ? '<span class="faint">jamais rejoué</span>'
+      : outcome === 'clean'
+        ? tag('✓ Conforme', 'green')
+        : outcome === 'deviations'
+          ? tag(`⚠ ${devCount ? plural(devCount, 'écart', 'écarts') : 'Écart'}`, 'amber')
+          : outcome === 'failed'
+            ? tag('✕ Échec', 'red')
+            : outcome === 'error'
+              ? tag('✕ Erreur', 'red')
+              : outcomeTag(outcome);
+  const statusPill = j.lastRun ? pillFor(curOutcome, j.lastRun.deviations) : '<span class="faint">jamais rejoué</span>';
+  const lastTime = j.lastRun ? time(j.lastRun.at).slice(0, 5) || time(j.lastRun.at) : '';
+  const last = j.lastRun ? `<span class="num faint" title="${esc(time(j.lastRun.at))}">${esc(lastTime)}</span>${statusPill}` : statusPill;
+  const isHttp = j.kind === 'http';
+  const shortTitle = j.title || (j.intent ? j.intent.replace(/^Pour\s+[^,]+,\s*/i, '') : '');
+  const stepsCol = j.steps ? plural(j.steps, 'pas', 'pas') : '—';
+  const durCol = lastDurMs !== null ? dur(lastDurMs) : '—';
   let body = '';
   if (open) {
-    const total = Object.entries(j.counts as Record<string, number>).filter(([, n]) => n);
-    const totals = total.map(([o, n]) => `<span class="${deviant(o) ? 'warn' : ''}"><b class="num">${n}</b> ${esc(o === 'clean' ? (n > 1 ? 'propres' : 'propre') : o === 'deviations' ? 'en écart' : o === 'failed' ? 'pas impossible' : o === 'error' ? 'en erreur' : n > 1 ? 'interrompues' : 'interrompue')}</span>`);
-    body += `<div class="jr-facts">${j.title ? `<span class="muted">${esc(j.title)}</span>` : ''}${j.steps ? `<span><b class="num">${j.steps}</b> pas</span>` : ''}${totals.join('')}${j.lastRun ? `<span class="faint">dernière exécution ${j.lastRun.id}</span>` : ''}</div>`;
-    if (j.nature === 'nominal' && (j.labels || []).length) body += `<div class="block-title">Parcours nominal</div>${j.intent ? `<p class="jr-intent">${esc(j.intent)}</p>` : ''}<ol class="jr-walk">${j.labels.map((l: string | null) => `<li>${esc(l ?? '')}</li>`).join('')}</ol>`;
+    const livePanel = journeyLivePanel(j);
+    const liveExec = live.forJourney(j.project || null, j.name);
+    const liveSteps = liveExec && !liveExec.finishedAt ? new Map(liveExec.steps.map((s) => [s.step, s.state])) : null;
+    const activeRef = (j.references || []).find((r: any) => r.state === 'référence') ?? null;
+    const activeSinceMs = activeRef?.since ? new Date(activeRef.since).getTime() : 0;
+    const changeByRun = new Map<number, number>();
+    for (const c of state.snap?.changes || []) {
+      for (const r of c.runs || []) {
+        if (r.run) changeByRun.set(r.run, c.id);
+      }
+    }
+    const refForRun = (at: string) => {
+      const t = new Date(at).getTime();
+      return (j.references || []).find((r: any) => {
+        const s = new Date(r.since).getTime();
+        const u = r.until ? new Date(r.until).getTime() : Infinity;
+        return t >= s && t <= u;
+      });
+    };
+    const triggerLabel = (r: any) => {
+      const ch = changeByRun.get(r.id);
+      if (ch) return `Changement #${ch}`;
+      const tr = String(r.trigger || '');
+      if (tr === 'manual' || tr === 'request' || tr === 'demandé') return 'Rejeu manuel';
+      if (tr === 'baseline') return 'Baseline';
+      if (tr === 'change') return 'Modification de code';
+      if (tr === 'startup' || tr === 'boot') return 'Démarrage';
+      return tr || 'Rejeu';
+    };
+    const runsDesc = [...histAll].reverse();
+    const currentRuns = activeSinceMs
+      ? runsDesc.filter((r: any) => new Date(r.at).getTime() >= activeSinceMs)
+      : runsDesc.slice(0, 5);
+    const priorRuns = activeSinceMs
+      ? runsDesc.filter((r: any) => new Date(r.at).getTime() < activeSinceMs)
+      : runsDesc.slice(5);
+    let streakClean = 0;
+    for (const r of currentRuns) {
+      if (r.outcome === 'clean') streakClean++;
+      else break;
+    }
+    const lastPriorFail = priorRuns.find((r: any) => r.outcome === 'failed' || r.outcome === 'error');
+    const stabilityLine = (() => {
+      if (!runsDesc.length) return '';
+      const refLbl = activeRef ? `référence active #${activeRef.id} (depuis ${time(activeRef.since)})` : 'état courant';
+      if (streakClean > 0 && currentRuns.every((r: any) => r.outcome === 'clean' || r.outcome === 'interrupted')) {
+        const priorNote = lastPriorFail
+          ? ` · dernier échec sur un état antérieur à ${time(lastPriorFail.at)}${changeByRun.get(lastPriorFail.id) ? ` (Changement #${changeByRun.get(lastPriorFail.id)})` : ''}`
+          : '';
+        return `<div class="jr-stability"><span class="dot ok"></span><span>Sur la ${esc(refLbl)} : <b>${plural(streakClean, 'exécution conforme', 'exécutions conformes')} d’affilée</b></span>${priorNote ? `<span class="faint">${esc(priorNote)}</span>` : ''}</div>`;
+      }
+      if (currentRuns.length) {
+        const curOk = currentRuns.filter((r: any) => r.outcome === 'clean').length;
+        const curDev = currentRuns.filter((r: any) => r.outcome === 'deviations').length;
+        const curFail = currentRuns.filter((r: any) => r.outcome === 'failed' || r.outcome === 'error').length;
+        const bits = [
+          curOk ? plural(curOk, 'conforme', 'conformes') : '',
+          curDev ? plural(curDev, 'écart', 'écarts') : '',
+          curFail ? `${curFail} en échec` : '',
+        ].filter(Boolean);
+        return `<div class="jr-stability"><span class="dot ${curFail ? 'bad' : curDev ? 'amber' : 'ok'}"></span><span>Sur la ${esc(refLbl)} (${currentRuns.length} exéc.) : ${esc(bits.join(' · '))}</span></div>`;
+      }
+      return '';
+    })();
+    const objective = j.intent || j.title || '';
+    body += livePanel;
+    body += `<div class="jr-summary-card">
+      <div class="jr-summary-top">
+        ${kindTag(j.kind)}
+        ${j.nature === 'nominal' ? tag('Nominal') : ''}
+        ${j.steps ? `<span class="faint num">${plural(j.steps, 'étape', 'étapes')}</span>` : ''}
+        ${j.lastRun ? `<a class="jr-last-link num" href="${esc(href('boucle', `rejeu-${j.lastRun.id}`))}">Dernière exécution #${j.lastRun.id}</a>` : '<span class="faint">Jamais rejoué</span>'}
+        ${statusPill}
+        ${lastDurMs !== null ? `<span class="faint num">${esc(dur(lastDurMs))}</span>` : ''}
+      </div>
+      ${objective ? `<p class="jr-objective">${esc(objective)}</p>` : ''}
+      ${stabilityLine}
+      ${isHttp ? '<div class="faint jr-api-hint">Contrat d’API vérifié étape par étape (requêtes et réponses HTTP, sans capture d’écran navigateur).</div>' : ''}
+    </div>`;
     if (j.pending.length) body += `<div class="block-title">Propositions en attente</div><div class="runs">${j.pending.map((id: number) => `<a class="tag blue" href="${esc(propHref(String(id), scope))}">proposition ${id}</a>`).join('')}</div>`;
-    body += j.kind === 'http' ? threadSection(j) : accountLine(threadData(j).data?.account, j.name, j.account) + displaySection(j);
-    body += `<div class="block-title">Historique des références</div>${j.references.length ? j.references.map((r: any) => `<div class="ref"><div>${r.state === 'référence' ? okMark('référence') : tag(r.state)}</div><div><b>Référence ${r.id}</b> <span class="muted">du ${time(r.since)}${r.until ? ` au ${time(r.until)}, remplacée par la référence ${r.replacedBy}` : ''}</span><br><span class="muted">proposition ${r.proposal} (${esc(KINDP[r.kind])}) par ${agentHtml(r.proposedBy)}, validée par ${agentHtml(r.validatedBy)}</span></div><div class="why ${state.open.has(`reason-${r.id}`) ? '' : 'one-line'}" role="button" tabindex="0" aria-expanded="${state.open.has(`reason-${r.id}`)}" data-toggle="reason-${r.id}" data-tip="${state.open.has(`reason-${r.id}`) ? '' : esc(r.reason)}">${esc(r.reason)}</div></div>`).join('') : '<div class="faint">aucune référence validée</div>'}`;
+    if (j.lastRun && deviant(j.lastRun.outcome)) {
+      body += `<section class="jr-deviations-box" aria-label="Écarts de la dernière exécution"><div class="lv-dev-head"><h3>Écarts constatés (exécution #${j.lastRun.id})</h3></div>${runDetailHtml(j.lastRun.id)}</section>`;
+    }
+    if (isHttp) {
+      body += threadSection(j);
+    } else {
+      body += displaySection(j);
+      body += browserExplorer(j, liveSteps);
+    }
+    const acctHtml = !isHttp ? accountLine(threadData(j).data?.account, j.name, j.account) : '';
+    const refsHtml = j.references.length
+      ? j.references.map((r: any) => `<div class="ref"><div>${r.state === 'référence' ? okMark('référence') : tag(r.state)}</div><div><b>Référence ${r.id}</b> <span class="muted">du ${time(r.since)}${r.until ? ` au ${time(r.until)}, remplacée par la référence ${r.replacedBy}` : ''}</span><br><span class="muted">proposition ${r.proposal} (${esc(KINDP[r.kind])}) par ${agentHtml(r.proposedBy)}, validée par ${agentHtml(r.validatedBy)}</span></div><div class="why ${state.open.has(`reason-${r.id}`) ? '' : 'one-line'}" role="button" tabindex="0" aria-expanded="${state.open.has(`reason-${r.id}`)}" data-toggle="reason-${r.id}" data-tip="${state.open.has(`reason-${r.id}`) ? '' : esc(r.reason)}">${esc(r.reason)}</div></div>`).join('')
+      : '<div class="faint">Aucune référence validée</div>';
+    const renderHistRow = (r: any, muted = false) => {
+      const ref = muted ? refForRun(r.at) : null;
+      const trig = triggerLabel(r);
+      const refTag = ref && ref.id !== activeRef?.id ? ` · Réf. #${ref.id}` : '';
+      return `<a class="jr-hist-row ${muted ? 'is-prior' : ''}" href="${esc(href('boucle', `rejeu-${r.id}`, scope))}">
+        <span class="num faint jr-hist-time">${esc(time(r.at))}</span>
+        <span class="mono num jr-hist-id">#${r.id}</span>
+        <span class="jr-hist-trig">${esc(trig)}${refTag ? `<span class="faint">${esc(refTag)}</span>` : ''}</span>
+        <span class="num faint jr-hist-dur">${r.durationMs != null ? esc(dur(r.durationMs)) : '—'}</span>
+        <span class="jr-hist-st">${pillFor(r.outcome)}</span>
+      </a>`;
+    };
+    if (runsDesc.length) {
+      const curGroupHtml = currentRuns.length
+        ? `<div class="jr-hist-group"><div class="jr-hist-gtitle">${activeRef ? `Référence active #${activeRef.id} · état actuel du code` : 'État actuel du code'} <span class="faint num">(${currentRuns.length})</span></div><div class="jr-hist-list">${currentRuns.slice(0, 15).map((r: any) => renderHistRow(r, false)).join('')}</div></div>`
+        : '';
+      const priorGroupHtml = priorRuns.length
+        ? `<details class="jr-hist-prior"><summary>États de code antérieurs <span class="faint num">(${priorRuns.length} exécutions)</span></summary><div class="jr-hist-list">${priorRuns.slice(0, 20).map((r: any) => renderHistRow(r, true)).join('')}</div></details>`
+        : '';
+      body += `<details class="jr-fold"><summary>Historique des exécutions (${currentRuns.length} sur l’état actuel${priorRuns.length ? `, ${priorRuns.length} antérieures` : ''})</summary>${curGroupHtml}${priorGroupHtml}</details>`;
+    }
+    if (acctHtml) body += `<details class="jr-fold"><summary>Détails du compte (${esc(j.account || 'session')})</summary>${acctHtml}</details>`;
+    body += `<details class="jr-fold"><summary>Historique des références (${j.references.length})</summary>${refsHtml}</details>`;
   }
   const refusal = replayRefusal(j);
   return `<div class="jr ${open ? 'open' : ''}" id="parcours-${esc(j.name)}">
     <div class="jr-headrow">
     <a class="jr-head" href="${esc(href('parcours', open ? '' : j.name, scope, route().q.toString()))}" aria-expanded="${open}">
-      <span class="jr-kind">${kindGlyph(j.kind)}</span>
-      <span class="jr-name"><span class="mono" data-card="parcours|${esc(j.project || '')}|${esc(j.name)}">${esc(baseName(j.name))}</span>${accountTag(j.name, j.account)}${j.nature === 'nominal' && j.intent ? `<span class="jr-title">${esc(j.intent)}</span>` : j.title ? `<span class="jr-title">${esc(j.title)}</span>` : ''}</span>
+      ${kindGlyph(j.kind)}
+      <span class="jr-name"><span class="mono" data-card="parcours|${esc(j.project || '')}|${esc(j.name)}">${midName(baseName(j.name))}</span>${shortTitle ? `<span class="jr-title">${esc(shortTitle)}</span>` : ''}</span>
+      <span class="jr-acct">${accountTag(j.name, j.account)}</span>
+      <span class="jr-steps-col num faint">${esc(stepsCol)}</span>
+      <span class="jr-dur-col num faint">${esc(durCol)}</span>
       <span class="jr-marks">${marks.join('')}</span>
-      <span class="strip jr-strip" data-strip role="group" aria-label="20 dernières exécutions">${strip}</span>
       <span class="jr-last">${last}</span>
     </a>
     ${replayButton(j)}
@@ -1200,24 +1584,47 @@ type JourneyProduct = { name: string; label: string; projects: string[]; units: 
 function viewParcours(s: any) {
   const products: JourneyProduct[] = s.products || [];
   const q = route().q;
-  const requested = q.get('produit') ?? products.find((p) => p.projects.includes(chosen()))?.name ?? '';
-  const selected = products.find((p) => p.name === requested);
-  const selection = selected ? [selected] : products;
-  const selector = products.length ? choice({
+  const project = chosen();
+  const scopedProducts = project ? products.filter((p) => p.projects.includes(project)) : products;
+  const showProductPicker = !project && scopedProducts.length > 1;
+  const requested = showProductPicker ? (q.get('produit') || '') : '';
+  const selected = showProductPicker ? scopedProducts.find((p) => p.name === requested) : (scopedProducts.length === 1 ? scopedProducts[0] : undefined);
+  const selection = selected ? [selected] : (scopedProducts.length ? scopedProducts : products);
+  const allUnits = selection.flatMap((p) => p.units);
+  const unitParam = q.get('unite') || '';
+  const selectedUnit = allUnits.find((u) => String(u.id) === unitParam);
+  const productItems = (s.journeys || []).filter((j: any) =>
+    selection.some((p) => p.projects.includes(j.project) && p.units.some((unit) => unit.id === j.unit)),
+  );
+  const productSelector = showProductPicker ? choice({
     id: 'journeys-product',
-    label: 'Choix du produit',
+    label: 'Produit',
     value: selected?.name ?? '',
-    options: [{ value: '', label: 'Tous les produits' }, ...products.map((p) => ({ value: p.name, label: p.label }))],
+    options: [{ value: '', label: 'Tous les produits' }, ...scopedProducts.map((p) => ({ value: p.name, label: p.label }))],
     onPick: (value) => {
       const next = route().q;
       if (value) next.set('produit', value);
       else next.delete('produit');
-      location.hash = href('parcours', '', '', next.toString());
+      next.delete('unite');
+      location.hash = href('parcours', '', null, next.toString());
     },
   }) : '';
-  const items = (s.journeys || []).filter((j: any) =>
-    selection.some((p) => p.projects.includes(j.project) && p.units.some((unit) => unit.id === j.unit)),
-  );
+  const unitSelector = allUnits.length > 1 ? choice({
+    id: 'journeys-unit',
+    label: 'Domaine',
+    value: selectedUnit ? String(selectedUnit.id) : '',
+    options: [
+      { value: '', label: 'Tous les domaines', count: productItems.length },
+      ...allUnits.map((u) => ({ value: String(u.id), label: u.label, count: productItems.filter((j: any) => j.unit === u.id).length })),
+    ],
+    onPick: (value) => {
+      const next = route().q;
+      if (value) next.set('unite', value);
+      else next.delete('unite');
+      location.hash = href('parcours', '', null, next.toString());
+    },
+  }) : '';
+  const items = selectedUnit ? productItems.filter((j: any) => j.unit === selectedUnit.id) : productItems;
   const sorte = q.get('sorte') || '';
   const voir = VOIR[q.get('voir') || ''] ? q.get('voir')! : '';
   const counts: Record<string, number> = {};
@@ -1225,19 +1632,20 @@ function viewParcours(s: any) {
   const shown = items.filter((j: any) => (!sorte || j.kind === sorte) && (!voir || VOIR[voir][1](j)));
   const order = (a: any, b: any) => Number(watched(b)) - Number(watched(a)) || a.name.localeCompare(b.name);
   const list = selection.map((product) => {
-    const units = product.units.map((unit) => {
-      const rows = shown.filter((j: any) => j.unit === unit.id).sort(order);
-      if (!rows.length && (sorte || voir)) return '';
-      const nominal = rows.filter((j: any) => j.nature === 'nominal');
-      const other = rows.filter((j: any) => j.nature !== 'nominal');
-      const part = (label: string, list: any[]) => (list.length ? `<div class="jr-nature">${esc(label)}<span class="faint num">${list.length}</span></div>${list.map((j: any) => journeyRow(j, null)).join('')}` : '');
-      return `<div class="jr-group"><strong>${esc(unit.label)}</strong><span class="faint num">${rows.length}</span></div>${part('Parcours nominaux', nominal)}${part('Autres parcours', other)}`;
-    }).join('');
-    return units ? `${selected ? '' : `<h2 class="jr-group">${esc(product.label)}</h2>`}${units}` : '';
+    const units = product.units
+      .filter((u) => !selectedUnit || u.id === selectedUnit.id)
+      .map((unit) => {
+        const rows = shown.filter((j: any) => j.unit === unit.id).sort(order);
+        if (!rows.length && (sorte || voir)) return '';
+        const nominal = rows.filter((j: any) => j.nature === 'nominal');
+        const other = rows.filter((j: any) => j.nature !== 'nominal');
+        const part = (label: string, list: any[]) => (list.length ? `<div class="jr-nature">${esc(label)}<span class="faint num">${list.length}</span></div>${list.map((j: any) => journeyRow(j, null)).join('')}` : '');
+        return `<div class="jr-group"><strong>${esc(unit.label)}</strong><span class="faint num">${rows.length}</span></div>${part('Parcours nominaux', nominal)}${part('Autres parcours', other)}`;
+      }).join('');
+    return units ? `${selected || project ? '' : `<h2 class="jr-group">${esc(product.label)}</h2>`}${units}` : '';
   }).join('');
   const chip = voir ? `<button type="button" class="tag filter-chip" data-voir="">${esc(VOIR[voir][0])}${svg('close')}</button>` : '';
-  const legend = `<span class="legend"><span><i style="background:var(--green)"></i>propre</span><span><i style="background:var(--red)"></i>écart</span><span><i style="background:repeating-linear-gradient(135deg, var(--ink-2) 0 2px, transparent 2px 4px);box-shadow:inset 0 0 0 1px var(--ink-2)"></i>erreur</span><span><i style="background:var(--slate-mark);opacity:.55"></i>interrompu</span><span><i style="background:var(--blue)"></i>en cours</span><span><i style="background:var(--ink-3);height:7px"></i>demandé</span></span>`;
-  return `<div class="view-head"><h1>Parcours</h1>${legend}</div><div class="filters">${selector}${kindFilter(counts)}${chip}</div>${list ? `<div class="jr-list">${list}</div>` : empty('Aucun parcours', '')}`;
+  return `<div class="view-head"><h1>Parcours de test</h1></div><div class="filters">${productSelector}${unitSelector}${kindFilter(counts)}${chip}</div>${list ? `<div class="jr-list">${list}</div>` : empty('Aucun parcours', '')}`;
 }
 
 /* Synthèse */
@@ -1251,45 +1659,68 @@ function viewSynthese(s: any) {
 
   /* Points ouverts */
   const points = [];
-  const devJ = journeys.filter((j: any) => deviant(j.lastRun?.outcome));
-  if (devJ.length) points.push(line('red', devJ.length, 'parcours en écart', href('parcours', '', null, 'voir=ecart'), devJ.map((j: any) => j.name).join(', ')));
+  const kindSplit = (list: any[]) => {
+    const nav = list.filter((j: any) => j.kind === 'browser').length;
+    const http = list.filter((j: any) => j.kind === 'http').length;
+    const parts = [nav ? `${nav} navigateur` : '', http ? `${http} HTTP` : ''].filter(Boolean);
+    return parts.join(', ');
+  };
+  const byDev = journeys.filter((j: any) => j.lastRun?.outcome === 'deviations');
+  const byFail = journeys.filter((j: any) => j.lastRun?.outcome === 'failed');
+  const byErr = journeys.filter((j: any) => j.lastRun?.outcome === 'error');
+  if (byDev.length) {
+    const split = kindSplit(byDev);
+    points.push(line('amber', byDev.length, byDev.length > 1 ? 'écarts à vérifier' : 'écart à vérifier', href('parcours', '', null, 'voir=deviations'), split ? `${split} · ${briefNames(byDev.map((j: any) => j.name), 2)}` : briefNames(byDev.map((j: any) => j.name), 2)));
+  }
+  if (byFail.length) {
+    const split = kindSplit(byFail);
+    points.push(line('red', byFail.length, byFail.length > 1 ? 'parcours à pas impossibles' : 'parcours à pas impossible', href('parcours', '', null, 'voir=impossible'), split ? `${split} · ${briefNames(byFail.map((j: any) => j.name), 2)}` : briefNames(byFail.map((j: any) => j.name), 2)));
+  }
+  if (byErr.length) {
+    const split = kindSplit(byErr);
+    points.push(line('red', byErr.length, byErr.length > 1 ? 'parcours en erreur technique' : 'parcours en erreur technique', href('parcours', '', null, 'voir=erreur'), split ? `${split} · ${briefNames(byErr.map((j: any) => j.name), 2)}` : briefNames(byErr.map((j: any) => j.name), 2)));
+  }
   const down = projectsOf(s).filter((p) => {
     const st = probeState(ls.probes.apps?.[p.name]);
     return st && st !== 'en marche';
   });
   if (down.length) points.push(line('red', down.length, down.length > 1 ? 'instances arrêtées' : 'instance arrêtée', href('direct'), down.map((p) => p.name).join(', '), 'instance'));
   const unc = s.coverage?.uncovered || [];
-  if (unc.length) points.push(line('red', unc.length, unc.length > 1 ? 'fonctions non exercées' : 'fonction non exercée', href('couverture'), [...new Set(unc.map((u: any) => u.function))].join(', '), 'couverture'));
+  if (unc.length) points.push(line('red', unc.length, unc.length > 1 ? 'fonctions modifiées non couvertes' : 'fonction modifiée non couverte', href('couverture'), briefNames([...new Set<string>(unc.map((u: any) => String(u.function)))], 3), 'couverture'));
   const never = journeys.filter((j: any) => !j.lastRun);
-  if (never.length) points.push(line('', never.length, never.length > 1 ? 'parcours jamais rejoués' : 'parcours jamais rejoué', href('parcours', '', null, 'voir=jamais'), never.map((j: any) => j.name).join(', ')));
+  if (never.length) points.push(line('', never.length, never.length > 1 ? 'parcours jamais rejoués' : 'parcours jamais rejoué', href('parcours', '', null, 'voir=jamais'), briefNames(never.map((j: any) => j.name), 2)));
   const pending = s.pending || [];
-  if (pending.length) points.push(line('blue', pending.length, pending.length > 1 ? 'propositions en attente' : 'proposition en attente', propHref(), pending.map((p: any) => p.journey).join(', '), 'propositions'));
+  if (pending.length) points.push(line('blue', pending.length, pending.length > 1 ? 'propositions en attente' : 'proposition en attente', propHref(), briefNames(pending.map((p: any) => p.journey), 2), 'propositions'));
   const fbOpen = (s.feedback || []).filter((f: any) => fbStatusOf(f) === 'ouvert').length;
   if (fbOpen) points.push(line('', fbOpen, fbOpen > 1 ? 'retours ouverts' : 'retour ouvert', href('retours'), '', 'retours'));
-  const pointsHtml = points.length ? points.join('') : `<div class="sy-line green"><span class="dot ok"></span><span class="sy-label">Aucun point ouvert</span></div>`;
+  const pointsHtml = points.length ? points.join('') : `<div class="sy-line green"><span class="dot ok"></span><span class="sy-label">Aucun écart ouvert — tous les parcours sont propres</span></div>`;
 
-  /* Projets */
-  const projects = projectsOf(s).map((p) => {
-    const own = (all?.journeys || []).filter((j: any) => j.project === p.name);
-    const st = probeState(ls.probes.apps?.[p.name]);
-    const byKind = KINDS.filter((k) => own.some((j: any) => j.kind === k)).map((k) => `<span class="sy-kind">${kindGlyph(k)}<span class="num">${own.filter((j: any) => j.kind === k).length}</span></span>`).join('');
-    const squares = [...own]
-      .sort((a: any, b: any) => Number(watched(b)) - Number(watched(a)) || a.name.localeCompare(b.name))
-      .map((j: any, i: number) => `<a class="${j.lastRun?.outcome ?? (j.running ? 'running' : 'none')}" tabindex="${i ? -1 : 0}" href="${esc(href('parcours', j.name, p.name))}" aria-label="${esc(j.name)}" data-card="parcours|${esc(p.name)}|${esc(j.name)}"></a>`)
-      .join('');
-    const share = all?.coverage?.byProject?.[p.name]?.exercisedShare;
-    const med = median((all?.delays || []).filter((d: any) => d.project === p.name && !d.interrupted).map((d: any) => d.delayMs));
-    const lc = all?.lastChanges?.[p.name];
-    return `<div class="sy-project">
-      <span class="dot ${st === 'en marche' ? 'ok' : st ? 'bad' : 'hollow'}" data-tip="${esc(`instance ${FEMININE[st] || st || 'inconnue'}`)}"></span>
-      <a class="sy-pname mono" href="${esc(href('synthese', '', p.name))}">${esc(p.name)}</a>
-      <span class="sy-kinds">${byKind}</span>
-      <span class="sy-squares" data-strip role="group" aria-label="Parcours">${squares}</span>
-      <span class="sy-fig" data-tip="part exercée"><span class="num">${share === undefined ? '—' : `${nf.format(share)} %`}</span><span class="faint">exercé</span></span>
-      <span class="sy-fig" data-tip="réponse médiane"><span class="num">${med === null ? '—' : dur(med)}</span><span class="faint">médiane</span></span>
-      ${lc ? `<a class="sy-fig" href="${esc(href('boucle', `changement-${lc.id}`, p.name))}"><span class="num">n° ${lc.id}</span><span class="faint num">${time(lc.at)}</span></a>` : '<span class="sy-fig faint">aucun changement</span>'}
-    </div>`;
-  });
+  /* Projets / Bandeau KPI */
+  const projList = projectsOf(s);
+  const singleProj = projList.length === 1 ? projList[0] : null;
+  const projects = singleProj
+    ? []
+    : projList.map((p) => {
+        const own = (all?.journeys || []).filter((j: any) => j.project === p.name);
+        const st = probeState(ls.probes.apps?.[p.name]);
+        const byKind = KINDS.filter((k) => own.some((j: any) => j.kind === k)).map((k) => `<span class="sy-kind">${kindGlyph(k)}<span class="num">${own.filter((j: any) => j.kind === k).length}</span></span>`).join('');
+        const squares = [...own]
+          .sort((a: any, b: any) => Number(watched(b)) - Number(watched(a)) || a.name.localeCompare(b.name))
+          .map((j: any, i: number) => `<a class="${j.lastRun?.outcome ?? (j.running ? 'running' : 'none')}" tabindex="${i ? -1 : 0}" href="${esc(href('parcours', j.name, p.name))}" aria-label="${esc(j.name)}" data-card="parcours|${esc(p.name)}|${esc(j.name)}"></a>`)
+          .join('');
+        const share = all?.coverage?.byProject?.[p.name]?.exercisedShare;
+        const med = median((all?.delays || []).filter((d: any) => d.project === p.name && !d.interrupted).map((d: any) => d.delayMs));
+        const lc = all?.lastChanges?.[p.name];
+        return `<div class="sy-project">
+          <span class="dot ${st === 'en marche' ? 'ok' : st ? 'bad' : 'hollow'}" data-tip="${esc(`instance ${FEMININE[st] || st || 'inconnue'}`)}"></span>
+          <a class="sy-pname mono" href="${esc(href('synthese', '', p.name))}">${esc(p.name)}</a>
+          <span class="sy-kinds">${byKind}</span>
+          <span class="sy-squares" data-strip role="group" aria-label="Parcours">${squares}</span>
+          <span class="sy-fig" data-tip="couverture globale"><span class="num">${share === undefined ? '—' : `${nf.format(share)} %`}</span><span class="faint">couvert</span></span>
+          <span class="sy-fig" data-tip="réponse médiane"><span class="num">${med === null ? '—' : dur(med)}</span><span class="faint">médiane</span></span>
+          ${lc ? `<a class="sy-fig" href="${esc(href('boucle', `changement-${lc.id}`, p.name))}"><span class="num">n° ${lc.id}</span><span class="faint num">${time(lc.at)}</span></a>` : '<span class="sy-fig faint">aucun changement</span>'}
+        </div>`;
+      });
 
   /* Rejeu en cours : vignette toujours présente ; au repos, la dernière exécution grisée. */
   const sum = live.summary();
@@ -1327,35 +1758,85 @@ function viewSynthese(s: any) {
     : `<div class="sy-line faint"><span class="dot"></span>aucun agent actif</div>`;
 
   /* Derniers changements */
-  const changes = (s.loop || []).filter((x: any) => x.type === 'change').slice(0, 8);
+  const changes = (s.loop || []).filter((x: any) => x.type === 'change').slice(0, 6);
   const changesHtml = changes.length
     ? changes
         .map((c: any) => {
           const rec = recovery(c);
           const devs = rec.all ? [] : c.runs.filter((r: any) => runBad(r.outcome) && !rec.journeys.has(r.journey));
           const state = !c.responded ? tag('rejeu en cours', 'blue') : c.interrupted ? tag('interrompu') : c.appDown && !rec.all ? tag('application en panne', 'red') : c.runs.length ? balance(c.runs, rec) : '<span class="faint">aucun rejeu</span>';
-          return `<a class="sy-change" href="${esc(href('boucle', `changement-${c.id}`))}">
+          const fileLabel = c.files[0] ? inProject(c.project, c.files[0].path) : '';
+          const stateLabel = !c.responded ? 'rejeu en cours' : c.interrupted ? 'interrompu' : c.appDown && !rec.all ? 'application en panne' : devs.length ? `${devs.length} en écart` : c.runs.length ? `${c.runs.length} propre${c.runs.length > 1 ? 's' : ''}` : 'aucun rejeu';
+          const changeAria = `Changement ${c.id}${fileLabel ? ` (${fileLabel})` : ''} — ${stateLabel}`;
+          return `<a class="sy-change" href="${esc(href('boucle', `changement-${c.id}`))}" aria-label="${esc(changeAria)}">
             <span class="num faint sy-ctime">${time(c.at)}</span>
-            <span class="sy-ctitle" data-card="change|${c.id}">${svg('change')}<b>Changement ${c.id}</b></span>
-            <span class="sy-cfile">${projTag(c.project)}<span class="mono">${esc(c.files[0] ? inProject(c.project, c.files[0].path) : '')}</span></span>
+            <span class="sy-ctitle" data-card="change|${c.id}">${svg('change')}<b>Changement #${c.id}</b></span>
+            <span class="sy-cfile">${projTag(c.project)}<span class="mono">${esc(fileLabel)}</span></span>
             <span class="sy-cstate">${state}</span>
-            <span class="sy-cdevs">${devs.slice(0, 1).map((r: any) => `<span class="run-chip">${kindGlyph(journeyKind(c.project, r.journey))}<span class="mono">${esc(r.journey)}</span></span>`).join('')}${devs.length > 1 ? `<span class="faint num">+${devs.length - 1}</span>` : ''}</span>
+            <span class="sy-cdevs">${devs.slice(0, 1).map((r: any) => `<span class="run-chip">${kindGlyph(journeyKind(c.project, r.journey))}<span class="mono">${midName(baseName(r.journey))}</span></span>`).join('')}${devs.length > 1 ? `<span class="faint num sy-more">+${devs.length - 1}</span>` : ''}</span>
             <span class="num faint sy-cdelay">${c.responded ? dur(c.delayMs) : ''}</span>
           </a>`;
         })
         .join('')
     : `<div class="sy-line faint">aucun changement</div>`;
 
-  return `<div class="view-head"><h1>Synthèse</h1></div>
-    <div class="sy">
+  /* Bandeau KPI horizontal (en contexte d'un projet sélectionné) */
+  let kpisHtml = '';
+  if (singleProj) {
+    const totalJ = journeys.length;
+    const cleanCount = journeys.filter((j: any) => j.lastRun?.outcome === 'clean').length;
+    const brokenCount = byFail.length + byErr.length;
+    const devCount = byDev.length;
+    const otherCount = Math.max(0, totalJ - cleanCount - devCount - brokenCount);
+    const healthCls = severityTone(brokenCount, devCount) || 'green';
+    const navCount = journeys.filter((j: any) => j.kind === 'browser').length;
+    const httpCount = journeys.filter((j: any) => j.kind === 'http').length;
+    const pct = (n: number) => (totalJ ? `${((n / totalJ) * 100).toFixed(2)}%` : '0%');
+    const healthBar = totalJ
+      ? `<div class="sy-health-bar" role="img" aria-label="${cleanCount} conformes, ${devCount} avec écarts, ${brokenCount} en échec sur ${totalJ} parcours">${cleanCount ? `<span class="seg-ok" style="width:${pct(cleanCount)}" title="${plural(cleanCount, 'conforme', 'conformes')}"></span>` : ''}${devCount ? `<span class="seg-amber" style="width:${pct(devCount)}" title="${plural(devCount, 'écart à vérifier', 'écarts à vérifier')}"></span>` : ''}${brokenCount ? `<span class="seg-bad" style="width:${pct(brokenCount)}" title="${brokenCount} en échec"></span>` : ''}${otherCount ? `<span class="seg-muted" style="width:${pct(otherCount)}" title="${otherCount} autre(s)"></span>` : ''}</div>`
+      : '';
+    const share = all?.coverage?.byProject?.[singleProj.name]?.exercisedShare ?? s.coverage?.exercisedShare;
+    const med = median((all?.delays || []).filter((d: any) => d.project === singleProj.name && !d.interrupted).map((d: any) => d.delayMs));
+    const lc = all?.lastChanges?.[singleProj.name] ?? s.lastChange;
+    const appSt = probeState(ls.probes.apps?.[singleProj.name]) || 'inconnue';
+    const appOnline = appSt === 'en marche';
+    const runningNow = sum.linked ? sum.running.length : (s.activeRuns || []).length;
+    const liveVal = runningNow ? plural(runningNow, 'exécution en cours', 'exécutions en cours') : appOnline ? 'En ligne · Au repos' : `App ${FEMININE[appSt] || appSt}`;
+    const liveCls = runningNow ? 'blue' : appOnline ? 'green' : 'red';
+    kpisHtml = `<div class="sy-kpis">
+      <div class="sy-kpi">
+        <a class="sy-kpi-head" href="${esc(href('parcours'))}"><span class="sy-kpi-label">Santé des parcours</span><span class="sy-kpi-val num ${healthCls}">${cleanCount} / ${journeys.length} conformes</span><span class="sy-kpi-sub sy-kpi-kinds"><span class="sy-kind">${kindGlyph('browser')} ${navCount} Navigateur</span><span>·</span><span class="sy-kind">${kindGlyph('http')} ${httpCount} HTTP</span></span></a>
+        ${healthBar}
+      </div>
+      <a class="sy-kpi" href="${esc(href('couverture'))}">
+        <span class="sy-kpi-label">Couverture du code</span>
+        <span class="sy-kpi-val num">${share === undefined ? '—' : `${nf.format(share)} %`}</span>
+        <span class="sy-kpi-sub ${unc.length ? 'warn' : ''}">${unc.length ? plural(unc.length, 'fonction modifiée non couverte', 'fonctions modifiées non couvertes') : 'Tout le code modifié est couvert'}</span>
+      </a>
+      <a class="sy-kpi" href="${esc(href('boucle'))}">
+        <span class="sy-kpi-label">Temps de rejeu</span>
+        <span class="sy-kpi-val num">${med === null ? '—' : `${dur(med)} médiane`}</span>
+        <span class="sy-kpi-sub">${lc ? `Dernier changement à ${time(lc.at).slice(0, 5) || time(lc.at)}` : 'Aucun changement détecté'}</span>
+      </a>
+      <a class="sy-kpi" href="${esc(href('direct'))}">
+        <span class="sy-kpi-label">État temps réel</span>
+        <span class="sy-kpi-val ${liveCls}"><span class="dot ${runningNow ? 'busy pulse' : appOnline ? 'ok' : 'bad'}"></span>${esc(liveVal)}</span>
+        <span class="sy-kpi-sub">${sum.last ? `Dernier rejeu à ${time(sum.last.finishedAt).slice(0, 5) || time(sum.last.finishedAt)}` : 'Aucune exécution récente'}</span>
+      </a>
+    </div>`;
+  }
+
+  return `<div class="view-head"><h1>Vue d’ensemble</h1></div>
+    ${kpisHtml}
+    ${projects.length ? `<section class="sy-block sy-projects" style="margin-bottom:16px"><h2>Projets</h2><div class="sy-list">${projects.join('')}</div></section>` : ''}
+    <div class="sy sy-dash">
       <div class="sy-col">
-        <section class="sy-block sy-points"><h2>Points ouverts</h2><div class="sy-list">${pointsHtml}</div></section>
-        <section class="sy-block sy-projects"><h2>Projets</h2><div class="sy-list">${projects.join('')}</div></section>
-        <section class="sy-block sy-changes"><h2><a href="${esc(href('boucle'))}">Derniers changements</a></h2><div class="sy-list">${changesHtml}</div></section>
+        <section class="sy-block sy-points"><h2>À traiter</h2><div class="sy-list">${pointsHtml}</div></section>
+        <section class="sy-block sy-changes"><div class="sy-bhead"><h2>Derniers changements</h2><a class="sy-more-link" href="${esc(href('boucle'))}">Tout voir →</a></div><div class="sy-list">${changesHtml}</div></section>
       </div>
       <div class="sy-col">
-        <section class="sy-block sy-run"><h2><a href="${esc(href('direct'))}">Rejeu en cours</a></h2>${runHtml}</section>
-        <section class="sy-block sy-agents"><h2><a href="${esc(href('agents'))}">Agents actifs</a></h2><div class="sy-list">${agentsHtml}</div></section>
+        <section class="sy-block sy-run"><div class="sy-bhead"><h2>Activité en direct</h2><a class="sy-more-link" href="${esc(href('direct'))}">Ouvrir le direct →</a></div>${runHtml}</section>
+        <section class="sy-block sy-agents"><div class="sy-bhead"><h2>Agents actifs</h2><a class="sy-more-link" href="${esc(href('agents'))}">Tout voir →</a></div><div class="sy-list">${agentsHtml}</div></section>
       </div>
     </div>`;
 }
@@ -1364,23 +1845,24 @@ function viewSynthese(s: any) {
 
 function viewCouverture(s: any) {
   const c = s.coverage;
-  if (!c) return `<div class="view-head"><h1>Couverture</h1></div>${empty('Couverture indisponible', '')}`;
+  if (!c) return `<div class="view-head"><h1>Couverture du code</h1></div>${empty('Couverture indisponible', '')}`;
+  const notCovered = c.notAttested ?? Math.max(0, (c.lines ?? 0) - (c.exercised ?? 0));
   const figures = `<div class="figures">
-    <div class="figure"><div class="figure-value num">${nf.format(c.exercisedShare)} %</div><div class="figure-name">part exercée ${info("Lignes significatives de la version courante des fichiers, en trois classes. Par un pas : exécutées par un pas des dernières exécutions propres des références actives. Au démarrage seulement : niveau module d'un script serveur que l'application observée a chargé à cette version. Sans exécution attestée : ni l'un ni l'autre. La part exercée compte les deux premières.")}</div></div>
-    <div class="figure"><div class="figure-value num">${nf.format(c.exercised)} / ${nf.format(c.lines)}</div><div class="figure-name">lignes exercées</div></div>
-    ${c.byStep === undefined ? '' : `<div class="figure"><div class="figure-value num">${nf.format(c.byStep)}</div><div class="figure-name"><i class="lg hit"></i>par un pas</div></div>
-    <div class="figure"><div class="figure-value num">${nf.format(c.startupOnly ?? 0)}</div><div class="figure-name"><i class="lg boot"></i>au démarrage seulement</div></div>
-    <div class="figure"><div class="figure-value num">${nf.format(c.notAttested ?? 0)}</div><div class="figure-name"><i class="lg miss"></i>sans exécution attestée</div></div>`}
-    <div class="figure"><div class="figure-value num">${nf.format(c.functionsHit)} / ${nf.format(c.functions)}</div><div class="figure-name">fonctions exercées</div></div>
-    <div class="figure"><div class="figure-value num">${c.journeys.length}</div><div class="figure-name">références actives</div></div>
-    <div class="figure"><div class="figure-value num ${c.uncovered.length ? 'red' : 'green'}">${c.uncovered.length}</div><div class="figure-name">fonctions modifiées non exercées</div></div>
+    <div class="figure"><div class="figure-value num">${nf.format(c.exercisedShare)} %</div><div class="figure-name">Couverture globale ${info("Part des lignes de code exécutées par les parcours ou au démarrage du serveur. Utilisez les compteurs ci-contre pour distinguer ce qui est réellement testé de ce qui n'est jamais exécuté.")}</div></div>
+    ${c.byStep === undefined ? `<div class="figure"><div class="figure-value num">${nf.format(c.exercised)} / ${nf.format(c.lines)}</div><div class="figure-name">Lignes couvertes</div></div>` : `<div class="figure"><div class="figure-value num">${nf.format(c.byStep)}</div><div class="figure-name"><i class="lg hit"></i>Testé par les parcours</div></div>
+    <div class="figure"><div class="figure-value num">${nf.format(c.startupOnly ?? 0)}</div><div class="figure-name"><i class="lg boot"></i>Chargé au démarrage</div></div>
+    <div class="figure"><div class="figure-value num ${notCovered ? '' : 'green'}">${nf.format(notCovered)}</div><div class="figure-name"><i class="lg miss"></i>Non couvert</div></div>`}
+    <div class="figure"><div class="figure-value num ${c.uncovered.length ? 'red' : 'green'}">${c.uncovered.length}</div><div class="figure-name">Modifiées non couvertes</div></div>
   </div>`;
   const unc = c.uncovered.length
     ? `<div class="table-wrap"><table><thead><tr><th class="sticky">Fichier</th><th>Fonction</th><th>Lignes modifiées</th><th class="tight">Changement</th></tr></thead><tbody>${c.uncovered.map((u: any) => `<tr class="click" data-source="${esc(u.file)}|${u.lines?.[0] || 1}" tabindex="0"><td class="mono sticky">${esc(short(u.file))}</td><td class="mono warn">${esc(u.function)}</td><td class="num">${esc(u.lines.join(', '))}</td><td class="tight num">${u.change} <span class="faint">${time(u.at)}</span></td></tr>`).join('')}</tbody></table></div>`
-    : empty('Tout code modifié est exercé', '');
-  return `<div class="view-head"><h1>Couverture</h1><span class="faint">références ${esc(c.journeys.join(', ') || 'aucune')}</span></div>${figures}
+    : empty('Tout le code modifié est couvert', '');
+  const basis = c.journeys.length
+    ? `<a class="faint cov-basis" href="${esc(href('parcours'))}">Mesurée sur ${plural(c.journeys.length, 'parcours', 'parcours')}</a>`
+    : '<span class="faint">Aucun parcours mesuré</span>';
+  return `<div class="view-head"><h1>Couverture du code</h1>${basis}</div>${figures}
     ${sourcePanel(c)}
-    <h2>Code modifié non exercé</h2>${unc}`;
+    <h2>Code modifié non couvert</h2>${unc}`;
 }
 
 /* Source et couverture dans l'éditeur */
@@ -1396,6 +1878,8 @@ const srcSaved = (() => {
 const src: { [k: string]: any } = {
   path: (route().view === 'couverture' && covPath(route())) || srcSaved.path || null,
   mode: 'courante',
+  missOnly: false,
+  missIdx: -1,
   line: null,
   data: null,
   loading: null,
@@ -1495,14 +1979,19 @@ function sourcePanel(c: any) {
   if (src.error || !src.path) legend = '<div class="src-legend"></div>';
   else if (cur) {
     const view = src.mode === 'référence' ? d.previous : cur;
+    const missBlocks = uncoveredBlocks(view);
+    const missCtrl = missBlocks.length && src.mode !== 'différence'
+      ? `<span class="miss-nav"><button type="button" class="btn sm" data-miss-nav="-1" title="Bloc non couvert précédent">▲</button><button type="button" class="btn sm" data-miss-nav="1" title="Aller au prochain bloc non couvert">▼ Bloc non couvert <span id="miss-pos" class="num">${src.missIdx >= 0 && src.missIdx < missBlocks.length ? `${src.missIdx + 1} / ${missBlocks.length}` : `${missBlocks.length}`}</span></button><button type="button" class="btn sm" data-miss-only aria-pressed="${src.missOnly}" title="Afficher uniquement le contexte autour des lignes non couvertes">Contexte non couvert</button></span>`
+      : '';
     legend = `<div class="src-legend">
         ${src.mode === 'différence' ? `<span class="diff-nav"><span class="diff-sides"><b>référence</b><span class="faint">|</span><b>courante</b></span><button type="button" class="btn sm" data-diff-nav="-1">précédente</button><span id="diff-pos" class="num">${esc(diffPosText())}</span><button type="button" class="btn sm" data-diff-nav="1">suivante</button></span>` : ''}
-        <span>lignes exercées <b class="num">${view.counts.exercised} / ${view.counts.lines}</b> <span class="num">${sharePercent(view.counts.exercised, view.counts.lines)} %</span></span>
-        <span><i class="lg hit"></i>par un pas <b class="num">${view.counts.byStep ?? view.counts.exercised - (view.counts.startup ?? 0)}</b></span>
-        <span><i class="lg boot"></i>au démarrage seulement <b class="num">${view.counts.startup ?? 0}</b></span>
-        <span><i class="lg miss"></i>sans exécution attestée <b class="num">${view.counts.notAttested ?? view.counts.missed}</b></span>
-        ${src.mode === 'référence' ? '' : `<span><i class="lg changed"></i>modifiées non exercées <b class="num">${changed.reduce((n: any, u: any) => n + u.lines.length, 0)}</b></span>`}
-        <span class="src-journeys">${esc((src.mode === 'référence' ? d.seen.journeys : d.journeys).join(', ') || 'aucun parcours')}</span>
+        ${missCtrl}
+        <span>Couverture <b class="num">${view.counts.exercised} / ${view.counts.lines}</b> <span class="num">${sharePercent(view.counts.exercised, view.counts.lines)} %</span></span>
+        <span><i class="lg hit"></i>Testé par les parcours <b class="num">${view.counts.byStep ?? view.counts.exercised - (view.counts.startup ?? 0)}</b></span>
+        <span><i class="lg boot"></i>Chargé au démarrage <b class="num">${view.counts.startup ?? 0}</b></span>
+        <span><i class="lg miss"></i>Non couvert <b class="num">${view.counts.notAttested ?? view.counts.missed}</b></span>
+        ${src.mode === 'référence' ? '' : `<span><i class="lg changed"></i>Modifiées non couvertes <b class="num">${changed.reduce((n: any, u: any) => n + u.lines.length, 0)}</b></span>`}
+        <span class="src-journeys" title="${esc((src.mode === 'référence' ? d.seen.journeys : d.journeys).join(', '))}">${esc(briefNames(src.mode === 'référence' ? d.seen.journeys : d.journeys, 3) || 'aucun parcours')}</span>
       </div>`;
   } else if (d && !d.script) {
     legend = `<div class="src-legend"><span>${d.loadedBy?.length ? `chargé par <b>${esc(d.loadedBy.join(', '))}</b>` : 'chargé par aucun parcours'}</span></div>`;
@@ -1789,6 +2278,67 @@ function hitsHover(hits: any) {
   return [...byJourney].map(([j, hs]) => `**${md(j)}**\n\n${hs.map((h: any) => `- pas ${h.step} : ${md(h.action)}`).join('\n')}`).join('\n\n');
 }
 
+function uncoveredBlocks(analysis: any): { start: number; end: number }[] {
+  const lines = [...new Set<number>((analysis?.missed || []).map(Number))].filter((n) => n > 0).sort((a, b) => a - b);
+  const blocks: { start: number; end: number }[] = [];
+  for (const l of lines) {
+    const last = blocks[blocks.length - 1];
+    if (last && l <= last.end + 1) last.end = l;
+    else blocks.push({ start: l, end: l });
+  }
+  return blocks;
+}
+
+function jumpMiss(delta: number) {
+  const d = src.data && src.data.path === src.path ? src.data : null;
+  const view = src.mode === 'référence' ? d?.previous : d?.current;
+  const blocks = uncoveredBlocks(view);
+  if (!blocks.length || !ed.single) return;
+  const next = src.missIdx < 0
+    ? (delta < 0 ? blocks.length - 1 : 0)
+    : (src.missIdx + delta + blocks.length) % blocks.length;
+  src.missIdx = next;
+  const b = blocks[next];
+  const posEl = byId('miss-pos');
+  if (posEl) posEl.textContent = `${next + 1} / ${blocks.length} · L.${b.start}`;
+  ed.single.revealLineInCenter(b.start);
+  ed.single.setPosition({ lineNumber: b.start, column: 1 });
+  ed.single.focus();
+  const monaco = (window as any).monaco;
+  if (monaco) {
+    const flash = ed.single.deltaDecorations([], [{ range: new monaco.Range(b.start, 1, b.end, 1), options: { isWholeLine: true, className: 'cov-target-line' } }]);
+    setTimeout(() => ed.single?.deltaDecorations(flash, []), 1600);
+  }
+}
+
+function applyMissOnly(monaco: any, editor: any, analysis: any) {
+  if (!editor?.setHiddenAreas) return;
+  try {
+    const model = editor.getModel();
+    if (!src.missOnly || !model || !analysis?.missed?.length) {
+      editor.setHiddenAreas([]);
+      return;
+    }
+    const total = model.getLineCount();
+    const keep: { start: number; end: number }[] = [];
+    for (const b of uncoveredBlocks(analysis)) {
+      const s = Math.max(1, b.start - 4);
+      const e = Math.min(total, b.end + 4);
+      const prev = keep[keep.length - 1];
+      if (prev && s <= prev.end + 1) prev.end = Math.max(prev.end, e);
+      else keep.push({ start: s, end: e });
+    }
+    const hide: any[] = [];
+    let cur = 1;
+    for (const k of keep) {
+      if (k.start > cur) hide.push(new monaco.Range(cur, 1, k.start - 1, 1));
+      cur = k.end + 1;
+    }
+    if (cur <= total) hide.push(new monaco.Range(cur, 1, total, 1));
+    editor.setHiddenAreas(hide);
+  } catch {}
+}
+
 function decorationsFor(monaco: any, analysis: any, changed: any) {
   if (!analysis) return [];
   const R = monaco.editor.OverviewRulerLane;
@@ -1811,14 +2361,14 @@ function decorationsFor(monaco: any, analysis: any, changed: any) {
         linesDecorationsClassName: 'cov-gutter cov-gutter-hit',
         overviewRuler: { color: green, position: R.Left },
         minimap: { color: green, position: M.Gutter },
-        hoverMessage: { value: `**Par un pas** : ${plural(journeys.length, 'parcours', 'parcours')}, ${plural(hits.length, 'pas', 'pas')}\n\n${hitsHover(hits)}` },
+        hoverMessage: { value: `**Testé par les parcours** : ${plural(journeys.length, 'parcours', 'parcours')}, ${plural(hits.length, 'pas', 'pas')}\n\n${hitsHover(hits)}` },
       },
     });
   }
   for (const l of analysis.startup) {
     list.push({
       range: new monaco.Range(l, 1, l, 1),
-      options: { isWholeLine: true, linesDecorationsClassName: 'cov-gutter cov-gutter-boot', overviewRuler: { color: slate, position: R.Left }, hoverMessage: { value: "**Au démarrage seulement** : niveau module chargé par l'application à cette version" } },
+      options: { isWholeLine: true, linesDecorationsClassName: 'cov-gutter cov-gutter-boot', overviewRuler: { color: slate, position: R.Left }, hoverMessage: { value: "**Chargé au démarrage** : niveau module exécuté au lancement de l'application" } },
     });
   }
   for (const l of analysis.missed) {
@@ -1832,7 +2382,7 @@ function decorationsFor(monaco: any, analysis: any, changed: any) {
         glyphMarginClassName: u ? 'cov-glyph-changed' : undefined,
         overviewRuler: { color: red, position: u ? R.Full : R.Left },
         minimap: { color: red, position: M.Gutter },
-        hoverMessage: u ? changedHover(u) : { value: '**Sans exécution attestée**' },
+        hoverMessage: u ? changedHover(u) : { value: '**Non couvert** (jamais exécuté)' },
       },
     });
   }
@@ -1948,8 +2498,13 @@ async function mountEditor() {
     ed.diff.layout();
   } else {
     const model = src.mode === 'référence' && seen ? seen : head;
-    if (ed.single.getModel() !== model) ed.single.setModel(model);
-    setDecorations(ed.single, decorationsFor(monaco, model === head ? d.current : d.previous, model === head ? d.unexercisedChanges : []));
+    const activeAnalysis = model === head ? d.current : d.previous;
+    if (ed.single.getModel() !== model) {
+      ed.single.setModel(model);
+      src.missIdx = -1;
+    }
+    setDecorations(ed.single, decorationsFor(monaco, activeAnalysis, model === head ? d.unexercisedChanges : []));
+    applyMissOnly(monaco, ed.single, activeAnalysis);
     ed.single.layout();
   }
   repaintWhenTokenized(monaco, diffMode ? [ed.diff.getOriginalEditor(), ed.diff.getModifiedEditor()] : [ed.single], d.language);
@@ -2084,7 +2639,7 @@ function viewAgents(s: any) {
       ${listed.map((a: any) => `<tr class="${activeOf(a) ? '' : 'idle'}"><td class="mono lead title">${agentHtml(a.agent)}</td><td class="lead" data-label="projet">${(a.projects || []).map((p: string) => `<span class="proj">${esc(p)}</span>`).join(' ') || '<span class="faint">aucun</span>'}</td><td class="lead" data-label="session ouverte">${a.open.length ? a.open.map((o: any) => `${`<span class="mono">${esc(o.journey)}</span>`} <span class="faint">${plural(o.steps, 'pas', 'pas')}, depuis ${time(o.startedAt)}</span>`).join('<br>') : '<span class="faint">aucune</span>'}</td><td class="n ${a.sessions ? '' : 'zero'}" data-label="sessions">${a.sessions}</td><td class="n ${a.actions ? '' : 'zero'}" data-label="actions">${a.actions}</td><td class="n ${a.proposals ? '' : 'zero'}" data-label="propositions">${a.proposals}</td><td class="n ${a.replays ? '' : 'zero'}" data-label="rejeux demandés">${a.replays}</td><td class="n ${a.decisions ? '' : 'zero'}" data-label="décisions">${a.decisions}</td><td class="n ${a.feedback ? '' : 'zero'}" data-label="retours">${a.feedback}</td><td class="time" data-label="dernière activité">${time(a.last)}</td></tr>`).join('')}
       </tbody></table></div>`
     : empty('Aucune activité d\'agent', '');
-  return `<div class="view-head"><h1>Agents</h1></div><div class="filters">${seg}${fold}</div>${chart}<h2>Par agent<span class="faint num">${plural(active.length, 'actif', 'actifs')}</span></h2>${listed.length ? table : '<div class="faint">aucun agent actif</div>'}`;
+  return `<div class="view-head"><h1>Agents connectés</h1></div><div class="filters">${seg}${fold}</div>${chart}<h2>Par agent<span class="faint num">${plural(active.length, 'actif', 'actifs')}</span></h2>${listed.length ? table : '<div class="faint">aucun agent actif</div>'}`;
 }
 
 /* Retours */
@@ -2258,7 +2813,7 @@ function viewRetours(s: any) {
   });
   const rows = list.map(feedbackRow).join('');
   const newOpen = state.open.has('fb-new');
-  return `<div class="view-head"><h1>Retours</h1></div><div class="filters"><button type="button" class="btn" data-toggle="fb-new" aria-expanded="${newOpen}">Nouveau retour</button></div>
+  return `<div class="view-head"><h1>Retours sur le banc</h1></div><div class="filters"><button type="button" class="btn" data-toggle="fb-new" aria-expanded="${newOpen}">Nouveau retour</button></div>
     ${feedbackNewForm() ? `<div class="list fb-new">${feedbackNewForm()}</div>` : ''}
     ${figures}
     <h2>Dans le temps</h2>${feedbackChart(all) || empty('Aucun retour à suivre', '')}
@@ -2342,6 +2897,7 @@ const live = createLive({
   defects: (list: Defect[]) => defectsHtml(list, { esc, tag }),
   kindOf: (project, journey, http) => journeyKind(project, journey, http),
   agent: agentName,
+  runDetail: (runId: number) => runDetailHtml(runId),
   onChange: () => render(),
 });
 
@@ -2581,7 +3137,7 @@ function cardFor(kind: string, key: string): Card | null {
     return {
       glyph: svg('change'),
       title: `Changement ${id}`,
-      status: c ? (c.appDown && !rec!.all ? tag('application en panne', 'red') : !c.responded ? tag('rejeu en cours', 'blue') : balance(c.runs, rec!)) : d.deviations ? tag('écarts', 'red') : okMark('propre'),
+      status: c ? (c.appDown && !rec!.all ? tag('application en panne', 'red') : !c.responded ? tag('rejeu en cours', 'blue') : balance(c.runs, rec!)) : d.deviations ? tag('écarts', 'amber') : okMark('conforme'),
       rows: [
         ['Heure', time(c?.at ?? d.at)],
         ['Projet', projectsOf(s).length > 1 ? esc(c?.project ?? d.project) : ''],
@@ -2675,8 +3231,7 @@ function cardFor(kind: string, key: string): Card | null {
 
 function render() {
   computeAgentPrefix(state.snap);
-  if (currentView() === 'direct' || currentView() === 'synthese') live.connect();
-  else live.disconnect();
+  live.connect();
   live.setScope(chosen() || null, allProjects());
   renderBand();
   renderNav();
@@ -2702,8 +3257,21 @@ function render() {
   const activeId = active && active.id;
   const sel = active && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
   const scroll = window.scrollY;
+  const SCROLL_SELS = ['.lv-steps .steps', '.lv-filmstrip', '.lv-drawer-list', '.jr-vsteps', '.jr-filmstrip', '.lv-traces', '.lv-thread'];
+  const savedScrolls: [string, number, number][] = [];
+  for (const sSel of SCROLL_SELS) {
+    const box = main.querySelector<HTMLElement>(sSel);
+    if (box && (box.scrollTop || box.scrollLeft)) savedScrolls.push([sSel, box.scrollTop, box.scrollLeft]);
+  }
   main.innerHTML = html;
   state.rendered = html;
+  for (const [sSel, top, left] of savedScrolls) {
+    const box = main.querySelector<HTMLElement>(sSel);
+    if (box) {
+      box.scrollTop = top;
+      box.scrollLeft = left;
+    }
+  }
   live.paint();
   if (currentView() === 'couverture') {
     mountExplorer();
@@ -2728,7 +3296,7 @@ function render() {
 let pageSeen: string | null = null;
 let reloadPending = false;
 function checkPageVersion(version: any) {
-  if (!version) return;
+  if (!version || (import.meta as any).hot) return;
   if (!pageSeen) pageSeen = version;
   if (version === pageSeen) return;
   reloadPending = true;
@@ -2822,12 +3390,13 @@ document.addEventListener('click', (ev) => {
   if (thread.click(target)) return;
   const pick = target.closest<HTMLElement>('[data-live-pick]');
   if (pick && currentView() === 'direct') {
+    live.setDrawer(false);
     location.hash = href('direct', live.pickTarget(pick.dataset.livePick || ''), null, route().q.toString());
     return;
   }
   if (currentView() === 'direct' && live.click(target)) return;
   const go = target.closest<Element>('[data-go]') as HTMLElement | null;
-  if (go && !target.closest('a')) {
+  if (go && !target.closest('a,button,[data-toggle]')) {
     location.hash = go.dataset.go || '';
     return;
   }
@@ -2868,6 +3437,17 @@ document.addEventListener('click', (ev) => {
     showDiff(ed.diffIdx + Number(diffNav.dataset.diffNav));
     return;
   }
+  const missNav = (ev.target as HTMLElement).closest<HTMLElement>('[data-miss-nav]');
+  if (missNav) {
+    jumpMiss(Number(missNav.dataset.missNav));
+    return;
+  }
+  if ((ev.target as HTMLElement).closest<HTMLElement>('[data-miss-only]')) {
+    src.missOnly = !src.missOnly;
+    state.rendered = '';
+    render();
+    return;
+  }
   if ((ev.target as HTMLElement).closest<HTMLElement>('[data-ex-toggle]')) {
     if (sectionNarrow()) src.exNarrow = !src.exNarrow;
     else {
@@ -2893,6 +3473,21 @@ document.addEventListener('click', (ev) => {
     src.mode = modeBtn.dataset.sourceMode;
     state.rendered = '';
     render();
+    return;
+  }
+  const scrollTo = target.closest<HTMLElement>('[data-scroll-to]');
+  if (scrollTo) {
+    const el = document.getElementById(scrollTo.dataset.scrollTo || '');
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  const vstep = target.closest<HTMLElement>('[data-vstep]');
+  if (vstep) {
+    const [journey, step] = (vstep.dataset.vstep || '').split('|');
+    if (journey && step) {
+      state.vsteps.set(journey, Number(step));
+      render();
+    }
     return;
   }
   const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-replay],[data-toggle],[data-decide],[data-range],[data-nature],[data-more],[data-fb-status],[data-fb-send],[data-fb-settle]');
@@ -2943,7 +3538,7 @@ document.addEventListener('keydown', (ev) => {
       return;
     }
   }
-  if ((ev.key === 'Enter' || ev.key === ' ') && (ev.target as HTMLElement).matches('[data-toggle],[data-live-pick],[data-live-step],[data-go]')) {
+  if ((ev.key === 'Enter' || ev.key === ' ') && (ev.target as HTMLElement).matches('[data-toggle],[data-live-pick],[data-live-step],[data-thread-step],[data-go]')) {
     ev.preventDefault();
     (ev.target as HTMLElement).click();
   }
@@ -3028,7 +3623,7 @@ setInterval(() => {
   followTheme();
   if (reloadPending) checkPageVersion(state.pulse?.page);
   renderBand();
-  if (currentView() === 'direct' && live.running()) render();
+  if ((currentView() === 'direct' || currentView() === 'parcours') && live.running()) render();
   const heard = Math.max(state.pulseAt, state.receivedAt);
   if (source && (source.readyState === 2 || (heard && Date.now() - heard > 10000 && Date.now() - state.connectAt > 10000))) {
     state.connected = false;

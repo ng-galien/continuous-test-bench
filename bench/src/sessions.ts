@@ -5,9 +5,10 @@ import { all, one } from './db.ts';
 import { describeAction, kindOf, openRunner, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
 import { hiddenValues, hideIn, HttpClient, hurlVocabulary, loadSecrets, sensitiveNames, type HttpAction } from './http.ts';
 import { checkedPath, HurlError, inferAsserts, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, rereadText, sameShape, type HurlEntry } from './hurl.ts';
-import { BenchError, generateValues, journeyByName, placeholders, saveDisplay, saveStep, substitute, validateAction, type JourneyDefinition } from './common.ts';
+import { ajv, BenchError, generateValues, journeyByName, placeholders, saveDisplay, saveStep, substitute, validateAction, validateVariables, type JourneyDefinition } from './common.ts';
 import type { HttpExchange } from './compare.ts';
 import { unreachableIn, waitReachable } from './replay.ts';
+import { resumePendingChanges } from './selection.ts';
 import type { Project } from './project.ts';
 import { event, publishState } from './state.ts';
 import { placeOf } from './live.ts';
@@ -42,6 +43,8 @@ export type Session = {
   /** Pilote ouvert au premier pas, selon sa sorte : un parcours HTTP n'ouvre aucun navigateur. */
   tab: Runner | null;
   kind: DriverKind | null;
+  /** Fenêtre navigateur visible (false par défaut, aligné sur ctb replay). */
+  headed?: boolean;
   steps: StepResult[];
   startedAt: Date;
   lastActionAt: Date | null;
@@ -162,7 +165,7 @@ async function sameJourney(b: Project, journey: string) {
   );
 }
 
-export type OpenSessionInput = { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables']; account?: string; mission?: number | null };
+export type OpenSessionInput = { journey: string; agent: string; title?: string; variables?: JourneyDefinition['variables']; account?: string; headed?: boolean; mission?: number | null };
 
 /** Ouvre une session d'enregistrement, dans les plafonds de sessions du banc et de la mission. */
 export async function openSession(b: Project, input: OpenSessionInput) {
@@ -180,6 +183,9 @@ async function openWithinCaps(b: Project, input: OpenSessionInput) {
   if (named.account && input.account && named.account !== input.account) throw new BenchError(`Compte en double : ${named.account} dans journey, ${input.account} dans account.`);
   const account = input.account ?? named.account;
   if (!/^[a-z0-9][a-z0-9-]*$/.test(named.journey)) throw new BenchError('Nom de parcours invalide : minuscules, chiffres et tirets.');
+  if (input.variables !== undefined && !validateVariables(input.variables)) {
+    throw new BenchError(`Variables invalides : ${ajv.errorsText(validateVariables.errors)} (prefix attendu : minuscules, chiffres et tirets).`);
+  }
   if (account) {
     accountOf(b, account);
     await accountSession(b, account, null);
@@ -201,6 +207,9 @@ async function openWithinCaps(b: Project, input: OpenSessionInput) {
   const title = input.title || base?.title;
   if (!title) throw new BenchError('Nouveau parcours : donnez un titre.');
   const variables = input.variables || base?.definition.variables || {};
+  if (!validateVariables(variables)) {
+    throw new BenchError(`Variables invalides : ${ajv.errorsText(validateVariables.errors)} (prefix attendu : minuscules, chiffres et tirets).`);
+  }
   const values = generateValues(variables);
   const capture = await one<{ id: number }>(
     b.pool,
@@ -211,7 +220,7 @@ async function openWithinCaps(b: Project, input: OpenSessionInput) {
   if (mission !== null) await b.pool.query('update capture set mission_id = $2 where id = $1', [capture!.id, mission]);
   const id = crypto.randomBytes(6).toString('hex');
   const live = b.live.begin({ project: b.name, kind: 'session', journey: input.journey, by: input.agent });
-  b.sessions.set(id, { id, agent: input.agent, mission, journey: input.journey, account: account ?? null, title, variables, values, generated: { ...values }, captureId: capture!.id, tab: null, kind: null, steps: [], startedAt: new Date(), lastActionAt: null, live });
+  b.sessions.set(id, { id, agent: input.agent, mission, journey: input.journey, account: account ?? null, title, variables, values, generated: { ...values }, captureId: capture!.id, tab: null, kind: null, headed: Boolean(input.headed), steps: [], startedAt: new Date(), lastActionAt: null, live });
   await event(b, 'session-opened', { journey: input.journey, actor: input.agent, mission, detail: { session: id, capture: capture!.id, ...(mission === null ? { identity: 'declared' } : {}) } });
   await publishState(b);
   return {
@@ -261,7 +270,7 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
   const recorded = placeholders(rawAction as Action, s.generated);
   const acc = await accountValues(b, s.account, kind);
   if (!s.tab) {
-    s.tab = await openRunner(kind, b.browsers, true, acc.session?.cookies);
+    s.tab = await openRunner(kind, b.browsers, Boolean(s.headed), acc.session?.cookies);
     s.kind = kind;
     s.accountAt = acc.session?.obtainedAt;
     const frames = s.tab.frames();
@@ -500,6 +509,7 @@ export async function closeSession(b: Project, sessionId: string, reason: CloseR
   await b.pool.query('update capture set finished_at = now() where id = $1', [s.captureId]);
   await event(b, 'session-closed', { journey: s.journey, actor: s.agent, mission: s.mission, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason } });
   await publishState(b);
+  if (reason !== 'arrêt du banc' && b.sessions.size === 0) resumePendingChanges(b);
   return { closed: sessionId };
 }
 

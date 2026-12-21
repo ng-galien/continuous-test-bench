@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
-import { assertKind, captureValue, check, inferAsserts, jsonPathNodes, parseHurl, renderHurl, type Response } from '../src/hurl.ts';
+import { assertKind, captureValue, check, HurlError, inferAsserts, jsonPathNodes, parseHurl, renderHurl, stripExportedLogin, type Response } from '../src/hurl.ts';
 
 const base = 'http://127.0.0.1:4460';
 
@@ -85,14 +86,14 @@ test('deux passages : valeur liée, de forme, exacte ; liste sans ordre par une 
   const { asserts } = inferAsserts(first, second, { generated: ['list'] });
   assert.deepEqual(asserts, [
     'header "content-type" == "application/json"',
-    'jsonpath "$.items" count == 2',
+    'jsonpath "$.items" count >= 1',
     "jsonpath \"$.items[?@.id=='{{fondation}}'].title\" == \"Fondation\"",
     "jsonpath \"$.items[?@.id=='{{fondation}}'].addedAt\" isIsoDate",
     "jsonpath \"$.items[?@.id=='{{dune}}'].title\" == \"Dune\"",
     "jsonpath \"$.items[?@.id=='{{dune}}'].addedAt\" isIsoDate",
     'jsonpath "$.list" == "{{list}}"',
   ]);
-  assert.deepEqual(asserts.map(assertKind), ['exacte', 'exacte', 'exacte', 'forme', 'exacte', 'forme', 'liée']);
+  assert.deepEqual(asserts.map(assertKind), ['exacte', 'forme', 'exacte', 'forme', 'exacte', 'forme', 'liée']);
   const r = response(second.body);
   for (const a of asserts.slice(1)) assert.equal(check(a, r, second.vars).ok, true, a);
 });
@@ -316,3 +317,202 @@ test('corps texte vide omis dans renderHurl (pas de bloc ```\\n\\n```) et relu p
     [],
   );
 });
+
+test('inferAsserts compatible instance vivante : count >= 1 sur tableau d\'objets non vide, count == 0 sur tableau vide', () => {
+  const first = {
+    body: { communities: [{ id: 'c1', name: 'Alpha' }, { id: 'c2', name: 'Beta' }], archived: [] },
+    headers: { 'content-type': 'application/json' },
+    vars: {},
+  };
+  const { asserts } = inferAsserts(first, null, {});
+  assert.ok(asserts.includes('jsonpath "$.communities" count >= 1'), asserts.join('\n'));
+  assert.ok(!asserts.some((a) => /communities.*count ==/.test(a)), asserts.join('\n'));
+  assert.ok(asserts.includes('jsonpath "$.archived" count == 0'), asserts.join('\n'));
+  // Une instance vivante qui possède une communauté supplémentaire reste conforme :
+  const liveBody = { communities: [{ id: 'c1', name: 'Alpha' }, { id: 'c2', name: 'Beta' }, { id: 'c3', name: 'Gamma' }], archived: [] };
+  const liveResp = response(liveBody);
+  for (const a of asserts.filter((x) => x.startsWith('jsonpath'))) {
+    assert.equal(check(a, liveResp, {}).ok, true, a);
+  }
+});
+
+test('stripExportedLogin retire le bloc de login exporté par ctb hurl et conserve # compte et les pas du parcours', () => {
+  const exported = `# compte : admin
+
+# Connexion CTB
+POST ${base}/__ctb/login
+{"role": "admin"}
+HTTP 200
+[Captures]
+account_token: jsonpath "$.token"
+
+# Lister les communautés
+GET ${base}/api/communities
+HTTP 200
+[Asserts]
+jsonpath "$.communities" count >= 1
+`;
+  const stripped = stripExportedLogin(exported);
+  assert.match(stripped, /^# compte : admin\n/);
+  assert.doesNotMatch(stripped, /__ctb\/login/);
+  const entries = parseHurl(stripped, base);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].alias, 'Lister les communautés');
+});
+
+test('inferAsserts évite == sur un blob JSON sérialisé contenant un horodatage ISO (réponses MCP)', () => {
+  const first = {
+    body: {
+      result: {
+        content: [{ type: 'text', text: JSON.stringify({ status: 'ok', updatedAt: '2026-12-21T12:00:00.000Z', count: 4 }) }],
+      },
+      plain: 'texte fixe',
+    },
+    headers: { 'content-type': 'application/json' },
+    vars: {},
+  };
+  const { asserts } = inferAsserts(first, null, {});
+  assert.ok(asserts.includes('jsonpath "$.result.content[?@.type==\'text\'].text" isString') || asserts.includes('jsonpath "$.result.content[0].text" isString'), asserts.join('\n'));
+  assert.ok(!asserts.some((a) => a.includes('2026-12-21T12:00:00.000Z')), asserts.join('\n'));
+  assert.ok(asserts.includes('jsonpath "$.plain" == "texte fixe"'), asserts.join('\n'));
+});
+
+test('filtre regex dans [Captures] et [Asserts] (flux OAuth 302 Location, /…/ et "…")', () => {
+  const hurl = `# Redirection OAuth
+GET ${base}/oauth/authorize
+HTTP 302
+[Captures]
+oauth_state: header "Location" regex "state=([^&]+)"
+oauth_code: header "Location" regex /code=([^&]+)/
+[Asserts]
+header "Location" regex "state=([^&]+)" == "abc-123"
+header "Location" regex "missing=([^&]+)" not exists
+`;
+  const [entry] = parseHurl(hurl, base);
+  assert.ok(entry.capture?.oauth_state && entry.capture?.oauth_code);
+  const r = response('', {
+    status: 302,
+    headers: [['location', 'https://app.example/cb?code=xyz789&state=abc-123&scope=openid']],
+  });
+  assert.equal(captureValue(entry.capture.oauth_state, r, {}), 'abc-123');
+  assert.equal(captureValue(entry.capture.oauth_code, r, {}), 'xyz789');
+  assert.equal(check(entry.asserts![0], r, {}).ok, true);
+  assert.equal(check(entry.asserts![1], r, {}).ok, true);
+  assert.equal(captureValue({ query: 'header "Location" regex "nope=([^&]+)"' }, r, {}), undefined);
+  assert.throws(() => parseHurl(`# Invalide\nGET ${base}/x\nHTTP 302\n[Captures]\nx: header "Location" regex "[unclosed"\n`, base), HurlError);
+});
+
+test('une valeur capturée passe telle quelle au pas suivant : guillemets, barres obliques inverses, retours à la ligne', async () => {
+  const http = await import('node:http');
+  const { HttpClient } = await import('../src/http.ts');
+  const { placeholders, substitute } = await import('../src/common.ts');
+  const odd = 'W/"a\\"b\\\\c"\n{"x":1}';
+  assert.deepEqual(substitute({ h: { 'If-None-Match': '${etag}', '${etag}': 'k' }, l: ['${etag}'] }, { etag: odd }), { h: { 'If-None-Match': odd, [odd]: 'k' }, l: [odd] });
+  assert.deepEqual(placeholders({ h: odd, l: [`x ${odd}`] }, { etag: odd }), { h: '${etag}', l: ['x ${etag}'] });
+  const seen: string[] = [];
+  const server = http.createServer((req, res) => {
+    seen.push(String(req.headers['if-none-match'] ?? ''));
+    res.setHeader('etag', '"5d41\\"402a"');
+    res.end('ok');
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const pool = { query: async () => ({ rows: [{ n: 1 }] }) } as any;
+  const coverage = { hold: async () => {}, release: async () => [] } as any;
+  const [read, again] = parseHurl(`# Lire\nGET ${origin}/a\nHTTP 200\n[Captures]\netag: header "ETag"\n\n# Relire sous condition\nGET ${origin}/a\nIf-None-Match: {{etag}}\nHTTP 200\n`, origin);
+  try {
+    const client = new HttpClient();
+    const contract = { baseUrl: origin, sources: [] } as any;
+    const a = await client.step({ action: read, contract, pool, server: coverage, variables: {} });
+    const vars = { ...a.measures.http!.captured };
+    assert.equal(vars.etag, '"5d41\\"402a"');
+    await client.step({ action: substitute(again, vars), contract, pool, server: coverage, variables: vars });
+    assert.equal(seen[1], '"5d41\\"402a"');
+  } finally {
+    server.close();
+  }
+});
+
+const entries = { entries: [{ key: 'a', v: 1 }, { key: 'b', v: 2 }, { key: 'b', v: 3 }] };
+
+test('count, nth, first et last lisent la liste des nœuds d un filtre JSONPath, un seul ou aucun compris', () => {
+  const r = response(entries);
+  const ok = (a: string, vars: Record<string, string> = {}) => check(a, r, vars).ok;
+  assert.equal(ok("jsonpath \"$.entries[?@.key=='{{cle}}']\" count == 1", { cle: 'a' }), true);
+  assert.equal(ok("jsonpath \"$.entries[?@.key=='b']\" count == 2"), true);
+  assert.equal(ok("jsonpath \"$.entries[?@.key=='z']\" count == 0"), true);
+  assert.equal(ok("jsonpath \"$.entries[?@.key=='{{cle}}']\" count == 1", { cle: 'z' }), false);
+  assert.equal(ok("jsonpath \"$.entries[?(@.key=='a')]\" nth 0 exists"), true);
+  assert.equal(ok("jsonpath \"$.entries[?@.key=='a'].v\" nth 0 == 1"), true);
+  assert.equal(ok("jsonpath \"$.entries[?@.key=='b'].v\" last == 3"), true);
+  assert.equal(ok("jsonpath \"$.entries[?@.key=='z']\" first exists"), false);
+  assert.equal(ok('jsonpath "$.entries[*].v" count == 3'), true);
+  // Sans count ni nth, le résultat unique garde sa valeur, comme sous hurl.
+  assert.equal(ok("jsonpath \"$.entries[?@.key=='a'].v\" == 1"), true);
+  assert.equal(ok("jsonpath \"$.entries[?@.key=='z']\" not exists"), true);
+  assert.equal(ok('jsonpath "$.entries[0]" count == 2'), false);
+  assert.equal(captureValue({ query: "jsonpath \"$.entries[?@.key=='a']\" count" }, r, {}), 1);
+});
+
+test('le texte rendu pour hurl écrit count sur un filtre JSONPath en assertions de même verdict ; nth y est refusé', async () => {
+  const { portableAssert, portableHurl } = await import('../src/hurl.ts');
+  const q = "jsonpath \"$.entries[?@.key=='{{cle}}']\"";
+  assert.deepEqual(portableAssert(`${q} count == 1`), [`${q} exists`, `${q} not isList`]);
+  assert.deepEqual(portableAssert(`${q} count == 0`), [`${q} not exists`]);
+  assert.deepEqual(portableAssert(`${q} count >= 1`), [`${q} exists`]);
+  assert.deepEqual(portableAssert(`${q} count == 2`), [`${q} count == 2`]);
+  assert.deepEqual(portableAssert('jsonpath "$.entries" count == 1'), ['jsonpath "$.entries" count == 1']);
+  assert.throws(() => portableAssert(`${q} nth 0 exists`), /sans équivalent sous hurl/);
+  assert.throws(() => portableAssert(`${q} count < 2`), /sans équivalent sous hurl/);
+  const text = `# Lire\nGET ${base}/x\nHTTP 200\n[Asserts]\n${q} count == 1 # la mienne\njsonpath "$.ok" == true\n\n# Relire\nGET ${base}/y\nHTTP 200\n[Asserts]\n${q} count == 0\n`;
+  assert.equal(
+    portableHurl(text),
+    `# Lire\nGET ${base}/x\nHTTP 200\n[Asserts]\n${q} exists # la mienne\n${q} not isList\njsonpath "$.ok" == true\n\n# Relire\nGET ${base}/y\nHTTP 200\n[Asserts]\n${q} not exists\n`,
+  );
+  assert.throws(() => portableHurl(`# Lire\nGET ${base}/x\nHTTP 200\n[Captures]\nk: ${q} nth 0\n`), /capture/);
+});
+
+test('hurl rend le même verdict que le banc sur le texte rendu pour lui', { skip: !hasHurl() && 'hurl absent' }, async () => {
+  const http = await import('node:http');
+  const { portableHurl } = await import('../src/hurl.ts');
+  const server = http.createServer((_req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(entries));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const asserts = [
+    ["jsonpath \"$.entries[?@.key=='{{cle}}']\" count == 1", true],
+    ["jsonpath \"$.entries[?@.key=='b']\" count == 1", false],
+    ["jsonpath \"$.entries[?@.key=='z']\" count == 1", false],
+    ["jsonpath \"$.entries[?@.key=='z']\" count == 0", true],
+    ["jsonpath \"$.entries[?@.key=='{{cle}}']\" count == 0", false],
+    ["jsonpath \"$.entries[?@.key=='b']\" count == 2", true],
+    ["jsonpath \"$.entries[?@.key=='a']\" count >= 1", true],
+  ] as const;
+  try {
+    for (const [a, expected] of asserts) {
+      assert.equal(check(a, response(entries), { cle: 'a' }).ok, expected, `banc : ${a}`);
+      const text = portableHurl(`# Lire\nGET ${origin}/x\nHTTP 200\n[Asserts]\n${a}\n`);
+      const run = await runHurl(text);
+      assert.equal(run.status === 0, expected, `hurl : ${a}\n${run.stderr}`);
+    }
+  } finally {
+    server.close();
+  }
+});
+
+/** hurl lancé sans bloquer la boucle du test, qui sert les requêtes. */
+async function runHurl(text: string): Promise<{ status: number | null; stderr: string }> {
+  const { spawn } = await import('node:child_process');
+  const child = spawn('hurl', ['--test', '--no-color', '--variable', 'cle=a'], { stdio: ['pipe', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (d) => (stderr += d));
+  child.stdin.end(text);
+  const status = await new Promise<number | null>((r) => child.on('close', r));
+  return { status, stderr };
+}
+
+function hasHurl(): boolean {
+  return spawnSync('hurl', ['--version']).status === 0;
+}

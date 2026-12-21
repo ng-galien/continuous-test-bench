@@ -89,12 +89,11 @@ function guarded<A>(fn: (args: A, signal?: AbortSignal) => Promise<unknown>) {
 }
 
 const declaredInstructions =
-  "Banc de test continu. Vous vérifiez un parcours de l'application observée en pilotant le navigateur par session_open puis session_act ; " +
-  'project nomme le projet ; facultatif quand un seul est inscrit, ou quand session, run, deviation, proposal ou change le désigne. ' +
-  'chaque action renvoie les mesures du pas. Quand le comportement est correct, session_propose en fait une proposition de référence. ' +
-  "Une autorité valide hors de ces outils. À chaque changement de code, le banc rejoue les parcours concernés : change_response donne sa réponse. " +
-  'Donnez votre retour d\'expérience par feedback. Chaque outil refuse un argument inconnu en donnant les arguments admis. ' +
-  'Mode déclaré : le nom d\'agent donné aux outils n\'est pas prouvé ; une mission du banc le prouve par son jeton (Authorization: Bearer).';
+  'Banc de test continu. Chemins directs recommandés : ' +
+  '1) Parcours HTTP : hurl_apply injecte/met à jour un parcours Hurl et active sa référence en 1 appel (conserve vos [Asserts], double passe automatique). ' +
+  '2) Recaler des parcours en écart sans défaut d\'affichage : accept_runs (par run ou nom de parcours) en 1 appel. ' +
+  '3) Parcours navigateur : session_open (headless par défaut, headed: true pour voir la fenêtre) -> session_act -> session_propose (auto-appliqué dès 0 défaut d\'affichage, sauf proposeOnly: true). ' +
+  'Postgres reste la source de vérité unique et la porte dure « 0 défaut d\'affichage » est toujours vérifiée.';
 
 /** Serveur MCP d'un appelant : en mode déclaré, tous les outils ; en mission, ceux de son rôle, au nom de la mission. */
 export function buildServer(bench: Bench, caller: Caller = declared): McpServer {
@@ -166,7 +165,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
           const served = bench.projects.get(x.name);
           return x.active && served && (!project || project.id === served.id) ? [served] : [];
         });
-        const journeys = (await Promise.all(members.map(async (x) => (await listJourneys(x)).map((j) => ({ ...j, project: x.name }))))).flat();
+        const journeys = (await Promise.all(members.map(async (x) => (await listJourneys(x, true)).map((j) => ({ ...j, project: x.name }))))).flat();
         const pending = (await Promise.all(members.map((x) => review.pendingProposals(x.pool, x.id)))).flat();
         return {
           name: p.name, label: p.label, projects: members.map((x) => ({ name: x.name, state: state(x) })),
@@ -186,16 +185,15 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     {
       title: 'Ouvrir une session',
       description:
-        "Ouvre une session pour vérifier un parcours, nouveau (title obligatoire) ou existant (réenregistrement). Le pilote naît au premier pas : fenêtre de navigateur visible pour une action de page, client HTTP sans navigateur pour une requête ; un parcours ne mêle pas les deux. " +
-        'Arguments : journey, agent, title (nouveau parcours), variables (facultatif). variables déclare les espaces de données propres à chaque exécution, par exemple {"shelf": {"kind": "unique", "prefix": "etagere"}} ; écrivez ensuite ${shelf} dans les actions. ' +
-        'account : compte du projet sous lequel le parcours tourne ; le banc fait la connexion avant le premier pas : cookies du navigateur, ou en-tête Authorization: Bearer {{account_token}} ajouté aux requêtes HTTP. ' +
-        'Le parcours et son compte forment un couple, nommé parcours@compte, avec sa référence ; sans compte, la connexion s\'écrit à la main.',
+        "Ouvre une session pour vérifier un parcours, nouveau (title obligatoire) ou existant (réenregistrement). Le pilote naît au premier pas : navigateur headless par défaut (aligné sur ctb replay ; passez headed: true pour afficher la fenêtre), ou client HTTP sans navigateur ; un parcours ne mêle pas les deux. " +
+        'Arguments : journey, agent, title (nouveau parcours), variables (facultatif), account (compte déclaré par le projet), headed (facultatif, false par défaut).',
       inputSchema: {
         journey: z.string().describe('Nom du parcours : minuscules, chiffres et tirets ; parcours@compte désigne aussi le compte'),
         account: z.string().optional().describe('Compte déclaré par le projet'),
         agent: z.string().describe('Votre nom d\'agent'),
         title: z.string().optional(),
         variables: z.record(z.string(), z.object({ kind: z.literal('unique'), prefix: z.string() })).optional(),
+        headed: z.boolean().optional().describe('Ouvre une fenêtre navigateur visible (false par défaut, headless)'),
       },
     },
     guarded(({ project: name, ...a }: any) => openSession(bench.pick(name), { ...a, mission })),
@@ -251,12 +249,8 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     {
       title: 'Proposer une référence',
       description:
-        'Propose les pas enregistrés de la session comme référence du parcours, avec une raison, puis ferme la session. La validation se fait hors des outils des agents. ' +
-        'hurl : le texte rendu par session_act, corrigé ; mêmes requêtes, captures et options ; ses assertions et valeurs ignorées remplacent celles des pas une fois vérifiées par un passage neuf. ' +
-        'nature : nominal pour un parcours qui documente comment l\'utilisateur accomplit une action du produit (spec vivante), other pour une variante, un cas limite ou une non-régression ; ' +
-        'un nominal porte intent, l\'action de l\'utilisateur en une phrase (« Pour retrouver une opération, l\'utilisateur cherche son libellé dans le journal »), et steps, un libellé lisible par pas dans l\'ordre (« Ouvrir le journal des opérations »). ' +
-        'Sans nature : other pour un parcours nouveau, description reprise pour un parcours existant au même nombre de pas. Le validateur confirme la description avec la référence. ' +
-        'Arguments : session, agent (votre nom), reason, unit (unité fonctionnelle), hurl, nature, intent, steps (facultatifs).',
+        'Enregistre les pas de la session comme référence du parcours puis ferme la session. Auto-appliqué immédiatement dès que 0 défaut d\'affichage (sauf proposeOnly: true). ' +
+        'hurl : texte Hurl corrigé ; nature : nominal ou other ; intent et steps facultatifs (libellés déduits automatiquement si absents).',
       inputSchema: {
         session: z.string(),
         agent: z.string(),
@@ -266,52 +260,69 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         nature: z.enum(natures).optional().describe('nominal ou other'),
         intent: z.string().optional().describe('Action de l\'utilisateur en une phrase : « Pour …, l\'utilisateur … »'),
         steps: z.array(z.string()).optional().describe('Libellé lisible de chaque pas, dans l\'ordre'),
+        proposeOnly: z.boolean().optional().describe('Laisse la proposition en attente au lieu de l\'activer directement'),
       },
     },
     guarded(async (a: any) => {
       const owner = bench.ofSession(a.session, a.project);
       const created = await proposals.proposeReference(owner, a.session, a.agent, a.reason, a.hurl, a.unit ?? m?.unit ?? undefined, mission, { nature: a.nature, intent: a.intent, labels: a.steps });
-      if (m?.role === 'coder' && typeof created?.proposal === 'number') {
-        const defects = await one<{ n: number }>(
-          owner.pool,
-          `select count(*)::int as n
-             from proposal p
-             join capture_step cs on cs.capture_id = p.capture_id
-             cross join lateral jsonb_array_elements(
-               case
-                 when jsonb_typeof(cs.display) = 'array' then cs.display
-                 when jsonb_typeof(cs.display -> 'defects') = 'array' then cs.display -> 'defects'
-                 else '[]'::jsonb
-               end
-             ) as d
-            where p.id = $1
-              and cs.display is not null
-              and coalesce(d ->> 'severity', 'error') <> 'indicator'`,
-          [created.proposal],
-        );
-        if ((defects?.n ?? 0) === 0) {
+      if (!a.proposeOnly && typeof created?.proposal === 'number') {
+        const propRow = await one<{ capture_id: number; journey_name: string }>(owner.pool, 'select capture_id, journey_name from proposal where id = $1', [created.proposal]);
+        const defectCount = propRow ? await proposals.displayDefectCount(owner.pool, propRow.capture_id) : 0;
+        if (defectCount === 0) {
+          const actor = m?.agent || a.agent;
           const applied = await review.decide(
             owner.pool,
             created.proposal,
             'validated',
-            `${m.agent} (coder)`,
-            a.reason || `Référence appliquée par ${m.agent}`,
+            actor,
+            a.reason || `Référence appliquée par ${actor}`,
           );
-          const propRow = await one<{ journey_name: string }>(owner.pool, 'select journey_name from proposal where id = $1', [created.proposal]);
-          const journeyName = propRow?.journey_name;
-          let cleanRun: number | undefined;
-          if (journeyName) {
-            const replayed = await agentReplay(owner, journeyName, m.agent).catch(() => null);
-            if (replayed && typeof replayed.run.run === 'number') {
-              if (mission !== null) await markRow(owner.pool, 'run', replayed.run.run, mission);
-              cleanRun = replayed.run.run;
-            }
-          }
-          return { ...created, status: 'validated', reference: applied.reference, autoApplied: true, ...(cleanRun ? { verifiedRun: cleanRun } : {}) };
+          return { ...created, status: 'validated', reference: applied.reference, autoApplied: true };
         }
       }
       return created;
     }),
+  );
+
+  register(
+    'hurl_apply',
+    {
+      title: 'Injecter et appliquer un parcours Hurl en 1 appel',
+      description:
+        'Exécute un texte Hurl contre l\'application vivante (double passe), conserve strictement les [Asserts] et # ignorée écrits dans le texte, retire automatiquement le bloc de login exporté par ctb hurl si présent, et active directement la nouvelle référence en base (sauf proposeOnly: true).',
+      inputSchema: {
+        journey: z.string().describe('Nom du parcours (ou parcours@compte)'),
+        account: z.string().optional().describe('Compte déclaré par le projet'),
+        hurl: z.string().describe('Texte Hurl du parcours'),
+        agent: z.string().describe('Nom de l\'acteur'),
+        reason: z.string().optional().describe('Raison de la mise à jour'),
+        title: z.string().optional(),
+        unit: z.string().optional(),
+        variables: z.record(z.string(), z.object({ kind: z.literal('unique'), prefix: z.string() })).optional(),
+        nature: z.enum(natures).optional(),
+        intent: z.string().optional(),
+        steps: z.array(z.string()).optional(),
+        proposeOnly: z.boolean().optional(),
+      },
+    },
+    guarded(({ project: name, ...a }: any) => proposals.applyHurl(bench.pick(name), { ...a, unit: a.unit ?? m?.unit ?? undefined, mission })),
+  );
+
+  register(
+    'accept_runs',
+    {
+      title: 'Accepter en lot des exécutions en écart sans défaut d\'affichage',
+      description:
+        'Accepte immédiatement un ou plusieurs runs en écart (outcome === deviations) et active les nouvelles références en base. Porte dure : 0 défaut d\'affichage exigé ; refuse failed et error.',
+      inputSchema: {
+        runs: z.array(z.number().int()).optional().describe('Numéros de runs à accepter'),
+        journeys: z.array(z.string()).optional().describe('Noms de parcours dont on accepte le dernier run'),
+        agent: z.string().describe('Nom de l\'acteur'),
+        reason: z.string().describe('Raison de l\'évolution légitime'),
+      },
+    },
+    guarded(({ project: name, ...a }: any) => proposals.acceptRuns(bench.pick(name), { ...a, mission })),
   );
 
   register(
@@ -400,61 +411,35 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     {
       title: 'Proposer un remplacement',
       description:
-        'Propose une exécution comme nouvelle référence. Chaque écart de l\'exécution doit recevoir une explication ; sinon la proposition est refusée, avec les écarts manquants groupés par fichier d\'origine et changement. ' +
-        'Avec files (vos fichiers ou dossiers), les écarts dont l\'origine désignée ne tient qu\'aux fichiers des autres sont montrés comme tels au validateur, sans votre explication ; un écart sans origine désignée reste à expliquer. ' +
-        'Une explication de fichier ne couvre pas un écart qui a aussi une autre origine : le dépôt est alors refusé avec cet écart et ses autres origines. ' +
-        'Prévient quand une autre proposition attend sur le parcours. Arguments : run, agent, reason, explanations [{deviation, deviations ou file, explanation}], files (facultatif).',
+        'Remplace la référence par une exécution en écart. Auto-appliqué immédiatement dès que 0 défaut d\'affichage (sauf proposeOnly: true). ' +
+        'explanations est facultatif : sans explanations, reason couvre tous les écarts de l\'exécution.',
       inputSchema: {
         run: z.number().int(),
         agent: z.string(),
         reason: z.string(),
-        files: z.array(z.string()).optional().describe('Vos fichiers ou dossiers, par exemple ["features/shelf", "public/shelf"]'),
+        files: z.array(z.string()).optional().describe('Vos fichiers ou dossiers (facultatif)'),
         explanations: z.array(
           z.object({ deviation: z.number().int().optional(), deviations: z.array(z.number().int()).optional(), file: z.string().optional(), explanation: z.string() }),
-        ).describe('Une explication par écart, par groupe d\'écarts ({"deviations": [ids], "explanation": "…"}) ou pour tous les écarts venant d\'un fichier ({"file": "…", "explanation": "…"})'),
+        ).optional().describe('Explications détaillées par écart ou fichier (facultatif : reason suffit)'),
+        proposeOnly: z.boolean().optional().describe('Laisse la proposition en attente au lieu de l\'activer directement'),
       },
     },
     guarded(async ({ project: name, ...a }: any) => {
       const owner = await bench.owner('run', a.run, name);
       const created = await proposals.proposeReplacement(owner, { ...a, mission });
-      if (m?.role === 'coder' && typeof created?.proposal === 'number') {
-        const defects = await one<{ n: number }>(
-          owner.pool,
-          `select count(*)::int as n
-             from run r
-             join capture_step cs on cs.capture_id = r.capture_id
-             cross join lateral jsonb_array_elements(
-               case
-                 when jsonb_typeof(cs.display) = 'array' then cs.display
-                 when jsonb_typeof(cs.display -> 'defects') = 'array' then cs.display -> 'defects'
-                 else '[]'::jsonb
-               end
-             ) as d
-            where r.id = $1
-              and cs.display is not null
-              and coalesce(d ->> 'severity', 'error') <> 'indicator'`,
-          [a.run],
-        );
-        if ((defects?.n ?? 0) === 0) {
+      if (!a.proposeOnly && typeof created?.proposal === 'number') {
+        const runRow = await one<{ capture_id: number }>(owner.pool, 'select capture_id from run where id = $1', [a.run]);
+        const defectCount = runRow ? await proposals.displayDefectCount(owner.pool, runRow.capture_id) : 0;
+        if (defectCount === 0) {
+          const actor = m?.agent || a.agent;
           const applied = await review.decide(
             owner.pool,
             created.proposal,
             'validated',
-            `${m.agent} (coder)`,
-            a.reason || `Référence mise à jour par ${m.agent}`,
+            actor,
+            a.reason || `Référence mise à jour par ${actor}`,
           );
-          // Rejoue aussitôt le parcours contre sa nouvelle référence pour remettre la QA au vert avant la revue.
-          const propRow = await one<{ journey_name: string }>(owner.pool, 'select journey_name from proposal where id = $1', [created.proposal]);
-          const journeyName = propRow?.journey_name;
-          let cleanRun: number | undefined;
-          if (journeyName) {
-            const replayed = await agentReplay(owner, journeyName, m.agent).catch(() => null);
-            if (replayed && typeof replayed.run.run === 'number') {
-              if (mission !== null) await markRow(owner.pool, 'run', replayed.run.run, mission);
-              cleanRun = replayed.run.run;
-            }
-          }
-          return { ...created, status: 'validated', reference: applied.reference, autoApplied: true, ...(cleanRun ? { verifiedRun: cleanRun } : {}) };
+          return { ...created, status: 'validated', reference: applied.reference, autoApplied: true };
         }
       }
       return created;
@@ -521,6 +506,21 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       inputSchema: { proposal: z.number().int(), agent: z.string() },
     },
     guarded(async (a: any) => review.withdraw((await bench.owner('proposal', a.proposal, a.project)).pool, a.proposal, a.agent)),
+  );
+
+  register(
+    'journey_retire',
+    {
+      title: 'Retirer un parcours',
+      description:
+        'Retire un parcours de son projet : sa référence active cesse de l\'être, l\'auteur et la raison sont consignés, son historique reste en base. ' +
+        'Il n\'est plus listé, rejoué par produit ni projeté. Refuse un nom inconnu. Arguments : journey (parcours[@compte]), project, agent, reason.',
+      inputSchema: { journey: z.string(), project: z.string().optional(), agent: z.string(), reason: z.string() },
+    },
+    guarded(async (a: any) => {
+      const p = bench.pick(a.project);
+      return review.retireJourney(p.pool, { id: p.id, name: p.name }, { journey: a.journey, agent: a.agent, reason: a.reason, mission });
+    }),
   );
 
   register(

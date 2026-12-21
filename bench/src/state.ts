@@ -87,7 +87,19 @@ export function setPhase(b: Project, phase: string): void {
   void publishState(b);
 }
 
+const lastPublish = new WeakMap<object, number>();
+
 export function publishState(b: Pick<Project, 'shared'>): Promise<void> {
+  lastPublish.set(b.shared, Date.now());
+  return b.shared.publish();
+}
+
+/** Publie l'état au plus une fois toutes les `minIntervalMs` (400 ms par défaut) pour éviter les UPSERTs bloquants entre pas. */
+export function publishStateThrottled(b: Pick<Project, 'shared'>, minIntervalMs = 400): Promise<void> {
+  const now = Date.now();
+  const prev = lastPublish.get(b.shared) ?? 0;
+  if (now - prev < minIntervalMs) return Promise.resolve();
+  lastPublish.set(b.shared, now);
   return b.shared.publish();
 }
 

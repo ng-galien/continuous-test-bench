@@ -225,10 +225,7 @@ export class ServerCoverage {
       return;
     }
     this.holder = owner;
-    if (this.connected) {
-      // Ré-arme la couverture précise V8 sur les fonctions chaudes (ex. /health sous polling) avant la fenêtre de mesure.
-      await this.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true }).catch(() => {});
-    }
+    if (!this.connected) await this.ensure().catch(() => {});
     await this.take();
   }
 

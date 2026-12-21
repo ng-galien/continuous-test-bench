@@ -7,6 +7,7 @@ import { insertSpans } from './otlp.ts';
 import { readSecrets } from './settings/secrets.ts';
 import { urlToSource } from './sources.ts';
 import {
+  defaultSpanWaitMs,
   hasRemoteCoverageCollector,
   hex,
   mapCoverage,
@@ -234,13 +235,16 @@ export class HttpClient implements Runner {
     };
     this.last = exchange;
     const network: NetworkEntry[] = [{ method: r.method, path: shownPath, status, type: 'fetch', durationMs, ...(failure ? { failure } : {}) }];
-    const expected = failure ? Math.max(0, attempts - 1) : attempts;
-    const received = await waitForServerSpans(pool, traceId, expected).catch(() => 0);
+    // Une route du banc (/__ctb/…, bouchons compris) n'émet pas de trace serveur : aucune n'est attendue.
+    const internal = /^\/__ctb\//.test(new URL(path, contract.baseUrl).pathname);
+    const expected = internal ? 0 : failure ? Math.max(0, attempts - 1) : attempts;
+    const spanWaitMs = defaultSpanWaitMs(contract.baseUrl);
+    const received = await waitForServerSpans(pool, traceId, expected, spanWaitMs).catch(() => 0);
     if (!failure && expected > 0 && hasRemoteCoverageCollector()) {
       await waitForRemoteCoverage(traceId).catch(() => 0);
     }
     const serverScripts = await server.release(holder, (url) => Boolean(urlToSource(contract, url)));
-    const warnings = received < expected ? [`traces serveur : ${received} reçue(s) sur ${expected} requête(s) vers l'application après 2 s`] : [];
+    const warnings = received < expected ? [`traces serveur : ${received} reçue(s) sur ${expected} requête(s) vers l'application après ${spanWaitMs} ms`] : [];
     const localCoverage = await mapCoverage(pool, contract, serverScripts);
     const remoteCoverage = await resolveRemoteCoverage(pool, contract, takeRemoteCoverage(traceId));
     const coverage = mergeStepCoverage(localCoverage, remoteCoverage);

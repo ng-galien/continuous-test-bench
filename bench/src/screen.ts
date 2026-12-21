@@ -9,7 +9,7 @@ import type { HttpAction } from './http.ts';
 import { toSpan } from './live.ts';
 import { httpStepView, plumbing, serverFunctions } from './thread.ts';
 import { deviationKey, groupDeviations } from './compare.ts';
-import { appRunName, listen, loadProject, loadRules, ports, runDir, type Contract, type Rules } from './config.ts';
+import { appRunName, createRulesLoader, listen, loadProject, ports, runDir, type Contract, type Rules } from './config.ts';
 import { accountView, type AccountView } from './account-view.ts';
 import { all, connect, one } from './db.ts';
 import { BenchError, withTimeout } from './common.ts';
@@ -208,7 +208,17 @@ export class Screen {
           continue;
         }
         const contract = loadProject(r.dir);
-        const project = { id: r.id, name: r.name, dir: r.dir, contract, rules: loadRules(contract), sources: new BenchSourceProvider(this.reader, contract) };
+        const getRules = createRulesLoader(contract);
+        const project = {
+          id: r.id,
+          name: r.name,
+          dir: r.dir,
+          contract,
+          get rules() {
+            return getRules();
+          },
+          sources: new BenchSourceProvider(this.reader, contract),
+        };
         Object.assign(project, { stamp });
         next.push(project);
       } catch (error) {
@@ -431,7 +441,11 @@ export class Screen {
         where j.kind = 'replay' and j.requested_by = $1 order by j.project_id, j.journey, coalesce(j.account, ''), j.id desc`,
       [screenRequester],
     );
-    const journeyItems = journeys.map((j) => {
+    // Parcours retiré : des références, aucune active, aucune proposition en attente (retrait par ctb retire ou en base).
+    const retired = (j: { id: number; name: string }) =>
+      !references.some((r) => r.journey_id === j.id && !r.replaced_at) && references.some((r) => r.journey_id === j.id) &&
+      !proposals.some((p) => p.journey_name === j.name && p.status === 'pending');
+    const journeyItems = journeys.filter((j) => !retired(j)).map((j) => {
       const own = runs.filter((r) => r.journey_id === j.id);
       const last = own.find((r) => r.finished_at) ?? null;
       const refs = references.filter((r) => r.journey_id === j.id).reverse();
@@ -449,8 +463,8 @@ export class Screen {
         state: active ? 'référence' : 'sans référence',
         running: activeRuns.find((r) => r.journey === j.name && (!r.project || r.project === j.project)) ?? null,
         request: screenRequest(screenJobs.find((x) => x.project === j.project && coupleOf(x.journey, x.account) === j.name)),
-        lastRun: last ? { id: last.id, at: last.finished_at, outcome: last.outcome, trigger: last.trigger, by: last.requested_by, deviations: last.deviations, error: last.error } : null,
-        history: own.slice(0, 40).reverse().map((r) => ({ id: r.id, outcome: r.outcome, at: r.started_at, trigger: r.trigger })),
+        lastRun: last ? { id: last.id, at: last.finished_at, durationMs: last.finished_at && last.started_at ? Math.max(0, new Date(last.finished_at).getTime() - new Date(last.started_at).getTime()) : null, outcome: last.outcome, trigger: last.trigger, by: last.requested_by, deviations: last.deviations, error: last.error } : null,
+        history: own.slice(0, 40).reverse().map((r) => ({ id: r.id, outcome: r.outcome, at: r.started_at, durationMs: r.finished_at && r.started_at ? Math.max(0, new Date(r.finished_at).getTime() - new Date(r.started_at).getTime()) : null, trigger: r.trigger })),
         account: j.account ?? null,
         counts: Object.fromEntries(outcomeOrder.map((o) => [o, outcomeCounts.find((c) => c.journey_id === j.id && c.outcome === o)?.n ?? 0])),
         references: refs.map((r) => ({
@@ -715,11 +729,56 @@ export class Screen {
     const spans = steps.length
       ? await all<any>(this.reader, `select * from span where source = 'server' and trace_id = any($1) order by start_ns`, [steps.map((s) => s.trace_id)])
       : [];
-    const owner = await one<{ project_id: number; account: string | null }>(this.reader, 'select project_id, account from journey where name = $1', [name]);
+    const owner = await one<{ id: number; project_id: number; account: string | null; step_labels: (string | null)[] | null }>(
+      this.reader,
+      'select id, project_id, account, step_labels from journey where name = $1',
+      [name],
+    );
     const common = await plumbing(this.reader, owner?.project_id ?? 0);
     const account = await this.accountOf(owner?.project_id, owner?.account, run?.finished_at ?? fallback?.created_at ?? null, run?.started_at ?? null);
     const variables = (await one<{ variables: Record<string, string> }>(this.reader, 'select variables from capture where id = $1', [captureId]))?.variables ?? {};
     const designated = steps.flatMap((s) => s.found.flatMap((d: any) => d.functions ?? []))[0] ?? null;
+    const stepLabels = owner?.step_labels ?? [];
+    let screenCaptureId: number | null = captureId;
+    let screenRows = await all<{ ordinal: number; width: number; height: number }>(
+      this.reader,
+      'select ordinal, width, height from step_screen where capture_id = $1 order by ordinal',
+      [captureId],
+    );
+    let screensFromLastClean = false;
+    if (!screenRows.length && owner?.id) {
+      const cleanCap = await one<{ capture_id: number }>(
+        this.reader,
+        `select max(q.capture_id) as capture_id from run q join reference f on f.id = q.reference_id and f.replaced_at is null
+          where q.journey_id = $1 and q.outcome = 'clean' and exists (select 1 from step_screen t where t.capture_id = q.capture_id)`,
+        [owner.id],
+      );
+      if (cleanCap?.capture_id) {
+        screenCaptureId = cleanCap.capture_id;
+        screensFromLastClean = true;
+        screenRows = await all<{ ordinal: number; width: number; height: number }>(
+          this.reader,
+          'select ordinal, width, height from step_screen where capture_id = $1 order by ordinal',
+          [cleanCap.capture_id],
+        );
+      } else {
+        screenCaptureId = null;
+      }
+    }
+    const screenByOrd = new Map(screenRows.map((r) => [r.ordinal, r]));
+    const rawBrowserSteps = steps.filter((s) => kindOf(s.action) !== 'http');
+    const browserSourceSteps = rawBrowserSteps.length
+      ? rawBrowserSteps
+      : screenCaptureId && screenCaptureId !== captureId
+        ? (
+            await all<any>(
+              this.reader,
+              `select s.ordinal, s.action, s.outcome, s.error, s.measures, s.duration_ms, s.display, '[]'::jsonb as found
+                 from capture_step s where s.capture_id = $1 and s.ordinal > 0 order by s.ordinal`,
+              [screenCaptureId],
+            )
+          ).filter((s) => kindOf(s.action) !== 'http')
+        : [];
     return {
       journey: name,
       source: run
@@ -731,6 +790,24 @@ export class Screen {
       display: steps.some((s) => s.display)
         ? steps.filter((s) => s.display?.defects?.length).map((s) => ({ step: s.ordinal, action: describeAction(s.action), defects: s.display.defects }))
         : null,
+      screensInfo: { count: screenRows.length, captureId: screenCaptureId, fromLastClean: screensFromLastClean },
+      browserSteps: browserSourceSteps
+        .map((s) => {
+          const shot = screenByOrd.get(s.ordinal);
+          const defectImg = s.display?.defects?.find((d: any) => d.image?.id)?.image ?? null;
+          return {
+            step: s.ordinal,
+            action: describeAction(s.action),
+            actionKind: Object.keys(s.action || {}).find((k) => ['goto', 'click', 'fill', 'select', 'press'].includes(k)) ?? 'action',
+            label: stepLabels[s.ordinal - 1] ?? null,
+            state: s.outcome === 'failed' ? 'impossible' : s.found.length ? 'écarts' : 'fait',
+            durationMs: s.duration_ms,
+            error: s.error,
+            url: s.measures?.url ?? null,
+            screen: shot && screenCaptureId ? { url: `/api/step-screen/${screenCaptureId}/${s.ordinal}`, width: shot.width, height: shot.height } : defectImg ? { url: `/api/display/image/${defectImg.id}`, width: defectImg.width, height: defectImg.height } : null,
+            defects: s.display?.defects?.length ?? 0,
+          };
+        }),
       steps: steps
         .filter((s) => kindOf(s.action) === 'http')
         .map((s) => ({
@@ -870,6 +947,13 @@ export class Screen {
       if (req.method === 'GET' && image) {
         const row = await one<{ jpeg: Buffer }>(this.reader, 'select jpeg from display_image where id = $1', [Number(image[1])]);
         if (!row) return json(res, 404, { error: 'Image inconnue.' });
+        res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'max-age=31536000, immutable' });
+        return res.end(row.jpeg);
+      }
+      const stepScreen = url.pathname.match(/^\/api\/step-screen\/(\d+)\/(\d+)$/);
+      if (req.method === 'GET' && stepScreen) {
+        const row = await one<{ jpeg: Buffer }>(this.reader, 'select jpeg from step_screen where capture_id = $1 and ordinal = $2', [Number(stepScreen[1]), Number(stepScreen[2])]);
+        if (!row) return json(res, 404, { error: 'Capture inconnue.' });
         res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'max-age=31536000, immutable' });
         return res.end(row.jpeg);
       }

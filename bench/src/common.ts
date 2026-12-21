@@ -17,6 +17,16 @@ export type JourneyDefinition = {
   actions: Action[];
 };
 
+const variablesSchema = {
+  type: 'object',
+  additionalProperties: {
+    type: 'object',
+    required: ['kind', 'prefix'],
+    additionalProperties: false,
+    properties: { kind: { const: 'unique' }, prefix: { type: 'string', pattern: '^[a-z0-9-]+$' } },
+  },
+};
+
 const journeySchema = {
   type: 'object',
   required: ['name', 'title', 'variables', 'actions'],
@@ -25,15 +35,7 @@ const journeySchema = {
     name: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]*(@[a-z0-9][a-z0-9-]*)?$' },
     title: { type: 'string', minLength: 1 },
     account: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]*$' },
-    variables: {
-      type: 'object',
-      additionalProperties: {
-        type: 'object',
-        required: ['kind', 'prefix'],
-        additionalProperties: false,
-        properties: { kind: { const: 'unique' }, prefix: { type: 'string', pattern: '^[a-z0-9-]+$' } },
-      },
-    },
+    variables: variablesSchema,
     actions: { type: 'array', minItems: 1, items: actionSchema },
   },
 };
@@ -45,6 +47,7 @@ export function capturedNames(actions: unknown[]): string[] {
 
 export const ajv = new Ajv({ allErrors: true });
 export const validateAction = ajv.compile(browserInputSchema);
+export const validateVariables = ajv.compile(variablesSchema);
 export const validateJourney = ajv.compile(journeySchema);
 
 export class BenchError extends Error {
@@ -115,14 +118,28 @@ export async function insertEvent(pool: Pick<pg.Pool, 'query'>, project: number 
   );
 }
 
-export function substitute<T>(value: T, vars: Variables): T {
-  return JSON.parse(JSON.stringify(value).replace(/\$\{([a-zA-Z0-9_]+)\}/g, (m, name) => (name in vars ? vars[name] : m)));
+/** Copie d'une valeur JSON dont chaque texte, clés comprises, passe par `edit`. */
+function mapTexts<T>(value: T, edit: (s: string) => string): T {
+  const walk = (v: unknown): unknown => {
+    if (typeof v === 'string') return edit(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [edit(k), walk(x)]));
+    return v;
+  };
+  return walk(JSON.parse(JSON.stringify(value))) as T;
 }
 
+/** Remplace ${nom} par la valeur de la variable, telle quelle quels que soient ses caractères. */
+export function substitute<T>(value: T, vars: Variables): T {
+  if (value === undefined) return value;
+  return mapTexts(value, (s) => s.replace(/\$\{([a-zA-Z0-9_]+)\}/g, (m, name) => (name in vars ? vars[name] : m)));
+}
+
+/** Remplace chaque valeur de variable par ${nom}. */
 export function placeholders<T>(value: T, vars: Variables): T {
-  let text = JSON.stringify(value);
-  for (const [name, v] of Object.entries(vars)) if (v) text = text.split(v).join('${' + name + '}');
-  return JSON.parse(text);
+  if (value === undefined) return value;
+  const named = Object.entries(vars).filter(([, v]) => v);
+  return mapTexts(value, (s) => named.reduce((text, [name, v]) => text.split(v).join('${' + name + '}'), s));
 }
 
 export function generateValues(variables: JourneyDefinition['variables']): Variables {

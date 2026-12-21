@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { appLogOf, browserScreenWaitMs, loadDisplay, restartWaitMs as restartWaitSetting, runTimeoutMs as runTimeoutSetting, stepTimeoutMs as stepTimeoutSetting } from './config.ts';
@@ -16,12 +17,43 @@ import { httpStepView, plumbing, serverFunctions } from './thread.ts';
 import * as designation from './designation.ts';
 import { groupDefects, groupDeviations, zoneGroups } from './response.ts';
 import type { Project } from './project.ts';
-import { event, publishState, setPhase } from './state.ts';
+import { event, publishState, publishStateThrottled, setPhase } from './state.ts';
 import { session } from './sessions.ts';
 import { placeOf } from './live.ts';
 import { accountSession, accountVariables, type AccountSession } from './accounts.ts';
 import { hex } from './step-trace.ts';
 import * as states from './states.ts';
+
+import type { DisplayResult } from './display/sweep.ts';
+
+/** Cache LRU en mémoire des balayages display-check par état exact (sourceState, rulesHash, displayConfig, pathname, ARIA, hauteur). */
+const DISPLAY_CACHE_MAX = 250;
+const displayCache = new Map<string, DisplayResult>();
+
+function displayCacheKey(sourceState: string | null, rulesHash: string, displayKey: string, url: string, aria: string[], pageHeight: number): string {
+  let pathname = url;
+  try {
+    pathname = new URL(url).pathname;
+  } catch {}
+  return crypto.createHash('sha256').update(JSON.stringify([sourceState ?? '', rulesHash, displayKey, pathname, aria, pageHeight])).digest('hex');
+}
+
+function getCachedDisplay(key: string): DisplayResult | undefined {
+  const hit = displayCache.get(key);
+  if (!hit) return undefined;
+  displayCache.delete(key);
+  displayCache.set(key, hit);
+  return hit;
+}
+
+function putCachedDisplay(key: string, value: DisplayResult): void {
+  if (displayCache.has(key)) displayCache.delete(key);
+  else if (displayCache.size >= DISPLAY_CACHE_MAX) {
+    const oldest = displayCache.keys().next().value;
+    if (oldest !== undefined) displayCache.delete(oldest);
+  }
+  displayCache.set(key, value);
+}
 
 const appLog = (b: Pick<Project, 'name'>) => appLogOf(b.name);
 
@@ -169,6 +201,8 @@ export async function replay(
     const coverageMissing: { step: number; action: string; reason: string }[] = [];
     const visited: string[] = [];
     const screenWait = screenWaitBudget();
+    const pendingScreens: Promise<unknown>[] = [];
+    const displayConfigKey = display ? JSON.stringify(display) : '';
     let compared = 0;
     let unreachable = false;
     try {
@@ -196,7 +230,7 @@ export async function replay(
           break;
         }
         b.active.get(run!.id)!.step = ref.ordinal;
-        void publishState(b);
+        void publishStateThrottled(b, 400);
         const httpAction = httpOf(ref.action);
         b.live.stepStart(live, ref.ordinal, describeAction(ref.action), httpAction ? httpStepView(httpAction, null) : undefined);
         const stepStart = Date.now();
@@ -217,7 +251,9 @@ export async function replay(
               hidden: hiddenNow(),
               onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
               ...(kind === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, refCapture!.variables, values), screenWaitMs: screenWait.left() } : {}),
-              ...(earlierChanged.some((e) => designation.causeFacts[e.function]) ? { actionTimeoutMs: actionTimeoutAfterCauseMs } : {}),
+              ...(earlierChanged.some((e) => e.function === designation.notExecutedLabel || e.function === designation.deletedRequestedLabel)
+                ? { actionTimeoutMs: actionTimeoutAfterCauseMs }
+                : {}),
             }),
             Math.min(remaining, stepTimeoutMs),
           ),
@@ -273,7 +309,17 @@ export async function replay(
           break;
         }
         if (step.measures.http) Object.assign(values, step.measures.http.captured);
-        const measured = display && tab.display ? await tab.display(display) : undefined;
+        let measured: DisplayResult | undefined;
+        if (display && tab.display) {
+          const dKey = displayCacheKey(sourceState, b.rulesHash, displayConfigKey, step.measures.url, step.measures.aria, step.measures.pageHeight);
+          const cached = getCachedDisplay(dKey);
+          if (cached) {
+            measured = cached;
+          } else {
+            measured = await tab.display(display);
+            if (!measured.error) putCachedDisplay(dKey, measured);
+          }
+        }
         const defects = await saveDisplay(b.pool, capture!.id, ref.ordinal, measured);
         if (measured?.unityMeasures?.length) {
           for (const m of measured.unityMeasures) unityMeasures.push({ ...m, view: `pas ${ref.ordinal}` });
@@ -281,10 +327,10 @@ export async function replay(
         if (measured?.snapshots?.length) {
           for (const sv of measured.snapshots) snapshotViews.push({ view: `pas ${ref.ordinal}`, ...sv });
         }
-        if (nominal && tab.shot) {
-          // Une copie ou une écriture d'écran manquée laisse le rejeu aller à son résultat.
+        if (kind === 'browser' && tab.shot) {
+          // Une copie ou une écriture d'écran manquée laisse le rejeu aller à son résultat ; l'INSERT Postgres tourne en pipeline.
           const shot = await withTimeout(tab.shot(), 8000).catch(() => null);
-          if (shot) await saveScreen(b.pool, capture!.id, ref.ordinal, shot).catch(() => {});
+          if (shot) pendingScreens.push(saveScreen(b.pool, capture!.id, ref.ordinal, shot).catch(() => {}));
         }
         const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured, ref.action as HttpAction);
         compared++;
@@ -436,7 +482,8 @@ export async function replay(
     }
     await b.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1', [run!.id, outcome, error]);
     await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, hideIn(values, hiddenNow())]);
-    if ((journey as { nature?: string }).nature === 'nominal') await keepScreens(b.pool, journey.id, capture!.id, outcome === 'clean').catch(() => {});
+    if (pendingScreens.length) await Promise.allSettled(pendingScreens);
+    if (kind === 'browser') await keepScreens(b.pool, journey.id, capture!.id, outcome === 'clean').catch(() => {});
     if (outcome === 'clean' && !coverageMissing.length) await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
     await event(b, 'replay-finished', {
       run: run!.id, change: options.change?.id, journey: journeyName,

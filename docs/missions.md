@@ -1,5 +1,7 @@
 # Missions d'agents
 
+> **Lecture obligatoire avant d'écrire ou modifier un parcours** : [Comment écrire les tests — Guide obligatoire et pièges flaky](comment-ecrire-les-tests.md).
+
 Une mission lance un agent sur le banc avec un rôle, un objectif et une identité prouvée par un jeton.
 
 ## Contrat
@@ -24,13 +26,13 @@ Son état est `created`, `running` (dès son premier appel), `ended` (acte de fi
 
 **Appartenance des sessions.** Une session appartient à la mission qui l'a ouverte : tout autre appelant est refusé.
 
-**Sans jeton (mode déclaré)**, les 22 outils restent servis à l'identique. L'instruction du serveur le dit. Un nom d'agent tenu par une mission en cours est refusé.
+**Sans jeton (mode déclaré, usage courant)**, tous les outils MCP sont disponibles directement, y compris les chemins directs rapides : `hurl_apply` (injection/activation Hurl en 1 appel), `accept_runs` (recalibrage en lot protégé par 0 défaut d'affichage) et `session_propose` (auto-appliqué dès 0 défaut d'affichage sauf `proposeOnly: true`). L'instruction du serveur le rappelle. Un nom d'agent tenu par une mission en cours est refusé.
 
 | Rôle | Outils |
 | --- | --- |
-| `proposer` | sessions, `rehearse`, `replay`, `propose_replacement`, `change_response`, `proposal_read`, `proposal_withdraw`, lectures, `feedback` |
+| `proposer` | sessions, `hurl_apply`, `accept_runs`, `rehearse`, `replay`, `propose_replacement`, `change_response`, `proposal_read`, `proposal_withdraw`, lectures, `feedback` |
 | `validator` | `proposal_wait`, `proposal_read`, `rehearse` sur une proposition, lectures, `feedback` ; la décision reste `ctb validate` / `ctb reject` ou l'écran |
-| `responder` | `change_response`, `replay`, `propose_replacement`, sessions, `rehearse`, `proposal_read`, `proposal_withdraw`, lectures, `feedback` |
+| `responder` | `change_response`, `replay`, `accept_runs`, `hurl_apply`, `propose_replacement`, sessions, `rehearse`, `proposal_read`, `proposal_withdraw`, lectures, `feedback` |
 | `maintainer` | `feedback_follow_up`, `product_baseline`, `change_response`, `proposal_read`, lectures, `feedback` |
 
 Un proposant déclare la nature du parcours dans `session_propose` (`nominal` avec `intent` et `steps`, ou `other`) ; le validateur la confirme en validant la référence. La description se change ensuite par `ctb describe` ou par l'API ([api.md](api.md#parcours-nominaux-et-description-dun-parcours)).

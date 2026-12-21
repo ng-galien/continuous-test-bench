@@ -40,7 +40,19 @@ ports de la configuration du banc).
 
 `traces.serviceName` (facultatif) nomme le service OTLP utilisé pour la corrélation inter-projets (ordre de priorité :
 `traces.serviceName`, sinon `start.env.OTEL_SERVICE_NAME`, sinon `name`). `traces.protocol`, `traces.propagation` et
-`coverage.browser.adapter` sont admis et sans effet.
+`coverage.browser.adapter` (`chromium-v8`) sont déclarés dans le contrat ; côté navigateur, les sourcemaps inline ou liés
+des bundles compilés sont résolus automatiquement vers les fichiers sources déclarés dans `sources`.
+
+Pour une exécution locale déterministe sans dépendance réseau externe, les services tiers (paiement, SSO, API distantes)
+sont bouchonnés par l'application ou un serveur local dédié ; la base de l'application n'est jamais réinitialisée entre
+deux parcours.
+
+## Affichage (`bench/display.json`)
+
+Le fichier désigné par `display` définit les largeurs vérifiées, les seuils `@media` (`thresholds`), le seuil tactile
+(`touchBelow`), les règles d'ergonomie actives et la liste `exceptions` (recommandation : `"exceptions": []`). Chaque
+défaut d'affichage bloque l'auto-activation d'une référence (`session_propose`), l'acceptation en lot (`ctb accept` /
+`accept_runs`) et la génération de baseline (`ctb baseline`).
 
 Le banc ajoute l'en-tête `traceparent` du pas aux requêtes que la page envoie à `baseUrl`, et à aucune autre origine.
 Une application dont une partie est servie sur une autre origine (API, service) la déclare dans `traces.origins` :
@@ -64,6 +76,11 @@ pas, et classée « au démarrage seulement » par `coverage_read`, l'écran et 
 Avec `--inspect` ou `--inspect-brk`, le banc se joint à un processus déjà en marche : aucune mesure du démarrage, une ligne
 de niveau module d'un script chargé est classée au démarrage seulement, le corps d'une fonction d'amorçage est sans
 exécution attestée.
+
+V8 ne compte les blocs (branches) que des fonctions compilées après le début de la couverture précise. Une fonction
+compilée avant la jonction du banc (application lancée avec `--inspect`, ou banc relancé sans relancer l'application) n'est
+connue que par son appel : aucune de ses lignes n'est attestée, et un changement dans son étendue fait rejouer les
+parcours qui l'ont appelée. Relancer l'application avec `--inspect-wait` rend l'attestation à la ligne.
 
 ## Chargement et inscription
 

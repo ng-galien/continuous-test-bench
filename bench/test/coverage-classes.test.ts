@@ -7,7 +7,7 @@ const server = ['const routes = [];', 'routes.push("/a");', 'function handle() {
 
 test('un script serveur jamais chargé compte ses lignes non exécutées par un pas comme non attestées', () => {
   const c = classifyContent(server, 'server', [4], false);
-  assert.deepEqual(c, { lines: [1, 2, 3, 4, 6], byStep: [4], startupOnly: [], notAttested: [1, 2, 3, 6] });
+  assert.deepEqual(c, { lines: [1, 2, 3, 4, 6], byStep: [3, 4], startupOnly: [], notAttested: [1, 2, 6] });
 });
 
 test('un script serveur chargé à sa version compte son niveau module au démarrage, le corps de fonction non exécuté reste non attesté', () => {
@@ -26,7 +26,7 @@ test('classifyLines ne prend que les pas de la version du fichier et la version 
   const atVersion: ServerLoaded = { generation: 1, pid: 10, scripts: { [path]: version } };
   const other: ServerLoaded = { generation: 1, pid: 10, scripts: { [path]: 'ancienne' } };
   const file = { path, side: 'server' as const, version, content: server };
-  assert.deepEqual(classifyLines(file, steps, atVersion), { lines: [1, 2, 3, 4, 6], byStep: [4], startupOnly: [1, 2, 6], notAttested: [3] });
+  assert.deepEqual(classifyLines(file, steps, atVersion), { lines: [1, 2, 3, 4, 6], byStep: [3, 4], startupOnly: [1, 2, 6], notAttested: [] });
   assert.deepEqual(classifyLines(file, steps, other).startupOnly, []);
   assert.equal(loadedAt(null, path, version), false);
 });
@@ -38,11 +38,52 @@ test('un chargement mesuré compte au démarrage le corps d une fonction d amor�
   const measured: ServerLoaded = { generation: 2, pid: 11, scripts: { [path]: version }, startup: { [path]: [1, 2, 3, 4, 8] } };
   assert.deepEqual(loadedAt(measured, path, version), { startup: [1, 2, 3, 4, 8] });
   const c = classifyLines({ path, side: 'server', version, content: boot }, [{ [path]: { hash: version, side: 'server', lines: [6], functions: [] } }], measured);
-  assert.deepEqual(c.byStep, [6]);
+  assert.deepEqual(c.byStep, [5, 6]);
   assert.ok(c.startupOnly.includes(3), 'corps de boot() au démarrage');
-  assert.ok(c.notAttested.includes(5) && !c.notAttested.includes(3));
+  assert.ok(!c.notAttested.includes(3));
   // Sans mesure, règle du niveau module : le corps de boot() reste non attesté.
   assert.ok(classifyContent(boot, 'server', [6], true).notAttested.includes(3));
   // Une autre version chargée ne compte rien au démarrage.
   assert.equal(loadedAt(measured, path, 'autre'), false);
+});
+
+test('une fonction compilée avant la couverture précise n atteste aucune de ses lignes, et son changement fait rejouer', async () => {
+  const inspector = await import('node:inspector/promises');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const nodePath = await import('node:path');
+  const { executedLines } = await import('../src/coverage.ts');
+  const { journeyTouched } = await import('../src/selection.ts');
+  const source = ['export function deliver(transform) {', '  if (!transform) {', '    const raw = 1;', '    return raw;', '  }', '  return transform(2);', '}', 'export function fresh(x) {', '  if (!x) {', '    return 0;', '  }', '  return x;', '}', ''].join('\n');
+  const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'ctb-v8-'));
+  const file = nodePath.join(dir, 'delivery.mjs');
+  fs.writeFileSync(file, source);
+  const session = new inspector.Session();
+  session.connect();
+  try {
+    const m = await import(file);
+    m.deliver((x: number) => x); // compilée avant la couverture précise, comme avant la jonction du banc
+    await session.post('Profiler.enable');
+    await session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+    m.deliver((x: number) => x);
+    m.fresh(1);
+    const taken = (await session.post('Profiler.takePreciseCoverage')) as { result: { url: string; functions: any[] }[] };
+    const script = taken.result.find((s) => s.url.endsWith('/delivery.mjs'))!;
+    assert.equal(script.functions.find((f) => f.functionName === 'deliver').isBlockCoverage, false);
+    const { lines, functions } = executedLines(source, script.functions);
+    // fresh, compilée sous la couverture : ses lignes à la ligne près, branche non prise exclue.
+    assert.deepEqual(lines, [8, 9, 12, 13]);
+    // deliver, connue seulement par son appel : aucune ligne attestée, la branche morte reste visible.
+    assert.deepEqual(functions.map((f) => [f.name, f.start, f.end, f.coarse ?? false]), [['deliver', 1, 7, true], ['fresh', 8, 13, false]]);
+    const c = classifyContent(source, 'server', lines, false, 'app/delivery.mjs');
+    assert.ok([2, 3, 4, 6].every((l) => c.notAttested.includes(l)));
+    assert.ok(c.notAttested.includes(10) && !c.notAttested.includes(9));
+    // Un changement dans deliver fait rejouer le parcours qui l'a appelée ; dans la branche morte de fresh, non.
+    const cov = { hash: 'h', lines, functions };
+    assert.deepEqual(journeyTouched(cov, { toHash: 'h', newChanged: [3] }, null), { line: 3 });
+    assert.equal(journeyTouched(cov, { toHash: 'h', newChanged: [10] }, null), null);
+  } finally {
+    session.disconnect();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

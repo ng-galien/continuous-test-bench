@@ -1,14 +1,20 @@
-import { functionIndex, innermostFunction, significantLines } from './sources.ts';
+import { functionIndex, functionSignatures, innermostFunction, significantLines } from './sources.ts';
 
 export type V8Range = { startOffset: number; endOffset: number; count: number };
 export type V8Function = { functionName: string; ranges: V8Range[]; isBlockCoverage?: boolean };
 export type V8Script = { scriptId?: string; url: string; functions: V8Function[] };
 
+/**
+ * Fonction exécutée. `coarse` : V8 n'en donne que l'appel, sans ses blocs (fonction compilée avant le début de la
+ * couverture précise) ; ses lignes ne sont pas attestées.
+ */
+export type ExecutedFunction = { name: string; start: number; end: number; coarse?: true };
+
 export type FileCoverage = {
   hash: string;
   side: 'server' | 'browser';
   lines: number[];
-  functions: { name: string; start: number; end: number }[];
+  functions: ExecutedFunction[];
 };
 
 export type StepCoverage = Record<string, FileCoverage>;
@@ -34,27 +40,35 @@ function isModuleFunction(fn: V8Function): boolean {
   return fn.functionName === '' && fn.ranges[0]?.startOffset === 0;
 }
 
-export function executedLines(
-  source: string,
-  functions: V8Function[],
-): { lines: number[]; functions: { name: string; start: number; end: number }[] } {
+/**
+ * Plages V8 qui attestent des lignes : celles d'une fonction couverte par blocs. Une fonction couverte seulement par
+ * appel (isBlockCoverage false) n'atteste aucune de ses lignes : sa plage compte comme non exécutée.
+ */
+export function attestingRanges(functions: V8Function[]): V8Range[] {
+  return functions.flatMap((fn) => (fn.isBlockCoverage === false ? fn.ranges.slice(0, 1).map((r) => ({ ...r, count: 0 })) : fn.ranges));
+}
+
+/** Fonction exécutée connue seulement par son appel. */
+export const coarselyExecuted = (fn: V8Function) => fn.isBlockCoverage === false && (fn.ranges[0]?.count ?? 0) > 0 && !isModuleFunction(fn);
+
+export function executedLines(source: string, functions: V8Function[]): { lines: number[]; functions: ExecutedFunction[] } {
   const starts = lineStarts(source);
   const state = new Int8Array(source.length).fill(-1);
-  const ranges: V8Range[] = [];
-  const executed: { name: string; start: number; end: number }[] = [];
+  const executed: ExecutedFunction[] = [];
   for (const fn of functions) {
     const head = fn.ranges[0];
     if (!head) continue;
-    ranges.push(...fn.ranges);
     if (head.count > 0 && !isModuleFunction(fn)) {
       const start = lineOf(starts, head.startOffset);
       executed.push({
         name: fn.functionName || `(anonyme, ligne ${start})`,
         start,
         end: lineOf(starts, Math.max(head.startOffset, Math.min(head.endOffset, source.length) - 1)),
+        ...(coarselyExecuted(fn) ? { coarse: true as const } : {}),
       });
     }
   }
+  const ranges = attestingRanges(functions);
   ranges.sort((a, b) => a.startOffset - b.startOffset || b.endOffset - a.endOffset);
   for (const r of ranges) state.fill(r.count > 0 ? 1 : 0, r.startOffset, Math.min(r.endOffset, source.length));
   const lines = new Set<number>();
@@ -64,9 +78,13 @@ export function executedLines(
   return { lines: [...lines].sort((a, b) => a - b), functions: dedupe(executed) };
 }
 
-function dedupe(fns: { name: string; start: number; end: number }[]) {
-  const seen = new Map<string, { name: string; start: number; end: number }>();
-  for (const fn of fns) seen.set(`${fn.name}:${fn.start}:${fn.end}`, fn);
+function dedupe(fns: ExecutedFunction[]) {
+  const seen = new Map<string, ExecutedFunction>();
+  for (const fn of fns) {
+    const key = `${fn.name}:${fn.start}:${fn.end}`;
+    const kept = seen.get(key);
+    seen.set(key, kept?.coarse ? kept : fn);
+  }
   return [...seen.values()].sort((a, b) => a.start - b.start);
 }
 
@@ -101,11 +119,23 @@ export function classifyContent(content: string, side: 'server' | 'browser' | st
   const hit = new Set(executed);
   const measured = typeof loaded === 'object' && loaded ? new Set(loaded.startup) : null;
   const out: LineClasses = { lines, byStep: [], startupOnly: [], notAttested: [] };
+  const classOf = new Map<number, keyof Omit<LineClasses, 'lines'>>();
   for (const l of lines) {
-    if (hit.has(l)) out.byStep.push(l);
-    else if (side === 'server' && loaded && (measured ? measured.has(l) : !innermostFunction(index, l))) out.startupOnly.push(l);
-    else out.notAttested.push(l);
+    if (hit.has(l)) classOf.set(l, 'byStep');
+    else if (side === 'server' && loaded && (measured ? measured.has(l) : !innermostFunction(index, l))) classOf.set(l, 'startupOnly');
+    else classOf.set(l, 'notAttested');
   }
+  // Les lignes de signature d'une fonction suivent le sort de son corps : celles de ses lignes hors fonctions imbriquées.
+  const signatures = functionSignatures(content, filePath);
+  const significant = new Set(lines);
+  for (const sig of signatures) {
+    const nested = signatures.filter((x) => x !== sig && x.start >= sig.start && x.end <= sig.end && x.start > sig.body);
+    const own = lines.filter((l) => l > sig.body && l <= sig.end && !nested.some((x) => x.start <= l && l <= x.end)).map((l) => classOf.get(l));
+    const fate = own.includes('byStep') ? 'byStep' : own.includes('startupOnly') ? 'startupOnly' : null;
+    if (!fate) continue;
+    for (let l = sig.start; l <= sig.body; l++) if (significant.has(l) && classOf.get(l) === 'notAttested') classOf.set(l, fate);
+  }
+  for (const l of lines) out[classOf.get(l)!].push(l);
   return out;
 }
 

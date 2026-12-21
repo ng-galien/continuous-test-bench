@@ -9,6 +9,7 @@ import { insertSpans, type SpanRow } from './otlp.ts';
 import { urlToSource } from './sources.ts';
 import { extractSourceMapUrl } from './sourcemap.ts';
 import {
+  defaultSpanWaitMs,
   hasRemoteCoverageCollector,
   hex,
   mapCoverage,
@@ -111,7 +112,13 @@ export const actionTimeoutDefaultMs = 5000;
 const stableScreenMs = 400;
 export const actionTimeoutAfterCauseMs = actionTimeoutAfterCauseSetting();
 
-type Tracked = { entry: NetworkEntry; started: number; request: Request };
+/** Requête de la page ; `answered` : réponse reçue (en-têtes au moins), terminée ou flux encore ouvert. */
+type Tracked = { entry: NetworkEntry; started: number; request: Request; answered?: true };
+
+/** Attente bornée de la réponse à une trame WebSocket envoyée par la page (message poussé en retour). */
+const wsReplyMs = 2000;
+/** Attente bornée, à la clôture d'un pas, des requêtes encore en vol. */
+const inflightAtCloseMs = 10000;
 
 /** Détenteur de la fenêtre du serveur pour une page : un pas, ou la page hors de ses pas. */
 type Holder = { traceId: string | null; spanId: string | null; keep: boolean; scripts: ScriptWithSource[]; missed?: string };
@@ -221,7 +228,6 @@ class AppRequests {
     if (!this.holding || this.open.size || this.releasing) return;
     const holder = this.holding;
     this.releasing = (async () => {
-      if (holder.traceId && this.pool && !this.closed) await waitForServerSpans(this.pool, holder.traceId, this.finished.get(holder.traceId) ?? 0);
       if (this.open.size || this.holding !== holder) return;
       const scripts: TakenCoverage = this.server ? await this.server.release(holder, this.keepSource) : [];
       if (holder.keep) holder.scripts.push(...scripts);
@@ -336,6 +342,9 @@ export class Tab implements Runner {
   private tracked: Tracked[] = [];
   private inflight = 0;
   private lastActivity = Date.now();
+  /** Dernière trame WebSocket envoyée par la page, dernière reçue. */
+  private wsSentAt = 0;
+  private wsReceivedAt = 0;
   private consoleErrors: string[] = [];
 
   private requests: AppRequests;
@@ -368,6 +377,14 @@ export class Tab implements Runner {
     await cdp.send('Debugger.enable');
     await cdp.send('Profiler.enable');
     await cdp.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+    page.on('websocket', (ws) => {
+      ws.on('framesent', () => {
+        tab.wsSentAt = tab.lastActivity = Date.now();
+      });
+      ws.on('framereceived', () => {
+        tab.wsReceivedAt = tab.lastActivity = Date.now();
+      });
+    });
     page.on('request', (request) => {
       tab.inflight++;
       tab.lastActivity = Date.now();
@@ -381,6 +398,7 @@ export class Tab implements Runner {
     const done = async (request: Request, failure?: string) => {
       const t = tab.tracked.find((x) => x.request === request);
       if (t) {
+        t.answered = true;
         t.entry.durationMs = Date.now() - t.started;
         if (failure) t.entry.failure = failure;
         else t.entry.status = (await request.response().catch(() => null))?.status() ?? 0;
@@ -388,6 +406,14 @@ export class Tab implements Runner {
       tab.inflight = Math.max(0, tab.inflight - 1);
       tab.lastActivity = Date.now();
     };
+    page.on('response', (response) => {
+      const t = tab.tracked.find((x) => x.request === response.request());
+      if (t && !t.answered) {
+        t.answered = true;
+        t.entry.status = response.status();
+        t.entry.durationMs = Date.now() - t.started;
+      }
+    });
     page.on('requestfinished', (r) => void done(r));
     page.on('requestfailed', (r) => void done(r, r.failure()?.errorText || 'échec'));
     page.on('console', (msg) => {
@@ -441,9 +467,17 @@ export class Tab implements Runner {
     await this.page.waitForLoadState('load', { timeout: 10000 }).catch(() => {});
     while (Date.now() < deadline) {
       const quiet = Date.now() - Math.max(this.lastActivity, this.requests.admittedAt);
-      if (this.inflight === 0 && this.requests.waiting === 0 && quiet >= quietMs && Date.now() - actionEnd >= minWaitMs) return;
+      // Une trame envoyée sans trame reçue depuis attend sa réponse, au plus wsReplyMs.
+      const awaitingReply = this.wsSentAt > this.wsReceivedAt && Date.now() - this.wsSentAt < wsReplyMs;
+      if (this.inflight === 0 && this.requests.waiting === 0 && !awaitingReply && quiet >= quietMs && Date.now() - actionEnd >= minWaitMs) return;
       await sleep(10);
     }
+  }
+
+  /** Attend, au plus `ms`, la réponse des requêtes du pas encore sans réponse. */
+  private async finishRequests(ms: number): Promise<void> {
+    const deadline = Date.now() + ms;
+    while (this.tracked.some((t) => !t.answered) && Date.now() < deadline) await sleep(10);
   }
 
   private sources = new Map<string, string>();
@@ -590,12 +624,16 @@ export class Tab implements Runner {
    * de chargement, minuteur, message poussé, requêtes encore à venir) est mesurée une fois son écran affiché, ses
    * requêtes restant dans le pas. Sans correspondance, le pas est comparé à la fin du délai.
    */
-  private async awaitScreen(expected: (screen: { url: string; aria: string[]; text: string[] }) => boolean, waitMs: number): Promise<{ matched: boolean; waitedMs: number }> {
+  private async awaitScreen(
+    expected: (screen: { url: string; aria: string[]; text: string[] }) => boolean,
+    waitMs: number,
+  ): Promise<{ matched: boolean; waitedMs: number; measured: Omit<Measures, 'network' | 'console' | 'durationMs'> }> {
     const start = Date.now();
     const deadline = start + waitMs;
     for (;;) {
-      if (expected(await this.measure())) return { matched: true, waitedMs: Date.now() - start };
-      if (Date.now() >= deadline) return { matched: false, waitedMs: Date.now() - start };
+      const measured = await this.measure();
+      if (expected(measured)) return { matched: true, waitedMs: Date.now() - start, measured };
+      if (Date.now() >= deadline) return { matched: false, waitedMs: Date.now() - start, measured };
       await sleep(Math.min(100, Math.max(0, deadline - Date.now())));
       await this.settle();
     }
@@ -605,20 +643,23 @@ export class Tab implements Runner {
    * Sans écran attendu (enregistrement) : attend, au plus `waitMs`, que l'écran ne change plus pendant `stableScreenMs`.
    * Un écran de chargement suivi d'une requête que l'application n'a pas encore envoyée n'est pas pris pour l'écran du pas.
    */
-  private async awaitStableScreen(waitMs: number): Promise<void> {
+  private async awaitStableScreen(waitMs: number): Promise<Omit<Measures, 'network' | 'console' | 'durationMs'>> {
     const deadline = Date.now() + waitMs;
     const key = (m: { url: string; aria: string[]; text: string[] }) => JSON.stringify([m.url, m.aria, m.text]);
-    let last = key(await this.measure());
+    let measured = await this.measure();
+    let last = key(measured);
     let since = Date.now();
     while (Date.now() < deadline && Date.now() - since < stableScreenMs) {
       await sleep(Math.min(100, Math.max(0, deadline - Date.now())));
       await this.settle();
-      const now = key(await this.measure());
+      measured = await this.measure();
+      const now = key(measured);
       if (now !== last) {
         last = now;
         since = Date.now();
       }
     }
+    return measured;
   }
 
   async shot(): Promise<{ jpeg: Uint8Array; width: number; height: number }> {
@@ -648,7 +689,8 @@ export class Tab implements Runner {
     await this.cdp.send('Profiler.takePreciseCoverage').catch(() => null);
     const holder = this.requests.begin(traceId, actionSpanId);
     this.lastActivity = Date.now();
-    this.tracked = [];
+    // Une requête restée en vol à la clôture du pas précédent est rangée au pas où elle se termine.
+    this.tracked = this.tracked.filter((t) => !t.answered);
     this.consoleErrors = [];
     const startedAt = new Date();
     const t0 = performance.now();
@@ -662,18 +704,37 @@ export class Tab implements Runner {
     await this.settle();
     const durationMs = Math.round(performance.now() - t0);
     let screen: StepResult['screen'];
-    if (!error && expectScreen && screenWaitMs > 0) screen = await this.awaitScreen(expectScreen, screenWaitMs);
-    else if (!error && screenWaitMs > 0) await this.awaitStableScreen(screenWaitMs);
-    const network = this.tracked.map((t) => ({ ...t.entry }));
+    let lastMeasure: Omit<Measures, 'network' | 'console' | 'durationMs'> | null = null;
+    if (!error && expectScreen && screenWaitMs > 0) {
+      const awaited = await this.awaitScreen(expectScreen, screenWaitMs);
+      screen = { matched: awaited.matched, waitedMs: awaited.waitedMs };
+      lastMeasure = awaited.measured;
+    } else if (!error && screenWaitMs > 0) {
+      lastMeasure = await this.awaitStableScreen(screenWaitMs);
+    }
+    await this.finishRequests(inflightAtCloseMs);
+    const finished = this.tracked.filter((t) => t.answered);
+    const network = finished.map((t) => ({ ...t.entry }));
     const appOrigin = new URL(contract.baseUrl).origin;
-    const expectedServer = this.tracked.filter((t) => t.request.url().startsWith(appOrigin) && !t.entry.failure).length;
+    const staticOrInternal = /(?:^\/__ctb\/|^\/(?:favicon\.ico|icon\.svg|apple-touch-icon)|\.(?:css|m?js|map|png|jpe?g|webp|svg|woff2?|ttf|ico)(?:[?#]|$))/i;
+    const expectedServer = finished.filter(
+      (t) =>
+        t.request.url().startsWith(appOrigin) &&
+        !t.entry.failure &&
+        t.entry.method !== 'OPTIONS' &&
+        t.entry.status !== 0 &&
+        t.entry.status !== 304 &&
+        !staticOrInternal.test(t.entry.path),
+    ).length;
     const serverScripts = await this.requests.end(holder);
-    const received = await waitForServerSpans(pool, traceId, expectedServer);
+    const spanWaitMs = defaultSpanWaitMs(contract.baseUrl);
+    const received = await waitForServerSpans(pool, traceId, expectedServer, spanWaitMs);
     if (expectedServer > 0 && hasRemoteCoverageCollector()) {
       await waitForRemoteCoverage(traceId).catch(() => 0);
     }
-    const warnings = received < expectedServer ? [`traces serveur : ${received} reçue(s) sur ${expectedServer} requête(s) vers l'application après 2 s`] : [];
-    const measures: Measures = { ...(await this.measure()), network, console: [...this.consoleErrors], durationMs };
+    const warnings = received < expectedServer ? [`traces serveur : ${received} reçue(s) sur ${expectedServer} requête(s) vers l'application après ${spanWaitMs} ms`] : [];
+    const baseMeasure = lastMeasure && lastMeasure.url === this.page.url() ? lastMeasure : await this.measure();
+    const measures: Measures = { ...baseMeasure, network, console: [...this.consoleErrors], durationMs };
     const browserScripts = await this.takeBrowserCoverage(contract);
     const localCoverage = await mapCoverage(pool, contract, [...browserScripts, ...serverScripts]);
     const remoteCoverage = await resolveRemoteCoverage(pool, contract, takeRemoteCoverage(traceId));
@@ -693,7 +754,7 @@ export class Tab implements Runner {
         status_code: error ? 2 : 1,
         attributes: { action, error },
       },
-      ...this.tracked.map((t) => {
+      ...finished.map((t) => {
         const s = BigInt(Math.round(t.started)) * 1000000n;
         return {
           trace_id: traceId,

@@ -35,8 +35,25 @@ type Line = { depth: number; html: string; path?: string };
 
 const DOT: Record<string, string> = { 'en cours': 'busy pulse', fait: 'ok', écarts: 'bad', impossible: 'bad', 'non enregistré': 'hollow' };
 const MEASURE: Record<string, string> = { status: 'statut', body: 'corps', headers: 'en-têtes', latencyMs: 'durée', network: 'requête', console: 'console' };
-const ICON_CLOSED = '<rect x="3.5" y="3.5" width="13" height="13" rx="2"/><path d="M6.5 8h7M6.5 11.5h5"/>';
-const ICON_OPEN = '<rect x="3.5" y="3.5" width="13" height="13" rx="2"/><path d="M6.5 10h7"/>';
+const CHEVRON_SVG = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 5.5 12.5 10l-5 4.5"/></svg>';
+
+function statusClass(code: number | null): string {
+  if (code === null || code === undefined) return '';
+  if (code >= 500) return 's5xx';
+  if (code >= 400) return 's4xx';
+  if (code >= 300) return 's3xx';
+  if (code >= 200) return 's2xx';
+  return '';
+}
+
+function methodClass(method: string): string {
+  const m = String(method || '').toUpperCase();
+  if (m === 'GET' || m === 'HEAD') return 'm-get';
+  if (m === 'POST') return 'm-post';
+  if (m === 'PUT' || m === 'PATCH') return 'm-put';
+  if (m === 'DELETE') return 'm-delete';
+  return '';
+}
 
 /** Chemin d'une ligne de corps comparée (« tags[0].books: 2 ») ; chemin d'une capture ($.id → id). */
 const diffPath = (line: unknown) => {
@@ -203,13 +220,17 @@ export function createThread(h: ThreadHelpers) {
     const detail = open
       ? `${s.error ? `<div class="warn">${esc(s.error)}</div>` : ''}${bad && v.diffs.length ? diffPane(v) : `<div class="th-two">${requestPane(v)}${responsePane(v)}</div>`}${serverTable(v, s.spans)}`
       : '';
-    return `<div class="th-blk ${bad ? 'bad' : ''}">
+    const statusBadge = v.status !== null && v.status !== undefined
+      ? `<span class="http-status num ${statusClass(v.status)}">${v.status}</span>`
+      : '';
+    return `<div class="th-blk ${bad ? 'bad' : ''} ${open ? 'open' : ''}">
       <div class="th-rail"><span class="dot ${DOT[s.state] || ''}" data-tip="${esc(s.state)}"></span><span class="th-n num">${s.step}</span><span class="th-bar"></span></div>
       <div class="th-bd">
-        <div class="th-nh"><span class="th-al">${esc(v.alias)}</span>${captured}${bad && measures.length ? tag(`écart sur ${measures.join(', ')}`, 'red') : ''}
-          <span class="th-nr"><span class="th-code2 num">${v.status ?? ''}</span><span class="num">${s.durationMs === null ? '' : esc(dur(s.durationMs))}</span>
-          <button type="button" class="th-dbt ${open ? 'on' : ''}" data-thread-step="${esc(key(scope, s))}" aria-expanded="${open}" aria-label="Détail du pas ${s.step}"><svg viewBox="0 0 20 20" aria-hidden="true">${open ? ICON_OPEN : ICON_CLOSED}</svg></button></span></div>
-        <div class="th-sub"><span class="th-meth">${esc(v.method)}</span><span>${pathHtml(v.path)}</span></div>
+        <div class="th-head" role="button" tabindex="0" data-thread-step="${esc(key(scope, s))}" aria-expanded="${open}" aria-label="Pas ${s.step} : ${esc(v.alias)}">
+          <div class="th-nh"><span class="th-chev">${CHEVRON_SVG}</span><span class="th-al">${esc(v.alias)}</span>${captured}${bad && measures.length ? tag(`écart sur ${measures.join(', ')}`, 'amber') : ''}
+            <span class="th-nr">${statusBadge}<span class="num">${s.durationMs === null ? '' : esc(dur(s.durationMs))}</span></span></div>
+          <div class="th-sub"><span class="http-meth ${methodClass(v.method)}">${esc(v.method)}</span><span>${pathHtml(v.path)}</span></div>
+        </div>
         ${detail}
       </div>
     </div>`;

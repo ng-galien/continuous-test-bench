@@ -177,6 +177,7 @@ dist/src/workspace-sync.js
 dist/src/workspace-tx.js
 dist/src/workspace-views.js
 docs/api.md
+docs/comment-ecrire-les-tests.md
 docs/configuration.md
 docs/etats.md
 docs/exploitation.md

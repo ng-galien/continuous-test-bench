@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { isScript, servedPath } from '../src/common.ts';
-import { chooseJourneys, guardSourceActivity, journeyTouched, noteSourceActivity, pageWideReach, replaceContract } from '../src/selection.ts';
+import { isScript, servedPath, validateVariables } from '../src/common.ts';
+import { chooseJourneys, guardSourceActivity, journeyTouched, noteSourceActivity, onSourcesChanged, pageWideReach, replaceContract, runByAccount } from '../src/selection.ts';
+import { openSession } from '../src/sessions.ts';
 import { withTimeout } from '../src/replay.ts';
 import { ServerCoverage } from '../src/inspector.ts';
 import { changedLines, moduleLevelLines } from '../src/sources.ts';
@@ -246,4 +247,75 @@ test('une ligne de niveau module changée d un script serveur fait rejouer tous 
     assert.deepEqual(out.selected.map((s) => s.journey), ['ailleurs', 'lit'], name);
     assert.match(out.selected[0].why, /toute page peut en dépendre/, name);
   }
+});
+
+test('runByAccount sérialise les parcours partageant un même compte tout en gardant le parallélisme entre comptes distincts et anonymes', async () => {
+  const items = [
+    { journey: 'a@admin', account: 'admin' },
+    { journey: 'b@admin', account: 'admin' },
+    { journey: 'c@bob', account: 'bob' },
+    { journey: 'd-anon', account: null },
+    { journey: 'e@admin', account: 'admin' },
+    { journey: 'f-anon', account: null },
+  ];
+  const activeByAccount = new Map<string, number>();
+  let activeTotal = 0;
+  let maxConcurrent = 0;
+  let adminOverlap = false;
+  const order: string[] = [];
+  await runByAccount(
+    items,
+    4,
+    (x) => x.account,
+    async (x) => {
+      activeTotal++;
+      if (activeTotal > maxConcurrent) maxConcurrent = activeTotal;
+      if (x.account) {
+        const prev = activeByAccount.get(x.account) ?? 0;
+        if (prev > 0) adminOverlap = true;
+        activeByAccount.set(x.account, prev + 1);
+      }
+      order.push(`start:${x.journey}`);
+      await new Promise((r) => setTimeout(r, 15));
+      order.push(`end:${x.journey}`);
+      if (x.account) activeByAccount.set(x.account, (activeByAccount.get(x.account) ?? 1) - 1);
+      activeTotal--;
+    },
+  );
+  assert.equal(adminOverlap, false, `collision de compte : ${order.join(', ')}`);
+  assert.ok(maxConcurrent >= 3, `parallélisme insuffisant : ${maxConcurrent}`);
+  assert.ok(order.indexOf('end:a@admin') < order.indexOf('start:b@admin'));
+  assert.ok(order.indexOf('end:b@admin') < order.indexOf('start:e@admin'));
+});
+
+test('validateVariables et openSession refusent un préfixe invalide dès l ouverture', async () => {
+  assert.equal(validateVariables({ cercle: { kind: 'unique', prefix: 'cercle-test' } }), true);
+  assert.equal(validateVariables({ cercle: { kind: 'unique', prefix: 'Cercle' } }), false);
+  const project = {
+    id: 1,
+    name: 'demo',
+    sessions: new Map(),
+    shared: { projects: new Map() },
+  } as unknown as Project;
+  await assert.rejects(
+    openSession(project, { journey: 'demo-parcours', agent: 'tester', title: 'Test', variables: { cercle: { kind: 'unique', prefix: 'Cercle' } } }),
+    /Variables invalides/,
+  );
+});
+
+test('onSourcesChanged diffère les rejeux tant qu une session d enregistrement est ouverte', () => {
+  const chain = Promise.resolve();
+  const project = {
+    sessions: new Map([['s1', {}]]),
+    queuedPaths: [] as string[],
+    queuedAt: undefined as Date | undefined,
+    queuedOrigin: 'watch' as const,
+    changeRunning: false,
+    changeChain: chain,
+  } as unknown as Project;
+  const t0 = new Date();
+  onSourcesChanged(project, ['store/lib/foo.ts'], t0);
+  assert.deepEqual(project.queuedPaths, ['store/lib/foo.ts']);
+  assert.equal(project.queuedAt, t0);
+  assert.equal(project.changeChain, chain);
 });
