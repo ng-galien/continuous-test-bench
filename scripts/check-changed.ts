@@ -3,6 +3,7 @@
 // npm run check:changed            fichiers modifiés, suivis ou non, depuis HEAD
 // npm run check:changed -- <rev>   depuis une autre révision
 // npm run check:changed -- <fichiers…>   les seuls tests concernés par ces fichiers
+// npm run check:changed -- --direct …    les seuls tests qui importent eux-mêmes un fichier modifié (module très importé)
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -49,10 +50,11 @@ const namesDir = (text: string, dir: string) => new RegExp(`['"/]${dir.replace(/
  * Fichiers de test concernés par des fichiers modifiés (chemins absolus) : le test lui-même, un module qu'il importe
  * directement ou non, ou un fichier qu'aucun test n'importe et dont un de ces modules nomme le dossier.
  */
-export function concernedTests(tests: string[], changed: string[]): string[] {
+/** Tests qui atteignent un fichier modifié par leurs imports ; avec direct, par leurs seuls imports directs. */
+export function concernedTests(tests: string[], changed: string[], direct = false): string[] {
   const texts = new Map<string, string>();
   const text = (f: string) => texts.get(f) ?? (texts.set(f, fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ''), texts.get(f)!);
-  const reached = new Map(tests.map((t) => [t, closure(t, (f) => relativeImports(f, text(f)))]));
+  const reached = new Map(tests.map((t) => [t, direct ? new Set([t, ...relativeImports(t, text(t))]) : closure(t, (f) => relativeImports(f, text(f)))]));
   const imported = new Set([...reached.values()].flatMap((r) => [...r]));
   const changedTs = new Set(changed.filter((f) => f.endsWith('.ts') && imported.has(f)));
   // Fichier qu'aucun test n'importe (données, page servie) : lu à l'exécution par un module qui nomme son dossier.
@@ -82,7 +84,8 @@ function lastLines(text: string, pattern: RegExp, n: number): string[] {
 }
 
 async function main() {
-  const args = process.argv.slice(2);
+  const direct = process.argv.includes('--direct');
+  const args = process.argv.slice(2).filter((a) => a !== '--direct');
   const named = args.map((a) => path.resolve(process.cwd(), a)).filter((f) => fs.existsSync(f) && fs.statSync(f).isFile());
   if (named.length && named.length !== args.length) throw new Error(`fichiers introuvables : ${args.filter((a) => !fs.existsSync(path.resolve(process.cwd(), a))).join(', ')}`);
   if (!named.length && args.length > 1) throw new Error('une seule révision, ou des fichiers');
@@ -109,7 +112,7 @@ async function main() {
 
   const testDir = path.join(root, 'bench', 'test');
   const tests = fs.readdirSync(testDir).filter((f) => f.endsWith('.test.ts')).sort().map((f) => path.join(testDir, f));
-  const chosen = concernedTests(tests, changed);
+  const chosen = concernedTests(tests, changed, direct);
   if (!chosen.length) console.log('aucun fichier de test concerné');
   if (chosen.length > manyTests) console.log(`${chosen.length} fichiers de test concernés, plus de ${manyTests} : lancés quand même un par un`);
   for (const file of chosen) {

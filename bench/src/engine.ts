@@ -18,6 +18,7 @@ import { monitorApp } from './replay.ts';
 import { onSourcesChanged, parallelReplays, startWatching } from './selection.ts';
 import { closeSession } from './sessions.ts';
 import * as state from './state.ts';
+import { inspectorAddress } from './holder-run.ts';
 
 /** Projet inscrit, tel que la table project le porte. */
 export type ProjectRow = { id: number; name: string; dir: string };
@@ -43,7 +44,8 @@ export function createProject(shared: Shared, row: ProjectRow): Project {
     invariants: loadInvariants(contract),
     rulesHash: '',
     invariantsHash: '',
-    server: new ServerCoverage(contract.coverage.server?.address || '127.0.0.1:9229', (url) => urlToSource(contract, url)?.side === 'server'),
+    // Le porteur de mesure de l'application, quand il vit, tient la session d'inspecteur ; sinon le banc se joint à elle.
+    server: new ServerCoverage(() => inspectorAddress(contract.name, contract.coverage.server?.address || '127.0.0.1:9229'), (url) => urlToSource(contract, url)?.side === 'server'),
     sources: new BenchSourceProvider(shared.pool, contract),
     status: { phase: 'au repos', since: new Date() },
     app: { reachable: false, since: new Date() },

@@ -13,7 +13,16 @@ export type TakenCoverage = ScriptWithSource[] & { missed?: string };
 const taken = (scripts: ScriptWithSource[], missed?: string): TakenCoverage => Object.assign(scripts, missed ? { missed } : {});
 
 export class ServerCoverage {
-  address: string;
+  private resolveAddress: () => string;
+  /** Adresse de l'inspecteur : celle du porteur de mesure quand il tient l'application, sinon celle de l'application. */
+  get address(): string {
+    return this.resolveAddress();
+  }
+  set address(value: string) {
+    this.resolveAddress = () => value;
+  }
+  /** Session tenue par un porteur de mesure : elle survit à la relance du banc. */
+  held = false;
   private socket: WebSocket | undefined;
   private nextId = 1;
   private pending = new Map<number, Pending>();
@@ -41,8 +50,8 @@ export class ServerCoverage {
    */
   joinedLate = false;
 
-  constructor(address: string, isServerScript?: (url: string) => boolean) {
-    this.address = address;
+  constructor(address: string | (() => string), isServerScript?: (url: string) => boolean) {
+    this.resolveAddress = typeof address === 'string' ? () => address : address;
     this.isServerScript = isServerScript;
   }
 
@@ -140,8 +149,18 @@ export class ServerCoverage {
     const before = this.isServerScript ? ![...this.parsed.keys()].some(this.isServerScript) : false;
     await this.send('Profiler.enable');
     await this.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
-    this.startupPending = before;
-    this.joinedLate = Boolean(this.isServerScript) && !before;
+    // Porteur de mesure : une session reprise garde le détail par bloc et la mesure du chargement d'avant la relance du banc.
+    const holder = (await this.send('CTB.holderState').catch(() => null)) as { resumed: boolean; joinedLate: boolean | null; startup: ScriptWithSource[] | null } | null;
+    this.held = Boolean(holder);
+    if (holder?.resumed && holder.joinedLate !== null) {
+      this.startupPending = false;
+      this.joinedLate = holder.joinedLate;
+      this.startup = holder.startup ? await this.startupFrom(holder.startup) : null;
+    } else {
+      this.startupPending = before;
+      this.joinedLate = Boolean(this.isServerScript) && !before;
+      if (this.held && !before) await this.send('CTB.holderState', { store: { joinedLate: this.joinedLate, startup: null } }).catch(() => null);
+    }
     // Sans effet sur un processus déjà en marche ; libère un processus lancé avec --inspect-wait, qui n'évalue rien avant.
     await this.send('Runtime.runIfWaitingForDebugger');
     // Un processus tout juste libéré n'a pas encore son objet process : réessayer un court instant.
@@ -153,6 +172,17 @@ export class ServerCoverage {
     }
     this.target = targets[0].id;
     this.generation++;
+  }
+
+  /** Couverture du chargement, par adresse, sur la source que le processus a chargée. */
+  private async startupFrom(scripts: ScriptWithSource[]): Promise<Map<string, StartupScript>> {
+    const measured = new Map<string, StartupScript>();
+    for (const s of scripts) {
+      if (!s.scriptId || !s.url || !this.isServerScript?.(s.url)) continue;
+      const source = await this.scriptSource(s.scriptId);
+      measured.set(s.url, { source, lines: executedLines(source, s.functions).lines, functions: s.functions });
+    }
+    return measured;
   }
 
   /** Prend la couverture du chargement si elle est attendue ; sans effet sinon. */
@@ -199,13 +229,9 @@ export class ServerCoverage {
       const scripts = result.result as ScriptWithSource[];
       if (startup) {
         // Première prise après une jonction avant le premier code : couverture du chargement, attribuée à aucun pas.
-        const measured = new Map<string, StartupScript>();
-        for (const s of scripts) {
-          if (!s.scriptId || !s.url || !this.isServerScript?.(s.url)) continue;
-          const source = await this.scriptSource(s.scriptId);
-          measured.set(s.url, { source, lines: executedLines(source, s.functions).lines, functions: s.functions });
-        }
-        this.startup = measured;
+        const own = scripts.filter((s) => s.scriptId && s.url && this.isServerScript?.(s.url));
+        this.startup = await this.startupFrom(own);
+        if (this.held) await this.send('CTB.holderState', { store: { joinedLate: false, startup: own } }, 10000).catch(() => null);
         return taken([]);
       }
       for (const s of scripts) {

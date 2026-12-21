@@ -38,6 +38,8 @@ import { portCollisions } from '../src/settings/ports.ts';
 import { zodFaults } from '../src/settings/versions.ts';
 import { readSecrets } from '../src/settings/secrets.ts';
 import { rulesInForce, rulesText } from '../src/display/config.ts';
+import { compareQueries, compareText } from '../src/query-compare.ts';
+import { appPrint, holderPrint, holderRun, holderRunName, type HolderRun } from '../src/holder-run.ts';
 import { all, connect, expectedSchema, listMigrations, migrate, one, readOnlyQuery, schemaVersion } from '../src/db.ts';
 import { loadProductSpec, projectionDir } from '../src/product-spec.ts';
 import { products as listProducts, registerProduct, retireProduct } from '../src/products.ts';
@@ -233,12 +235,44 @@ export async function startApp(contract: Contract, deps: StartAppDeps = {}) {
   }
   const name = appRunName(contract.name);
   if (!(deps.alive ?? alive)(name)) {
+    if (!deps.launch) await startHolder(contract);
     const env = (deps.serviceEnv ?? serviceEnv)() as Record<string, string>;
     const appEnv = Object.fromEntries(Object.entries(contract.start.env).map(([k, v]) => [k, v.replace(/\$\{(\w+)\}/g, (_m: string, n: string) => env[n] ?? '')]));
     const [cmd, ...args] = contract.start.command;
     (deps.launch ?? launch)(name, cmd === 'node' ? process.execPath : cmd, args, contract.start.cwd, appEnv);
   }
   if (!(await wait(contract.baseUrl + contract.health, undefined, timeoutMs))) throw new Error(`${contract.name} ne répond pas : voir ${logOf(name)}`);
+}
+
+/**
+ * Porteur de mesure d'une application mesurée dès son démarrage, lancé avant elle : il tient la session d'inspecteur pour
+ * qu'une relance du banc garde la mesure à la ligne. Un porteur dont le lancement ou le code a changé est remplacé.
+ */
+async function startHolder(contract: Contract) {
+  if (!measuredFromStart(contract)) return;
+  const print = appPrint(contract);
+  const run = holderRun(contract.name);
+  if (run && run.appPrint === print && run.holderPrint === holderPrint()) return;
+  await stopProcess(holderRunName(contract.name));
+  launch(holderRunName(contract.name), process.execPath, [binFile('coverage-holder'), contract.name, contract.coverage!.server!.address, print], root, {});
+  const deadline = Date.now() + 5000;
+  while (!holderRun(contract.name) && Date.now() < deadline && alive(holderRunName(contract.name))) await sleep(50);
+  if (!holderRun(contract.name)) console.error(`${contract.name} : porteur de mesure non lancé, voir ${logOf(holderRunName(contract.name))} ; le banc se joint à l'application sans lui`);
+}
+
+/** Arrête l'application lancée par le banc et son porteur de mesure. */
+async function stopApp(project: string) {
+  await stopProcess(appRunName(project));
+  await stopProcess(holderRunName(project));
+}
+
+/** Ligne du porteur de mesure pour ctb status ; null pour une application qui n'est pas mesurée dès son démarrage ou arrêtée. */
+export function holderLine(contract: Pick<Contract, 'name' | 'start' | 'coverage'>, appUp: boolean, run: HolderRun | null, currentHolder: string): string | null {
+  if (!measuredFromStart(contract) || !appUp) return null;
+  if (!run) return `porteur de mesure absent : la prochaine relance du banc relancera l'application ; reprise : ctb app restart ${contract.name}`;
+  if (run.appPrint !== appPrint(contract)) return "porteur de mesure actif, lancement de l'application changé : la prochaine relance du banc la relancera";
+  if (run.holderPrint !== currentHolder) return 'porteur de mesure actif, code du porteur changé : la prochaine relance du banc relancera porteur et application';
+  return `porteur de mesure actif (127.0.0.1:${run.port}) : une relance du banc garde la mesure à la ligne`;
 }
 
 export type RestartAppDeps = { alive?: typeof alive; stopProcess?: typeof stopProcess; startApp?: (contract: Contract) => Promise<void> };
@@ -255,6 +289,7 @@ export async function restartApp(contract: Contract, deps: RestartAppDeps = {}):
   const t0 = Date.now();
   const before = isAlive(name);
   await (deps.stopProcess ?? stopProcess)(name);
+  if (!deps.stopProcess) await stopProcess(holderRunName(contract.name));
   await (deps.startApp ?? startApp)(contract);
   return `${contract.name} relancée (processus ${before ?? 'absent'} → ${isAlive(name) ?? 'absent'}), répond sur ${url} en ${Date.now() - t0} ms`;
 }
@@ -296,7 +331,7 @@ async function up() {
   const benchWasUp = Boolean(alive('bench'));
   // Banc lancé à côté d'une application déjà en marche : elle redémarre pour que le banc la mesure dès son premier code.
   const late = benchWasUp ? [] : projects.flatMap((p) => (p.contract && measuredFromStart(p.contract) && alive(appRunName(p.name)) ? [p.contract] : []));
-  for (const c of late) await stopProcess(appRunName(c.name));
+  for (const c of late) await stopApp(c.name);
   if (!benchWasUp) await launchBench(env);
   else if (!(await waitBench(limits.startTimeoutMs))) throw new Error(`le banc n'est pas prêt : voir ${logOf('bench')}`);
   await startApi(env);
@@ -320,7 +355,7 @@ async function up() {
 async function down() {
   await stopProcess('screen');
   for (const p of await registered()) {
-    if (!p.contract || p.contract.start) await stopProcess(appRunName(p.name));
+    if (!p.contract || p.contract.start) await stopApp(p.name);
   }
   await stopProcess('api');
   await stopProcess('bench');
@@ -389,7 +424,7 @@ async function project() {
       try {
         await startApp(contract);
       } catch (error) {
-        if (contract.start && !wasRunning) await stopProcess(appRunName(contract.name));
+        if (contract.start && !wasRunning) await stopApp(contract.name);
         if (before) await pool.query('update project set dir = $2, registered_at = $3, retired_at = $4 where name = $1', [contract.name, before.dir, before.registered_at, before.retired_at]);
         else await forgetNewProject(pool, contract.name);
         throw error;
@@ -420,7 +455,7 @@ async function project() {
           managed = true;
         }
       }
-      if (managed) await stopProcess(appRunName(target));
+      if (managed) await stopApp(target);
       console.log(`${target} retiré ; son historique reste en base`);
     } finally {
       await pool.end();
@@ -459,17 +494,26 @@ async function restartBench() {
   const t0 = Date.now();
   const before = alive('bench');
   const screenBefore = alive('screen');
-  // Un banc qui se joint à une application déjà en marche ne mesure plus ses lignes : elle redémarre avec lui.
-  const measured = (await registered()).flatMap((p) => (p.contract && measuredFromStart(p.contract) && alive(appRunName(p.name)) ? [p.contract] : []));
+  // Un banc qui se joint à une application déjà en marche ne mesure plus ses lignes : elle redémarre avec lui, sauf quand
+  // son porteur de mesure tient la session et que ni son lancement ni le code du porteur n'ont changé.
+  const running = (await registered()).flatMap((p) => (p.contract && measuredFromStart(p.contract) && alive(appRunName(p.name)) ? [p.contract] : []));
+  const kept = running.filter((c) => {
+    const run = holderRun(c.name);
+    return Boolean(run && run.appPrint === appPrint(c) && run.holderPrint === holderPrint());
+  });
+  const measured = running.filter((c) => !kept.includes(c));
   await stopProcess('screen');
   await stopProcess('bench');
   if (alive('bench')) throw new Error(`le processus du banc ${before} ne s'arrête pas`);
-  for (const c of measured) await stopProcess(appRunName(c.name));
+  for (const c of measured) await stopApp(c.name);
   await launchBench(serviceEnv());
   for (const c of measured) await startApp(c);
   launch('screen', process.execPath, [here, 'screen'], root, serviceEnv());
   if (!(await waitFor(screenUrl, undefined, 10000))) throw new Error(`l'écran de suivi ne répond pas : voir ${logOf('screen')}`);
-  const apps = measured.length ? `applications relancées pour la mesure à la ligne : ${measured.map((c) => c.name).join(', ')}` : 'applications inchangées';
+  const apps = [
+    measured.length ? `applications relancées pour la mesure à la ligne : ${measured.map((c) => c.name).join(', ')}` : '',
+    kept.length ? `gardées en marche, mesure tenue par leur porteur : ${kept.map((c) => c.name).join(', ')}` : '',
+  ].filter(Boolean).join(' ; ') || 'applications inchangées';
   console.log(
     `banc relancé (processus ${before ?? 'absent'} → ${alive('bench')}), écran relancé (processus ${screenBefore ?? 'absent'} → ${alive('screen')}), ${Date.now() - t0} ms ; base inchangée, ${apps}`,
   );
@@ -564,6 +608,8 @@ async function status() {
     const appResponds = await responds(p.contract.baseUrl + p.contract.health);
     const { line, unhealthy } = projectStatus(p.contract, appUp, appResponds);
     console.log(line);
+    const held = holderLine(p.contract, appUp, holderRun(p.name), holderPrint());
+    if (held) console.log(`             ${held}`);
     for (const repoLine of await repositoryLines(p.contract)) console.log(`             ${repoLine}`);
     if (unhealthy) process.exitCode = 2;
   }
@@ -1759,6 +1805,30 @@ export function verticalRows(rows: Record<string, unknown>[]): string[] {
   return rows.flatMap((r, i) => [`── ligne ${i + 1}`, ...Object.entries(r).map(([k, v]) => `${k.padEnd(width)} : ${text(v)}`)]);
 }
 
+/** Deux formes d'une requête sur la base du banc, en lecture seule : mêmes paramètres, égalité des lignes, durées. */
+async function queryCompare() {
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: { params: { type: 'string' }, runs: { type: 'string' }, ordered: { type: 'boolean' }, json: { type: 'boolean' } },
+  });
+  if (positionals.length !== 2) throw new UsageError("Usage : ctb query-compare <avant.sql> <après.sql> [--params '<json>'] [--runs <n>] [--ordered] [--json]");
+  const params = values.params ? JSON.parse(values.params) : [];
+  if (!Array.isArray(params)) throw new UsageError('--params attend un tableau JSON : \'[1, "maket"]\'.');
+  const runs = values.runs ? Number(values.runs) : 3;
+  if (!Number.isInteger(runs) || runs < 1 || runs > 20) throw new UsageError('--runs : de 1 à 20.');
+  const [before, after] = positionals.map((f) => fs.readFileSync(f, 'utf8'));
+  const pool = connect('bench_reader', 1);
+  try {
+    const r = await compareQueries(pool, before, after, { params, runs, ordered: values.ordered });
+    if (values.json) print(r);
+    else console.log(compareText(r).join('\n'));
+    if (!r.equal) process.exitCode = 1;
+  } finally {
+    await pool.end();
+  }
+}
+
 async function sql() {
   const flags = new Set<string>(rest.filter((a) => a === '--lines' || a === '-x' || a === '--json'));
   const query = rest.filter((a) => !flags.has(a)).join(' ');
@@ -1799,7 +1869,7 @@ ctb replay --product <produit> [--json]   rejoue chaque parcours à référence 
 ctb commit <projet | produit> <commit> [--json]   ce que le banc sait de l'état que livre ce commit ; lecture seule
 ctb state <projet> [état [autre état]] [--json]   état courant, fichiers d'un état, ou fichiers qui diffèrent entre deux états
 ctb app restart <projet>    relit le contrat, relance l'application lancée par le banc et attend qu'elle réponde
-ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend la fin des sessions d'enregistrement actives (action depuis moins de 5 min), sauf --force
+ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend la fin des sessions d'enregistrement actives (action depuis moins de 5 min), sauf --force ; une application mesurée dès son démarrage reste en marche quand son porteur de mesure tient sa session
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
 ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>]
 ctb validate <id> --by "<nom>" --reason "<raison>" [--nature nominal|other] [--intent "…"] [--step "<n>=<libellé>"]…
@@ -1824,12 +1894,13 @@ ctb texts [--project <nom>] [--out <dossier>] [--json]   texte de tous les parco
 ctb display-rules [--project <nom>] [--json]  règles d'affichage en vigueur pour le projet, avec leurs valeurs et exceptions
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
 ctb sql [--lines | --json] "<requête en lecture seule>"   --lines (-x) : une valeur par ligne, sans tableau
+ctb query-compare <avant.sql> <après.sql> [--params '<json>'] [--runs <n>] [--ordered] [--json]   deux formes d'une requête sur la base réelle, en lecture seule : mêmes lignes, durées
 Un parcours se nomme sans son @compte quand un seul parcours porte ce nom ; sinon le banc liste les candidats.`;
 
 /** Commandes de ctb, celles que l'aiguillage ci-dessous reconnaît. */
 export const commandNames = [
   'accept', 'api', 'app', 'baseline', 'commit', 'concurrency', 'config', 'coverage', 'describe', 'display-check', 'display-rules', 'doctor', 'down', 'feedback-withdraw', 'feedbacks',
-  'follow-up', 'hurl', 'journeys', 'mcp', 'mission', 'perf', 'product', 'project', 'proposal', 'proposals', 'query', 'reject', 'replay', 'report', 'restart-bench', 'restore', 'retire', 'run', 'screen',
+  'follow-up', 'hurl', 'journeys', 'mcp', 'mission', 'perf', 'product', 'project', 'proposal', 'proposals', 'query', 'query-compare', 'reject', 'replay', 'report', 'restart-bench', 'restore', 'retire', 'run', 'screen',
   'search', 'sql', 'state', 'status', 'texts', 'up', 'validate', 'version', 'withdraw', 'ws',
 ] as const;
 
@@ -1866,6 +1937,7 @@ if (import.meta.main) {
     else if (command === 'feedback-withdraw') await withdrawFeedback();
     else if (command === 'follow-up') await followUp();
     else if (command === 'sql') await sql();
+    else if (command === 'query-compare') await queryCompare();
     else if (command === 'query') await query();
     else if (command === 'screen') await screen();
     else if (command === 'display-rules') await displayRules();

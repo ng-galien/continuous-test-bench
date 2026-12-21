@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { all, one } from './db.ts';
+import { settleDurations, settleLine } from './settle-stats.ts';
 import { counterLines, exposition, gauge, gaugeLines, histogramDelta, histogramState, ingestMetric, poolCounts, type HistogramDelta, type HistogramState } from './perf-metrics.ts';
 
 /**
@@ -101,7 +102,7 @@ async function readStatements(pool: pg.Pool) {
 /** Durées du banc sur une fenêtre : rejeux, écart entre deux pas, écriture des images après le pas, réception des traces. */
 export async function benchDurations(pool: pg.Pool, windowMinutes: number) {
   const since = `${Math.max(1, Math.round(windowMinutes))} minutes`;
-  const [replays, steps, images, spans] = await Promise.all([
+  const [replays, steps, images, spans, settle] = await Promise.all([
     one<{ n: number; p50: number | null; p95: number | null }>(
       pool,
       `select count(*)::int as n, percentile_cont(0.5) within group (order by extract(epoch from finished_at - started_at))::float8 as p50,
@@ -130,8 +131,9 @@ export async function benchDurations(pool: pg.Pool, windowMinutes: number) {
          from (select source, extract(epoch from received_at) - end_ns / 1e9 as lag from span where received_at > now() - $1::interval) x group by source order by source`,
       [since],
     ),
+    settleDurations(pool, windowMinutes),
   ]);
-  return { windowMinutes, replays: replays!, stepGap: steps!, imageDelay: images!, spanLag: spans };
+  return { windowMinutes, replays: replays!, stepGap: steps!, imageDelay: images!, spanLag: spans, settle };
 }
 
 /** Relevé complet : compteurs avant et après `sampleSeconds`, état, durées du banc ; avec les mesures du démon si elles sont lisibles. */
@@ -216,6 +218,7 @@ export function verdicts(r: PerfFacts, now = Date.now()): PerfLine[] {
   if (r.state.pendingRestart.length) lines.push({ name: 'réglages en attente de redémarrage', value: r.state.pendingRestart.join(', '), threshold: 'aucun', verdict: 'à surveiller' });
   const d = r.durations;
   lines.push({ name: `rejeux (${d.windowMinutes} min)`, value: `${d.replays.n}, médiane ${sec(d.replays.p50)}, 95e centile ${sec(d.replays.p95)}`, threshold: '95e centile ≤ 15 s bon, ≤ 30 s à surveiller', verdict: d.replays.n ? grade(d.replays.p95 ?? 0, 15, 30) : 'relevé' });
+  lines.push(settleLine(d.settle, d.windowMinutes));
   lines.push({ name: `écart entre deux pas (${d.windowMinutes} min)`, value: `médiane ${ms(d.stepGap.p50)}, 95e centile ${ms(d.stepGap.p95)}`, threshold: '95e centile ≤ 1,5 s bon, ≤ 3 s à surveiller', verdict: d.stepGap.n ? grade(d.stepGap.p95 ?? 0, 1.5, 3) : 'relevé' });
   lines.push({ name: 'image d\'affichage écrite après le pas', value: `médiane ${ms(d.imageDelay.p50)}, 95e centile ${ms(d.imageDelay.p95)}`, threshold: 'relevé (balayage des largeurs compris)', verdict: 'relevé' });
   for (const s of d.spanLag) lines.push({ name: `réception des traces ${s.source}`, value: `${s.n}, médiane ${ms(s.p50)}, 95e centile ${ms(s.p95)}`, threshold: 'relevé', verdict: 'relevé' });

@@ -32,4 +32,8 @@ test('les tests concernés suivent les imports, directs ou non, et les dossiers 
   assert.deepEqual(concernedTests(tests, [store, view]), [a, b]);
   assert.deepEqual(concernedTests(tests, [write('docs/x.md', '#')]), []);
   assert.deepEqual(concernedTests(tests, [write('migrations/page.ts', 'export {};')]), [a]);
+  // --direct : seuls les tests qui importent eux-mêmes le fichier modifié.
+  assert.deepEqual(concernedTests(tests, [db], true), []);
+  assert.deepEqual(concernedTests(tests, [store], true), [a]);
+  assert.deepEqual(concernedTests(tests, [c], true), [c]);
 });
