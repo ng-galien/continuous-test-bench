@@ -96,3 +96,17 @@ test('une variable se capture une fois par parcours : la seconde capture du mêm
   assert.throws(() => refuseRecapture({ steps: [] }, [{ line: 1, alias: 'a', capture: { x: {} } }, { line: 5, alias: 'b', capture: { x: {} } }] as any), /ligne 5 \(b\) : x est déjà capturée au texte ligne 1 \(a\)/);
   refuseRecapture(s, [{ line: 3, alias: "L'admin relance", capture: { live_id_2: {} } } as any]);
 });
+
+test('un texte Hurl passé dans action est refusé avec le champ hurl, la ligne de compte et un exemple ; une action de navigateur dans une session HTTP aussi', async () => {
+  const { act } = await import('../src/sessions.ts');
+  const { Live } = await import('../src/live.ts');
+  const browser: any = { id: 'n', kind: 'browser', account: 'eve', journey: 'j', agent: 'a', steps: [], values: {} };
+  const http: any = { id: 'h', kind: 'http', account: null, journey: 'j', agent: 'a', steps: [], values: {} };
+  const b: any = { id: 1, contract: { baseUrl: 'http://127.0.0.1:9' }, sessions: new Map([['n', browser], ['h', http]]), live: new Live() };
+  const text = 'GET http://127.0.0.1:9/api/me\nHTTP 200';
+  await assert.rejects(act(b, 'n', text), /ne passe pas par action ; il s'écrit en texte Hurl dans le champ hurl de session_act, la première ligne « # compte : <nom> ».*Exemple : \{"session":"n","hurl":"# compte : eve\\n# Lire le profil\\nGET http:\/\/127\.0\.0\.1:9\/api\/…\\nHTTP 200"\}/);
+  await assert.rejects(act(b, 'n', { hurl: text }), /champ hurl de session_act/);
+  await assert.rejects(act(b, 'h', { request: { method: 'GET', path: '/api/me' } }), /champ hurl de session_act\. Exemple : \{"session":"h","hurl":"# Lire le profil.*« # compte : <nom> » en première ligne/);
+  await assert.rejects(act(b, 'h', { goto: '/' }), /parcours HTTP, dont chaque pas est une requête du texte passé dans hurl, par exemple \{"session":"h".*session_open, puis un premier pas \{"goto": "\/…"\}/);
+  assert.equal(browser.steps.length + http.steps.length, 0);
+});

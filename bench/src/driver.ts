@@ -108,6 +108,15 @@ export const browserInputSchema = { type: 'object', oneOf: browserActionSchema.o
 
 export const kindOf = (action: unknown): DriverKind => (action && typeof action === 'object' && 'request' in action ? 'http' : 'browser');
 
+/**
+ * Sorte d'un parcours : celle de son premier pas qui n'est pas joué sous un autre compte (`as`) ; un parcours de
+ * navigateur peut commencer par une requête d'un autre compte, sa page s'ouvrant au premier pas de navigateur.
+ */
+export const journeyKind = (actions: readonly unknown[]): DriverKind => {
+  const own = actions.find((a) => asAccountOf(a) === null);
+  return own === undefined ? (actions.length ? 'http' : 'browser') : kindOf(own);
+};
+
 /** Compte d'un pas HTTP joué sous un autre compte que celui du parcours ; null sinon. */
 export function asAccountOf(action: unknown): string | null {
   if (!action || typeof action !== 'object' || !('request' in action) || !('as' in action)) return null;

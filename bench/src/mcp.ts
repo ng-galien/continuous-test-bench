@@ -6,7 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import * as z from 'zod';
 import { baseline } from './baseline.ts';
-import { BenchError, resolveJourneyName } from './common.ts';
+import { BenchError, resolveJourneyName, type JourneyDefinition } from './common.ts';
 import { loadDisplay } from './config.ts';
 import { one, queryLimit } from './db.ts';
 import { rulesInForce } from './display/config.ts';
@@ -26,12 +26,12 @@ import { pauseMaxMinutes, pauseState, pauseWatch, resumeWatch } from './watch-pa
 import { hurlCheck } from './hurl-check.ts';
 import { journeyTexts, searchJourneys } from './journey-search.ts';
 import { searchObserved } from './observed-search.ts';
-import { readRestore, setRestore } from './restore.ts';
+import { readRestore, restoreAtProposal, setRestore } from './restore.ts';
 import { awaitResponse, replayReply } from './response.ts';
 import { rehearse } from './replay.ts';
 import * as review from './review.ts';
 import { agentReplay } from './selection.ts';
-import { actAll, act, actHurl, actionVocabulary, closeSession, observe, openSession, sessionTargets, undo } from './sessions.ts';
+import { actAll, act, actHurl, actionVocabulary, closeSession, observe, openSession, session, sessionTargets, undo } from './sessions.ts';
 import { state } from './state.ts';
 import { coupleName } from './accounts.ts';
 import { markRow, parseDuration } from './missions.ts';
@@ -61,6 +61,27 @@ const action = z
       '{"fill": {"label": "Titre", "value": "Dune"}}, {"select": {"label": "…", "option": "…"}}, {"press": {"key": "Enter", "label": "…"}}, {"hold": {"role": "button", "name": "…", "ms": 1500}}, ' +
       '{"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} ou {"upload": {"files": ["…"], "role": "button", "name": "…"}} (fichiers relatifs au dossier bench/ du projet), {"reload": true}, {"back": true}, {"forward": true}, {"revisit": 3}, {"wait": {"request": {"method": "GET", "path": "/api/state"}, "visible": {"text": "Enregistré"}, "maxMs": 8000}}. Aucune coordonnée.',
   );
+
+/** Action, ou texte Hurl passé par erreur : refusé par session_act avec la forme qui marche (champ hurl). */
+const actionOrText = z.union([action, z.string().describe('Texte Hurl : à passer dans hurl, refusé ici')]);
+
+/**
+ * Proposition enregistrée que l'application automatique n'a pas pu activer (description manquante d'un parcours nominal,
+ * par exemple) : la réponse le dit, avec ce qui manque et les deux suites possibles.
+ */
+export function notApplied<T extends { proposal: number; validation?: string }>(created: T, reason: string) {
+  const { validation: _v, ...rest } = created;
+  return {
+    ...rest,
+    status: 'pending' as const,
+    notApplied: `Proposition ${created.proposal} enregistrée, non appliquée, session fermée : ${reason}`,
+    pending: {
+      hold: 'description' as const,
+      reason,
+      next: `rouvrez une session et proposez avec intent et steps (un libellé par pas), ou faites valider en déclarant les libellés : ctb validate ${created.proposal} --by "<nom>" --reason "<raison>" --step "1=<libellé>" …`,
+    },
+  };
+}
 
 /** JSON indenté, les listes de nombres sur une ligne ; `dense` : sans indentation. */
 export function replyText(value: unknown, dense = false) {
@@ -233,8 +254,8 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         'Corrigez text puis passez-le à session_propose. Arguments : session, et action, actions ou hurl.',
       inputSchema: {
         session: z.string(),
-        action: action.optional(),
-        actions: z.array(action).optional().describe('Plusieurs actions, exécutées dans l\'ordre jusqu\'au premier refus'),
+        action: actionOrText.optional(),
+        actions: z.array(actionOrText).optional().describe('Plusieurs actions, exécutées dans l\'ordre jusqu\'au premier refus'),
         hurl: z.string().optional().describe('Parcours HTTP en texte Hurl ; dans une session de navigateur, requêtes jouées sous un autre compte déclaré, texte commençant par « # compte : <nom> », la page restant ouverte'),
       },
     },
@@ -302,21 +323,31 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     guarded(async (a: any) => {
       const declared = proposals.concurrencyAtProposal(a);
       const owner = bench.ofSession(a.session, a.project);
+      if (a.restore) {
+        const s = session(owner, a.session);
+        const previous = await one<{ definition: JourneyDefinition }>(owner.pool, 'select definition from journey where project_id = $1 and name = $2', [owner.id, s.journey]);
+        const refused = restoreAtProposal(a.restore, s.steps.map((st) => st.action), previous?.definition ?? null);
+        if (refused) throw new BenchError(refused);
+      }
+      const journeyName = session(owner, a.session).journey;
       const created = await proposals.proposeReference(owner, a.session, a.agent, a.reason, a.hurl, a.unit ?? m?.unit ?? undefined, mission, { nature: a.nature, intent: a.intent, labels: a.steps }, a.forceLoss);
+      // Remise en état déclarée sur une proposition restée en attente : posée seulement à l'activation automatique, la réponse le dit.
+      const held = <T extends object>(reply: T) =>
+        a.restore ? { ...reply, restoreNotSet: `restore ${a.restore} non posée, la proposition n'étant pas appliquée ; après sa validation : ctb restore ${journeyName} --last ${a.restore} --by "<nom>"` } : reply;
       if (!a.proposeOnly && typeof created?.proposal === 'number') {
         const propRow = await one<{ capture_id: number; journey_name: string }>(owner.pool, 'select capture_id, journey_name from proposal where id = $1', [created.proposal]);
         const defectCount = propRow ? await proposals.displayDefectCount(owner.pool, propRow.capture_id) : 0;
         const refused = propRow ? await review.activationRefusal(owner.pool, propRow.capture_id) : null;
-        if (refused) return { ...review.withPending(created, await review.pendingReason(owner.pool, created.proposal, propRow!.capture_id)), notActivated: refused };
+        if (refused) return held({ ...review.withPending(created, await review.pendingReason(owner.pool, created.proposal, propRow!.capture_id)), notActivated: refused });
         if (defectCount === 0) {
           const actor = m?.agent || a.agent;
-          const applied = await review.decide(
-            owner.pool,
-            created.proposal,
-            'validated',
-            actor,
-            a.reason || `Référence appliquée par ${actor}`,
-          );
+          let applied: Awaited<ReturnType<typeof review.decide>>;
+          try {
+            applied = await review.decide(owner.pool, created.proposal, 'validated', actor, a.reason || `Référence appliquée par ${actor}`);
+          } catch (error) {
+            if (!(error instanceof BenchError)) throw error;
+            return held(notApplied(created, error.message));
+          }
           const set = declared && propRow ? await concurrency.applyConcurrency(owner.pool, { id: owner.id, name: owner.name }, propRow.journey_name, declared, actor, 'proposal') : null;
           const restore = a.restore && propRow ? await setRestore(owner.pool, { id: owner.id, name: owner.name }, propRow.journey_name, a.restore, actor) : null;
           return { ...created, status: 'validated', reference: applied.reference, autoApplied: true, ...(set ? { concurrency: set.text } : {}), ...(restore ? { restore: restore.text } : {}) };
@@ -324,7 +355,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       }
       if (typeof created?.proposal !== 'number') return created;
       const capture = await one<{ capture_id: number }>(owner.pool, 'select capture_id from proposal where id = $1', [created.proposal]);
-      return capture ? review.withPending(created, await review.pendingReason(owner.pool, created.proposal, capture.capture_id, Boolean(a.proposeOnly))) : created;
+      return held(capture ? review.withPending(created, await review.pendingReason(owner.pool, created.proposal, capture.capture_id, Boolean(a.proposeOnly))) : created);
     }),
   );
 

@@ -1,7 +1,7 @@
 import type { Project } from './project.ts';
 import { all } from './db.ts';
 import { BenchError, type JourneyDefinition } from './common.ts';
-import { describeAction, kindOf, type Action } from './driver.ts';
+import { describeAction, journeyKind, kindOf, type Action } from './driver.ts';
 import { renderHurl, type HurlEntry } from './hurl.ts';
 
 type Reading = Pick<Project, 'id' | 'pool' | 'contract'>;
@@ -24,7 +24,7 @@ async function activeJourneys(b: Reading) {
 export function journeyText(definition: JourneyDefinition, baseUrl: string): { kind: 'http' | 'browser'; text: string } {
   const actions = definition.actions as Action[];
   // Parcours de navigateur : un pas HTTP sous un autre compte s'y lit sur sa ligne, compte nommé.
-  const http = actions.length > 0 && kindOf(actions[0]) === 'http';
+  const http = actions.length > 0 && journeyKind(actions) === 'http';
   const text = http
     ? actions.map((a) => stepLines(a, baseUrl).join('\n')).join('\n\n') + '\n'
     : actions.map((a, i) => `${i + 1}. ${kindOf(a) === 'http' ? describeAction(a) : stepLines(a, baseUrl).join(' ')}`).join('\n') + '\n';

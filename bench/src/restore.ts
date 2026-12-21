@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { BenchError, insertEvent, type JourneyDefinition } from './common.ts';
+import { describeAction, type Action } from './driver.ts';
 
 /**
  * Remise en état d'un parcours : ses `restore` derniers pas sont toujours joués, même après l'échec d'un pas précédent,
@@ -50,4 +51,28 @@ export async function readRestore(pool: pg.Pool, project: { id: number; name: st
   const { rows: [journey] } = await pool.query<{ definition: JourneyDefinition }>('select definition from journey where project_id = $1 and name = $2', [project.id, name]);
   if (!journey) throw new BenchError(`Parcours inconnu dans ${project.name} : ${name}.`);
   return { journey: name, restore: journey.definition.restore ?? 0, text: restoreText(journey.definition) };
+}
+
+/**
+ * Remise en état déclarée à la proposition (`restore` derniers pas), vérifiée avant d'enregistrer : elle laisse au moins
+ * un pas avant elle, et, quand la référence précédente en avait une, elle joue les mêmes pas qu'elle. Refus avec les
+ * numéros ; null si elle convient.
+ */
+export function restoreAtProposal(restore: number, steps: readonly Action[], previous: Pick<JourneyDefinition, 'actions'> & { restore?: number } | null): string | null {
+  const n = steps.length;
+  if (restore >= n) {
+    return `Remise en état refusée, rien d'enregistré, session ouverte : restore ${restore} sur un parcours de ${n} pas ${restore > n ? 'dépasse ses pas' : 'les prend tous'} ; au moins un pas doit la précéder (restore de 1 à ${n - 1}).`;
+  }
+  const from = previous ? restoreFrom(previous) : null;
+  if (!previous || from === null) return null;
+  const before = (previous.actions as Action[]).slice(from - 1);
+  const now = steps.slice(n - restore);
+  const same = before.length === now.length && before.every((a, i) => JSON.stringify(a) === JSON.stringify(now[i]));
+  if (same) return null;
+  const list = (actions: readonly Action[], first: number) => actions.map((a, i) => `${first + i}. ${describeAction(a)}`).join(' ; ');
+  return (
+    `Remise en état refusée, rien d'enregistré, session ouverte : restore ${restore} vise les pas ${n - restore + 1} à ${n} (${list(now, n - restore + 1)}), ` +
+    `la référence active remet en état par les pas ${from} à ${previous.actions.length} (${list(before, from)}). ` +
+    'Donnez le nombre de derniers pas qui jouent ces mêmes gestes, ou retirez d\'abord l\'ancienne : ctb restore <parcours> --last 0 --by "<nom>".'
+  );
 }

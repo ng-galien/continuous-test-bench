@@ -8,6 +8,7 @@ import { mask, type Measures, type Variables } from './compare.ts';
 import { initScriptsOf, loadRules, type Contract } from './config.ts';
 import { loadSecrets, requestBody } from './http.ts';
 import { parseHurl, toHurl, type HurlEntry } from './hurl.ts';
+import { readUploads, uploadDirOf, type UploadPayload } from './upload.ts';
 
 export function playwrightRuntime(): string {
   return fs.readFileSync(new URL('../bin/browser-projection-runtime.ts', import.meta.url), 'utf8');
@@ -19,8 +20,14 @@ type Capture = { variables: Variables; spec: JourneyDefinition['variables']; acc
 /** Écriture d'un secret au banc : {{ nom }}, espaces admis. */
 export const secretPattern = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
 
-/** Source d'un geste ; `resolver` est `value` pour un pas du parcours, `secret` pour la connexion. */
-export function sourceOfAction(action: BrowserAction, baseUrl: string, resolver: 'value' | 'secret') {
+/** Fichiers déposés par un pas projeté : leur contenu est écrit dans la spécification, qui ne dépend pas du dossier bench/. */
+export const projectedUploadMaxBytes = 2 * 1024 * 1024;
+
+const filesSource = (files: UploadPayload[]) =>
+  '[' + files.map((f) => '{ name: ' + JSON.stringify(f.name) + ', mimeType: ' + JSON.stringify(f.mimeType) + ', buffer: Buffer.from(' + JSON.stringify(f.buffer.toString('base64')) + ", 'base64') }").join(', ') + ']';
+
+/** Source d'un geste ; `resolver` est `value` pour un pas du parcours, `secret` pour la connexion ; `uploads` : fichiers lus d'un pas upload. */
+export function sourceOfAction(action: BrowserAction, baseUrl: string, resolver: 'value' | 'secret', uploads: UploadPayload[] = []) {
   const value = (input: string) => 'runner.' + resolver + '(' + JSON.stringify(input) + ')';
   // Comme au banc : la cible est cherchée dans la page et ses cadres, ou dans le cadre désigné.
   const found = (locator: string, frame: string | number | undefined) =>
@@ -39,7 +46,13 @@ export function sourceOfAction(action: BrowserAction, baseUrl: string, resolver:
   if ('back' in action) return "page.goBack({ waitUntil: 'commit' })";
   if ('forward' in action) return "page.goForward({ waitUntil: 'commit' })";
   if ('revisit' in action) return 'page.goto(runner.visited(' + action.revisit + '))';
-  if ('upload' in action) throw new BenchError('Projection Playwright refusée · dépôt de fichier non projeté');
+  if ('upload' in action) {
+    // Comme au banc : champ de fichier désigné par son étiquette, ou bouton qui ouvre le sélecteur de fichiers.
+    const u = action.upload;
+    if (u.label !== undefined) return found('getByLabel(' + value(u.label) + ', { exact: true })', u.frame) + '.then((target) => target.setInputFiles(' + filesSource(uploads) + '))';
+    return found('getByRole(' + JSON.stringify(u.role ?? '') + ', { name: ' + value(u.name ?? '') + ', exact: true })', u.frame) +
+      ".then(async (target) => { const chooser = page.waitForEvent('filechooser'); await target.click(); await (await chooser).setFiles(" + filesSource(uploads) + '); })';
+  }
   if ('wait' in action) {
     // Attente bornée : chaque critère attendu à part, tous ensemble, au plus maxMs.
     const w = action.wait;
@@ -137,9 +150,19 @@ export async function projectBrowser(
   function stepSource(action: BrowserAction, priorSteps: number) {
     if (!validateAction(action)) fail('Geste navigateur inconnu');
     if ('revisit' in action && action.revisit > priorSteps) fail('Adresse d’un pas précédent indisponible');
-    if ('upload' in action) fail('Dépôt de fichier non projeté');
     for (const [, name] of JSON.stringify(action).matchAll(/\$\{(\w+)\}/g)) if (!Object.hasOwn(spec, name)) fail('Variable inconnue · ' + name);
-    return sourceOfAction(action, contract.baseUrl, 'value');
+    return sourceOfAction(action, contract.baseUrl, 'value', 'upload' in action ? uploadsOf(action.upload.files) : []);
+  }
+  function uploadsOf(files: string[]): UploadPayload[] {
+    let payloads: UploadPayload[] = [];
+    try {
+      payloads = readUploads(uploadDirOf(contract.dir), files);
+    } catch (e) {
+      fail('Dépôt de fichier · ' + (e as Error).message);
+    }
+    const size = payloads.reduce((n, f) => n + f.buffer.length, 0);
+    if (size > projectedUploadMaxBytes) fail('Dépôt de fichier · ' + files.join(', ') + ' : ' + size + ' octets, au plus ' + projectedUploadMaxBytes + ' écrits dans la spécification');
+    return payloads;
   }
   const initScripts = initScriptsOf(contract);
   const commands = definition?.hurl ? hurlLoginCommands(definition.hurl) : login.map((action) => '    await ' + loginSource(action) + ';');

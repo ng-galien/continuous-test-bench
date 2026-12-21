@@ -51,7 +51,7 @@ test('paths et change s excluent', async () => {
 });
 
 import { compactResponse, lineRanges, zoneGroups } from '../src/response.ts';
-import { replyText } from '../src/mcp.ts';
+import { notApplied, replyText } from '../src/mcp.ts';
 
 test('les lignes modifiées se disent en plages', () => {
   assert.equal(lineRanges([6, 7, 8, 9, 10, 12, 13, 51]), '6-10, 12-13, 51');
@@ -135,4 +135,13 @@ test('les écarts dont seule une valeur volatile diffère forment un groupe par 
   assert.equal(grouped.length, 1);
   assert.deepEqual(grouped[0].ids, [1, 2, 3]);
   assert.deepEqual(grouped[0].volatile, ['date-heure']);
+});
+
+test('session_propose : une proposition que l application automatique n active pas le dit, avec ce qui manque et la suite', () => {
+  const reply = notApplied({ proposal: 41, status: 'pending', validation: 'En attente…', steps: ['aller à /'] }, 'Le parcours p est nominal et passe de 4 à 5 pas ; la proposition 41 ne déclare pas de description.');
+  assert.equal(reply.status, 'pending');
+  assert.equal('validation' in reply, false);
+  assert.equal(reply.notApplied, 'Proposition 41 enregistrée, non appliquée, session fermée : Le parcours p est nominal et passe de 4 à 5 pas ; la proposition 41 ne déclare pas de description.');
+  assert.equal(reply.pending.hold, 'description');
+  assert.match(reply.pending.next, /^rouvrez une session et proposez avec intent et steps .* ctb validate 41 --by "<nom>" --reason "<raison>" --step "1=<libellé>"/);
 });

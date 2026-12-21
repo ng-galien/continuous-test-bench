@@ -31,7 +31,7 @@ import {
   runTimeoutMs,
 } from '../src/config.ts';
 import { splitCouple } from '../src/accounts.ts';
-import { resolveJourneyName } from '../src/common.ts';
+import { resolveJourneyName, type JourneyDefinition } from '../src/common.ts';
 import { runByAccount } from '../src/selection.ts';
 import { accountLine } from '../src/account-view.ts';
 import { doctor } from '../src/doctor.ts';
@@ -64,11 +64,11 @@ import { appsNotReady, brokenLine } from '../src/state.ts';
 import { proposalDisplayLines } from '../src/display-defects.ts';
 import { defectRows, lastBrowserRuns, runPeriod, summarizeDefects, summaryText } from '../src/display-summary.ts';
 import { observedLine } from '../src/observed-search.ts';
-import { readRestore, setRestore } from '../src/restore.ts';
+import { readRestore, restoreFrom, setRestore } from '../src/restore.ts';
 import * as relaunch from '../src/relaunch.ts';
 import { awaitBenchBack, NotSent } from '../src/relaunch.ts';
 
-class UsageError extends Error {}
+export class UsageError extends Error {}
 
 const [command, ...rest] = process.argv.slice(2);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -996,16 +996,41 @@ function concurrencyNote(j: any): string {
 }
 
 /** Lit ou pose la concurrence d'un parcours existant : exclusif, groupe d'état nommé ou parallèle. */
-async function concurrencyCommand() {
-  const { values, positionals } = parseArgs({
-    args: rest,
-    allowPositionals: true,
-    options: { project: { type: 'string' }, exclusive: { type: 'boolean' }, group: { type: 'string' }, parallel: { type: 'boolean' }, by: { type: 'string' }, json: { type: 'boolean' } },
-  });
-  const chosen = [values.exclusive, values.group !== undefined, values.parallel].filter(Boolean).length;
-  if (positionals.length !== 1 || chosen > 1 || (chosen === 1 && !values.by)) {
-    throw new UsageError('Usage : ctb concurrency <parcours> [--project <nom>] [--exclusive | --group <nom> | --parallel] [--by "<nom>"] [--json]');
+const concurrencyUsage = 'Usage : ctb concurrency <parcours> [--project <nom>] [--exclusive | --group <nom> | --parallel --by "<nom>"] [--json] ; options dans n\'importe quel ordre';
+
+/** Option refusée par parseArgs, nommée en français ; l'erreur telle quelle sinon. */
+export function argsFault(error: unknown): string {
+  const e = error as { code?: string; message?: string };
+  const option = /'([^']+)'/.exec(e.message ?? '')?.[1];
+  if (e.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') return `Option inconnue : ${option ?? e.message}.`;
+  if (e.code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE') return `Option ${option ?? ''} : valeur attendue ou en trop.`;
+  return e.message ?? String(error);
+}
+
+/** Arguments de ctb concurrency, dans n'importe quel ordre ; une écriture exige --by. */
+export function concurrencyArgs(args: string[]) {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args,
+      allowPositionals: true,
+      options: { project: { type: 'string' }, exclusive: { type: 'boolean' }, group: { type: 'string' }, parallel: { type: 'boolean' }, by: { type: 'string' }, json: { type: 'boolean' } },
+    });
+  } catch (e) {
+    throw new UsageError(`${argsFault(e)} ${concurrencyUsage}`);
   }
+  const { values, positionals } = parsed;
+  const chosen = [values.exclusive, values.group !== undefined, values.parallel].filter(Boolean).length;
+  if (positionals.length !== 1) throw new UsageError(`${positionals.length ? `Un seul parcours, reçu ${positionals.join(', ')}.` : 'Parcours manquant.'} ${concurrencyUsage}`);
+  if (chosen > 1) throw new UsageError(`Une seule de --exclusive, --group, --parallel. ${concurrencyUsage}`);
+  if (chosen === 1 && !values.by?.trim()) throw new UsageError(`--by "<nom>" obligatoire pour changer la concurrence : il nomme qui la change. ${concurrencyUsage}`);
+  return { values, journey: positionals[0]! };
+}
+
+async function concurrencyCommand() {
+  const { values, journey } = concurrencyArgs(rest);
+  const positionals = [journey];
+  const chosen = [values.exclusive, values.group !== undefined, values.parallel].filter(Boolean).length;
   const p0 = values.project ? await pickProject(values.project) : null;
   const name = await withPool((pool) => resolveJourneyName(pool, positionals[0], p0?.id ?? null));
   const p = p0 ?? (await withPool((pool) => one<{ id: number; name: string }>(pool, 'select x.id, x.name from journey j join project x on x.id = j.project_id where j.name = $1', [name])));
@@ -1054,6 +1079,61 @@ async function restoreCommand() {
   const result = await withPool((pool) => (values.last === undefined ? readRestore(pool, p, name) : setRestore(pool, p, name, Number(values.last), values.by!)));
   if (values.json) return print(result);
   console.log(`${name} · ${p.name} · ${result.text}`);
+}
+
+/** Lecture d'un parcours pour ctb journey : description, pas, remise en état, concurrence, dernier rejeu propre. */
+export type JourneyView = {
+  name: string;
+  project: string;
+  title: string | null;
+  reading: description.JourneyReading;
+  restoreFrom: number | null;
+  concurrency: string;
+  lastClean: { run: number; at: string | null } | null;
+};
+
+/** Texte de ctb journey : en tête le parcours et sa description, puis un pas par ligne, la remise en état marquée. */
+export function journeyViewText(v: JourneyView): string[] {
+  return [
+    `${v.name} · ${v.project} · ${v.reading.nature === 'nominal' ? 'parcours nominal' : 'autre parcours'}`,
+    ...(v.reading.intent ?? v.title ? [`  ${v.reading.intent ?? v.title}`] : []),
+    ...v.reading.walkthrough.map((step) =>
+      `  ${step.ordinal}. ${step.label ?? step.action}${step.label ? ` (${step.action})` : step.account ? ` · compte ${step.account}` : ''}${v.restoreFrom !== null && step.ordinal >= v.restoreFrom ? ' · remise en état' : ''}`),
+    `  concurrence : ${v.concurrency}`,
+    `  ${v.lastClean ? `dernier rejeu propre : ${v.lastClean.run}${v.lastClean.at ? `, ${v.lastClean.at}` : ''}` : 'aucun rejeu propre de la référence active'}`,
+  ];
+}
+
+/** Texte de la référence active d'un parcours. */
+async function journeyCommand() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' }, json: { type: 'boolean' } } });
+  if (positionals.length !== 1) throw new UsageError('Usage : ctb journey <parcours[@compte]> [--project <nom>] [--json]');
+  const chosen = values.project ? await pickProject(values.project) : null;
+  const name = await withPool((pool) => resolveJourneyName(pool, positionals[0], chosen?.id ?? null));
+  const p = chosen ?? (await withPool((pool) => one<{ id: number; name: string }>(pool, 'select x.id, x.name from journey j join project x on x.id = j.project_id where j.name = $1', [name])));
+  if (!p) throw new UsageError(`Parcours inconnu : ${name}.`);
+  const view = await withPool(async (pool): Promise<JourneyView> => {
+    const reading = await description.readingOf(pool, p.name, name);
+    if (!reading) throw new UsageError(`Parcours inconnu dans ${p.name} : ${name}.`);
+    const row = await one<{ title: string | null; definition: JourneyDefinition }>(pool, 'select title, definition from journey where id = $1', [reading.id]);
+    const clean = await one<{ id: number; finished_at: Date | null }>(
+      pool,
+      `select r.id, r.finished_at from run r join reference f on f.id = r.reference_id and f.replaced_at is null
+        where r.journey_id = $1 and r.outcome = 'clean' order by r.id desc limit 1`,
+      [reading.id],
+    );
+    return {
+      name,
+      project: p.name,
+      title: row?.title ?? null,
+      reading,
+      restoreFrom: row ? restoreFrom(row.definition) : null,
+      concurrency: (await concurrency.readConcurrency(pool, p, name)).text,
+      lastClean: clean ? { run: clean.id, at: clean.finished_at ? at(clean.finished_at) : null } : null,
+    };
+  });
+  if (values.json) return print(view);
+  for (const line of journeyViewText(view)) console.log(line);
 }
 
 /** Change la description d'un parcours : nature, phrase, libellés ; un --step absent garde le libellé courant. */
@@ -1997,7 +2077,7 @@ async function searchCommand() {
 async function textsCommand() {
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' }, out: { type: 'string' }, json: { type: 'boolean' } } });
   if (positionals.length) throw new UsageError('Usage : ctb texts [--project <nom>] [--out <dossier>] [--json]');
-  const r = await callTool('journey_texts', values.project ? { project: values.project } : {});
+  const r = await callTool('journey_texts', { project: (await pickProject(values.project)).name });
   if (values.json) return print(r);
   if (!values.out) {
     for (const j of r.journeys) process.stdout.write(`# parcours : ${j.journey}\n${j.text}\n`);
@@ -2078,6 +2158,7 @@ ctb perf …                  performance de la base, purge de rétention, maint
 ctb product add <fichier> | remove <nom>
 ctb journeys [--product <nom>] [--project <nom>] [--json]   parcours par unité : nominaux (action de l'utilisateur, pas lisibles), puis autres
 ctb restore <parcours[@compte]> [--project <nom>] [--last <n> --by "<nom>"]   lit ou pose la remise en état : les n derniers pas, toujours joués même après un échec ; --last 0 la retire
+ctb journey <parcours[@compte]> [--project <nom>] [--json]   texte de la référence active : description, pas avec leur libellé, remise en état, concurrence, dernier rejeu propre
 ctb describe <parcours[@compte]> [--project <nom>] --nature nominal|other [--intent "Pour …, l'utilisateur …"] [--step "<n>=<libellé>"]… --by "<nom>"   change la description d'un parcours
 ctb watch [pause | resume] [<projet>] [--minutes <n>] [--by "<nom>"]   suspend les rejeux sur changement le temps d'un diagnostic (reprise automatique, 30 min par défaut, 240 au plus), les reprend, ou dit leur état
 ctb concurrency <parcours> [--project <nom>] [--exclusive | --group <nom> | --parallel] [--by "<nom>"]   lit ou pose la concurrence d'un parcours : exclusif, groupe d'état, parallèle
@@ -2119,7 +2200,7 @@ Un parcours se nomme sans son @compte quand un seul parcours porte ce nom ; sino
 /** Commandes de ctb, celles que l'aiguillage ci-dessous reconnaît. */
 export const commandNames = [
   'accept', 'api', 'app', 'baseline', 'commit', 'concurrency', 'config', 'coverage', 'describe', 'display-check', 'display-rules', 'doctor', 'down', 'feedback-withdraw', 'feedbacks',
-  'follow-up', 'hurl', 'journeys', 'mcp', 'mission', 'perf', 'product', 'project', 'proposal', 'proposals', 'query', 'query-compare', 'reject', 'replay', 'report', 'restart-bench', 'restore', 'retire', 'run', 'screen',
+  'follow-up', 'hurl', 'journey', 'journeys', 'mcp', 'mission', 'perf', 'product', 'project', 'proposal', 'proposals', 'query', 'query-compare', 'reject', 'replay', 'report', 'restart-bench', 'restore', 'retire', 'run', 'screen',
   'search', 'sql', 'state', 'status', 'texts', 'up', 'validate', 'version', 'watch', 'withdraw', 'ws',
 ] as const;
 
@@ -2167,6 +2248,7 @@ if (import.meta.main) {
     else if (command === 'project') await project();
     else if (command === 'product') await productCommand();
     else if (command === 'journeys') await journeysCommand();
+    else if (command === 'journey') await journeyCommand();
     else if (command === 'describe') await describeCommand();
     else if (command === 'concurrency') await concurrencyCommand();
     else if (command === 'restore') await restoreCommand();
@@ -2182,7 +2264,7 @@ if (import.meta.main) {
     else if (command === undefined || command === 'help' || command === '--help') console.log(usage);
     else throw new UsageError(unknownCommandText(command));
   } catch (error) {
-    console.error((error as Error).message);
+    console.error(argsFault(error));
     process.exitCode = 1;
   }
 }

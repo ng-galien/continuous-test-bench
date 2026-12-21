@@ -7,7 +7,7 @@ import type pg from 'pg';
 import { loadProject } from '../src/config.ts';
 import { initProject } from '../src/settings/init.ts';
 import { projectBrowser } from '../src/playwright-projection.ts';
-import { restoreFrom, restoreText, setRestore, stepsToRestore } from '../src/restore.ts';
+import { restoreAtProposal, restoreFrom, restoreText, setRestore, stepsToRestore } from '../src/restore.ts';
 import { restoreLine, restoreState } from '../src/run-reading.ts';
 import { validateJourney } from '../src/common.ts';
 
@@ -68,4 +68,19 @@ test('la projection Playwright joue la remise en état après un échec, puis re
   assert.match(text, /\} catch \(error\) \{\n    failure = error;\n  \}\n  if \(failure === undefined\) \{\n    await runner\.step\(3,/);
   assert.match(text, /\} else \{\n    try \{\n      await runner\.step\(3,[\s\S]*\} catch \{\}\n    throw failure;\n  \}\n\}\);/);
   assert.equal(text.match(/runner\.step\(2,/g)?.length, 1);
+});
+
+test('une remise en état déclarée à la proposition est refusée avec les numéros si elle dépasse les pas ou change de cible', () => {
+  const now = [{ goto: '/a' }, { goto: '/b' }, { click: { role: 'button', name: 'Remettre' } }] as any[];
+  assert.match(restoreAtProposal(3, now, null)!, /restore 3 sur un parcours de 3 pas les prend tous ; au moins un pas doit la précéder \(restore de 1 à 2\)/);
+  assert.match(restoreAtProposal(5, now, null)!, /dépasse ses pas/);
+  assert.equal(restoreAtProposal(1, now, null), null, 'pas de référence précédente');
+  assert.equal(restoreAtProposal(1, now, { actions: [{ goto: '/x' }, { click: { role: 'button', name: 'Remettre' } }], restore: 1 }), null, 'mêmes gestes, autres numéros');
+  assert.equal(restoreAtProposal(1, now, { actions: [{ goto: '/x' }] }), null, 'référence sans remise en état');
+  assert.equal(
+    restoreAtProposal(1, now, { actions, restore: 2 }),
+    'Remise en état refusée, rien d\'enregistré, session ouverte : restore 1 vise les pas 3 à 3 (3. cliquer sur button « Remettre »), ' +
+      'la référence active remet en état par les pas 3 à 4 (3. aller à /c ; 4. aller à /d). ' +
+      'Donnez le nombre de derniers pas qui jouent ces mêmes gestes, ou retirez d\'abord l\'ancienne : ctb restore <parcours> --last 0 --by "<nom>".',
+  );
 });

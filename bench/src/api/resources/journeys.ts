@@ -1,5 +1,5 @@
 import { BenchError } from '../../common.ts';
-import { describeAction, kindOf } from '../../driver.ts';
+import { describeAction, journeyKind, kindOf } from '../../driver.ts';
 import { applyDescription, screenOf, type DescriptionVia } from '../../journey-description.ts';
 import { listJourneys } from '../../readings.ts';
 import { httpStepView, journeyText } from '../../thread.ts';
@@ -284,7 +284,7 @@ export async function readJourneySteps(db: ApiDb, project: string, name: string)
 
   const labels: (string | null)[] = Array.isArray(j.step_labels) ? j.step_labels : [];
   const defActions: any[] = Array.isArray(j.definition?.actions) ? j.definition.actions : [];
-  const kind: 'http' | 'browser' = defActions.length && kindOf(defActions[0]) === 'http' ? 'http' : 'browser';
+  const kind: 'http' | 'browser' = journeyKind(defActions);
 
   const { rows: stepRows } =
     captureId !== null

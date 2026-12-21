@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ajv } from '../src/common.ts';
 import { accountSession, withAccount } from '../src/accounts.ts';
-import { actionSchema, asAccountOf, describeAction, type Action, type Runner } from '../src/driver.ts';
+import { actionSchema, asAccountOf, describeAction, journeyKind, type Action, type Runner } from '../src/driver.ts';
 import { parseHurl } from '../src/hurl.ts';
 import { journeyText } from '../src/journey-search.ts';
 import { stepDrivers } from '../src/replay.ts';
@@ -100,4 +100,14 @@ test('un texte Hurl part sous un compte déclaré nommé en tête : en navigateu
   b.sessions.set('s2', { kind: 'http', account: 'eve', values: {}, steps: [] });
   await assert.rejects(actHurl(b, 's2', unknownVariable('dora')), /variable inconnue \{\{inconnue\}\}/);
   await assert.rejects(actHurl(b, 's2', text('zoe')), /Texte refusé, aucun pas joué : .*zoe/);
+});
+
+test('un parcours de navigateur peut commencer par un pas sous un autre compte : sa sorte est celle de son premier pas propre', () => {
+  const first = [share as Action, { goto: '/play/sudoku' } as Action, { click: { role: 'button', name: 'Suivre' } } as Action];
+  assert.equal(journeyKind(first), 'browser');
+  assert.equal(journeyKind(actions), 'browser');
+  assert.equal(journeyKind([share as Action]), 'http', 'que des pas sous un autre compte : parcours HTTP');
+  const { kind, text } = journeyText({ actions: first } as any, 'http://127.0.0.1:1');
+  assert.equal(kind, 'browser');
+  assert.equal(text.split('\n')[0], '1. Partager en direct (POST /api/live-share) · compte dora');
 });

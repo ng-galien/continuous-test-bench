@@ -6,7 +6,7 @@ import { checkInvariants, compareStep, screenMatches, type Deviation, type Measu
 import { undetailedNote, type StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { actionTimeoutAfterCauseMs } from './browser.ts';
-import { asAccountOf, besidePage, describeAction, kindOf, openRunner, type Action, type Runner } from './driver.ts';
+import { asAccountOf, besidePage, describeAction, journeyKind, kindOf, openRunner, type Action, type Runner } from './driver.ts';
 import { hiddenValues, hideIn, HttpClient, loadSecrets, sensitiveNames, type HttpAction } from './http.ts';
 export { withTimeout } from './common.ts';
 import { keepScreens, saveScreen } from './journey-description.ts';
@@ -241,7 +241,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     const live = b.live.begin({ project: b.name, kind: trigger, journey: journeyName, by: options.by, change: options.change?.id, run: run!.id, total: refSteps.length });
     const initialAbort = options.shouldAbort?.();
     let startError: string | null = null;
-    const kind = kindOf(refSteps[0]?.action);
+    const kind = journeyKind(refSteps.map((r) => r.action));
     const nominal = (journey as { nature?: string }).nature === 'nominal' && kind === 'browser';
     const account = journey.definition.account ?? null;
     let accountState: AccountSession | null = null;
@@ -961,7 +961,8 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   );
   if (!recorded.length) throw new BenchError('Aucun pas enregistré à rejouer.');
   const recordedVars = (await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [captureId]))?.variables ?? {};
-  const accountState = account ? await accountSession(b, account, kindOf(recorded[0].action)) : null;
+  const ownKind = journeyKind(recorded.map((r) => r.action));
+  const accountState = account ? await accountSession(b, account, ownKind) : null;
   const accountVars = accountVariables(accountState, b.contract.baseUrl);
   const values = generateValues(spec);
   const t0 = Date.now();
@@ -969,7 +970,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   const captured = capturedNames(recorded.map((r) => r.action));
   const sensitive = sensitiveNames(recorded.map((r) => r.action), loadSecrets(b.contract));
   const common = recorded.some((r) => kindOf(r.action) === 'http') ? await plumbing(b.pool, b.id) : new Set<string>();
-  const tab = await openRunner(kindOf(recorded[0].action), b.browsers, false, accountState?.cookies, kindOf(recorded[0].action) === 'browser' ? initScriptsOf(b.contract) : []).catch((e: Error) => {
+  const tab = await openRunner(ownKind, b.browsers, false, accountState?.cookies, ownKind === 'browser' ? initScriptsOf(b.contract) : []).catch((e: Error) => {
     b.live.end(live, { outcome: 'error', error: e.message });
     throw e;
   });

@@ -275,17 +275,34 @@ export function session(b: Project, id: string): Session {
   return s;
 }
 
+/** Texte Hurl passé dans action : une chaîne, ou un objet à la seule clé hurl. */
+const looksLikeHurl = (action: unknown) =>
+  typeof action === 'string' || Boolean(action && typeof action === 'object' && Object.keys(action).length === 1 && 'hurl' in action);
+
+/** Exemple d'appel de session_act pour un pas HTTP, sous un compte nommé quand `account` est donné. */
+const httpExample = (session: string, account: string | null, baseUrl: string) =>
+  JSON.stringify({ session, hurl: `${account ? `# compte : ${account}\n` : ''}# Lire le profil\nGET ${baseUrl}/api/…\nHTTP 200` });
+
+/** Refus d'un pas HTTP passé dans action : le champ hurl, la ligne de compte, un exemple. */
+export function httpStepForm(s: Pick<Session, 'id' | 'kind' | 'account'>, baseUrl: string): string {
+  const head = 'Pas refusé, non exécuté : un pas HTTP ne passe pas par action ; il s\'écrit en texte Hurl dans le champ hurl de session_act';
+  return s.kind === 'browser'
+    ? `${head}, la première ligne « # compte : <nom> » nommant le compte déclaré qui joue la requête (celui du parcours compris), la page restant ouverte. Exemple : ${httpExample(s.id, s.account ?? '<nom>', baseUrl)}.`
+    : `${head}. Exemple : ${httpExample(s.id, null, baseUrl)} ; « # compte : <nom> » en première ligne joue les requêtes sous un autre compte déclaré du projet.`;
+}
+
 export async function act(b: Project, sessionId: string, rawAction: unknown, fromHurl = false) {
   const s = session(b, sessionId);
   const kind = kindOf(rawAction);
-  if (kind === 'http' && !fromHurl) {
-    throw new BenchError('Pas refusé, non exécuté : un parcours HTTP s\'écrit en texte Hurl, par session_act {"session": "…", "hurl": "…"}.');
-  }
+  if (!fromHurl && (kind === 'http' || looksLikeHurl(rawAction))) throw new BenchError(httpStepForm(s, b.contract.baseUrl));
   // Pas HTTP sous un compte nommé (`as`) : joué par un client HTTP à part, sous la session de ce compte ; dans un parcours de navigateur, la page reste ouverte.
   const asAccount = kind === 'http' ? asAccountOf(rawAction) : null;
   if (s.kind && s.kind !== kind && !asAccount) {
     throw new BenchError(
-      `Pas refusé : la session enregistre un parcours ${s.kind === 'http' ? 'HTTP' : 'de navigateur'} ; un parcours ne mêle pas pas de navigateur et pas HTTP.`,
+      s.kind === 'http'
+        ? `Pas refusé, non exécuté : la session enregistre un parcours HTTP, dont chaque pas est une requête du texte passé dans hurl, par exemple ${httpExample(s.id, null, b.contract.baseUrl)} ; ` +
+            'un parcours de navigateur s\'enregistre dans une autre session : session_open, puis un premier pas {"goto": "/…"}.'
+        : 'Pas refusé : la session enregistre un parcours de navigateur ; un parcours ne mêle pas pas de navigateur et pas HTTP.',
     );
   }
   if (!fromHurl && !validateAction(rawAction)) {
@@ -311,6 +328,11 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
   else if (!s.tab) {
     s.tab = await openRunner(kind, b.browsers, Boolean(s.headed), acc.session?.cookies, kind === 'browser' ? initScriptsOf(b.contract) : []);
     s.kind = kind;
+    // Parcours de navigateur ouvert par des pas sous un autre compte : leur client passe à côté de la page qui s'ouvre.
+    if (kind === 'browser' && s.aside) {
+      await s.aside.close();
+      s.aside = undefined;
+    }
     s.accountAt = acc.session?.obtainedAt;
     const frames = s.tab.frames();
     if (frames) b.live.attach(s.live!, frames);

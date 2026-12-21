@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { commandNames, unknownCommandText, verticalRows } from '../bin/ctb.ts';
+import { commandNames, concurrencyArgs, journeyViewText, unknownCommandText, verticalRows } from '../bin/ctb.ts';
 
 test('une commande inconnue est nommée, avec les commandes proches', () => {
   assert.equal(unknownCommandText('serch'), "Commande inconnue : serch. Commandes proches : search. ctb sans argument donne l'aide.");
@@ -48,4 +48,34 @@ test('ctb app restart --force dit les rejeux et sessions qu il coupe, avec leur 
     'rejeu coupé par la relance : store-communaute@dora (token-hub, rejeu 12) ; son issue ne compte pas ; reprise : ctb replay store-communaute@dora',
     "session coupée par la relance : s1 (nouveau, agent-a) ; l'application a repris son état de départ",
   ]);
+});
+
+test('ctb journey rend la description, les pas avec leur libellé, la remise en état, la concurrence et le dernier rejeu propre', () => {
+  const reading = { nature: 'nominal' as const, intent: 'Pour noter, Bob met cinq étoiles.', walkthrough: [
+    { ordinal: 1, label: 'Ouvrir', action: 'aller à /', screen: null },
+    { ordinal: 2, label: null, action: 'Partager (POST /api/share)', account: 'dora', screen: null },
+    { ordinal: 3, label: 'Remettre', action: 'cliquer sur button « Remettre »', screen: null },
+  ] };
+  assert.deepEqual(journeyViewText({ name: 'noter@bob', project: 'hub', title: 'Noter', reading, restoreFrom: 3, concurrency: 'groupe notes', lastClean: { run: 12, at: '2026-12-21 20:03:07' } }), [
+    'noter@bob · hub · parcours nominal',
+    '  Pour noter, Bob met cinq étoiles.',
+    '  1. Ouvrir (aller à /)',
+    '  2. Partager (POST /api/share) · compte dora',
+    '  3. Remettre (cliquer sur button « Remettre ») · remise en état',
+    '  concurrence : groupe notes',
+    '  dernier rejeu propre : 12, 2026-12-21 20:03:07',
+  ]);
+  assert.equal(journeyViewText({ name: 'n', project: 'hub', title: 'Titre', reading: { ...reading, nature: 'other', intent: null, walkthrough: [] }, restoreFrom: null, concurrency: 'parallèle', lastClean: null }).at(-1), '  aucun rejeu propre de la référence active');
+  assert.ok(commandNames.includes('journey'));
+});
+
+test('ctb concurrency : options dans n importe quel ordre, --by obligatoire pour écrire, option inconnue nommée', () => {
+  const a = concurrencyArgs(['--by', 'eve', '--group', 'notes', 'noter@bob', '--project', 'hub']);
+  assert.deepEqual([a.journey, a.values.group, a.values.by, a.values.project], ['noter@bob', 'notes', 'eve', 'hub']);
+  assert.equal(concurrencyArgs(['--json', 'noter@bob']).journey, 'noter@bob');
+  assert.throws(() => concurrencyArgs(['noter@bob', '--exclusive']), /^Error: --by "<nom>" obligatoire pour changer la concurrence/);
+  assert.throws(() => concurrencyArgs(['noter@bob', '--exclusive', '--by', ' ']), /--by "<nom>" obligatoire/);
+  assert.throws(() => concurrencyArgs(['noter@bob', '--groupe', 'notes']), /^Error: Option inconnue : --groupe\. Usage : ctb concurrency/);
+  assert.throws(() => concurrencyArgs(['--exclusive', '--parallel', 'x', '--by', 'e']), /Une seule de --exclusive, --group, --parallel/);
+  assert.throws(() => concurrencyArgs(['--by', 'e']), /Parcours manquant/);
 });

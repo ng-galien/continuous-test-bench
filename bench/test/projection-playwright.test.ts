@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test';
 import type pg from 'pg';
 import { browserProjection } from '../bin/browser-projection-runtime.ts';
 import { loadProject, type ContractFile } from '../src/config.ts';
-import { projectBrowser } from '../src/playwright-projection.ts';
+import { projectBrowser, sourceOfAction } from '../src/playwright-projection.ts';
 
 function contract(t: TestContext, login: unknown[]) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-playwright-'));
@@ -224,4 +224,30 @@ test('un compte Hurl avec secret non déclaré refuse la projection en le nomman
 test('un compte sans connexion navigateur ni Hurl reste refusé', async (t) => {
   const proj = contractWithAccounts(t, { nav: { token: '{{mot_de_passe}}' } });
   await assert.rejects(projectBrowser(database([{ goto: '/notes' }]), { name: 'voir@nav', reference: 1 }, proj), /Compte sans connexion navigateur/);
+});
+
+test('un pas upload est projeté : setInputFiles sur le champ nommé, ou setFiles sur le sélecteur ouvert par le bouton, contenu écrit dans la spécification', async (t) => {
+  const project = contract(t, login);
+  fs.mkdirSync(path.join(project.dir, 'bench/fixtures'));
+  fs.writeFileSync(path.join(project.dir, 'bench/fixtures/photo.png'), 'PNG!');
+  const byLabel = { upload: { files: ['fixtures/photo.png'], label: 'Upload images' } };
+  const byButton = { upload: { files: ['fixtures/photo.png'], role: 'button', name: 'Importer' } };
+  const projected = await projectBrowser(database([{ goto: '/notes' }, byLabel, byButton]), { name: 'voir@nav', reference: 1 }, project);
+  assert.match(projected.text, /getByLabel\(runner\.value\("Upload images"\), \{ exact: true \}\)\)\.then\(\(target\) => target\.setInputFiles\(\[\{ name: "photo\.png", mimeType: "image\/png", buffer: Buffer\.from\("UE5HIQ==", 'base64'\) \}\]\)\)/);
+  assert.match(projected.text, /waitForEvent\('filechooser'\); await target\.click\(\); await \(await chooser\)\.setFiles\(/);
+
+  // Le geste projeté, joué sur une page simulée : fichier posé dans le champ, ou dans le sélecteur ouvert par le clic.
+  const files = [{ name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from('PNG!') }];
+  const seen: unknown[] = [];
+  const target = { setInputFiles: async (f: unknown) => seen.push(['input', f]), click: async () => seen.push('click') };
+  const root = { getByLabel: () => target, getByRole: () => target };
+  const page = { waitForEvent: async () => ({ setFiles: async (f: unknown) => seen.push(['chooser', f]) }) };
+  const runner = { value: (x: string) => x, inFrames: async (_p: unknown, find: (r: typeof root) => unknown) => find(root) };
+  const run = (action: unknown) => new Function('page', 'runner', 'return ' + sourceOfAction(action as never, 'http://h', 'value', files))(page, runner);
+  await run(byLabel);
+  await run(byButton);
+  assert.deepEqual(seen, [['input', files], 'click', ['chooser', files]]);
+
+  const missing = { upload: { files: ['fixtures/absent.png'], label: 'Upload images' } };
+  await assert.rejects(projectBrowser(database([{ goto: '/notes' }, missing]), { name: 'voir@nav', reference: 1 }, project), /Dépôt de fichier · fichier bench\/fixtures\/absent\.png absent/);
 });
