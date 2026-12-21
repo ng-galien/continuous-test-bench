@@ -155,3 +155,71 @@ test('le runtime projeté échoue après le délai d’attente sans exposer le c
     },
   );
 });
+
+function contractWithAccounts(t: TestContext, accounts: Record<string, unknown>, files: Record<string, string> = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-playwright-hurl-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const spec: ContractFile = {
+    name: 'fixture',
+    baseUrl: 'http://127.0.0.1:8888',
+    health: '/health',
+    start: { cwd: '.', command: ['node', '--inspect=127.0.0.1:9229', 'server.js'], env: {} },
+    traces: { protocol: 'otlp-http-json', propagation: 'w3c-traceparent' },
+    coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9229' } },
+    sources: [{ dir: '.', side: 'server', exclude: ['bench'] }],
+    rules: 'bench/rules.json',
+    invariants: 'bench/invariants.json',
+    secrets: 'bench/secrets.json',
+    accounts: 'bench/accounts.json',
+  };
+  fs.mkdirSync(path.join(dir, 'bench'));
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content);
+  }
+  fs.writeFileSync(path.join(dir, 'bench/contract.json'), JSON.stringify(spec));
+  fs.writeFileSync(path.join(dir, 'bench/rules.json'), JSON.stringify({ version: 1, volatile: [], budgets: { requests: { ratio: 0, absolute: 0 }, latencyMs: { ratio: 0, absolute: 0 }, pageHeight: { ratio: 0, absolute: 0 } } }));
+  fs.writeFileSync(path.join(dir, 'bench/invariants.json'), JSON.stringify({ version: 1, consoleErrors: { max: 0 }, failedRequests: { minStatus: 400 }, requestsPerStep: { max: 50 }, latencyPerStepMs: { max: 5000 } }));
+  fs.writeFileSync(path.join(dir, 'bench/secrets.json'), JSON.stringify({ mot_de_passe: 'valeur-secrete' }));
+  fs.writeFileSync(path.join(dir, 'bench/accounts.json'), JSON.stringify(accounts));
+  fs.writeFileSync(path.join(dir, 'server.js'), '');
+  return loadProject(dir);
+}
+
+test('un compte Hurl est projeté dans runner.login via page.request.fetch sans exposer le secret', async (t) => {
+  const hurl = [
+    '# Connexion',
+    'POST http://127.0.0.1:8888/login',
+    'Content-Type: application/json',
+    '{"password":"{{ mot_de_passe }}"}',
+    'HTTP 200',
+    '',
+  ].join('\n');
+  const proj = contractWithAccounts(t, { nav: { hurl: 'bench/accounts/nav.hurl' } }, { 'bench/accounts/nav.hurl': hurl });
+  const projected = await projectBrowser(database([{ goto: '/notes' }]), { name: 'voir@nav', reference: 1 }, proj);
+  assert.deepEqual(projected.secrets, ['mot_de_passe']);
+  assert.match(projected.text, /await runner\.login\(async \(page\) => \{/);
+  assert.match(projected.text, /page\.request\.fetch\(/);
+  assert.match(projected.text, /status\(\) !== 200/);
+  assert.match(projected.text, /runner\.secret\("\{\\"password\\":\\"\{\{mot_de_passe\}\}\\"\}"\)/);
+  assert.doesNotMatch(projected.text, /valeur-secrete/);
+});
+
+test('un compte Hurl avec secret non déclaré refuse la projection en le nommant', async (t) => {
+  const hurl = [
+    '# Connexion',
+    'POST http://127.0.0.1:8888/login',
+    'Content-Type: application/json',
+    '{"password":"{{inconnu}}"}',
+    'HTTP 200',
+    '',
+  ].join('\n');
+  const proj = contractWithAccounts(t, { nav: { hurl: 'bench/accounts/nav.hurl' } }, { 'bench/accounts/nav.hurl': hurl });
+  await assert.rejects(projectBrowser(database([{ goto: '/notes' }]), { name: 'voir@nav', reference: 1 }, proj), /Secret non déclaré · inconnu/);
+});
+
+test('un compte sans connexion navigateur ni Hurl reste refusé', async (t) => {
+  const proj = contractWithAccounts(t, { nav: { token: '{{mot_de_passe}}' } });
+  await assert.rejects(projectBrowser(database([{ goto: '/notes' }]), { name: 'voir@nav', reference: 1 }, proj), /Compte sans connexion navigateur/);
+});

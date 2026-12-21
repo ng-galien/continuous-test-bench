@@ -1,11 +1,13 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import type pg from 'pg';
 import { loadAccounts } from './accounts.ts';
 import type { BrowserAction } from './browser.ts';
 import { BenchError, validateAction, type JourneyDefinition } from './common.ts';
 import { mask, type Measures, type Variables } from './compare.ts';
 import { loadRules, type Contract } from './config.ts';
-import { loadSecrets } from './http.ts';
+import { loadSecrets, requestBody } from './http.ts';
+import { parseHurl, toHurl, type HurlEntry } from './hurl.ts';
 
 export function playwrightRuntime(): string {
   return fs.readFileSync(new URL('../bin/browser-projection-runtime.ts', import.meta.url), 'utf8');
@@ -50,12 +52,55 @@ export async function projectBrowser(
   if (!capture || !steps.length) fail('Référence sans enregistrement');
   const { spec, variables, account } = capture;
   const definition = account ? loadAccounts({ contract })[account] : undefined;
-  if (account && (!definition || (!definition.browser && Object.keys(definition).length))) fail('Compte sans connexion navigateur');
+  if (account && (!definition || (!definition.browser && !definition.hurl && Object.keys(definition).length))) fail('Compte sans connexion navigateur');
   const login = definition?.browser ?? [];
   const rules = loadRules(contract);
   const normalized = (value: string, measure: string) => mask(value, measure, rules, variables).masked;
   const declared = loadSecrets(contract);
   const secrets = new Set<string>();
+  function hurlSecret(input: string) {
+    const text = toHurl(input);
+    for (const [, name] of text.matchAll(secretPattern)) {
+      if (!Object.hasOwn(declared, name)) fail('Secret non déclaré · ' + name);
+      secrets.add(name);
+    }
+    return 'runner.secret(' + JSON.stringify(text) + ')';
+  }
+  function hurlLoginCommands(file: string) {
+    const entries: HurlEntry[] = parseHurl(fs.readFileSync(path.join(contract.dir, file), 'utf8'), contract.baseUrl, true);
+    return entries.map((entry) => {
+      if (entry.capture && Object.keys(entry.capture).length) fail('Connexion Hurl avec capture non représentable');
+      const urlExpr = /^https?:/.test(entry.request.path)
+        ? hurlSecret(entry.request.path)
+        : JSON.stringify(contract.baseUrl) + ' + ' + hurlSecret(entry.request.path);
+      const headers: [string, string][] = Object.entries(entry.request.headers ?? {}).map(([key, value]) => [key, hurlSecret(value)]);
+      const { body, type } = requestBody(entry.request);
+      if (!entry.request.form && type && !headers.some(([key]) => key.toLowerCase() === 'content-type')) {
+        headers.push(['content-type', JSON.stringify(type)]);
+      }
+      if (entry.request.cookies && Object.keys(entry.request.cookies).length) {
+        const cookieExpr = Object.entries(entry.request.cookies)
+          .map(([key, value]) => JSON.stringify(key + '=') + ' + ' + hurlSecret(value))
+          .join(" + '; ' + ");
+        const existing = headers.findIndex(([key]) => key.toLowerCase() === 'cookie');
+        if (existing >= 0) headers[existing] = [headers[existing][0], headers[existing][1] + " + '; ' + " + cookieExpr];
+        else headers.push(['cookie', cookieExpr]);
+      }
+      const opts: string[] = ['method: ' + JSON.stringify(entry.request.method), 'maxRedirects: 0'];
+      if (headers.length) opts.push('headers: { ' + headers.map(([key, value]) => JSON.stringify(key) + ': ' + value).join(', ') + ' }');
+      if (entry.request.form) {
+        const form = Object.entries(entry.request.form).map(([key, value]) => JSON.stringify(key) + ': ' + hurlSecret(value));
+        opts.push('form: { ' + form.join(', ') + ' }');
+      } else if (body !== undefined) {
+        opts.push('data: ' + hurlSecret(body));
+      }
+      const call = 'page.request.fetch(' + urlExpr + ', { ' + opts.join(', ') + ' })';
+      if (entry.status !== undefined) {
+        return '    if ((await ' + call + ').status() !== ' + entry.status + ") throw new Error('Connexion refusée');";
+      }
+      return '    await ' + call + ';';
+    });
+  }
   function loginSource(action: BrowserAction) {
     if (!validateAction(action)) fail('Geste navigateur inconnu');
     if ('revisit' in action) fail('Adresse d’un pas précédent indisponible');
@@ -71,7 +116,7 @@ export async function projectBrowser(
     for (const [, name] of JSON.stringify(action).matchAll(/\$\{(\w+)\}/g)) if (!Object.hasOwn(spec, name)) fail('Variable inconnue · ' + name);
     return sourceOfAction(action, contract.baseUrl, 'value');
   }
-  const commands = login.map((action) => '    await ' + loginSource(action) + ';');
+  const commands = definition?.hurl ? hurlLoginCommands(definition.hurl) : login.map((action) => '    await ' + loginSource(action) + ';');
   const content = [
     '// Généré par le banc. Ne pas modifier à la main.',
     '',
