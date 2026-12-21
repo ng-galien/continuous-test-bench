@@ -1,3 +1,4 @@
+import { draining, restartFile } from './drain.ts';
 import crypto from 'node:crypto';
 import { filterTargets, parseTargets } from './targets.ts';
 import { checkInvariants, lineChanges, type Deviation, type Variables } from './compare.ts';
@@ -181,6 +182,8 @@ export type OpenSessionInput = { journey: string; agent: string; title?: string;
 /** Ouvre une session d'enregistrement, dans les plafonds de sessions du banc et de la mission. */
 export async function openSession(b: Project, input: OpenSessionInput) {
   if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
+  if (draining(restartFile()) || draining())
+    throw new BenchError("Relance du banc annoncée : aucune session ne s'ouvre avant elle, pour qu'aucun enregistrement ne soit coupé ; rejeux et lectures restent ouverts, ctb status dit quand le banc est revenu.");
   const release = await checkSessionOpen(b.shared, input.agent, input.mission ?? null);
   try {
     return await openWithinCaps(b, input);
@@ -764,7 +767,7 @@ async function actHurlAs(b: Project, s: Session, sessionId: string, text: string
 }
 
 /** Texte Hurl des pas HTTP de la session. */
-export const sessionText = (b: Project, s: Session) => renderHurl(s.steps.map((st) => st.action as HttpAction), b.contract.baseUrl, s.account);
+export const sessionText = (b: Project, s: Session) => renderHurl(s.steps.filter((st) => kindOf(st.action) === 'http').map((st) => st.action as HttpAction), b.contract.baseUrl, s.account);
 
 /**
  * Parcours HTTP en texte Hurl : les entrées sont jouées dans l'ordre et ajoutées à la session, puis toute la session

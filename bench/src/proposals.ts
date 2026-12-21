@@ -596,7 +596,8 @@ export async function proposalView(b: Project, id: number, allElements = false) 
     ...(origins ? { byOrigin: origins } : {}),
     ...(proposal.run_id ? { deviations: deviations.map((e) => (e.ids.length && e.ids.every((x: number) => foreignIds.has(x)) ? { foreign: true, ...e } : e)) } : baseRef ? { againstReference: { reference: base.reference, deviationCount: computedCount, deviations } } : {}),
     ignoredAtReplay: [...ignored.values()].map((e) => ({ rule: e.rule, count: e.count, steps: [...e.steps], example: e.example })),
-    ...(rows.some((r) => (r.measures as Measures).http)
+    // Texte Hurl : parcours HTTP seulement ; un parcours de navigateur aux pas HTTP sous un compte (as) n'en a pas.
+    ...(rows.length && rows.every((r) => kindOf(r.action) === 'http') && rows.some((r) => (r.measures as Measures).http)
       ? (() => {
           const text = journeyText(rows.map((r) => ({ action: r.action, measures: r.measures })), b.contract.baseUrl, variables, Object.keys(proposal.definition?.variables ?? {}), b.rules, proposal.definition?.account);
           const flaws = textCheck(text, b.contract.baseUrl, rows, variables);

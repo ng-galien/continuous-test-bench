@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { servedStamp } from './build-stamp.ts';
-import { benchConfig, configFault, limits, listen, otlpListen, packageDir, perfSampleMs, ports, runDir, stateDir, version } from './config.ts';
+import { benchConfig, configFault, limits, runTimeoutMs, listen, otlpListen, packageDir, perfSampleMs, ports, runDir, stateDir, version } from './config.ts';
 import { fileURLToPath } from 'node:url';
 import { connect, expectedSchema, listMigrations, migrate, schemaVersion } from './db.ts';
 import { Bench } from './engine.ts';
@@ -91,9 +91,9 @@ async function stop() {
   if (stopping) return;
   stopping = true;
   const timer = setTimeout(() => {
-    console.error(`arrêt du banc non terminé en ${limits.stopTimeoutMs} ms : sortie forcée`);
+    console.error(`arrêt du banc non terminé en ${limits.stopTimeoutMs + runTimeoutMs()} ms : sortie forcée`);
     process.exit(1);
-  }, limits.stopTimeoutMs);
+  }, limits.stopTimeoutMs + runTimeoutMs());
   timer.unref();
   clearInterval(monitor);
   retention.stop();

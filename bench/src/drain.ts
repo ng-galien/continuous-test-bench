@@ -11,6 +11,12 @@ const drainFile = () => path.join(runDir, 'bench-drain.json');
 /** Relance d'une application annoncée par `ctb app restart` : seuls les rejeux de ce projet attendent. */
 export const appDrainFile = (project: string) => path.join(runDir, `app-drain-${project}.json`);
 
+/**
+ * Relance du banc annoncée, première phase : les sessions d'enregistrement ouvertes finissent, aucune nouvelle ne
+ * s'ouvre ; les rejeux continuent.
+ */
+export const restartFile = () => path.join(runDir, 'bench-restart.json');
+
 export function startDrain(pid = process.pid, file = drainFile()): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify({ pid, at: new Date().toISOString() }));

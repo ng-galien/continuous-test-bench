@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import type pg from 'pg';
-import { createRulesLoader, fileOf, limits, loadInvariants, loadProject, type Contract } from './config.ts';
+import { createRulesLoader, fileOf, limits, loadInvariants, loadProject, runTimeoutMs, type Contract } from './config.ts';
 import { originalSourceOf } from './baseline-sources.ts';
 import { hashOf, listSources, sourceDirOf, urlToSource } from './sources.ts';
 import type { ServerLoaded, V8Function } from './coverage.ts';
@@ -310,8 +310,11 @@ export class Bench {
   }
 }
 
-/** Attente, à l'arrêt, des rejeux qui s'arrêtent avant leur pas suivant et jouent leur remise en état. */
-export const stopGraceMs = () => Math.max(0, limits.stopTimeoutMs - 3000);
+/**
+ * Attente, à l'arrêt, des rejeux qui s'arrêtent avant leur pas suivant et jouent leur remise en état : le pas en cours,
+ * puis la remise en état, bornée comme un rejeu.
+ */
+export const stopGraceMs = () => Math.max(0, limits.stopTimeoutMs - 3000) + runTimeoutMs();
 
 export async function shutdownProject(p: Project, graceMs = stopGraceMs()): Promise<void> {
   p.stopping = 'banc arrêté pendant le rejeu';

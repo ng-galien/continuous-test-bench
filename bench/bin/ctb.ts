@@ -28,6 +28,7 @@ import {
   stateDir,
   version,
   type Contract,
+  runTimeoutMs,
 } from '../src/config.ts';
 import { splitCouple } from '../src/accounts.ts';
 import { resolveJourneyName } from '../src/common.ts';
@@ -41,7 +42,7 @@ import { zodFaults } from '../src/settings/versions.ts';
 import { readSecrets } from '../src/settings/secrets.ts';
 import { rulesInForce, rulesText } from '../src/display/config.ts';
 import { compareQueries, compareText } from '../src/query-compare.ts';
-import { appDrainFile, endDrain, startDrain } from '../src/drain.ts';
+import { appDrainFile, endDrain, restartFile, startDrain } from '../src/drain.ts';
 import { stampLines, stampOf, type BuildStamp } from '../src/build-stamp.ts';
 import { asAccountOf } from '../src/driver.ts';
 import { appPrint, holderPrint, holderRun, holderRunName, type HolderRun } from '../src/holder-run.ts';
@@ -170,13 +171,15 @@ async function launchBench(env: Record<string, string>) {
 
 async function stopProcess(name: string) {
   const pid = alive(name);
+  // Le banc arrête ses rejeux au pas suivant et joue leur remise en état avant de sortir : il dispose de ce délai en plus.
+  const allowedMs = limits.stopTimeoutMs + (name === 'bench' ? runTimeoutMs() : 0);
   if (pid) {
     try {
       process.kill(-pid, 'SIGTERM');
     } catch {
       process.kill(pid, 'SIGTERM');
     }
-    const deadline = Date.now() + limits.stopTimeoutMs + 2000;
+    const deadline = Date.now() + allowedMs + 2000;
     while (alive(name) && Date.now() < deadline) await sleep(100);
     if (alive(name)) {
       try {
@@ -187,7 +190,7 @@ async function stopProcess(name: string) {
         } catch {}
       }
       for (let i = 0; i < 20 && alive(name); i++) await sleep(100);
-      console.error(`${name} (processus ${pid}) arrêté de force : pas d'arrêt en ${limits.stopTimeoutMs + 2000} ms`);
+      console.error(`${name} (processus ${pid}) arrêté de force : pas d'arrêt en ${allowedMs + 2000} ms`);
     }
   }
   fs.rmSync(pidFile(name), { force: true });
@@ -537,12 +540,20 @@ async function restartBench() {
   if (!clusterRunning()) throw new UsageError('la base est arrêtée : ctb up démarre tout');
   const { values } = parseArgs({ args: rest, options: { force: { type: 'boolean' } } });
   const idleMs = limits.sessionIdleMs;
-  // Relance annoncée : aucun nouveau rejeu ne démarre ; les rejeux en cours finissent, remise en état comprise.
-  startDrain();
+  const force = Boolean(values.force);
+  // Première phase : les sessions ouvertes finissent, aucune ne s'ouvre ; les rejeux des agents continuent.
+  startDrain(process.pid, restartFile());
   try {
-    await restartBenchDrained(Boolean(values.force), idleMs);
+    if (!force && alive('bench')) await waitIdle('relance', idleMs, null, 'sessions');
+    // Seconde phase : aucun nouveau rejeu ne démarre ; ceux en cours finissent, remise en état comprise.
+    startDrain();
+    try {
+      await restartBenchDrained(force, idleMs);
+    } finally {
+      endDrain();
+    }
   } finally {
-    endDrain();
+    endDrain(restartFile());
   }
 }
 
@@ -568,12 +579,14 @@ async function busyWork(pool: ReturnType<typeof connect>, idleMs: number, projec
 }
 
 /** Attend la fin des sessions et rejeux en cours (d'un projet, ou de tout le banc), en disant ce qu'il attend. */
-async function waitIdle(what: string, idleMs: number, project: string | null) {
+async function waitIdle(what: string, idleMs: number, project: string | null, only: 'sessions' | 'runs' | 'both' = 'both') {
   const pool = connect('bench_reader', 1);
   try {
     let said = '';
     for (;;) {
-      const { open, runs } = await busyWork(pool, idleMs, project);
+      const busy = await busyWork(pool, idleMs, project);
+      const open = only === 'runs' ? [] : busy.open;
+      const runs = only === 'sessions' ? [] : busy.runs;
       if (!open.length && !runs.length) break;
       const line = restartWaitLine(open, runs);
       if (line !== said) console.log(`${what} en attente de la fin des ${line} ; --force relance sans attendre`);
@@ -586,7 +599,7 @@ async function waitIdle(what: string, idleMs: number, project: string | null) {
 }
 
 async function restartBenchDrained(force: boolean, idleMs: number) {
-  if (!force && alive('bench')) await waitIdle('relance', idleMs, null);
+  if (!force && alive('bench')) await waitIdle('relance', idleMs, null, 'runs');
   const t0 = Date.now();
   const stoppedAt = new Date();
   const before = alive('bench');
@@ -1874,14 +1887,15 @@ async function runCommand() {
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
-    options: { json: { type: 'boolean' }, all: { type: 'boolean' }, trace: { type: 'boolean' }, screen: { type: 'string' }, out: { type: 'string' } },
+    options: { json: { type: 'boolean' }, all: { type: 'boolean' }, trace: { type: 'boolean' }, screen: { type: 'string' }, out: { type: 'string' }, width: { type: 'string' } },
   });
-  if (positionals.length !== 1 || !/^\d+$/.test(positionals[0])) throw new UsageError('Usage : ctb run <rejeu> [--json] [--all] [--trace] | ctb run <rejeu> --screen <pas> [--out <fichier>]');
-  if (values.out !== undefined && values.screen === undefined) throw new UsageError('--out va avec --screen <pas>.');
+  if (positionals.length !== 1 || !/^\d+$/.test(positionals[0])) throw new UsageError('Usage : ctb run <rejeu> [--json] [--all] [--trace] | ctb run <rejeu> --screen <pas> [--width <px>] [--out <fichier>]');
+  if ((values.out !== undefined || values.width !== undefined) && values.screen === undefined) throw new UsageError('--out et --width vont avec --screen <pas>.');
+  if (values.width !== undefined && !/^\d+$/.test(values.width)) throw new UsageError(`--width <px> : largeur en pixels attendue, reçu ${values.width}.`);
   if (values.screen !== undefined) {
     if (!/^\d+$/.test(values.screen)) throw new UsageError(`--screen <pas> : numéro de pas attendu, reçu ${values.screen}.`);
-    const shot = await withReader((db) => description.runScreen(db, Number(positionals[0]), Number(values.screen)).catch((e: Error) => Promise.reject(new UsageError(e.message))));
-    const file = path.resolve(values.out ?? path.join(os.tmpdir(), `ctb-rejeu-${shot.run}-pas-${shot.step}.jpg`));
+    const shot = await withReader((db) => description.runScreen(db, Number(positionals[0]), Number(values.screen), values.width === undefined ? undefined : Number(values.width)).catch((e: Error) => Promise.reject(new UsageError(e.message))));
+    const file = path.resolve(values.out ?? path.join(os.tmpdir(), `ctb-rejeu-${shot.run}-pas-${shot.step}${values.width ? `-${values.width}px` : ''}.jpg`));
     fs.writeFileSync(file, shot.jpeg);
     const { jpeg: _jpeg, ...facts } = shot;
     if (values.json) return print({ ...facts, file });
@@ -2073,7 +2087,7 @@ ctb replay --product <produit> [--json]   rejoue chaque parcours à référence 
 ctb commit <projet | produit> <commit> [--json]   ce que le banc sait de l'état que livre ce commit ; lecture seule
 ctb state <projet> [état [autre état]] [--json]   état courant, fichiers d'un état, ou fichiers qui diffèrent entre deux états
 ctb app restart <projet> [--force]   relit le contrat, annonce la relance, attend les rejeux et sessions du projet (sauf --force), relance l'application lancée par le banc et attend qu'elle réponde
-ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend la fin des sessions d'enregistrement actives (action depuis moins de 5 min) et des rejeux en cours, sans en laisser démarrer, sauf --force ; une application mesurée dès son démarrage reste en marche quand son porteur de mesure tient sa session
+ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend d'abord la fin des sessions d'enregistrement actives (action depuis moins de 5 min) sans en laisser s'ouvrir, les rejeux continuant, puis la fin des rejeux en cours sans en laisser démarrer, sauf --force ; un rejeu coupé joue sa remise en état avant l'arrêt du banc ; une application mesurée dès son démarrage reste en marche quand son porteur de mesure tient sa session
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
 ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>]
 ctb validate <id> --by "<nom>" --reason "<raison>" [--nature nominal|other] [--intent "…"] [--step "<n>=<libellé>"]…
@@ -2092,7 +2106,7 @@ ctb hurl [<parcours[@compte]>] --check <fichier.hurl | -> [--project <nom>] [--v
 ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--title <titre>] [--vars '<json>'] [--nature nominal|other] [--intent "…"] [--exclusive | --group <nom>] [--restore <n>] [--by <acteur>] [--reason "..."] [--propose-only]   injecte et active un parcours Hurl en 1 étape ; --unit : unité d'un nouveau parcours
 ctb accept <run_id...> [--journey <parcours...>] [--project <nom>] --by "<acteur>" --reason "<raison>"   accepte en lot les runs en écart sans défaut d'affichage
 ctb run <rejeu> [--json] [--all]   détail d'un rejeu : pas, échec et son arbre, écarts par pas, temps de mesure d'affichage, défauts d'affichage (trois éléments par groupe, tous avec --all ou --json)
-ctb run <rejeu> --screen <pas> [--out <fichier>] [--json]   écrit l'écran du pas (JPEG) et affiche son chemin ; le banc garde les écrans du dernier rejeu propre
+ctb run <rejeu> --screen <pas> [--width <px>] [--out <fichier>] [--json]   écrit l'écran du pas (JPEG) et affiche son chemin ; le banc garde les écrans du dernier rejeu propre ; --width : image de la mesure d'affichage à cette largeur, gardée aux largeurs en défaut
 ctb coverage [<fichier>] [--project <nom>] [--lines <n | a-b>] [--json]   sans fichier : résumé du projet ; avec : lignes non couvertes par fonction ; --lines : parcours qui les exécutent
 ctb search "<texte>" [--project <nom>] [--json]   lignes des pas des parcours actifs qui contiennent le texte, puis valeurs observées par les dernières exécutions (variables, arbre, textes, HTTP) : parcours, rejeu, pas
 ctb texts [--project <nom>] [--out <dossier>] [--json]   texte de tous les parcours actifs ; --out : un fichier par parcours
