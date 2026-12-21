@@ -136,6 +136,9 @@ a.sy-kpi:hover { border-color: var(--line-strong); background: var(--surface-2);
   .sy-run .sy-tiles { max-width: 440px; }
 }
 .sy-line.amber .sy-n, .sy-line.amber .sy-ico, .sy-kpi-val.amber { color: #b45309; }
+@media (prefers-color-scheme: dark) {
+  .sy-line.amber .sy-n, .sy-line.amber .sy-ico, .sy-kpi-val.amber { color: #fbbf24; }
+}
 @container content (max-width: 920px) {
   .sy-change { flex-wrap: wrap; white-space: normal; row-gap: 4px; padding: 6px 12px; }
   .sy-cdevs { flex-basis: 100%; order: 6; overflow: visible; flex-wrap: wrap; }

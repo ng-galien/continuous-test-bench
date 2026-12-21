@@ -493,9 +493,11 @@ tr.click[data-source] td:first-child { color: var(--blue); }
 .source { scroll-margin-top: 96px; }
 .btn.sm { padding: 2px 9px; font-size: 12px; }
 #diff-pos { color: var(--ink); min-width: 120px; }
+.ex-toggle[aria-expanded='true'] { color: var(--blue); }
 .crumbs { display: flex; align-items: center; min-width: 0; flex: 0 1 auto; overflow: hidden; white-space: nowrap; font-size: 12.5px; }
 
 .ex { position: absolute; inset: 0; display: flex; flex-direction: column; container-type: inline-size; container-name: ex; }
+.ex-seg button { padding: 3px 8px; font-size: 12px; white-space: nowrap; }
 .icon-btn.sm { width: 26px; height: 26px; }
 .icon-btn.sm svg { width: 15px; height: 15px; stroke-width: 1.5; }
 .ex-row {
@@ -516,6 +518,9 @@ tr.click[data-source] td:first-child { color: var(--blue); }
 .ex-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
 .ex-row:not(.res) .ex-name { flex: 1 1 auto; }
 .ex-name b, .ex-dir b { color: var(--blue); font-weight: 600; }
+@container ex (max-width: 230px) {
+  .ex-seg button { padding: 3px 6px; }
+}
 .source.narrow .crumbs > :not(.last) { display: none; }
 .kind-tag { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 500; color: var(--ink-2); background: var(--surface-2); border-color: var(--line); }
 .kind-tag .kd { width: 13px; height: 13px; color: var(--ink-2); }
@@ -827,7 +832,7 @@ a.bd-inst:hover .bd-inst-name, a.bd-inst:hover .bd-inst-init { color: var(--blue
 .count.amber { background: color-mix(in srgb, #d97706 14%, var(--surface)); color: #b45309; border-color: color-mix(in srgb, #d97706 32%, transparent); }
 .dot.amber { background: #d97706; }
 @media (prefers-color-scheme: dark) {
-  .tag.amber, .sy-line.amber .sy-n, .sy-line.amber .sy-ico, .sy-kpi-val.amber, .jr-cumul-item.amber { color: #fbbf24; }
+  .tag.amber { color: #fbbf24; }
 }
 .tag.reprise { background: var(--surface-2); border: 1px solid var(--line); color: var(--ink-2); }
 

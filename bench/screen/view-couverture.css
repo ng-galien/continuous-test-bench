@@ -56,7 +56,6 @@
 /* Explorateur de code */
 .ex-toggle { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .ex-toggle svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
-.ex-toggle[aria-expanded='true'] { color: var(--blue); }
 .crumb { flex: 0 1 auto; min-width: 2.2em; overflow: hidden; text-overflow: ellipsis; border: 0; background: none; padding: 2px 3px; border-radius: var(--radius-s); color: var(--ink-2); cursor: pointer; font: inherit; }
 .crumb:hover { background: var(--surface-2); color: var(--blue); }
 .crumb.last { flex: 0 0 auto; color: var(--ink); font-weight: 500; cursor: default; min-width: 0; }
@@ -77,7 +76,6 @@
 .ex-search input:focus + kbd, .ex-search input:not(:placeholder-shown) + kbd { display: none; }
 .ex-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
 .ex-seg { flex: none; }
-.ex-seg button { padding: 3px 8px; font-size: 12px; white-space: nowrap; }
 .ex-journey {
   flex: 1 1 110px; min-width: 0; font-size: 12px; padding: 3px 4px; border: 1px solid var(--line-strong); border-radius: var(--radius);
   background: var(--surface); color: var(--ink-2); height: 25px;
@@ -117,7 +115,6 @@
 @container ex (max-width: 230px) {
   .ex-bar { display: none; }
   .ex-share { width: 26px; }
-  .ex-seg button { padding: 3px 6px; }
 }
 
 .ex-outline { flex: 0 1 auto; display: flex; flex-direction: column; max-height: 40%; min-height: 88px; border-top: 1px solid var(--line); background: var(--surface-2); }
