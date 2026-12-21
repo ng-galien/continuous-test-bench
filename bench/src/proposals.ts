@@ -19,6 +19,7 @@ export { awaitDecision, awaitProposal, capNote, decisionOf, maxWaitMs, writtenIn
 import { urlToSource } from './sources.ts';
 import { recordingVersions } from './sessions.ts';
 import { proposalUnit } from './products.ts';
+import { checkRefusal, hurlCheck } from './hurl-check.ts';
 import { currentDescription, declaredDescription, type Description, type Nature } from './journey-description.ts';
 
 /** Nombre de défauts d'affichage bloquants (hors indicateurs) sur les pas d'une capture. */
@@ -678,14 +679,9 @@ export async function applyHurl(
   const named = splitCouple(input.journey);
   const account = input.account ?? named.account ?? accountOfText(cleanedHurl) ?? undefined;
   const fullJourney = coupleName(named.journey, account);
-  let inputEntries;
-  try {
-    inputEntries = parseHurl(cleanedHurl, b.contract.baseUrl);
-    portableHurl(cleanedHurl);
-  } catch (e) {
-    if (e instanceof HurlError) throw new BenchError(`Texte Hurl invalide : ${e.message}`);
-    throw e;
-  }
+  const checked = await hurlCheck(b, { journey: input.journey, account: input.account, hurl: input.hurl, variables: input.variables });
+  if (!checked.ok) throw new BenchError(checkRefusal(checked));
+  const inputEntries = parseHurl(cleanedHurl, b.contract.baseUrl);
   const existing = await one<{ id: number; title: string; definition: JourneyDefinition; nature: Nature; intent: string | null }>(
     b.pool,
     'select id, title, definition, nature, intent from journey where project_id = $1 and name = $2',

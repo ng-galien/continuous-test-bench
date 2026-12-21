@@ -700,7 +700,7 @@ async function describeCommand() {
     options: { project: { type: 'string' }, nature: { type: 'string' }, intent: { type: 'string' }, step: { type: 'string', multiple: true }, by: { type: 'string' }, json: { type: 'boolean' } },
   });
   if (positionals.length !== 1 || !values.nature || !values.by) {
-    throw new UsageError('Usage : ctb describe <parcours> [--project <nom>] --nature nominal|other [--intent "Pour …, l\'utilisateur …"] [--step "<n>=<libellé>"]… --by "<nom>"');
+    throw new UsageError('Usage : ctb describe <parcours[@compte]> [--project <nom>] --nature nominal|other [--intent "Pour …, l\'utilisateur …"] [--step "<n>=<libellé>"]… --by "<nom>"');
   }
   const chosen = values.project ? await pickProject(values.project) : null;
   const name = await withPool((pool) => resolveJourneyName(pool, positionals[0], chosen?.id ?? null));
@@ -1490,7 +1490,7 @@ ctb ws sh <projet> --url <http://…> --token <jeton> [--state <S>] -- <commande
 ctb report …                rapports d'exécution (ctb report pour l'aide)
 ctb product add <fichier> | remove <nom>
 ctb journeys [--product <nom>] [--project <nom>] [--json]   parcours par unité : nominaux (action de l'utilisateur, pas lisibles), puis autres
-ctb describe <parcours> [--project <nom>] --nature nominal|other [--intent "Pour …, l'utilisateur …"] [--step "<n>=<libellé>"]… --by "<nom>"   change la description d'un parcours
+ctb describe <parcours[@compte]> [--project <nom>] --nature nominal|other [--intent "Pour …, l'utilisateur …"] [--step "<n>=<libellé>"]… --by "<nom>"   change la description d'un parcours
 ctb concurrency <parcours> [--project <nom>] [--exclusive | --group <nom> | --parallel] [--by "<nom>"]   lit ou pose la concurrence d'un parcours : exclusif, groupe d'état, parallèle
 ctb baseline <produit>
 ctb replay <parcours | parcours@compte> [--project <nom>] [--json]   rejoue le parcours contre sa référence active ; code 0 si propre
@@ -1510,15 +1510,16 @@ ctb feedback-withdraw <retour> --by "<nom de son auteur>"   retire un retour d'e
 ctb mcp [--list | <outil> '<arguments JSON>' [--time]]   sortie : le JSON seul ; durée sur la sortie d'erreur au terminal ou avec --time
 ctb mcp <outil> - <<'JSON' … JSON   arguments lus sur l'entrée standard (libellés avec apostrophe)
 ctb display-check [--project <nom>] [parcours…]   rejoue les parcours de navigateur nommés, ou tous, et résume leurs défauts d'affichage
-ctb hurl <parcours@compte | proposition> [--project <nom>] [--run]   texte Hurl rejouable seul ; --run le rejoue par hurl --test
-ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--by <acteur>] [--reason "..."] [--propose-only]   injecte et active un parcours Hurl en 1 étape
+ctb hurl <parcours[@compte] | proposition> [--project <nom>] [--run]   texte Hurl rejouable seul ; --run le rejoue par hurl --test
+ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--title <titre>] [--vars '<json>'] [--nature nominal|other] [--intent "…"] [--by <acteur>] [--reason "..."] [--propose-only]   injecte et active un parcours Hurl en 1 étape ; --unit : unité d'un nouveau parcours
 ctb accept <run_id...> [--journey <parcours...>] [--project <nom>] --by "<acteur>" --reason "<raison>"   accepte en lot les runs en écart sans défaut d'affichage
 ctb coverage <fichier> [--project <nom>] [--lines <n | a-b>] [--json]   lignes non couvertes d'un fichier, par fonction ; --lines : parcours qui les exécutent
 ctb search "<texte>" [--project <nom>] [--json]   lignes des pas des parcours actifs qui contiennent le texte
 ctb texts [--project <nom>] [--out <dossier>] [--json]   texte de tous les parcours actifs ; --out : un fichier par parcours
 ctb display-rules [--project <nom>] [--json]  règles d'affichage en vigueur pour le projet, avec leurs valeurs et exceptions
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
-ctb sql "<requête en lecture seule>"`;
+ctb sql "<requête en lecture seule>"
+Un parcours se nomme sans son @compte quand un seul parcours porte ce nom ; sinon le banc liste les candidats.`;
 
 const withoutConfig = new Set(['--version', 'version', 'config', 'doctor', undefined, 'help', '--help']);
 if (import.meta.main) {

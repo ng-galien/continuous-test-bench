@@ -154,7 +154,7 @@ async function accountValues(b: Project, account: string | null, kind: DriverKin
 }
 
 /** Titre et variables du même parcours sous un autre compte : parcours validé, ou proposition en attente. */
-async function sameJourney(b: Project, journey: string) {
+export async function sameJourney(b: Pick<Project, 'id' | 'pool'>, journey: string) {
   return one<{ title: string; definition: JourneyDefinition }>(
     b.pool,
     `select title, definition from journey where project_id = $2 and (name = $1 or starts_with(name, $1 || '@'))
@@ -524,7 +524,7 @@ export function idleSessions(b: Pick<Project, 'sessions'>, idleMs: number, now =
 const idKey = /^(id|uuid|key|token)$|(Id|_id|Uuid|Token|_token)$/;
 
 /** Variables ${nom} écrites dans la requête d'un pas. */
-function requestVariables(r: HttpAction['request']): string[] {
+export function requestVariables(r: HttpAction['request']): string[] {
   const text = JSON.stringify([r.path, r.headers ?? {}, r.body ?? '', r.json ?? null, r.form ?? {}, r.cookies ?? {}]);
   return [...new Set([...text.matchAll(/\$\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]))];
 }

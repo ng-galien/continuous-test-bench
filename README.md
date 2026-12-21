@@ -102,6 +102,10 @@ Le même chemin direct existe en MCP via l'outil **`hurl_apply`**. Le banc :
 3. conserve strictement les `[Asserts]` et les commentaires `# … ignorée : …` écrits dans le fichier, et déduit les assertions manquantes (exacte `==`, liée `== "{{var}}"`, de forme `isInteger` / `isIsoDate` / `isUuid` / `matches`) ;
 4. active directement la nouvelle référence en base (ajouter `--propose-only` ou `proposeOnly: true` pour laisser la proposition en attente de validation).
 
+`--unit` range un **nouveau** parcours dans cette unité du produit. Un parcours existant garde son unité : sans `--unit` elle est reprise, et une autre unité est refusée, car l'unité d'un parcours existant appartient au fichier du produit (`"assignments": { "<parcours>": "<unité>" }`, puis `ctb product add <fichier>`). Dans `ctb journeys`, un parcours nominal montre son intention et ses pas ; un autre parcours montre son intention (`--intent`) si elle est donnée, sinon son titre (`--title`). Sans `--title`, un nouveau parcours prend l'intention pour titre.
+
+Toute commande ou outil qui prend un nom de parcours (`describe`, `replay`, `retire`, `hurl`, `accept`, `display-check`) accepte le nom sans `@compte` quand un seul parcours porte ce nom ; sinon la réponse liste les candidats.
+
 Les cookies d'un parcours HTTP suivent hurl 8, à l'enregistrement comme au rejeu : un `Set-Cookie` à `Max-Age=0` ou à `Expires` passée retire le cookie, le chemin du cookie borne son envoi, et un en-tête `Cookie` écrit dans la requête s'ajoute après les cookies reçus (la section `[Cookies]` est alors ignorée, comme par hurl).
 
 ### 2. Parcours Navigateur (Playwright)

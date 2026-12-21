@@ -303,7 +303,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         agent: z.string().describe('Nom de l\'acteur'),
         reason: z.string().optional().describe('Raison de la mise à jour'),
         title: z.string().optional(),
-        unit: z.string().optional(),
+        unit: z.string().optional().describe('Unité d\'un nouveau parcours ; un parcours existant garde la sienne'),
         variables: z.record(z.string(), z.object({ kind: z.literal('unique'), prefix: z.string() })).optional(),
         nature: z.enum(natures).optional(),
         intent: z.string().optional(),

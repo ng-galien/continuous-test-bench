@@ -1321,3 +1321,49 @@ export function rereadText(text: string, baseUrl: string, steps: { response: Res
   });
   return out;
 }
+
+/**
+ * Texte de chaque requête d'un texte Hurl, à ses numéros de ligne, les lignes des autres requêtes vidées : les commentaires
+ * juste au-dessus d'une requête (son alias) lui appartiennent, ce qui précède la première va avec elle.
+ */
+export function entryTexts(text: string): string[] {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const starts = lines.flatMap((raw, i) => (methodLine.test(raw.trim()) && !statusLine.test(raw.trim()) ? [i] : []));
+  if (!starts.length) return [lines.join('\n')];
+  const begins = starts.map((s, k) => {
+    if (k === 0) return 0;
+    let i = s;
+    while (i > starts[k - 1] + 1 && lines[i - 1].trim().startsWith('#')) i--;
+    return i;
+  });
+  return begins.map((b, k) => {
+    const end = begins[k + 1] ?? lines.length;
+    return lines.map((l, i) => (i >= b && i < end ? l : '')).join('\n');
+  });
+}
+
+/**
+ * Tous les refus de lecture d'un texte Hurl, que parseHurl et portableHurl lèvent un à un : chaque requête est lue seule,
+ * et un alias trop long n'arrête pas la lecture de sa requête. Vide pour un texte lisible.
+ */
+export function hurlFaults(text: string, baseUrl: string): HurlError[] {
+  const faults: HurlError[] = [];
+  for (const entry of entryTexts(text)) {
+    let current = entry;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      try {
+        parseHurl(current, baseUrl);
+        portableHurl(current);
+        break;
+      } catch (e) {
+        if (!(e instanceof HurlError)) throw e;
+        faults.push(e);
+        if (!/^ligne \d+ : alias trop long/.test(e.message)) break;
+        const lines = current.split('\n');
+        lines[e.line - 1] = '# alias';
+        current = lines.join('\n');
+      }
+    }
+  }
+  return faults.sort((a, b) => a.line - b.line);
+}
