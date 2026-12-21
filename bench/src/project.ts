@@ -46,6 +46,8 @@ export interface Project {
   downWaiters: (() => void)[];
   appFailure: { message: string; cause: string | null; at: Date } | null;
   active: Map<number, ActiveRun>;
+  /** Raison de l'arrêt du banc en cours : les rejeux s'arrêtent avant leur pas suivant et jouent leur remise en état. */
+  stopping?: string;
 
   sessions: Map<string, Session>;
   /** Session de chaque compte, gardée en mémoire du banc ; `key` : empreinte de sa façon et des secrets. */

@@ -45,6 +45,8 @@ test('bilan : comptes, premier pas fautif, cause et causes partagées', () => {
   const measured = buildStatus('p', [run('a', 1, 'clean', { measuredState: 'w' }), run('b', 2, 'clean', { measuredState: 'old' }), run('c', 3, 'clean', { measuredState: null })], [], [], { head: 'h', working: 'w' });
   assert.deepEqual(measured.measuredElsewhere, ['b']);
   assert.match(statusText(measured).join('\n'), /Mesure de couverture à une autre version que le code en service : 1 parcours \(b\)/);
+  const cut = statusText({ ...measured, interrupted: [{ run: 10304, journey: 'api-magasin-partage@carole', error: 'banc arrêté pendant le rejeu' }] }).join('\n');
+  assert.match(cut, /Rejeux interrompus, état de l'application peut-être modifié ; reprise : ctb app restart p\n {2}api-magasin-partage@carole · rejeu 10304 · banc arrêté pendant le rejeu/);
   const text = statusText(s).join('\n');
   assert.match(text, /^token-hub · 6 parcours actifs : 1 propre, 2 en écart, 1 en échec, 1 en erreur, 1 jamais rejoué ; 3 non propres sur l'arbre non commité/);
   assert.match(text, /b · rejeu 2 · écart au pas 2 · arbre non commité · demandé par change/);

@@ -160,10 +160,56 @@ type Holder = { traceId: string | null; spanId: string | null; keep: boolean; sc
  * l'application, passées par Fetch : ni route Playwright (cache du navigateur et contrôles CORS préalables intacts), ni
  * en-tête vers une autre origine.
  */
-function traced(headers: Record<string, string>, holder: Holder): { headers?: { name: string; value: string }[] } {
+function traced(headers: Record<string, string>, holder: Holder, spanId: string): { headers?: { name: string; value: string }[] } {
   if (!holder.traceId) return {};
   const kept = Object.entries(headers).filter(([k]) => k.toLowerCase() !== 'traceparent').map(([name, value]) => ({ name, value }));
-  return { headers: [...kept, { name: 'traceparent', value: `00-${holder.traceId}-${holder.spanId ?? hex(8)}-01` }] };
+  return { headers: [...kept, { name: 'traceparent', value: `00-${holder.traceId}-${spanId}-01` }] };
+}
+
+/** Span d'une requête du navigateur, tiré quand son traceparent part : le span serveur qui le reçoit en est l'enfant. */
+export type RequestSpan = { traceId: string; spanId: string; parentSpanId: string | null };
+
+/** Plafond des spans de requête en attente de leur requête : au-delà, les plus anciens sont oubliés. */
+const sentSpansMax = 1000;
+
+/**
+ * Spans de requête tirés à l'envoi, par méthode et adresse, dans l'ordre d'envoi. La requête finie reprend le sien à
+ * l'écriture de la trace du pas : deux requêtes identiques se rangent dans leur ordre d'envoi.
+ */
+export class SentSpans {
+  private byRequest = new Map<string, RequestSpan[]>();
+  private count = 0;
+
+  /** Tire le span d'une requête qui part sous la trace de ce détenteur ; rien n'est retenu hors d'un pas. */
+  draw(method: string, url: string, holder: Pick<Holder, 'traceId' | 'spanId'>): string {
+    const spanId = hex(8);
+    if (!holder.traceId) return spanId;
+    const key = `${method} ${url}`;
+    const list = this.byRequest.get(key) ?? [];
+    list.push({ traceId: holder.traceId, spanId, parentSpanId: holder.spanId });
+    this.byRequest.set(key, list);
+    if (++this.count > sentSpansMax) this.forgetOldest();
+    return spanId;
+  }
+
+  /** Reprend le span tiré pour cette requête, s'il en est un. */
+  take(method: string, url: string): RequestSpan | undefined {
+    const key = `${method} ${url}`;
+    const list = this.byRequest.get(key);
+    const span = list?.shift();
+    if (span) this.count--;
+    if (list && !list.length) this.byRequest.delete(key);
+    return span;
+  }
+
+  private forgetOldest(): void {
+    const first = this.byRequest.entries().next();
+    if (first.done) return;
+    const [key, list] = first.value;
+    list.shift();
+    this.count--;
+    if (!list.length) this.byRequest.delete(key);
+  }
 }
 
 /**
@@ -192,6 +238,8 @@ class AppRequests {
   /** Instant où la dernière requête retenue est partie. */
   admittedAt = 0;
   private current: Holder = { traceId: null, spanId: null, keep: false, scripts: [] };
+  /** Spans des requêtes parties sous un traceparent, repris à l'écriture de la trace du pas. */
+  readonly sent = new SentSpans();
 
   constructor(cdp: CDPSession) {
     this.cdp = cdp;
@@ -206,14 +254,15 @@ class AppRequests {
     this.started = true;
     const appOrigin = new URL(contract.baseUrl).origin;
     const origins = [appOrigin, ...(contract.traces?.origins ?? []).map((o) => new URL(o).origin).filter((o) => o !== appOrigin)];
-    this.cdp.on('Fetch.requestPaused', (e: { requestId: string; networkId?: string; request: { url: string; headers: Record<string, string> } }) => {
+    this.cdp.on('Fetch.requestPaused', (e: { requestId: string; networkId?: string; request: { url: string; method: string; headers: Record<string, string> } }) => {
       if (new URL(e.request.url).origin !== appOrigin) {
         // Autre origine déclarée de l'application : traceparent du pas courant, sans retenue ni fenêtre du serveur.
-        void this.cdp.send('Fetch.continueRequest', { requestId: e.requestId, ...traced(e.request.headers, this.current) }).catch(() => {});
+        const spanId = this.sent.draw(e.request.method, e.request.url, this.current);
+        void this.cdp.send('Fetch.continueRequest', { requestId: e.requestId, ...traced(e.request.headers, this.current, spanId) }).catch(() => {});
         return;
       }
       this.waiting++;
-      this.turn = this.turn.then(() => this.admit(e.requestId, e.networkId ?? e.requestId, e.request.headers)).finally(() => {
+      this.turn = this.turn.then(() => this.admit(e.requestId, e.networkId ?? e.requestId, e.request)).finally(() => {
         this.waiting = Math.max(0, this.waiting - 1);
         this.admittedAt = Date.now();
       });
@@ -231,7 +280,7 @@ class AppRequests {
     await this.cdp.send('Fetch.enable', { patterns: origins.map((o) => ({ urlPattern: `${o}/*`, requestStage: 'Request' as const })) });
   }
 
-  private async admit(requestId: string, networkId: string, headers: Record<string, string>): Promise<void> {
+  private async admit(requestId: string, networkId: string, request: { url: string; method: string; headers: Record<string, string> }): Promise<void> {
     const holder = this.current;
     while (!this.closed && (this.releasing || (this.holding && this.holding !== holder))) await this.drain();
     if (!this.closed && this.holding !== holder) {
@@ -241,7 +290,8 @@ class AppRequests {
     }
     if (this.closed) return;
     this.open.set(networkId, { trace: holder.traceId, openedAt: Date.now() });
-    await this.cdp.send('Fetch.continueRequest', { requestId, ...traced(headers, holder) }).catch(() => {
+    const spanId = this.sent.draw(request.method, request.url, holder);
+    await this.cdp.send('Fetch.continueRequest', { requestId, ...traced(request.headers, holder, spanId) }).catch(() => {
       this.open.delete(networkId);
       this.settle();
     });
@@ -1164,10 +1214,12 @@ export class Tab implements Runner {
       },
       ...finished.map((t) => {
         const s = BigInt(Math.round(t.started)) * 1000000n;
+        // Le span de la requête est celui que son traceparent a porté : le span serveur qui l'a reçu en est l'enfant.
+        const sent = this.requests.sent.take(t.request.method(), t.request.url());
         return {
-          trace_id: traceId,
-          span_id: hex(8),
-          parent_span_id: actionSpanId,
+          trace_id: sent?.traceId ?? traceId,
+          span_id: sent?.spanId ?? hex(8),
+          parent_span_id: sent ? sent.parentSpanId : actionSpanId,
           source: 'browser' as const,
           service: 'chromium',
           name: `${t.entry.method} ${t.entry.path}`,

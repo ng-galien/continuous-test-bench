@@ -59,6 +59,7 @@ dist/sql/migrations/0092-journey-concurrency.sql
 dist/sql/migrations/0093-retention-indexes.sql
 dist/sql/migrations/0094-perf-sample.sql
 dist/sql/migrations/0095-capture-step-started.sql
+dist/sql/migrations/0096-span-detail.sql
 dist/src/account-view.js
 dist/src/accounts.js
 dist/src/api/auth.js
@@ -117,6 +118,7 @@ dist/src/display/snapshot.js
 dist/src/display/sweep.js
 dist/src/display/unity.js
 dist/src/doctor.js
+dist/src/drain.js
 dist/src/driver.js
 dist/src/engine.js
 dist/src/feedback.js
@@ -194,6 +196,7 @@ dist/src/state.js
 dist/src/states.js
 dist/src/step-trace.js
 dist/src/thread.js
+dist/src/trace-read.js
 dist/src/workspace-ignore.js
 dist/src/workspace-proxy.js
 dist/src/workspace-shell.js
@@ -206,6 +209,7 @@ docs/configuration.md
 docs/etats.md
 docs/exploitation.md
 docs/installation.md
+docs/instrumentation.md
 docs/missions.md
 docs/rapports.md
 package.json

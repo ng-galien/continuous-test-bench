@@ -39,6 +39,7 @@ import { zodFaults } from '../src/settings/versions.ts';
 import { readSecrets } from '../src/settings/secrets.ts';
 import { rulesInForce, rulesText } from '../src/display/config.ts';
 import { compareQueries, compareText } from '../src/query-compare.ts';
+import { endDrain, startDrain } from '../src/drain.ts';
 import { appPrint, holderPrint, holderRun, holderRunName, type HolderRun } from '../src/holder-run.ts';
 import { all, connect, expectedSchema, listMigrations, migrate, one, readOnlyQuery, schemaVersion } from '../src/db.ts';
 import { loadProductSpec, projectionDir } from '../src/product-spec.ts';
@@ -474,16 +475,38 @@ async function restartBench() {
   if (!clusterRunning()) throw new UsageError('la base est arrêtée : ctb up démarre tout');
   const { values } = parseArgs({ args: rest, options: { force: { type: 'boolean' } } });
   const idleMs = limits.sessionIdleMs;
-  if (!values.force && alive('bench')) {
+  // Relance annoncée : aucun nouveau rejeu ne démarre ; les rejeux en cours finissent, remise en état comprise.
+  startDrain();
+  try {
+    await restartBenchDrained(Boolean(values.force), idleMs);
+  } finally {
+    endDrain();
+  }
+}
+
+/** Ce que la relance attend : sessions d'enregistrement actives et rejeux en cours, nommés. */
+export function restartWaitLine(sessions: { session: string; journey: string; agent: string; steps: number }[], runs: { id: number; journey: string; project: string }[]): string {
+  return [
+    sessions.length ? `sessions d'enregistrement : ${sessions.map((s) => `${s.session} (${s.journey}, ${s.agent}, ${s.steps} pas)`).join(', ')}` : '',
+    runs.length ? `rejeux en cours : ${runs.map((r) => `${r.journey} (${r.project}, rejeu ${r.id})`).join(', ')}` : '',
+  ].filter(Boolean).join(' ; ');
+}
+
+async function restartBenchDrained(force: boolean, idleMs: number) {
+  if (!force && alive('bench')) {
     const pool = connect('bench_reader', 1);
     try {
       let said = '';
       for (;;) {
         const { rows } = await pool.query('select sessions from bench_state where id = 1');
         const open = activeSessions(rows[0]?.sessions ?? [], Date.now(), idleMs);
-        if (!open.length) break;
-        const line = open.map((s) => `${s.session} (${s.journey}, ${s.agent}, ${s.steps} pas)`).join(', ');
-        if (line !== said) console.log(`relance en attente de la fin des sessions d'enregistrement : ${line} ; --force relance sans attendre`);
+        const runs = await all<{ id: number; journey: string; project: string }>(
+          pool,
+          'select r.id, j.name as journey, p.name as project from run r join journey j on j.id = r.journey_id join project p on p.id = r.project_id where r.finished_at is null order by r.id',
+        );
+        if (!open.length && !runs.length) break;
+        const line = restartWaitLine(open, runs);
+        if (line !== said) console.log(`relance en attente de la fin des ${line} ; --force relance sans attendre`);
         said = line;
         await new Promise((r) => setTimeout(r, 1000));
       }
@@ -492,6 +515,7 @@ async function restartBench() {
     }
   }
   const t0 = Date.now();
+  const stoppedAt = new Date();
   const before = alive('bench');
   const screenBefore = alive('screen');
   // Un banc qui se joint à une application déjà en marche ne mesure plus ses lignes : elle redémarre avec lui, sauf quand
@@ -517,6 +541,45 @@ async function restartBench() {
   console.log(
     `banc relancé (processus ${before ?? 'absent'} → ${alive('bench')}), écran relancé (processus ${screenBefore ?? 'absent'} → ${alive('screen')}), ${Date.now() - t0} ms ; base inchangée, ${apps}`,
   );
+  const cut = await interruptedByRestart(stoppedAt, new Set(measured.map((c) => c.name)));
+  for (const c of runningApps(kept, cut)) {
+    // Application dont l'état vit dans le processus, gardée en marche, qu'un rejeu coupé a pu modifier : relancée.
+    console.log(`${c.name} : état dans le processus, modifié par un rejeu coupé : ${await restartApp(c)}`);
+    for (const r of cut) if (r.project === c.name) r.line = interruptedLine(r, true);
+  }
+  for (const r of cut) console.log(r.line);
+}
+
+/** Applications gardées en marche à relancer : état dans le processus et rejeu coupé sans remise en état complète. */
+export function runningApps(kept: Contract[], cut: { project: string; dirty: boolean }[]): Contract[] {
+  return kept.filter((c) => c.start?.state === 'process' && cut.some((r) => r.project === c.name && r.dirty));
+}
+
+/** Rejeux coupés par cette relance : remise en état jouée, ou état de l'application peut-être modifié et sa reprise. */
+async function interruptedByRestart(since: Date, restarted: Set<string>): Promise<{ id: number; journey: string; project: string; restored: { outcome: string }[] | null; dirty: boolean; line: string }[]> {
+  const pool = connect('bench_reader', 1);
+  try {
+    const rows = await all<{ id: number; journey: string; project: string; restored: { outcome: string }[] | null }>(
+      pool,
+      `select r.id, j.name as journey, p.name as project,
+              (select e.detail->'restored' from loop_event e where e.kind = 'replay-finished' and e.run_id = r.id order by e.id desc limit 1) as restored
+         from run r join journey j on j.id = r.journey_id join project p on p.id = r.project_id
+        where r.outcome = 'interrupted' and r.error = 'banc arrêté pendant le rejeu' and r.finished_at >= $1 order by r.id`,
+      [since],
+    );
+    return rows.map((r) => ({ ...r, dirty: !restarted.has(r.project) && !restoredFully(r.restored), line: interruptedLine(r, restarted.has(r.project)) }));
+  } finally {
+    await pool.end();
+  }
+}
+
+const restoredFully = (restored: { outcome: string }[] | null) => Boolean(restored?.length && restored.every((x) => x.outcome === 'done'));
+
+export function interruptedLine(r: { id: number; journey: string; project: string; restored: { outcome: string }[] | null }, appRestarted: boolean): string {
+  const head = `rejeu interrompu : ${r.journey} (${r.project}, rejeu ${r.id})`;
+  if (appRestarted) return `${head} ; application relancée avec le banc`;
+  if (restoredFully(r.restored)) return `${head} ; remise en état jouée`;
+  return `${head} ; état de l'application peut-être modifié ; reprise : ctb app restart ${r.project}`;
 }
 
 /**
@@ -1869,7 +1932,7 @@ ctb replay --product <produit> [--json]   rejoue chaque parcours à référence 
 ctb commit <projet | produit> <commit> [--json]   ce que le banc sait de l'état que livre ce commit ; lecture seule
 ctb state <projet> [état [autre état]] [--json]   état courant, fichiers d'un état, ou fichiers qui diffèrent entre deux états
 ctb app restart <projet>    relit le contrat, relance l'application lancée par le banc et attend qu'elle réponde
-ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend la fin des sessions d'enregistrement actives (action depuis moins de 5 min), sauf --force ; une application mesurée dès son démarrage reste en marche quand son porteur de mesure tient sa session
+ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend la fin des sessions d'enregistrement actives (action depuis moins de 5 min) et des rejeux en cours, sans en laisser démarrer, sauf --force ; une application mesurée dès son démarrage reste en marche quand son porteur de mesure tient sa session
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
 ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>]
 ctb validate <id> --by "<nom>" --reason "<raison>" [--nature nominal|other] [--intent "…"] [--step "<n>=<libellé>"]…

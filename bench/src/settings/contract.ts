@@ -56,6 +56,10 @@ export const contractSchema = z
         cwd: relPath,
         command: z.array(z.string().min(1)).min(1),
         env: z.record(z.string(), z.string()),
+        state: z
+          .enum(['process'])
+          .optional()
+          .describe("process : l'état de l'application vit dans son processus ; un rejeu coupé sans remise en état complète la fait relancer à la relance du banc"),
       })
       .optional(),
     database: slug.optional(),

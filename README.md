@@ -275,6 +275,7 @@ La CI vérifie d'abord la concordance entre les sources reçues et l'état attes
 | [Installation](docs/installation.md) | Prérequis, installation depuis checkout, paquet npm ou image Docker |
 | [Exploitation](docs/exploitation.md) | Dossier d'état, configuration (`ctb.config.json` / `CTB_*`), cycle de vie, santé, mode sidecar |
 | [Configuration d'un projet](docs/configuration.md) | Schémas de `bench/`, cible gérée vs externe, mesure du démarrage, secrets |
+| [Instrumentation](docs/instrumentation.md) | SDK OpenTelemetry par runtime, attributs exploités, propagation, export OTLP |
 | [Missions d'agents](docs/missions.md) | Rôles encadrés, jetons de mission, kit de lancement, mode déclaré |
 | [API d'intégration](docs/api.md) | API HTTP `/api/v1`, WebSocket JSON-RPC 2.0, uplink, tâches et jetons à portées |
 | [Rapports](docs/rapports.md) | Contrat `ctb-report/1`, CTRF, coverage-summary, JUnit, LCOV, Cobertura |

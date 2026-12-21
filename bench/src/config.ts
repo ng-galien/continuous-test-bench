@@ -89,7 +89,7 @@ export type ContractFile = {
   baseUrl: string;
   health: string;
   /** Absent lorsque l'application est gérée hors de CTB (cible externe / sidecar). */
-  start?: { cwd: string; command: string[]; env: Record<string, string> };
+  start?: { cwd: string; command: string[]; env: Record<string, string>; state?: 'process' };
   /** Base de l'application dans la grappe du banc ; aucune sans elle. */
   database?: string;
   traces: { protocol: string; propagation: string; serviceName?: string; origins?: string[] };

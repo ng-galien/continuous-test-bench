@@ -3,6 +3,7 @@ import { describeAction, kindOf } from '../../driver.ts';
 import { applyDescription, screenOf, type DescriptionVia } from '../../journey-description.ts';
 import { listJourneys } from '../../readings.ts';
 import { httpStepView, journeyText } from '../../thread.ts';
+import { readStepTraces } from '../../trace-read.ts';
 import { iso, isoOf, type ApiDb } from '../db.ts';
 import { ApiError, notFound } from '../errors.ts';
 import { decodeCursor, pageOf } from '../pagination.ts';
@@ -296,21 +297,24 @@ export async function readJourneySteps(db: ApiDb, project: string, name: string)
       : { rows: [] };
 
   const traceIds = [...new Set(stepRows.map((s: any) => s.trace_id).filter((t: unknown): t is string => typeof t === 'string' && t.length > 0))];
-  const { rows: spanRows } = traceIds.length
-    ? await db.pool.query<RawStepSpanRow>(
-        `select trace_id, span_id, parent_span_id, service, name, kind, start_ns, end_ns, status_code, attributes
-           from span
-          where source = 'server' and trace_id = any($1)
-          order by start_ns`,
-        [traceIds],
-      )
-    : { rows: [] };
+  const stepSpans = await readStepTraces(db.pool, traceIds);
   const rawSpansByTrace = new Map<string, RawStepSpanRow[]>();
-  for (const row of spanRows) {
-    if (!row.trace_id) continue;
-    const list = rawSpansByTrace.get(row.trace_id);
-    if (list) list.push(row);
-    else rawSpansByTrace.set(row.trace_id, [row]);
+  for (const [traceId, spans] of stepSpans) {
+    const rows: RawStepSpanRow[] = spans
+      .filter((sp) => sp.source === 'server')
+      .map((sp) => ({
+        trace_id: sp.traceId,
+        span_id: sp.spanId,
+        parent_span_id: sp.parentSpanId,
+        service: sp.service,
+        name: sp.name,
+        kind: sp.kind,
+        start_ns: sp.startNs,
+        end_ns: sp.endNs,
+        status_code: sp.statusCode,
+        attributes: sp.attributes,
+      }));
+    if (rows.length) rawSpansByTrace.set(traceId, rows);
   }
   const spansByTrace = new Map<string, StepSpan[]>();
   for (const [traceId, rows] of rawSpansByTrace) {

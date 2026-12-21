@@ -56,7 +56,8 @@ export function concernedTests(tests: string[], changed: string[], direct = fals
   const text = (f: string) => texts.get(f) ?? (texts.set(f, fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ''), texts.get(f)!);
   const reached = new Map(tests.map((t) => [t, direct ? new Set([t, ...relativeImports(t, text(t))]) : closure(t, (f) => relativeImports(f, text(f)))]));
   const imported = new Set([...reached.values()].flatMap((r) => [...r]));
-  const changedTs = new Set(changed.filter((f) => f.endsWith('.ts') && imported.has(f)));
+  // En direct, un module modifié qu'aucun test n'importe lui-même ne passe pas par la règle des dossiers.
+  const changedTs = new Set(changed.filter((f) => f.endsWith('.ts') && (direct || imported.has(f))));
   // Fichier qu'aucun test n'importe (données, page servie) : lu à l'exécution par un module qui nomme son dossier.
   const dirs = [...new Set(changed.filter((f) => !changedTs.has(f)).map((f) => path.basename(path.dirname(f))))];
   return tests.filter((t) => {

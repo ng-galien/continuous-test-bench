@@ -37,6 +37,18 @@ export function isTrackedTrace(traceId: string): boolean {
   return true;
 }
 
+/**
+ * Spans d'un envoi OTLP gardés par le récepteur : ceux d'une trace suivie, et ceux dont un lien vise une trace suivie
+ * (traitement asynchrone lancé par un pas). La trace d'un span lié devient suivie pour la même durée : ses autres spans,
+ * dans ce même envoi ou plus tard, sont gardés aussi.
+ */
+export function acceptTrackedSpans<T extends { trace_id: string; links?: { traceId: string }[] }>(rows: T[]): T[] {
+  for (const row of rows) {
+    if (!isTrackedTrace(row.trace_id) && (row.links ?? []).some((l) => isTrackedTrace(l.traceId))) trackTrace(row.trace_id);
+  }
+  return rows.filter((row) => isTrackedTrace(row.trace_id));
+}
+
 export type RemoteCoverageFile = {
   path: string;
   side?: 'server' | 'browser';

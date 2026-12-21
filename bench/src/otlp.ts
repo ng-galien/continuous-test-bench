@@ -33,6 +33,11 @@ function attributes(list: OtlpAttribute[] = []): Record<string, unknown> {
   return out;
 }
 
+/** Événement d'un span : une exception porte exception.type, exception.message et exception.stacktrace. */
+export type SpanEvent = { name: string; timeNs: string; attributes: Record<string, unknown> };
+/** Lien d'un span vers un autre span, d'une autre trace le plus souvent (traitement asynchrone, file de messages). */
+export type SpanLink = { traceId: string; spanId: string; attributes: Record<string, unknown> };
+
 export type SpanRow = {
   trace_id: string;
   span_id: string;
@@ -45,6 +50,10 @@ export type SpanRow = {
   end_ns: string;
   status_code: number | null;
   attributes: Record<string, unknown>;
+  status_message?: string;
+  events?: SpanEvent[];
+  links?: SpanLink[];
+  resource?: Record<string, unknown>;
 };
 
 function readVarint(buf: Buffer, start: number, end: number): [bigint, number] {
@@ -203,10 +212,11 @@ function decodeResource(buf: Buffer): Record<string, unknown> {
   return attrs;
 }
 
-function decodeStatus(buf: Buffer): number | null {
+function decodeStatus(buf: Buffer): { code: number; message: string } {
   let pos = 0;
   const end = buf.length;
-  let code: number | null = 0;
+  let code = 0;
+  let message = '';
   while (pos < end) {
     const [tag, next] = readVarint(buf, pos, end);
     pos = next;
@@ -216,14 +226,73 @@ function decodeStatus(buf: Buffer): number | null {
       const [v, p] = readVarint(buf, pos, end);
       code = Number(v);
       pos = p;
+    } else if (field === 2 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      message = slice.toString('utf8');
+      pos = p;
     } else {
       pos = skipField(buf, pos, end, wire);
     }
   }
-  return code;
+  return { code, message };
 }
 
-function decodeSpan(buf: Buffer, service: string | null): SpanRow {
+function decodeEvent(buf: Buffer): SpanEvent {
+  let pos = 0;
+  const end = buf.length;
+  const event: SpanEvent = { name: '', timeNs: '0', attributes: {} };
+  while (pos < end) {
+    const [tag, next] = readVarint(buf, pos, end);
+    pos = next;
+    const field = Number(tag >> 3n);
+    const wire = Number(tag & 7n);
+    if (field === 1 && wire === 1) {
+      if (pos + 8 > end) throw new Error('time_unix_nano d\'événement tronqué');
+      event.timeNs = buf.readBigUInt64LE(pos).toString();
+      pos += 8;
+    } else if (field === 2 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      event.name = slice.toString('utf8');
+      pos = p;
+    } else if (field === 3 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      const pair = decodeKeyValue(slice);
+      if (pair) event.attributes[pair[0]] = pair[1];
+      pos = p;
+    } else {
+      pos = skipField(buf, pos, end, wire);
+    }
+  }
+  return event;
+}
+
+function decodeLink(buf: Buffer): SpanLink {
+  let pos = 0;
+  const end = buf.length;
+  const link: SpanLink = { traceId: '', spanId: '', attributes: {} };
+  while (pos < end) {
+    const [tag, next] = readVarint(buf, pos, end);
+    pos = next;
+    const field = Number(tag >> 3n);
+    const wire = Number(tag & 7n);
+    if ((field === 1 || field === 2) && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      if (field === 1) link.traceId = slice.toString('hex');
+      else link.spanId = slice.toString('hex');
+      pos = p;
+    } else if (field === 4 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      const pair = decodeKeyValue(slice);
+      if (pair) link.attributes[pair[0]] = pair[1];
+      pos = p;
+    } else {
+      pos = skipField(buf, pos, end, wire);
+    }
+  }
+  return link;
+}
+
+function decodeSpan(buf: Buffer, service: string | null, resource: Record<string, unknown>): SpanRow {
   let pos = 0;
   const end = buf.length;
   let traceId = '';
@@ -234,7 +303,10 @@ function decodeSpan(buf: Buffer, service: string | null): SpanRow {
   let startNs = '0';
   let endNs = '0';
   let statusCode: number | null = null;
+  let statusMessage = '';
   const attrs: Record<string, unknown> = {};
+  const events: SpanEvent[] = [];
+  const links: SpanLink[] = [];
   while (pos < end) {
     const [tag, next] = readVarint(buf, pos, end);
     pos = next;
@@ -273,9 +345,20 @@ function decodeSpan(buf: Buffer, service: string | null): SpanRow {
       const pair = decodeKeyValue(slice);
       if (pair) attrs[pair[0]] = pair[1];
       pos = p;
+    } else if (field === 11 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      events.push(decodeEvent(slice));
+      pos = p;
+    } else if (field === 13 && wire === 2) {
+      const [slice, p] = readLengthDelimited(buf, pos, end);
+      const link = decodeLink(slice);
+      if (link.traceId && link.spanId) links.push(link);
+      pos = p;
     } else if (field === 15 && wire === 2) {
       const [slice, p] = readLengthDelimited(buf, pos, end);
-      statusCode = decodeStatus(slice);
+      const status = decodeStatus(slice);
+      statusCode = status.code;
+      statusMessage = status.message;
       pos = p;
     } else {
       pos = skipField(buf, pos, end, wire);
@@ -293,10 +376,14 @@ function decodeSpan(buf: Buffer, service: string | null): SpanRow {
     end_ns: endNs,
     status_code: statusCode,
     attributes: attrs,
+    ...(statusMessage ? { status_message: statusMessage } : {}),
+    events,
+    links,
+    resource,
   };
 }
 
-function decodeScopeSpans(buf: Buffer, service: string | null, out: SpanRow[]): void {
+function decodeScopeSpans(buf: Buffer, service: string | null, resource: Record<string, unknown>, out: SpanRow[]): void {
   let pos = 0;
   const end = buf.length;
   while (pos < end) {
@@ -306,7 +393,7 @@ function decodeScopeSpans(buf: Buffer, service: string | null, out: SpanRow[]): 
     const wire = Number(tag & 7n);
     if (field === 2 && wire === 2) {
       const [slice, p] = readLengthDelimited(buf, pos, end);
-      const span = decodeSpan(slice, service);
+      const span = decodeSpan(slice, service, resource);
       if (span.trace_id && span.span_id) out.push(span);
       pos = p;
     } else {
@@ -319,6 +406,7 @@ function decodeResourceSpans(buf: Buffer, out: SpanRow[]): void {
   let pos = 0;
   const end = buf.length;
   let service: string | null = null;
+  let resource: Record<string, unknown> = {};
   const scopeBufs: Buffer[] = [];
   while (pos < end) {
     const [tag, next] = readVarint(buf, pos, end);
@@ -327,8 +415,8 @@ function decodeResourceSpans(buf: Buffer, out: SpanRow[]): void {
     const wire = Number(tag & 7n);
     if (field === 1 && wire === 2) {
       const [slice, p] = readLengthDelimited(buf, pos, end);
-      const resAttrs = decodeResource(slice);
-      service = String(resAttrs['service.name'] ?? '') || null;
+      resource = decodeResource(slice);
+      service = String(resource['service.name'] ?? '') || null;
       pos = p;
     } else if (field === 2 && wire === 2) {
       const [slice, p] = readLengthDelimited(buf, pos, end);
@@ -338,7 +426,7 @@ function decodeResourceSpans(buf: Buffer, out: SpanRow[]): void {
       pos = skipField(buf, pos, end, wire);
     }
   }
-  for (const sb of scopeBufs) decodeScopeSpans(sb, service, out);
+  for (const sb of scopeBufs) decodeScopeSpans(sb, service, resource, out);
 }
 
 function decodeOtlpProtobuf(buf: Buffer): SpanRow[] {
@@ -361,25 +449,60 @@ function decodeOtlpProtobuf(buf: Buffer): SpanRow[] {
   return rows;
 }
 
+type OtlpJsonEvent = { timeUnixNano?: string | number; name?: string; attributes?: OtlpAttribute[] };
+type OtlpJsonLink = { traceId?: string; spanId?: string; attributes?: OtlpAttribute[] };
+type OtlpJsonSpan = {
+  traceId?: string;
+  spanId?: string;
+  parentSpanId?: string;
+  name?: string;
+  kind?: number;
+  startTimeUnixNano?: string | number;
+  endTimeUnixNano?: string | number;
+  attributes?: OtlpAttribute[];
+  events?: OtlpJsonEvent[];
+  links?: OtlpJsonLink[];
+  status?: { code?: number; message?: string };
+};
+type OtlpJsonBody = {
+  resourceSpans?: { resource?: { attributes?: OtlpAttribute[] }; scopeSpans?: { spans?: OtlpJsonSpan[] }[] }[];
+};
+
+/** Identifiant OTLP/JSON : hexadécimal selon la spécification, base64 chez certains émetteurs. */
+function jsonId(raw: string | undefined, bytes: number): string {
+  const value = (raw ?? '').trim();
+  if (new RegExp(`^[0-9a-fA-F]{${bytes * 2}}$`).test(value)) return value.toLowerCase();
+  const decoded = value ? Buffer.from(value, 'base64') : Buffer.alloc(0);
+  return decoded.length === bytes ? decoded.toString('hex') : value.toLowerCase();
+}
+
 function decodeOtlpJson(buf: Buffer): SpanRow[] {
-  const body = JSON.parse(buf.toString('utf8'));
+  const body = JSON.parse(buf.toString('utf8')) as OtlpJsonBody;
   const rows: SpanRow[] = [];
-  for (const rs of body.resourceSpans || []) {
-    const service = String(attributes(rs.resource?.attributes)['service.name'] ?? '') || null;
-    for (const ss of rs.scopeSpans || []) {
-      for (const s of ss.spans || []) {
+  for (const rs of body.resourceSpans ?? []) {
+    const resource = attributes(rs.resource?.attributes);
+    const service = String(resource['service.name'] ?? '') || null;
+    for (const ss of rs.scopeSpans ?? []) {
+      for (const s of ss.spans ?? []) {
+        const statusMessage = s.status?.message ?? '';
         rows.push({
-          trace_id: s.traceId,
-          span_id: s.spanId,
-          parent_span_id: s.parentSpanId || null,
+          trace_id: jsonId(s.traceId, 16),
+          span_id: jsonId(s.spanId, 8),
+          parent_span_id: s.parentSpanId ? jsonId(s.parentSpanId, 8) : null,
           source: 'server',
           service,
-          name: s.name,
+          name: s.name ?? '',
           kind: s.kind ?? null,
-          start_ns: String(s.startTimeUnixNano),
-          end_ns: String(s.endTimeUnixNano),
+          start_ns: String(s.startTimeUnixNano ?? '0'),
+          end_ns: String(s.endTimeUnixNano ?? '0'),
           status_code: s.status?.code ?? null,
           attributes: attributes(s.attributes),
+          ...(statusMessage ? { status_message: statusMessage } : {}),
+          events: (s.events ?? []).map((e) => ({ name: e.name ?? '', timeNs: String(e.timeUnixNano ?? '0'), attributes: attributes(e.attributes) })),
+          links: (s.links ?? [])
+            .map((l) => ({ traceId: jsonId(l.traceId, 16), spanId: jsonId(l.spanId, 8), attributes: attributes(l.attributes) }))
+            .filter((l) => l.traceId && l.spanId),
+          resource,
         });
       }
     }
@@ -398,13 +521,23 @@ export function parseOtlpTraces(raw: Buffer, contentType?: string, contentEncodi
 
 export async function insertSpans(pool: pg.Pool, rows: SpanRow[]): Promise<void> {
   if (!rows.length) return;
+  const stored = rows.map((r) => ({
+    ...r,
+    status_message: r.status_message ?? null,
+    events: r.events ?? [],
+    links: r.links ?? [],
+    resource: r.resource ?? {},
+    link_trace_ids: [...new Set((r.links ?? []).map((l) => l.traceId))],
+  }));
   await timed(ingestMetric, ingestHelp, { table: 'span' }, () =>
     pool.query(
-      `insert into span (trace_id, span_id, parent_span_id, source, service, name, kind, start_ns, end_ns, status_code, attributes)
+      `insert into span (trace_id, span_id, parent_span_id, source, service, name, kind, start_ns, end_ns, status_code, attributes,
+                         status_message, events, links, resource, link_trace_ids)
        select * from jsonb_to_recordset($1::jsonb) as x(trace_id text, span_id text, parent_span_id text, source text, service text,
-         name text, kind int, start_ns numeric, end_ns numeric, status_code int, attributes jsonb)
+         name text, kind int, start_ns numeric, end_ns numeric, status_code int, attributes jsonb,
+         status_message text, events jsonb, links jsonb, resource jsonb, link_trace_ids text[])
        on conflict do nothing`,
-      [JSON.stringify(rows)],
+      [JSON.stringify(stored)],
     ),
   );
 }
@@ -461,7 +594,7 @@ export function startOtlpReceiver(
   port: number,
   onSpans: (rows: SpanRow[]) => void,
   host: string = listen,
-  accept?: (row: SpanRow) => boolean,
+  accept?: (rows: SpanRow[]) => SpanRow[],
   acceptTrace?: (traceId: string) => boolean,
 ): http.Server {
   const server = http.createServer(async (req, res) => {
@@ -488,7 +621,7 @@ export function startOtlpReceiver(
     }
     try {
       const { rows: parsed, protobuf } = parseOtlpTraces(raw, req.headers['content-type'], req.headers['content-encoding']);
-      const rows = accept ? parsed.filter(accept) : parsed;
+      const rows = accept ? accept(parsed) : parsed;
       if (rows.length) {
         await insertSpans(pool, rows);
         spansStored(rows);

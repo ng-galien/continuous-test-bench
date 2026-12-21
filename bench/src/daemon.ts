@@ -10,7 +10,7 @@ import { startOtlpReceiver } from './otlp.ts';
 import { metricsText, startCollector, startRetention } from './perf.ts';
 import { poolGauges } from './perf-metrics.ts';
 import { flatConfig } from './settings/bench-config.ts';
-import { isTrackedTrace } from './step-trace.ts';
+import { acceptTrackedSpans, isTrackedTrace } from './step-trace.ts';
 
 const hostOf = (host: string) => (host.includes(':') ? `[${host}]` : host);
 
@@ -35,7 +35,7 @@ const otlp = startOtlpReceiver(
   ports.otlp,
   (rows) => bench.shared.live.spans(rows),
   otlpListen(),
-  (row) => isTrackedTrace(row.trace_id),
+  acceptTrackedSpans,
   (traceId) => isTrackedTrace(traceId),
 );
 const startedAt = new Date().toISOString();

@@ -20,3 +20,16 @@ test('ctb sql --lines rend une valeur par ligne, objets en JSON', () => {
     '── ligne 1', 'id     : 1', 'detail : {"a":[1]}', '── ligne 2', 'id     : 2', 'detail : null',
   ]);
 });
+
+test('restart-bench nomme ce qu il attend et dit, après la relance, l état laissé par un rejeu coupé', async () => {
+  const { restartWaitLine, interruptedLine } = await import('../bin/ctb.ts');
+  assert.equal(
+    restartWaitLine([{ session: 's1', journey: 'photos', agent: 'a', steps: 3 }], [{ id: 10304, journey: 'api-magasin-partage@carole', project: 'token-hub' }]),
+    "sessions d'enregistrement : s1 (photos, a, 3 pas) ; rejeux en cours : api-magasin-partage@carole (token-hub, rejeu 10304)",
+  );
+  const run = { id: 10304, journey: 'api-magasin-partage@carole', project: 'token-hub' };
+  assert.equal(interruptedLine({ ...run, restored: null }, false), "rejeu interrompu : api-magasin-partage@carole (token-hub, rejeu 10304) ; état de l'application peut-être modifié ; reprise : ctb app restart token-hub");
+  assert.match(interruptedLine({ ...run, restored: [{ outcome: 'done' }] }, false), /remise en état jouée$/);
+  assert.match(interruptedLine({ ...run, restored: [{ outcome: 'failed' }] }, false), /reprise : ctb app restart token-hub$/);
+  assert.match(interruptedLine({ ...run, restored: null }, true), /application relancée avec le banc$/);
+});

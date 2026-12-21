@@ -26,6 +26,7 @@ import { hex } from './step-trace.ts';
 import { concurrencyOf, concurrencyText, locksOf, parallel } from './concurrency.ts';
 import * as states from './states.ts';
 import { restoreFrom, stepsToRestore } from './restore.ts';
+import { waitWhileDraining } from './drain.ts';
 
 import type { DisplayResult } from './display/sweep.ts';
 
@@ -130,6 +131,11 @@ type ReplayOptions = ReplayVerification & { change?: { id: number; files: Change
  * aucun autre rejeu en cours, un parcours d'un groupe d'état que les autres parcours de son groupe aient fini.
  */
 export async function replay(b: Project, journeyName: string, trigger: 'change' | 'agent', options: ReplayOptions = {}) {
+  // Relance du banc annoncée : aucun nouveau rejeu ne démarre, il attend le banc relancé ou s'arrête avec celui-ci.
+  await waitWhileDraining(() => b.stopping);
+  if (b.stopping) throw new BenchError(`${b.stopping} : rejeu de ${journeyName} non lancé`);
+  const asked = options.shouldAbort;
+  options = { ...options, shouldAbort: () => b.stopping ?? asked?.() ?? null };
   const row = await journeyByName(b.pool, journeyName, b.id);
   const want = row ? concurrencyOf(row as { exclusive?: boolean; state_group?: string | null }) : parallel;
   const locks = locksOf(b);
@@ -384,7 +390,8 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
           JSON.stringify(hideIn(comparison.volatileIgnored, hidden)),
         ]);
       }
-      if (outcome === 'failed' || (outcome === 'error' && !unreachable)) {
+      // Un rejeu coupé (arrêt du banc, changement arrivé) remet aussi l'état qu'il a changé.
+      if (outcome === 'failed' || outcome === 'interrupted' || (outcome === 'error' && !unreachable)) {
         for (const ref of stepsToRestore(refSteps, restoreFrom({ actions: refSteps.map((r) => r.action), restore: journey.definition.restore }), reached)) {
           b.live.stepStart(live, ref.ordinal, describeAction(ref.action));
           const step = await withTimeout(
@@ -535,7 +542,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     if (outcome === 'clean' && !selectionKept) await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
     await event(b, 'replay-finished', {
       run: run!.id, change: options.change?.id, journey: journeyName,
-      detail: { outcome, deviations: deviations.length, error, ...(restored.length ? { restored } : {}), ...(selectionKept ? { selectionKept } : {}), ...(outcome === 'clean' && options.sourceState && !(coverageMissing.length && b.contract.coverage?.server) ? { sourceState: options.sourceState } : {}) },
+      detail: { outcome, deviations: deviations.length, error, ...(restored.length ? { restored } : {}), ...(outcome === 'interrupted' && b.server.pid ? { appPid: b.server.pid } : {}), ...(selectionKept ? { selectionKept } : {}), ...(outcome === 'clean' && options.sourceState && !(coverageMissing.length && b.contract.coverage?.server) ? { sourceState: options.sourceState } : {}) },
     });
     return {
       run: run!.id,

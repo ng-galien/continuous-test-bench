@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import type pg from 'pg';
-import { createRulesLoader, fileOf, loadInvariants, loadProject, type Contract } from './config.ts';
+import { createRulesLoader, fileOf, limits, loadInvariants, loadProject, type Contract } from './config.ts';
 import { originalSourceOf } from './baseline-sources.ts';
 import { hashOf, listSources, sourceDirOf, urlToSource } from './sources.ts';
 import type { ServerLoaded, V8Function } from './coverage.ts';
@@ -301,16 +301,21 @@ export class Bench {
   }
 
   async shutdown(): Promise<void> {
-    for (const name of [...this.projects.keys()]) {
-      this.watching.get(name)?.close();
-      await shutdownProject(this.projects.get(name)!);
-    }
+    for (const name of this.projects.keys()) this.watching.get(name)?.close();
+    // Tous les projets à la fois : leurs rejeux s'arrêtent ensemble, dans le même délai.
+    await Promise.all([...this.projects.values()].map((p) => shutdownProject(p)));
     this.projects.clear();
     await this.shared.browsers.close();
   }
 }
 
-async function shutdownProject(p: Project): Promise<void> {
+/** Attente, à l'arrêt, des rejeux qui s'arrêtent avant leur pas suivant et jouent leur remise en état. */
+export const stopGraceMs = () => Math.max(0, limits.stopTimeoutMs - 3000);
+
+export async function shutdownProject(p: Project, graceMs = stopGraceMs()): Promise<void> {
+  p.stopping = 'banc arrêté pendant le rejeu';
+  const deadline = Date.now() + graceMs;
+  while (p.active.size && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
   for (const [run] of p.active) {
     await p.pool
       .query(`update run set outcome = 'interrupted', error = 'banc arrêté pendant le rejeu', finished_at = now() where id = $1 and finished_at is null`, [run])

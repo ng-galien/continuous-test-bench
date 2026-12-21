@@ -64,6 +64,9 @@ Le bloc `start` est facultatif :
 - **Avec `start` (cible gérée)** : `ctb up`, `ctb project add` et `bench/bin/ci.ts` lancent et arrêtent le processus
   applicatif localement. Le port de `baseUrl` doit concorder avec `start.env.APP_PORT` quand il est donné, et le port de
   `--inspect=`, `--inspect-brk=` ou `--inspect-wait=` dans `start.command` doit concorder avec `coverage.server.address`.
+  `start.state: "process"` déclare que l'état de l'application vit dans son processus (base en mémoire, graine au
+  démarrage) : quand `ctb restart-bench` a coupé un rejeu sans que sa remise en état soit jouée en entier, il relance
+  l'application, et le dit, plutôt que de la garder en marche avec un état modifié.
 - **Sans `start` (cible externe / sidecar)** : l'application est démarrée et gérée hors de CTB (autre conteneur du même pod,
   serveur déjà en marche, environnement CI). `ctb up` et `ctb project add` vérifient `baseUrl + health` sans lancer de
   processus ; `ctb down` et `ctb project remove` laissent le processus externe intact ; `ctb status` indique l'état
@@ -102,6 +105,9 @@ Une application dont une partie est servie sur une autre origine (API, service) 
 Ses requêtes reçoivent alors `traceparent` et ses traces se rattachent au pas. Le cache du navigateur et les contrôles
 CORS préalables restent ceux du navigateur et des serveurs ; le serveur d'une origine déclarée doit admettre l'en-tête
 `traceparent` dans ses réponses CORS (`Access-Control-Allow-Headers`).
+
+L'instrumentation de l'application (SDK OpenTelemetry du runtime, attributs exploités, propagation, export) est décrite
+dans [Instrumenter une application pour le banc](instrumentation.md).
 
 ## Mesure du démarrage
 

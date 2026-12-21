@@ -100,6 +100,8 @@ export type ProjectStatus = {
   never: string[];
   /** Parcours dont la mesure de couverture vient d'une autre version que le code en service. */
   measuredElsewhere: string[];
+  /** Rejeux coupés après au moins un pas, sans remise en état complète, depuis le démarrage de l'application en service. */
+  interrupted?: { run: number; journey: string; error: string }[];
   /** Causes communes à plusieurs parcours ; `alike` : autres causes communes aux mêmes parcours. */
   shared: { cause: string; journeys: string[]; alike: number }[];
 };
@@ -164,7 +166,27 @@ export function buildStatus(project: string, last: LastRun[], deviations: Deviat
 }
 
 /** Lit les derniers rejeux d'un projet et rend son bilan. */
-export async function projectStatus(pool: pg.Pool, project: { id: number; name: string; contract: Contract }): Promise<ProjectStatus> {
+/**
+ * Rejeux coupés qui ont pu laisser l'état de l'application modifié : au moins un pas joué, remise en état absente ou
+ * incomplète, sur le processus en service (même pid), ou faute de pid connu après le dernier redémarrage vu, sur 24 h.
+ */
+export async function interruptedRuns(pool: pg.Pool, projectId: number, appPid: number | null) {
+  return all<{ run: number; journey: string; error: string }>(
+    pool,
+    `select r.id as run, j.name as journey, coalesce(r.error, '') as error
+       from run r join journey j on j.id = r.journey_id
+       left join lateral (select e.detail from loop_event e where e.kind = 'replay-finished' and e.run_id = r.id order by e.id desc limit 1) f on true
+      where r.project_id = $1 and r.outcome = 'interrupted' and r.finished_at > now() - interval '24 hours'
+        and exists (select 1 from capture_step s where s.capture_id = r.capture_id and s.ordinal > 0)
+        and not coalesce((select bool_and(x->>'outcome' = 'done') from jsonb_array_elements(f.detail->'restored') x), false)
+        and case when f.detail ? 'appPid' then (f.detail->>'appPid')::int = $2
+                 else r.finished_at > coalesce((select max(e.at) from loop_event e where e.project_id = $1 and e.kind = 'app-restarted'), '-infinity') end
+      order by r.id`,
+    [projectId, appPid ?? -1],
+  );
+}
+
+export async function projectStatus(pool: pg.Pool, project: { id: number; name: string; contract: Contract }, appPid: number | null = null): Promise<ProjectStatus> {
   const last = await all<LastRun>(
     pool,
     `select j.name as journey, r.id as run, r.outcome, r.error, r.state, r.trigger, r.requested_by as "requestedBy", r.finished_at as "finishedAt",
@@ -196,7 +218,9 @@ export async function projectStatus(pool: pg.Pool, project: { id: number; name: 
         [runs],
       )
     : [];
-  return buildStatus(project.name, last, deviations, failedSteps, await codeStates(project.contract).catch(() => ({ head: null, working: null })), display);
+  const status = buildStatus(project.name, last, deviations, failedSteps, await codeStates(project.contract).catch(() => ({ head: null, working: null })), display);
+  const interrupted = await interruptedRuns(pool, project.id, appPid);
+  return interrupted.length ? { ...status, interrupted } : status;
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
@@ -215,6 +239,11 @@ export function statusText(s: ProjectStatus): string[] {
     lines.push(`    ${f.cause}`);
   }
   if (s.never.length) lines.push('', `Jamais rejoués depuis leur référence : ${s.never.join(', ')}`);
+  if (s.interrupted?.length) {
+    lines.push('', `Rejeux interrompus, état de l'application peut-être modifié ; reprise : ctb app restart ${s.project}`);
+    for (const r of s.interrupted.slice(0, 10)) lines.push(`  ${r.journey} · rejeu ${r.run} · ${r.error}`);
+    if (s.interrupted.length > 10) lines.push(`  … ${s.interrupted.length - 10} autres`);
+  }
   if (s.measuredElsewhere.length) {
     const shown = s.measuredElsewhere.slice(0, 10).join(', ') + (s.measuredElsewhere.length > 10 ? ', …' : '');
     lines.push('', `Mesure de couverture à une autre version que le code en service : ${plural(s.measuredElsewhere.length, 'parcours', 'parcours')} (${shown})`);

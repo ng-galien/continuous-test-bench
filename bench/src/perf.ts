@@ -352,10 +352,19 @@ const keptImagesSql = `
     cross join lateral jsonb_array_elements(case when jsonb_typeof(s.display->'defects') = 'array' then s.display->'defects' else '[]'::jsonb end) d
    where d->'image'->>'id' is not null`;
 
-/** Traces gardées : celles des pas des captures gardées et des ouvertures de session des comptes. */
+/**
+ * Traces gardées : celles des pas des captures gardées et des ouvertures de session des comptes, et les traces qui s'y
+ * rattachent par un lien, de proche en proche (traitement asynchrone lancé par un pas).
+ */
 const keptTracesSql = `
-  select s.trace_id from capture_step s join (${keptCapturesSql}) k on k.id = s.capture_id
-  union select e.detail->>'traceId' from loop_event e where e.kind = 'account-session' and e.detail ? 'traceId'`;
+  select trace_id from (
+    with recursive linked(trace_id) as (
+      select s.trace_id from capture_step s join (${keptCapturesSql}) k on k.id = s.capture_id
+      union select e.detail->>'traceId' from loop_event e where e.kind = 'account-session' and e.detail ? 'traceId'
+      union select l.trace_id from linked x join span l on l.link_trace_ids @> array[x.trace_id]
+    )
+    select trace_id from linked
+  ) kept_traces`;
 
 /** Délai de garde : une image ou une trace plus récente n'est jamais purgée, sa capture peut être en cours d'écriture. */
 export const retentionGraceMinutes = 60;

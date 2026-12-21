@@ -265,7 +265,9 @@ test('readJourneySteps expose les spans serveur sur les pas navigateur et HTTP, 
         };
       }
       if (sql.includes('from capture_step s')) return { rows: stepRows };
-      if (sql.includes("from span") && sql.includes("source = 'server'")) return { rows: spanRows };
+      if (sql.includes('with recursive reach')) {
+        return { rows: spanRows.map((r) => ({ step_trace: r.trace_id, source: 'server', status_message: null, events: [], links: [], resource: {}, ...r })) };
+      }
       if (sql.includes('from step_screen')) return { rows: [] };
       if (sql.includes('select variables from capture')) return { rows: [{ variables: {} }] };
       return { rows: [] };

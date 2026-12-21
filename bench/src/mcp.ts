@@ -575,7 +575,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     },
     guarded((a: any) => {
       const p = bench.pick(a.project);
-      return projectStatus(p.pool, p);
+      return projectStatus(p.pool, p, p.server.pid ?? null);
     }),
   );
 

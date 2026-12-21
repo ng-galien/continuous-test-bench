@@ -130,14 +130,16 @@ test('pendant l\'attente le banc ne se rejoint pas à l\'ancien processus, qui s
 });
 
 /** Projet simulé pour un rejeu HTTP : base en mémoire qui consigne ses requêtes, application locale, inspecteur réglé. */
-async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string; restore?: boolean }) {
+async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string; restore?: boolean; stopAt?: string }) {
   const { parseHurl } = await import('../src/hurl.ts');
   const { HttpClient } = await import('../src/http.ts');
   const { Browsers, Tab } = await import('../src/browser.ts');
   const hits: string[] = [];
+  let stop = () => {};
   const app = http.createServer((req, res) => {
     hits.push(req.url ?? '');
-    if (req.url === '/casse') return res.end('{"ok":false}');
+    if (req.url === options.stopAt) stop();
+    if (req.url === '/casse') return res.end(options.stopAt ? '{"jeton":"j"}' : '{"ok":false}');
     if (options.browser) {
       res.setHeader('content-type', 'text/html; charset=utf-8');
       return res.end('<!doctype html><html lang="fr"><body><h1>Lire</h1></body></html>');
@@ -205,6 +207,7 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
     accountSessions: new Map(),
     browsers,
   } as any;
+  stop = () => (b.stopping = 'banc arrêté pendant le rejeu');
   return { b, queries, hits, close: () => { app.close(); void browsers.close(); } };
 }
 
@@ -396,4 +399,31 @@ test('un rejeu dont un pas échoue joue quand même ses pas de remise en état e
   } finally {
     close();
   }
+});
+
+test('un rejeu coupé par l arrêt du banc s arrête avant son pas suivant et joue sa remise en état', async () => {
+  const { replay } = await import('../src/replay.ts');
+  const { b, queries, hits, close } = await replayBench({ coverage: 'server', restore: true, stopAt: '/casse' });
+  try {
+    const run = await replay(b, 'lire', 'agent');
+    assert.equal(run.outcome, 'interrupted', JSON.stringify(run));
+    assert.equal(run.error, 'banc arrêté pendant le rejeu');
+    assert.deepEqual(hits, ['/casse', '/remettre']);
+    assert.deepEqual(run.restored, [{ step: 2, outcome: 'done' }]);
+    // Banc en cours d'arrêt : aucun nouveau rejeu ne démarre.
+    await assert.rejects(replay(b, 'lire', 'agent'), /banc arrêté pendant le rejeu : rejeu de lire non lancé/);
+    assert.equal(queries.filter((q) => /insert into run \(/.test(q.sql)).length, 1);
+  } finally {
+    close();
+  }
+});
+
+test('à l arrêt, le banc attend ses rejeux en cours, puis close ceux qui restent', async () => {
+  const { shutdownProject } = await import('../src/engine.ts');
+  const queries: unknown[][] = [];
+  const p = { active: new Map([[7, {}], [8, {}]]), sessions: new Map(), server: { close: () => {} }, pool: { query: async (_s: string, params: unknown[]) => (queries.push(params), { rows: [] }) } } as any;
+  setTimeout(() => p.active.delete(7), 50);
+  await shutdownProject(p, 300);
+  assert.equal(p.stopping, 'banc arrêté pendant le rejeu');
+  assert.deepEqual(queries, [[8]]);
 });
