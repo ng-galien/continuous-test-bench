@@ -59,7 +59,7 @@ const action = z
   .describe(
     'Une action sémantique, une seule clé : {"goto": "/chemin"}, {"click": {"role": "button", "name": "Enregistrer"}}, ' +
       '{"fill": {"label": "Titre", "value": "Dune"}}, {"select": {"label": "…", "option": "…"}}, {"press": {"key": "Enter", "label": "…"}}, {"hold": {"role": "button", "name": "…", "ms": 1500}}, ' +
-      '{"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} ou {"upload": {"files": ["…"], "role": "button", "name": "…"}} (fichiers relatifs au dossier bench/ du projet), {"reload": true}, {"revisit": 3}. Aucune coordonnée.',
+      '{"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} ou {"upload": {"files": ["…"], "role": "button", "name": "…"}} (fichiers relatifs au dossier bench/ du projet), {"reload": true}, {"revisit": 3}, {"wait": {"request": {"method": "GET", "path": "/api/state"}, "visible": {"text": "Enregistré"}, "maxMs": 8000}}. Aucune coordonnée.',
   );
 
 /** JSON indenté, les listes de nombres sur une ligne ; `dense` : sans indentation. */
@@ -281,7 +281,8 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       description:
         'Enregistre les pas de la session comme référence du parcours puis ferme la session. Auto-appliqué immédiatement dès que 0 défaut d\'affichage (sauf proposeOnly: true). ' +
         'hurl : texte Hurl corrigé ; nature : nominal ou other ; intent et steps facultatifs (libellés déduits automatiquement si absents). ' +
-        'Restée en attente, la réponse porte pending : raison (invariant violé, défauts d\'affichage, validation attendue) et commande suivante.',
+        'Restée en attente, la réponse porte pending : raison (invariant violé, défauts d\'affichage, validation attendue) et commande suivante. ' +
+        'Un remplacement qui ferait perdre des lignes couvertes par la référence active est refusé, avec les fichiers et les pas perdus ; forceLoss : raison écrite pour forcer.',
       inputSchema: {
         session: z.string(),
         agent: z.string(),
@@ -295,12 +296,13 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         exclusive: z.boolean().optional().describe('Le parcours tourne seul dans son projet'),
         group: z.string().optional().describe("Groupe d'état : ses parcours ne se chevauchent pas entre eux"),
         restore: z.number().int().min(1).optional().describe('Nombre de derniers pas de remise en état, toujours joués'),
+        forceLoss: z.string().optional().describe('Raison écrite de remplacer une référence en perdant des lignes couvertes ; gardée sur la proposition'),
       },
     },
     guarded(async (a: any) => {
       const declared = proposals.concurrencyAtProposal(a);
       const owner = bench.ofSession(a.session, a.project);
-      const created = await proposals.proposeReference(owner, a.session, a.agent, a.reason, a.hurl, a.unit ?? m?.unit ?? undefined, mission, { nature: a.nature, intent: a.intent, labels: a.steps });
+      const created = await proposals.proposeReference(owner, a.session, a.agent, a.reason, a.hurl, a.unit ?? m?.unit ?? undefined, mission, { nature: a.nature, intent: a.intent, labels: a.steps }, a.forceLoss);
       if (!a.proposeOnly && typeof created?.proposal === 'number') {
         const propRow = await one<{ capture_id: number; journey_name: string }>(owner.pool, 'select capture_id, journey_name from proposal where id = $1', [created.proposal]);
         const defectCount = propRow ? await proposals.displayDefectCount(owner.pool, propRow.capture_id) : 0;

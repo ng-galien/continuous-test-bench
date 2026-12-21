@@ -121,7 +121,55 @@ export type Declared = { nature?: unknown; intent?: unknown; labels?: unknown };
 /** Le proposant a déclaré une description : nature, phrase ou libellés. */
 export const isDeclared = (d: Declared) => d.nature !== undefined || d.intent !== undefined || d.labels !== undefined;
 
-export async function proposeReference(b: Project, sessionId: string, agent: string, reason: string, text?: string, unit?: string, mission: number | null = null, declared: Declared = {}) {
+/** Lignes couvertes par la référence active d'un parcours que la nouvelle capture ne couvre plus, par fichier, avec les pas qui les couvraient. */
+export type CoverageLoss = { files: { file: string; lines: number }[]; steps: string[] };
+
+/**
+ * Perte de couverture d'un remplacement de référence : lignes de la mesure de sélection active (à la version que la
+ * nouvelle capture a vue, ou à toute version si elle ne voit plus le fichier) absentes de la nouvelle capture. Null sans perte.
+ */
+export async function coverageLoss(pool: Project['pool'], projectId: number, journey: string, captureId: number): Promise<CoverageLoss | null> {
+  type Row = { ordinal: number; action: unknown; coverage: Record<string, { hash: string; lines: number[] }> | null };
+  const old = await all<Row>(
+    pool,
+    `select s.ordinal, s.action, s.coverage from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
+       join capture_step s on s.capture_id = coalesce(r.selection_capture_id, r.capture_id) and s.ordinal > 0
+      where j.name = $1 and j.project_id = $2 order by s.ordinal`,
+    [journey, projectId],
+  );
+  if (!old.length) return null;
+  const fresh = await all<Row>(pool, 'select ordinal, action, coverage from capture_step where capture_id = $1 and ordinal > 0', [captureId]);
+  const kept = new Map<string, { hashes: Set<string>; lines: Set<number> }>();
+  for (const r of fresh) {
+    for (const [file, c] of Object.entries(r.coverage ?? {})) {
+      const k = kept.get(file) ?? { hashes: new Set(), lines: new Set() };
+      k.hashes.add(c.hash);
+      c.lines.forEach((l) => k.lines.add(l));
+      kept.set(file, k);
+    }
+  }
+  const lost = new Map<string, Set<number>>();
+  const steps = new Set<string>();
+  for (const r of old) {
+    for (const [file, c] of Object.entries(r.coverage ?? {})) {
+      const k = kept.get(file);
+      if (k && !k.hashes.has(c.hash)) continue;
+      const missing = c.lines.filter((l) => !k?.lines.has(l));
+      if (!missing.length) continue;
+      const set = lost.get(file) ?? new Set<number>();
+      missing.forEach((l) => set.add(l));
+      lost.set(file, set);
+      steps.add(`pas ${r.ordinal} (${describeAction(r.action as never)})`);
+    }
+  }
+  if (!lost.size) return null;
+  return { files: [...lost].map(([file, l]) => ({ file, lines: l.size })).sort((a, b) => b.lines - a.lines), steps: [...steps] };
+}
+
+export const lossText = (loss: CoverageLoss) =>
+  `${loss.files.slice(0, 8).map((f) => `${f.file} (${f.lines} ligne${f.lines > 1 ? 's' : ''})`).join(', ')}${loss.files.length > 8 ? ` et ${loss.files.length - 8} autres fichiers` : ''} ; pas de la référence active qui les couvraient : ${loss.steps.slice(0, 8).join(', ')}${loss.steps.length > 8 ? '…' : ''}`;
+
+export async function proposeReference(b: Project, sessionId: string, agent: string, reason: string, text?: string, unit?: string, mission: number | null = null, declared: Declared = {}, forceLoss?: string) {
   const s = session(b, sessionId);
   if (mission !== null) agent = s.agent;
   const assigned = await proposalUnit(b.pool, b.id, s.journey, unit);
@@ -130,6 +178,14 @@ export async function proposeReference(b: Project, sessionId: string, agent: str
   const fallbackLabels = s.steps.map((st) => (kindOf(st.action) === 'http' ? (st.action as HttpAction).alias : describeAction(st.action)));
   const description: Description = declaredDescription(declared, await currentDescription(b.pool, b.id, s.journey), s.steps.length, fallbackLabels);
   if (text !== undefined) await applyText(b, s, text);
+  const loss = await coverageLoss(b.pool, b.id, s.journey, s.captureId);
+  if (loss && !forceLoss?.trim()) {
+    throw new BenchError(
+      `Remplacement refusé : la nouvelle référence de ${s.journey} ne couvre plus des lignes que l'active couvre : ${lossText(loss)}. ` +
+        'Complétez la session avec ces pas (la session reste ouverte), ou forcez par forceLoss : "<raison écrite>", gardée sur la proposition.',
+    );
+  }
+  if (loss) reason = `${reason} · remplacement avec perte de couverture, forcé : ${forceLoss!.trim()} (${lossText(loss)})`;
   const definition: JourneyDefinition = { name: s.journey, title: s.title, variables: s.variables, ...(s.account ? { account: s.account } : {}), actions: s.steps.map((st) => st.action) };
   if (!validateJourney(definition)) throw new BenchError(`Parcours invalide : ${ajv.errorsText(validateJourney.errors)}`);
   const proposal = await one<{ id: number }>(

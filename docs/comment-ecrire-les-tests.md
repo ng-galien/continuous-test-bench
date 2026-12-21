@@ -194,6 +194,13 @@ Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s
 {"upload": {"files": ["fixtures/a.png", "fixtures/b.jpg"], "role": "button", "name": "Drag or click to import"}}
 ```
 
+- Une requête lancée après une minuterie ou une notification (envoi groupé, enregistrement de la partie), ou un état qui s'installe après le pas, s'attend par un pas `wait`. Ce pas attend, sans durée fixe, que tous ses critères soient remplis : élément visible (`visible`), élément disparu (`gone`), requête répondue pendant le pas (`request` : méthode, chemin, statut facultatif). Un élément se désigne par `role` et `name`, ou par `text` ; `frame` s'utilise comme ailleurs. Le plafond est `maxMs`, 10 s par défaut, borné au délai d'un pas. Les requêtes observées pendant ce pas lui appartiennent. En échec, le message nomme le critère manquant. `ctb run` affiche « attendre GET /api/apps/2048/state → 200 et texte « Partie enregistrée » visible (8 s au plus) ».
+
+```json
+{"wait": {"request": {"method": "GET", "path": "/api/apps/2048/state", "status": 200}, "visible": {"text": "Partie enregistrée"}, "maxMs": 8000}}
+{"wait": {"gone": {"text": "Chargement"}}}
+```
+
 - Les requêtes, trames WebSocket, erreurs de console et scripts d'un cadre comptent dans le pas comme ceux de la page : stabilisation, réseau, couverture du navigateur. Les règles d'affichage (`display-check`) mesurent la page principale ; un iframe y est une boîte comme une image, son contenu n'est pas contrôlé.
 
 ---

@@ -66,6 +66,8 @@ export const actionVocabulary =
   'upload {"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} (dépose un ou plusieurs fichiers dans le champ de fichier de ce nom accessible ; ' +
   'ou {"upload": {"files": ["fixtures/a.png", "fixtures/b.jpg"], "role": "button", "name": "Drag or click to import"}} : le bouton qui ouvre le sélecteur ; chemins relatifs au dossier bench/ du projet, sans en sortir ; glisser-déposer non traité) ; ' +
   'revisit {"revisit": 3} (revient à l\'adresse du pas 3 de l\'exécution, page créée pendant le parcours comprise) ; ' +
+  'wait {"wait": {"visible": {"role": "button", "name": "Rejouer"}}} ou {"wait": {"gone": {"text": "Chargement"}}} ou {"wait": {"request": {"method": "GET", "path": "/api/apps/2048/state", "status": 200}, "visible": {"text": "Partie enregistrée"}, "maxMs": 8000}} ' +
+  '(attend, sans durée fixe, que tous les critères donnés soient remplis : élément visible, élément disparu, requête répondue pendant le pas ; au plus maxMs, 10 s par défaut ; en échec, nomme le critère manquant ; les requêtes observées pendant ce pas lui appartiennent) ; ' +
   'cible dans un iframe : cherchée dans la page et tous ses cadres ; présente dans plusieurs, précisez le cadre par "frame" (titre, nom ou rang, 0 pour la page) : {"click": {"role": "button", "name": "Dicter", "frame": "Jeu"}} ; ' +
   hurlVocabulary;
 
@@ -252,8 +254,8 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
   if (kind === 'http' && !fromHurl) {
     throw new BenchError('Pas refusé, non exécuté : un parcours HTTP s\'écrit en texte Hurl, par session_act {"session": "…", "hurl": "…"}.');
   }
-  // Pas HTTP sous un autre compte dans un parcours de navigateur : joué à côté de la page, qui reste ouverte.
-  const asAccount = kind === 'http' && s.kind === 'browser' ? asAccountOf(rawAction) : null;
+  // Pas HTTP sous un compte nommé (`as`) : joué par un client HTTP à part, sous la session de ce compte ; dans un parcours de navigateur, la page reste ouverte.
+  const asAccount = kind === 'http' ? asAccountOf(rawAction) : null;
   if (s.kind && s.kind !== kind && !asAccount) {
     throw new BenchError(
       `Pas refusé : la session enregistre un parcours ${s.kind === 'http' ? 'HTTP' : 'de navigateur'} ; un parcours ne mêle pas pas de navigateur et pas HTTP.`,
@@ -703,10 +705,9 @@ async function inferSession(b: Project, s: Session) {
 async function actHurlAs(b: Project, s: Session, sessionId: string, text: string, stated: string | null) {
   if (!stated) {
     throw new BenchError(
-      'Texte refusé, aucun pas joué : dans un parcours de navigateur, une requête HTTP part sous un autre compte déclaré du projet ; le texte commence par « # compte : <nom> ».',
+      'Texte refusé, aucun pas joué : dans un parcours de navigateur, une requête HTTP part sous un compte déclaré du projet, celui du parcours compris ; le texte commence par « # compte : <nom> ».',
     );
   }
-  if (stated === s.account) throw new BenchError(`Texte refusé, aucun pas joué : ${stated} est le compte du parcours ; un pas HTTP du parcours part sous un autre compte.`);
   try {
     accountOf(b, stated);
   } catch (e) {
@@ -760,8 +761,8 @@ export const sessionText = (b: Project, s: Session) => renderHurl(s.steps.map((s
 export async function actHurl(b: Project, sessionId: string, text: string) {
   const s = session(b, sessionId);
   const stated = accountOfText(text);
-  if (s.kind === 'browser') return actHurlAs(b, s, sessionId, text, stated);
-  if (stated !== s.account && stated !== null) throw new BenchError(`Texte refusé, aucun pas joué : compte du texte ${stated}, compte de la session ${s.account ?? 'aucun'}.`);
+  // Navigateur : pas HTTP sous un compte déclaré, joué à côté de la page. HTTP : pas sous un autre compte que celui de la session (refus d'un membre au milieu du parcours d'un administrateur).
+  if (s.kind === 'browser' || (stated !== null && stated !== s.account)) return actHurlAs(b, s, sessionId, text, stated);
   const acc = await accountValues(b, s.account, 'http');
   let entries: HurlEntry[];
   try {

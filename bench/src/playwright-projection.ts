@@ -34,6 +34,18 @@ export function sourceOfAction(action: BrowserAction, baseUrl: string, resolver:
   if ('reload' in action) return 'page.reload()';
   if ('revisit' in action) return 'page.goto(runner.visited(' + action.revisit + '))';
   if ('upload' in action) throw new BenchError('Projection Playwright refusée · dépôt de fichier non projeté');
+  if ('wait' in action) {
+    // Attente bornée : chaque critère attendu à part, tous ensemble, au plus maxMs.
+    const w = action.wait;
+    const timeout = w.maxMs ?? 10000;
+    const target = (t: NonNullable<typeof w.visible>) => 'text' in t ? 'page.getByText(' + value(t.text) + ')' : 'page.getByRole(' + JSON.stringify(t.role) + ', { name: ' + value(t.name) + ', exact: true })';
+    const waits = [
+      ...(w.request ? ['page.waitForResponse((r) => r.request().method() === ' + JSON.stringify(w.request.method.toUpperCase()) + ' && new URL(r.url()).pathname === ' + value(w.request.path) + (w.request.status ? ' && r.status() === ' + w.request.status : '') + ', { timeout: ' + timeout + ' })'] : []),
+      ...(w.visible ? [target(w.visible) + ".first().waitFor({ state: 'visible', timeout: " + timeout + ' })'] : []),
+      ...(w.gone ? [target(w.gone) + ".first().waitFor({ state: 'hidden', timeout: " + timeout + ' })'] : []),
+    ];
+    return 'Promise.all([' + waits.join(', ') + '])';
+  }
   return action.press.label ? field(action.press.label, action.press.frame) + '.then((target) => target.press(' + value(action.press.key) + '))' : 'page.keyboard.press(' + value(action.press.key) + ')';
 }
 

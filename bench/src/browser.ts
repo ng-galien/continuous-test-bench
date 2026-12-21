@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import type { Browser, BrowserContext, CDPSession, Frame, Locator, Page, Request, Response, WebSocketRoute } from 'playwright';
-import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserRenderingWaitMs, browserScreenWaitMs, headlessSessions, traceLateMs, loadDisplay, type Contract, type Rules } from './config.ts';
+import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserRenderingWaitMs, browserScreenWaitMs, headlessSessions, traceLateMs, loadDisplay, stepTimeoutMs, type Contract, type Rules } from './config.ts';
 import { mask, type Measures, type NetworkEntry, type SettleTime } from './compare.ts';
 import type { V8Script } from './coverage.ts';
 import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspector.ts';
@@ -21,7 +21,7 @@ import {
   waitForRemoteCoverage,
   waitForServerSpans,
 } from './step-trace.ts';
-import { frameAria, hold, locate, settleRendering, type FrameDesignation } from './frames.ts';
+import { frameAria, framesInOrder, hold, locate, settleRendering, type FrameDesignation } from './frames.ts';
 import { displayMeasureRule, measureDisplay, type DisplayResult, type DisplaySurface } from './display/sweep.ts';
 import type { DisplayConfig } from './display/config.ts';
 import { correlate, rewrite, type IdPairs } from './ws-correlation.ts';
@@ -43,7 +43,17 @@ export type BrowserAction =
   | { hold: { role: string; name: string; ms: number; frame?: FrameDesignation } }
   | { upload: UploadTarget }
   | { reload: true }
-  | { revisit: number };
+  | { revisit: number }
+  | { wait: WaitFor };
+
+/** Élément attendu : par rôle et nom exact, ou par texte affiché (contenu, sans tenir compte de la casse) ; cadre facultatif. */
+export type WaitTarget = { role: string; name: string; frame?: FrameDesignation } | { text: string; frame?: FrameDesignation };
+/**
+ * Attente bornée d'un état : élément visible, élément disparu, requête répondue (méthode et chemin, statut facultatif) ;
+ * les critères donnés sont tous attendus, au plus `maxMs` (10 s par défaut, plafonné au délai d'un pas).
+ */
+export type WaitFor = { visible?: WaitTarget; gone?: WaitTarget; request?: { method: string; path: string; status?: number }; maxMs?: number };
+export const waitDefaultMs = 10000;
 
 /**
  * Dépôt de fichiers : `files`, chemins relatifs au dossier bench/ du projet ; cible désignée par `label` (le champ de
@@ -53,6 +63,14 @@ export type UploadTarget = { files: string[]; label?: string; role?: string; nam
 
 /** Cadre d'une action : titre ou nom de l'iframe, ou rang (0 : la page). */
 const frameSchema = { oneOf: [{ type: 'string', minLength: 1 }, { type: 'integer', minimum: 0 }] } as const;
+
+const waitTargetSchema = {
+  type: 'object',
+  oneOf: [
+    { required: ['role', 'name'], properties: { role: { type: 'string', minLength: 1 }, name: { type: 'string', minLength: 1 }, frame: frameSchema }, additionalProperties: false },
+    { required: ['text'], properties: { text: { type: 'string', minLength: 1 }, frame: frameSchema }, additionalProperties: false },
+  ],
+} as const;
 
 /** Durée d'un appui maintenu (`hold`), en ms. */
 export const holdMinMs = 100;
@@ -151,6 +169,28 @@ export const browserActionSchema = {
     },
     { required: ['reload'], properties: { reload: { const: true } }, additionalProperties: false },
     { required: ['revisit'], properties: { revisit: { type: 'integer', minimum: 1 } }, additionalProperties: false },
+    {
+      required: ['wait'],
+      properties: {
+        wait: {
+          type: 'object',
+          properties: {
+            visible: waitTargetSchema,
+            gone: waitTargetSchema,
+            request: {
+              type: 'object',
+              required: ['method', 'path'],
+              properties: { method: { type: 'string', minLength: 1 }, path: { type: 'string', pattern: '^/' }, status: { type: 'integer', minimum: 100, maximum: 599 } },
+              additionalProperties: false,
+            },
+            maxMs: { type: 'integer', minimum: 100, maximum: 120000 },
+          },
+          anyOf: [{ required: ['visible'] }, { required: ['gone'] }, { required: ['request'] }],
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
   ],
 } as const;
 
@@ -168,8 +208,57 @@ export function describeBrowserAction(action: BrowserAction): string {
   }
   if ('reload' in action) return 'recharger la page';
   if ('revisit' in action) return `revenir à l'adresse du pas ${action.revisit}`;
+  if ('wait' in action) return describeWait(action.wait);
   return `appuyer sur ${action.press.key}${action.press.label ? ` dans « ${action.press.label} »` : ''}${inFrame(action.press.frame)}`;
 }
+
+const waitTargetText = (t: WaitTarget) => ('text' in t ? `texte « ${t.text} »` : `${t.role} « ${t.name} »`) + inFrame(t.frame);
+
+/** Critères d'une attente, dans l'ordre requête, visible, disparu. */
+function waitCriteria(w: WaitFor): string[] {
+  return [
+    ...(w.request ? [`${w.request.method.toUpperCase()} ${w.request.path}${w.request.status ? ` → ${w.request.status}` : ' répondue'}`] : []),
+    ...(w.visible ? [`${waitTargetText(w.visible)} visible`] : []),
+    ...(w.gone ? [`${waitTargetText(w.gone)} disparu`] : []),
+  ];
+}
+
+export function describeWait(w: WaitFor): string {
+  return `attendre ${waitCriteria(w).join(' et ')} (${Math.round((w.maxMs ?? waitDefaultMs) / 100) / 10} s au plus)`;
+}
+
+/** Élément attendu visible dans la page ou l'un de ses cadres (ou dans le cadre désigné). */
+async function targetVisible(page: Page, t: WaitTarget, rules: Pick<Rules, 'volatile'> | undefined): Promise<boolean> {
+  const frames = await framesInOrder(page);
+  const scope = t.frame === undefined ? frames : frames.filter((f) => (typeof t.frame === 'number' ? f.rank === t.frame : f.rank > 0 && (f.title === t.frame || f.name === t.frame)));
+  for (const f of scope) {
+    const locator = 'text' in t ? f.frame.getByText(t.text) : byRole(f.frame, t.role, t.name, rules);
+    const n = await locator.count().catch(() => 0);
+    for (let i = 0; i < n; i++) if (await locator.nth(i).isVisible().catch(() => false)) return true;
+  }
+  return false;
+}
+
+/**
+ * Attend que tous les critères soient remplis, au plus `maxMs` ; rend dès qu'ils le sont. `answered` dit si une requête
+ * de la page de même méthode et chemin (règles volatiles appliquées) a reçu sa réponse pendant le pas. En échec, nomme
+ * les critères manquants.
+ */
+async function waitState(page: Page, w: WaitFor, maxMs: number, rules: Pick<Rules, 'volatile'> | undefined, answered?: (r: NonNullable<WaitFor['request']>) => boolean): Promise<void> {
+  const deadline = Date.now() + maxMs;
+  for (;;) {
+    const missing: string[] = [];
+    if (w.request && answered && !answered(w.request)) missing.push(waitCriteria({ request: w.request })[0]!);
+    if (w.visible && !(await targetVisible(page, w.visible, rules))) missing.push(`${waitTargetText(w.visible)} visible`);
+    if (w.gone && (await targetVisible(page, w.gone, rules))) missing.push(`${waitTargetText(w.gone)} disparu`);
+    if (!missing.length) return;
+    if (Date.now() >= deadline) throw new Error(`attente non satisfaite après ${maxMs} ms : ${missing.join(', ')}`);
+    await page.waitForTimeout(Math.min(50, Math.max(1, deadline - Date.now())));
+  }
+}
+
+/** Plafond d'une attente : `maxMs` (10 s par défaut), au plus le délai d'un pas moins 3 s laissées à la mesure du pas. */
+export const waitCapMs = (w: WaitFor) => Math.min(w.maxMs ?? waitDefaultMs, Math.max(100, stepTimeoutMs() - 3000));
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const quietMs = browserQuietMs();
@@ -561,9 +650,9 @@ function byLabel(root: Frame, label: string, rules: Pick<Rules, 'volatile'> | un
 }
 
 /** Action d'un pas ; une cible introuvable est dite avec les trois cibles de la page aux noms les plus proches. */
-async function perform(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir = '', rules?: Pick<Rules, 'volatile'>): Promise<void> {
+async function perform(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir = '', rules?: Pick<Rules, 'volatile'>, answered?: (r: NonNullable<WaitFor['request']>) => boolean): Promise<void> {
   try {
-    await performAction(page, action, baseUrl, timeout, visited, uploadDir, rules);
+    await performAction(page, action, baseUrl, timeout, visited, uploadDir, rules, answered);
   } catch (e) {
     const message = String((e as Error).message || e);
     const wanted = wantedOf(action);
@@ -587,7 +676,8 @@ function wantedOf(action: BrowserAction): { role?: string; name: string } | null
   return null;
 }
 
-async function performAction(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir: string, rules: Pick<Rules, 'volatile'> | undefined): Promise<void> {
+async function performAction(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir: string, rules: Pick<Rules, 'volatile'> | undefined, answered?: (r: NonNullable<WaitFor['request']>) => boolean): Promise<void> {
+  if ('wait' in action) return waitState(page, action.wait, waitCapMs(action.wait), rules, answered);
   if ('goto' in action) await page.goto(baseUrl + action.goto, { timeout });
   else if ('reload' in action) await page.reload({ timeout });
   else if ('revisit' in action) {
@@ -1629,6 +1719,19 @@ export class Tab implements Runner {
     return { url: page.url(), aria, text, pageHeight };
   }
 
+  /** Requête de la page répondue pendant ce pas (ou restée en vol au pas précédent), de même méthode et chemin. */
+  private answeredDuringStep(want: NonNullable<WaitFor['request']>): boolean {
+    const rules = { version: 0, volatile: this.nameRules?.volatile ?? [], budgets: {} } as unknown as Rules;
+    const wanted = mask(want.path, 'network', rules, {}).masked;
+    const bare = !want.path.includes('?');
+    return this.tracked.some((t) => {
+      if (!t.answered || t.entry.method !== want.method.toUpperCase() || t.entry.failure) return false;
+      if (want.status !== undefined && t.entry.status !== want.status) return false;
+      const path = bare ? t.entry.path.split('?')[0]! : t.entry.path;
+      return path === want.path || mask(path, 'network', rules, {}).masked === wanted;
+    });
+  }
+
   waitingOn(): string {
     if (this.acting) return `l'action ${describeBrowserAction(this.acting)}`;
     const pending = this.tracked.filter((t) => !t.answered && !t.settled).map((t) => `${t.entry.method} ${t.entry.path}`);
@@ -1668,7 +1771,7 @@ export class Tab implements Runner {
     try {
       if ('upload' in action) uploaded = describeUploads(uploadDir, action.upload.files);
       this.acting = action;
-      await perform(this.page, action, contract.baseUrl, actionTimeoutMs, visited, uploadDir, this.nameRules);
+      await perform(this.page, action, contract.baseUrl, actionTimeoutMs, visited, uploadDir, this.nameRules, (want) => this.answeredDuringStep(want));
     } catch (e) {
       error = String((e as Error).message || e).split('\n')[0];
       entry.failed = true;
