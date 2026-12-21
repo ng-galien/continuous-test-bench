@@ -57,6 +57,45 @@ export async function activationRefusal(pool: Pick<pg.Pool, 'query'>, captureId:
   );
 }
 
+/** Défauts d'affichage bloquants d'une capture par règle : nombre et pas. */
+export async function displayDefectsByRule(pool: Pick<pg.Pool, 'query'>, captureId: number): Promise<{ rule: string; n: number; steps: number[] }[]> {
+  const { rows } = await pool.query(
+    `select coalesce(d->>'rule', '?') as rule, count(*)::int as n, array_agg(distinct s.ordinal order by s.ordinal) as steps
+       from capture_step s cross join lateral jsonb_array_elements(
+         case when jsonb_typeof(s.display) = 'array' then s.display when jsonb_typeof(s.display->'defects') = 'array' then s.display->'defects' else '[]'::jsonb end) d
+      where s.capture_id = $1 and coalesce(d->>'severity', 'error') <> 'indicator' group by 1 order by 2 desc, 1`,
+    [captureId],
+  );
+  return rows;
+}
+
+/**
+ * Raison d'une proposition restée en attente et commande suivante : invariant global violé (pas et message), défauts
+ * d'affichage (règles et pas), ou validation de l'autorité attendue.
+ */
+export async function pendingReason(pool: Pick<pg.Pool, 'query'>, proposal: number, captureId: number, proposeOnly = false): Promise<{ reason: string; next: string }> {
+  const refused = await activationRefusal(pool, captureId);
+  if (refused) return { reason: refused, next: `corrigez puis réenregistrez le parcours ; détail : ctb proposal ${proposal}` };
+  const defects = await displayDefectsByRule(pool, captureId);
+  if (defects.length) {
+    const n = defects.reduce((sum, d) => sum + d.n, 0);
+    return {
+      reason: `${n} défaut${n > 1 ? 's' : ''} d'affichage, aucun admis pour activer : ${defects.map((d) => `${d.rule} ${d.n} (pas ${d.steps.join(', ')})`).join(' ; ')}`,
+      next: `ctb proposal ${proposal} pour les éléments ; corrigez l'affichage puis réenregistrez`,
+    };
+  }
+  return {
+    reason: proposeOnly ? 'proposition seule demandée (proposeOnly) : validation attendue' : 'validation attendue',
+    next: `ctb validate ${proposal} --by "<nom>" --reason "<raison>"`,
+  };
+}
+
+/** Réponse d'un dépôt resté en attente : sa raison et la commande suivante, sans l'invitation à valider quand rien ne s'y prête. */
+export function withPending<T extends { validation?: string }>(reply: T, pending: { reason: string; next: string }) {
+  const { validation, ...rest } = reply;
+  return pending.next.startsWith('ctb validate') ? { ...reply, pending } : { ...rest, pending };
+}
+
 /** Description déclarée par le validateur à la validation : nature, phrase, libellés ; prime sur celle de la proposition. */
 export type ValidatorDescription = { nature?: unknown; intent?: unknown; labels?: unknown };
 

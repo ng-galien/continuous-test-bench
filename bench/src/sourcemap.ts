@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileOf, relOf, type Contract } from './config.ts';
 import { attestingRanges, coarselyExecuted, lineOf, lineStarts, type ExecutedFunction, type V8Function } from './coverage.ts';
-import { functionIndex, innermostFunction, listSources, sourceDirOf } from './sources.ts';
+import { functionIndex, innermostFunction, listSources, significantLines, sourceDirOf } from './sources.ts';
 
 /**
  * Décodeur Source Map v3 (VLQ Base64) sans dépendance externe, optimisé et mis en cache par empreinte.
@@ -276,6 +276,12 @@ export function unmappedServerReason(
   if (raw === null) return `carte de sources illisible (${url.startsWith('data:') ? 'en ligne' : url})`;
   const decoded = decodeSourceMap(raw);
   if (!decoded) return 'carte de sources non conforme à la version 3';
+  // Module de types seulement : le transpileur rend un texte vide et une carte sans source ; rien à rattacher.
+  if (!decoded.sources.length && !scriptSource.replace(/^\s*\/\/[#@]\s*source(?:Mapping)?URL=\S*\s*$/gm, '').trim()) {
+    const file = fileOf(contract, relPath);
+    const content = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    if (content !== null && !significantLines(content, content.split('\n').map((_, i) => i + 1), relPath).length) return null;
+  }
   const known = serverFiles ?? listSources(contract).filter((p) => sourceDirOf(contract, p)?.side === 'server');
   if (decoded.sources.some((s) => resolveSourceMapPath(contract, s, decoded.sourceRoot, known, 'server', scriptUrl) === relPath)) return null;
   return `carte de sources sans ce fichier (sources : ${decoded.sources.filter(Boolean).slice(0, 3).join(', ') || 'aucune'})`;

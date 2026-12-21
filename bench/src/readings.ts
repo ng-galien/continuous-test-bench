@@ -201,16 +201,77 @@ export async function coverageDigest(b: Reading) {
   return { ...head, ...coverageSummary(files.filter((f) => !f.notAttributed)) };
 }
 
+/** Pas d'une capture de sélection tels que la couverture les lit : couverture des pas (ordinal > 0) et chemins réseau chargés. */
+type SelectionCapture = { steps: StepCoverage[]; network: string[]; paths: Set<string> };
+
+/** Captures de sélection lues, par numéro : une capture finie ne change plus ; seules les nouvelles sont lues en base. */
+const selectionCaptures = new Map<number, SelectionCapture>();
+
+/** Références actives de tous les projets : parcours, projet, capture de sélection ; petite table, lue par index. */
+async function activeSelections(pool: Reading['pool']) {
+  return all<{ name: string; project_id: number | null; capture: number }>(
+    pool,
+    `select j.name, j.project_id, r.selection_capture_id as capture from reference r join journey j on j.id = r.journey_id
+      where r.replaced_at is null and r.selection_capture_id is not null`,
+  );
+}
+
+/** Captures de sélection demandées, depuis le cache ; celles qui manquent sont lues en une requête ; le cache ne garde que les actives. */
+export async function selectionCoverage(pool: Reading['pool'], captures: number[]): Promise<Map<number, SelectionCapture>> {
+  const missing = [...new Set(captures)].filter((c) => !selectionCaptures.has(c));
+  if (missing.length) {
+    const rows = await all<{ capture_id: number; ordinal: number; coverage: StepCoverage | null; network: string[] }>(
+      pool,
+      `select s.capture_id, s.ordinal, case when s.ordinal > 0 then s.coverage end as coverage,
+              coalesce((select jsonb_agg(n->>'path') from jsonb_array_elements(case when jsonb_typeof(s.measures->'network') = 'array' then s.measures->'network' else '[]' end) n
+                         where n->>'path' is not null), '[]') as network
+         from capture_step s where s.capture_id = any($1::int[]) order by s.capture_id, s.ordinal`,
+      [missing],
+    );
+    for (const c of missing) selectionCaptures.set(c, { steps: [], network: [], paths: new Set() });
+    for (const r of rows) {
+      const entry = selectionCaptures.get(r.capture_id)!;
+      entry.network.push(...r.network);
+      if (r.ordinal > 0 && r.coverage) {
+        entry.steps.push(r.coverage);
+        for (const p of Object.keys(r.coverage)) entry.paths.add(p);
+      }
+    }
+  }
+  return new Map(captures.map((c) => [c, selectionCaptures.get(c)!]));
+}
+
+/** Oublie les captures qui ne sont plus la sélection d'une référence active. */
+function forgetInactive(active: number[]) {
+  const keep = new Set(active);
+  for (const c of selectionCaptures.keys()) if (!keep.has(c)) selectionCaptures.delete(c);
+}
+
+/**
+ * Captures de sélection qui font la couverture d'un projet : ses parcours, et ceux d'autres projets dont un pas a exécuté
+ * un de ses fichiers. `key` change quand l'une d'elles change.
+ */
+export async function projectSelections(pool: Reading['pool'], projectId: number, ownPaths: string[]) {
+  const active = await activeSelections(pool);
+  const captures = await selectionCoverage(pool, active.map((a) => a.capture));
+  forgetInactive(active.map((a) => a.capture));
+  const own = new Set(ownPaths);
+  const relevant = active.filter((a) => {
+    if (a.project_id === projectId) return true;
+    for (const p of captures.get(a.capture)!.paths) if (own.has(p)) return true;
+    return false;
+  });
+  return {
+    key: relevant.map((r) => r.capture).sort((x, y) => x - y).join(','),
+    refs: relevant.flatMap((r) => captures.get(r.capture)!.steps.map((coverage) => ({ name: r.name, coverage }))),
+    loadedBy: relevant.filter((r) => r.project_id === projectId).flatMap((r) => captures.get(r.capture)!.network.map((path) => ({ name: r.name, path }))),
+  };
+}
+
 export async function coverageMap(b: Reading) {
   const list = await b.sources.list();
   const ownPaths = list.map((f) => f.path);
-  const refs = await all<{ name: string; coverage: StepCoverage }>(
-    b.pool,
-    `select j.name, s.coverage from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
-       join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0
-      where j.project_id = $1 or s.coverage ?| $2::text[]`,
-    [b.id, ownPaths],
-  );
+  const { refs, loadedBy } = await projectSelections(b.pool, b.id, ownPaths);
   const perJourney: Record<string, Record<string, string[]>> = {};
   const maps = new Map<string, Map<number, number>>();
   /** Une version vue par une référence autre que la courante compte par ses lignes inchangées dans la version courante. */
@@ -245,12 +306,6 @@ export async function coverageMap(b: Reading) {
   const files = [];
   const totals = { lines: 0, byStep: 0, startupOnly: 0, notAttested: 0 };
   const otherFiles: { file: string; side: string; kind: string; journeys: string[] }[] = [];
-  const loadedBy = await all<{ name: string; path: string }>(
-    b.pool,
-    `select distinct j.name, n->>'path' as path from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
-       join capture_step s on s.capture_id = r.selection_capture_id, jsonb_array_elements(s.measures->'network') n where j.project_id = $1`,
-    [b.id],
-  );
   const headFiles = await headsOf(b.sources, list.filter((f) => isScript(f.path)).map((f) => f.path));
   for (const { path: rel } of list) {
     if (!isScript(rel)) {

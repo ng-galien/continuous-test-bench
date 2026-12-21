@@ -43,6 +43,8 @@ export type DisplayConfig = {
   touchBelow: number;
   /** Une largeur inférieure se mesure en mode téléphone (défaut : touchBelow). */
   phoneBelow?: number;
+  /** `apart` : chaque largeur se mesure dans une page à part, amenée à l'état du parcours ; la page du parcours n'est jamais redimensionnée. */
+  measure?: 'apart';
   /** Ajoute les deux largeurs qui encadrent chaque seuil CSS (@media / @container), entre la plus petite et la plus grande largeur. */
   thresholds: boolean;
   /** Attribut qui nomme un élément dans un défaut (data-testid par exemple). */
@@ -108,6 +110,7 @@ const knownKeys = [
   'heights',
   'touchBelow',
   'phoneBelow',
+  'measure',
   'thresholds',
   'keyAttribute',
   'ignoreSelectors',
@@ -141,6 +144,7 @@ export function parseDisplayConfig(raw: unknown): DisplayConfig {
   for (const k of ['touch', 'pointer']) if (!Number.isInteger(heights[k])) fail(`heights.${k} : entier attendu`);
   if (!Number.isInteger(raw.touchBelow)) fail('touchBelow : entier attendu');
   if (raw.phoneBelow !== undefined && !Number.isInteger(raw.phoneBelow)) fail('phoneBelow : entier attendu');
+  if (raw.measure !== undefined && raw.measure !== 'apart') fail('measure : "apart" attendu');
 
   const rules = raw.rules === undefined ? {} : isObject(raw.rules) ? raw.rules : fail('rules : objet attendu');
   for (const [id, setting] of Object.entries(rules)) {
@@ -299,6 +303,7 @@ export function parseDisplayConfig(raw: unknown): DisplayConfig {
     heights: { touch: heights.touch as number, pointer: heights.pointer as number },
     touchBelow: raw.touchBelow as number,
     ...(raw.phoneBelow !== undefined ? { phoneBelow: raw.phoneBelow as number } : {}),
+    ...(raw.measure === 'apart' ? { measure: 'apart' as const } : {}),
     thresholds: raw.thresholds === true,
     keyAttribute: typeof raw.keyAttribute === 'string' ? raw.keyAttribute : '',
     ...(optTextArray(raw.ignoreSelectors, 'ignoreSelectors') ? { ignoreSelectors: raw.ignoreSelectors as string[] } : {}),

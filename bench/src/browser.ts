@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import type { Browser, BrowserContext, CDPSession, Frame, Page, Request } from 'playwright';
+import type { Browser, BrowserContext, CDPSession, Frame, Page, Request, Response, WebSocketRoute } from 'playwright';
 import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserScreenWaitMs, headlessSessions, type Contract } from './config.ts';
 import type { Measures, NetworkEntry } from './compare.ts';
 import type { V8Script } from './coverage.ts';
@@ -21,7 +21,7 @@ import {
   waitForServerSpans,
 } from './step-trace.ts';
 import { frameAria, locate, type FrameDesignation } from './frames.ts';
-import { measureDisplay, type DisplayResult, type DisplaySurface } from './display/sweep.ts';
+import { displayMeasureRule, measureDisplay, type DisplayResult, type DisplaySurface } from './display/sweep.ts';
 import type { DisplayConfig } from './display/config.ts';
 
 /** Playwright, chargé au premier lancement d'un navigateur : un module qui importe ce pilote se charge sans lui. */
@@ -333,6 +333,12 @@ export async function browserLogin(browser: Browser, baseUrl: string, actions: B
   }
 }
 
+/**
+ * Sans cache de compilation, un script rechargé dans le même onglet (goto suivant) est recompilé : V8 en rend les blocs.
+ * Avec le cache, ses fonctions déjà compilées ne sont connues que par leur appel jusqu'à la fin de la session.
+ */
+export const measuredChromiumArgs = ['--js-flags=--no-compilation-cache'];
+
 /** Navigateurs du banc : un sans fenêtre pour les rejeux, un visible pour les sessions ; lancés au premier usage. */
 export class Browsers {
   private headless: Browser | undefined;
@@ -340,10 +346,10 @@ export class Browsers {
 
   async get(visible: boolean): Promise<Browser> {
     if (visible) {
-      if (!this.headed || !this.headed.isConnected()) this.headed = await (await chromiumOf()).launch({ headless: headlessSessions() });
+      if (!this.headed || !this.headed.isConnected()) this.headed = await (await chromiumOf()).launch({ headless: headlessSessions(), args: measuredChromiumArgs });
       return this.headed;
     }
-    if (!this.headless || !this.headless.isConnected()) this.headless = await (await chromiumOf()).launch({ headless: true });
+    if (!this.headless || !this.headless.isConnected()) this.headless = await (await chromiumOf()).launch({ headless: true, args: measuredChromiumArgs });
     return this.headless;
   }
 
@@ -351,6 +357,52 @@ export class Browsers {
     await this.headless?.close().catch(() => {});
     await this.headed?.close().catch(() => {});
   }
+}
+
+/** Geste joué sur la page du parcours, rejoué tel quel par la page de mesure ; `restore` : rechargement d'une adresse. */
+type JourneyEntry = { action: BrowserAction; baseUrl: string; visited: string[]; failed: boolean } | { restore: string | null };
+
+/** Réponse reçue par la page du parcours, rendue à la page de mesure à la même requête. */
+type Observed = { status: number; headers: Record<string, string>; body: Buffer };
+
+/** WebSocket de la page du parcours : trames reçues, avec le nombre de gestes joués à leur réception. */
+type ObservedSocket = { url: string; frames: { after: number; payload: string | Buffer }[] };
+
+/** Types de ressources dont la réponse est rendue telle qu'observée ; toute méthode autre que GET et HEAD l'est aussi. */
+const observedTypes = new Set(['document', 'fetch', 'xhr']);
+
+/** Page de mesure : contexte isolé (cookies, stockage, workers) qui suit la page du parcours en rejouant ses pas. */
+type Mirror = {
+  context: BrowserContext;
+  page: Page;
+  cdp: CDPSession;
+  /** Pas du parcours déjà rejoués. */
+  done: number;
+  /** Rang de la prochaine réponse observée à rendre, par requête. */
+  used: Map<string, number>;
+  /** Pendant la mesure, les lectures vont au serveur et aucune réponse observée n'est consommée. */
+  state: { measuring: boolean };
+  /** WebSocket de la page de mesure, chacune liée à celle de même adresse et de même rang sur la page du parcours. */
+  sockets: { route: WebSocketRoute; observed: ObservedSocket | undefined; sent: number }[];
+  inflight: number;
+  lastActivity: number;
+};
+
+const pointerFine = [
+  { name: 'pointer', value: 'fine' },
+  { name: 'any-pointer', value: 'fine' },
+  { name: 'hover', value: 'hover' },
+  { name: 'any-hover', value: 'hover' },
+];
+
+/** Différence de deux arbres d'accessibilité, vide s'ils sont égaux : lignes propres à chacun, trois au plus. */
+export function ariaDifference(left: string[], right: string[], leftLabel: string, rightLabel: string): string {
+  if (left.length === right.length && left.every((line, i) => line === right[i])) return '';
+  const shown = (lines: string[]) => lines.slice(0, 3).map((l) => l.trim()).join(' ; ') + (lines.length > 3 ? ` (+${lines.length - 3})` : '');
+  const onlyLeft = left.filter((l) => !right.includes(l));
+  const onlyRight = right.filter((l) => !left.includes(l));
+  const parts = [onlyLeft.length ? `${leftLabel} : ${shown(onlyLeft)}` : '', onlyRight.length ? `${rightLabel} : ${shown(onlyRight)}` : ''].filter(Boolean);
+  return parts.join(' · ') || 'mêmes éléments dans un autre ordre';
 }
 
 export class Tab implements Runner {
@@ -365,6 +417,16 @@ export class Tab implements Runner {
   private wsSentAt = 0;
   private wsReceivedAt = 0;
   private consoleErrors: string[] = [];
+  private initScripts: string[] = [];
+  private cookies: SessionCookie[] = [];
+  /** Gestes joués sur la page du parcours depuis son ouverture ou son dernier rechargement par `restore`. */
+  private journey: JourneyEntry[] = [];
+  private observed = new Map<string, Observed[]>();
+  private sockets: ObservedSocket[] = [];
+  /** La mesure a changé la page du parcours : les mesures suivantes se font à part. */
+  private apart = false;
+  private observing = new Set<Promise<void>>();
+  private mirror: Mirror | null = null;
 
   private requests: AppRequests;
 
@@ -394,6 +456,9 @@ export class Tab implements Runner {
       ],
     });
     const tab = new Tab(context, page, cdp);
+    tab.initScripts = initScripts;
+    tab.cookies = cookies;
+    page.on('response', (response) => tab.retain(response));
     await tab.collect(cdp, '');
     const pageTarget = ((await cdp.send('Target.getTargetInfo')) as { targetInfo: { targetId: string } }).targetInfo.targetId;
     page.on('framenavigated', (frame) => void tab.attachFrame(frame, pageTarget));
@@ -403,6 +468,9 @@ export class Tab implements Runner {
       void known?.cdp.detach().catch(() => {});
     });
     page.on('websocket', (ws) => {
+      const observed: ObservedSocket = { url: ws.url(), frames: [] };
+      tab.sockets.push(observed);
+      ws.on('framereceived', (frame) => observed.frames.push({ after: tab.journey.length, payload: frame.payload }));
       ws.on('framesent', () => {
         tab.wsSentAt = tab.lastActivity = Date.now();
       });
@@ -485,6 +553,7 @@ export class Tab implements Runner {
   }
 
   async close(): Promise<void> {
+    await this.closeMirror();
     await this.requests.close();
     await this.context.close().catch(() => {});
   }
@@ -495,7 +564,172 @@ export class Tab implements Runner {
 
   /** Recharge l'adresse donnée, ou une page vide ; rend l'adresse chargée. */
   restore(url: string | null): Promise<string | null> {
+    this.journey = [{ restore: url }];
+    this.observed.clear();
+    this.sockets = [];
+    void this.closeMirror();
     return url ? this.page.goto(url, { timeout: 5000 }).then(() => url, () => null) : this.page.goto('about:blank').then(() => null, () => null);
+  }
+
+  /** Retient la réponse d'une requête de la page du parcours que la page de mesure devra recevoir à l'identique. */
+  private retain(response: Response): void {
+    const request = response.request();
+    const method = request.method();
+    if (!observedTypes.has(request.resourceType()) && (method === 'GET' || method === 'HEAD')) return;
+    const headers = response.headers();
+    if ((headers['content-type'] ?? '').includes('text/event-stream')) return;
+    // Le corps rendu est décodé : ses en-têtes d'encodage et de longueur ne valent plus.
+    for (const name of ['content-encoding', 'content-length', 'transfer-encoding']) delete headers[name];
+    const seen: Observed = { status: response.status(), headers, body: Buffer.alloc(0) };
+    const key = `${method} ${response.url()}`;
+    this.observed.set(key, [...(this.observed.get(key) ?? []), seen]);
+    const reading: Promise<void> = response.body().then((body) => {
+      seen.body = body;
+    }, () => {}).finally(() => this.observing.delete(reading));
+    this.observing.add(reading);
+  }
+
+  /**
+   * Page de mesure dans un contexte isolé, aux cookies et scripts initiaux de la page du parcours. Une requête déjà vue
+   * sur la page du parcours reçoit la réponse observée au même rang ; une écriture jamais vue est bloquée ; une lecture
+   * jamais vue va au serveur. Les trames WebSocket de la page de mesure ne partent pas.
+   */
+  private async openMirror(): Promise<Mirror> {
+    const browser = this.context.browser();
+    if (!browser) throw new Error('navigateur de la page du parcours introuvable');
+    const context = await browser.newContext({ viewport: this.page.viewportSize() ?? { width: 1100, height: 800 }, locale: 'fr-FR', serviceWorkers: 'block' });
+    try {
+      for (const content of this.initScripts) await context.addInitScript({ content });
+      if (this.cookies.length) await context.addCookies(this.cookies);
+      const used = new Map<string, number>();
+      const state = { measuring: false };
+      await context.route('**/*', (route) => {
+        const request = route.request();
+        const method = request.method();
+        if (!state.measuring) {
+          const key = `${method} ${request.url()}`;
+          const rank = used.get(key) ?? 0;
+          const seen = this.observed.get(key)?.[rank];
+          if (seen) {
+            used.set(key, rank + 1);
+            return route.fulfill(seen).catch(() => {});
+          }
+        }
+        return (method === 'GET' || method === 'HEAD' ? route.continue() : route.abort('blockedbyclient')).catch(() => {});
+      });
+      const sockets: Mirror['sockets'] = [];
+      const opened = new Map<string, number>();
+      // Aucune trame ne part vers le serveur ; la page de mesure reçoit celles de la page du parcours, dans leur ordre.
+      await context.routeWebSocket(/.*/, (route) => {
+        const rank = opened.get(route.url()) ?? 0;
+        opened.set(route.url(), rank + 1);
+        route.onMessage(() => {});
+        sockets.push({ route, observed: this.sockets.filter((s) => s.url === route.url())[rank], sent: 0 });
+        if (this.mirror) this.pushFrames(this.mirror);
+      });
+      const page = await context.newPage();
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Emulation.setEmulatedMedia', { features: pointerFine });
+      const mirror: Mirror = {
+        context,
+        page,
+        cdp,
+        done: 0,
+        used,
+        state,
+        sockets,
+        inflight: 0,
+        lastActivity: Date.now(),
+      };
+      page.on('request', () => {
+        mirror.inflight++;
+        mirror.lastActivity = Date.now();
+      });
+      const done = () => {
+        mirror.inflight = Math.max(0, mirror.inflight - 1);
+        mirror.lastActivity = Date.now();
+      };
+      page.on('requestfinished', done);
+      page.on('requestfailed', done);
+      return mirror;
+    } catch (e) {
+      await context.close().catch(() => {});
+      throw e;
+    }
+  }
+
+  /** Envoie à la page de mesure les trames reçues par la page du parcours jusqu'au geste qu'elle a rejoué. */
+  private pushFrames(mirror: Mirror): void {
+    for (const socket of mirror.sockets) {
+      const frames = socket.observed?.frames ?? [];
+      while (socket.sent < frames.length && frames[socket.sent]!.after <= mirror.done) {
+        socket.route.send(frames[socket.sent++]!.payload);
+      }
+    }
+  }
+
+  private async closeMirror(): Promise<void> {
+    const mirror = this.mirror;
+    this.mirror = null;
+    await mirror?.context.close().catch(() => {});
+  }
+
+  private async settleMirror(mirror: Mirror): Promise<void> {
+    const deadline = Date.now() + 10000;
+    const actionEnd = Date.now();
+    await mirror.page.waitForLoadState('load', { timeout: 10000 }).catch(() => {});
+    while (Date.now() < deadline) {
+      if (mirror.inflight === 0 && Date.now() - mirror.lastActivity >= quietMs && Date.now() - actionEnd >= minWaitMs) return;
+      await sleep(10);
+    }
+  }
+
+  private aria(page: Page): Promise<string[]> {
+    return frameAria(page.mainFrame(), 3000).catch(() => []);
+  }
+
+  /** Arbre de la page au plus tard après `waitMs`, dès qu'il égale `target`. */
+  private async converge(page: Page, target: string[], waitMs: number): Promise<string[]> {
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      const aria = await this.aria(page);
+      if (!ariaDifference(target, aria, '', '') || Date.now() >= deadline) return aria;
+      await sleep(100);
+    }
+  }
+
+  /**
+   * Amène la page de mesure à l'état de la page du parcours en rejouant les pas qui lui manquent ; une page de mesure qui
+   * en diffère est reconstruite une fois depuis le premier pas. Rend la différence restante, vide quand les arbres sont égaux.
+   */
+  private async follow(target: string[]): Promise<string> {
+    await Promise.race([Promise.all(this.observing), sleep(2000)]);
+    for (;;) {
+      const fresh = !this.mirror;
+      if (!this.mirror) this.mirror = await this.openMirror();
+      const mirror = this.mirror;
+      let failure = '';
+      this.pushFrames(mirror);
+      while (mirror.done < this.journey.length) {
+        const entry = this.journey[mirror.done]!;
+        try {
+          if ('restore' in entry) await mirror.page.goto(entry.restore ?? 'about:blank', { timeout: 5000 });
+          else await perform(mirror.page, entry.action, entry.baseUrl, actionTimeoutDefaultMs, entry.visited);
+        } catch (e) {
+          if (!('restore' in entry) && !entry.failed) {
+            failure = `pas ${mirror.done + 1} (${describeBrowserAction(entry.action)}) impossible sur la page de mesure : ${String((e as Error).message || e).split('\n')[0]}`;
+            break;
+          }
+        }
+        mirror.done++;
+        this.pushFrames(mirror);
+        await this.settleMirror(mirror);
+      }
+      const difference = failure || ariaDifference(target, await this.converge(mirror.page, target, 3000), 'page du parcours seulement', 'page de mesure seulement');
+      if (!difference) return '';
+      await this.closeMirror();
+      if (fresh) return difference;
+    }
   }
 
   private onFrame: ((jpeg: string) => void) | null = null;
@@ -625,18 +859,61 @@ export class Tab implements Runner {
 
   /** Pose les cookies d'une session renouvelée. */
   async setCookies(cookies: SessionCookie[]): Promise<void> {
-    if (cookies.length) await this.context.addCookies(cookies);
+    if (!cookies.length) return;
+    this.cookies = [...this.cookies.filter((c) => !cookies.some((n) => n.name === c.name && n.domain === c.domain && n.path === c.path)), ...cookies];
+    await this.context.addCookies(cookies);
+    await this.mirror?.context.addCookies(cookies).catch(() => {});
   }
 
-  /** Mesure l'affichage de la page dans son état, à toutes les largeurs du projet. */
-  display(config: DisplayConfig): Promise<DisplayResult> {
-    return measureDisplay(this.surface(), config);
+  /**
+   * Mesure l'affichage de la page dans son état, à toutes les largeurs du projet. Par défaut sur la page du parcours ;
+   * à part (`measure: "apart"`, ou après une mesure qui a changé la page du parcours) dans la page de mesure, amenée à
+   * l'état du parcours. Dans tous les cas l'arbre d'accessibilité de la page du parcours doit être celui d'avant la mesure.
+   */
+  async display(config: DisplayConfig): Promise<DisplayResult> {
+    const before = await this.aria(this.page);
+    const width = this.page.viewportSize()?.width ?? 1100;
+    const defect = (result: DisplayResult, title: string, value: string, expected: string) => {
+      result.error ??= value;
+      result.findings.push({ rule: displayMeasureRule, title, width, touch: false, element: 'page', label: 'arbre d’accessibilité', value, expected });
+      return result;
+    };
+    let result: DisplayResult;
+    if ((this.apart || config.measure === 'apart') && this.journey.length) {
+      const t0 = performance.now();
+      const difference = await this.follow(before).catch((e) => `page de mesure : ${String((e as Error).message || e).split('\n')[0]}`);
+      if (difference) {
+        result = defect({ widths: [], findings: [], images: [], durationMs: Math.round(performance.now() - t0) }, 'Page de mesure différente de la page du parcours', difference, 'la page de mesure à l’état de la page du parcours');
+      } else {
+        const mirror = this.mirror!;
+        mirror.state.measuring = true;
+        try {
+          result = await measureDisplay(this.surface(mirror.page, mirror.cdp), config);
+        } finally {
+          mirror.state.measuring = false;
+        }
+        // Une page de mesure que la mesure a changée est reconstruite à la prochaine mesure.
+        if (ariaDifference(before, await this.converge(mirror.page, before, 1000), '', '')) await this.closeMirror();
+        result.durationMs = Math.round(performance.now() - t0);
+      }
+    } else {
+      result = await measureDisplay(this.surface(), config);
+    }
+    const changed = ariaDifference(before, await this.converge(this.page, before, 1000), 'disparu', 'apparu');
+    if (changed) {
+      this.apart = true;
+      defect(
+        result,
+        'Mesure d’affichage qui change la page du parcours',
+        changed,
+        config.measure === 'apart' ? 'la page du parcours inchangée par la mesure' : 'la page du parcours inchangée par la mesure ; déclarez "measure": "apart" dans display.json',
+      );
+    }
+    return result;
   }
 
-  /** Page vue par le moteur d'affichage. */
-  surface(): DisplaySurface {
-    const page = this.page;
-    const cdp = this.cdp;
+  /** Page vue par le moteur d'affichage ; par défaut la page du parcours. */
+  surface(page: Page = this.page, cdp: CDPSession = this.cdp): DisplaySurface {
     return {
       viewport: () => page.viewportSize() ?? { width: 1100, height: 800 },
       resize: (width, height) => page.setViewportSize({ width, height }),
@@ -764,10 +1041,14 @@ export class Tab implements Runner {
     const t0 = performance.now();
     const startNs = BigInt(startedAt.getTime()) * 1000000n;
     let error: string | null = null;
+    // Inscrit avant le geste : une trame WebSocket reçue pendant le pas est rendue à la page de mesure après ce geste.
+    const entry = { action, baseUrl: contract.baseUrl, visited: [...visited], failed: false };
+    this.journey.push(entry);
     try {
       await perform(this.page, action, contract.baseUrl, actionTimeoutMs, visited);
     } catch (e) {
       error = String((e as Error).message || e).split('\n')[0];
+      entry.failed = true;
     }
     await this.settle();
     const durationMs = Math.round(performance.now() - t0);

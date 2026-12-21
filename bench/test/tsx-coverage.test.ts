@@ -29,6 +29,17 @@ const shared = [
   '  return y;', // 4
   '}', // 5
   "export const LABEL: string = 'shared';", // 6
+  "export * from './types.js';", // 7  module de types seulement : tsx le rend vide, carte sans source
+  '',
+].join('\n');
+
+const typesOnly = [
+  "import type { Thing } from './index.js';",
+  '/** Message échangé. */',
+  'export interface Message {',
+  '  thing: Thing;',
+  '}',
+  'export type Kind = Message[\'thing\'];',
   '',
 ].join('\n');
 
@@ -65,6 +76,7 @@ test('serveur sous tsx : démarrage et pas rattachés aux lignes des .ts, paquet
   write('package.json', JSON.stringify({ name: 'root', private: true, type: 'module', workspaces: ['packages/*'] }));
   write('packages/shared/package.json', JSON.stringify({ name: '@t/shared', type: 'module', main: 'src/index.ts' }));
   write('packages/shared/src/index.ts', shared);
+  write('packages/shared/src/types.ts', typesOnly);
   write('packages/server/package.json', JSON.stringify({ name: '@t/server', type: 'module' }));
   write('packages/server/src/routes/big.routes.ts', routes);
   write('packages/server/index.ts', main);
@@ -118,6 +130,7 @@ test('serveur sous tsx : démarrage et pas rattachés aux lignes des .ts, paquet
 
     assert.equal(loaded.scripts[routesPath], hashOf(routes), 'module chargé attesté à la version du disque');
     assert.equal(loaded.scripts[sharedPath], hashOf(shared), 'module du paquet lié attesté à la version du disque');
+    assert.ok(loaded.scripts['proj/packages/shared/src/types.ts'], 'module de types chargé');
     assert.equal(loaded.unmapped, undefined, `aucun module sans rattachement : ${JSON.stringify(loaded.unmapped)}`);
     assert.ok(loaded.startup, 'chargement mesuré');
     assert.ok(loaded.startup[routesPath]?.includes(2), `niveau module au démarrage : ${loaded.startup[routesPath]}`);
@@ -153,6 +166,11 @@ test('module serveur sans rattachement : le banc en dit la raison', () => {
     assert.match(unmappedServerReason(contract, 'proj/src/a.ts', 'export const a = 1;\n', url)!, /sans carte de sources/);
     assert.match(unmappedServerReason(contract, 'proj/src/a.ts', inline({ version: 3, sources: ['/ailleurs/b.ts'], mappings: 'AAAA' }), url)!, /sans ce fichier/);
     assert.equal(unmappedServerReason(contract, 'proj/src/a.ts', inline({ version: 3, sources: [`${dir}/proj/src/a.ts`], mappings: 'AAAA' }), url), null);
+    // Texte vide et carte sans source, comme tsx pour un module de types : rien à rattacher, sauf si le fichier a du code.
+    const empty = `\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify({ version: 3, mappings: '', sources: [], sourcesContent: [] })).toString('base64')}\n`;
+    fs.writeFileSync(path.join(dir, 'proj/src/t.ts'), 'import type { X } from "./x.js";\nexport interface T {\n  x: X;\n}\nexport type U = T[];\n');
+    assert.equal(unmappedServerReason(contract, 'proj/src/t.ts', empty, `file://${dir}/proj/src/t.ts`), null);
+    assert.match(unmappedServerReason(contract, 'proj/src/a.ts', empty, url)!, /sources : aucune/);
     assert.equal(unmappedReason({ generation: 1, pid: 1, scripts: {}, unmapped: { 'proj/src/a.ts': 'raison' } }, 'proj/src/a.ts'), 'raison');
     assert.equal(unmappedReason(null, 'proj/src/a.ts'), null);
   } finally {

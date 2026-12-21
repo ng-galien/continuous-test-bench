@@ -201,7 +201,7 @@ export function journeyText(
       const hit = rules.volatile.find((r) => r.measures.includes('body') && new RegExp(r.pattern).test(line));
       return hit ? `règle ${hit.name}` : null;
     };
-    const { asserts, ignored } = inferAsserts({ body: http.body, headers: http.headers, vars: variables }, null, {
+    const { asserts, ignored } = inferAsserts({ body: http.body, headers: http.headers, vars: variables, binary: http.binary }, null, {
       generated,
       ordered: true,
       ownCaptures: Object.keys(action.capture ?? {}),
@@ -215,6 +215,7 @@ export function journeyText(
 /** Réponse enregistrée d'un pas, lue comme une réponse reçue : en-têtes retenus seulement. */
 export function responseOf(http: Measures['http']): Response {
   const body = http?.body;
+  if (http?.binary) return { status: http.status, headers: Object.entries(http.headers), setCookies: [], text: '', json: undefined, binary: http.binary };
   return { status: http?.status ?? 0, headers: Object.entries(http?.headers ?? {}), setCookies: [], text: typeof body === 'string' ? body : JSON.stringify(body ?? ''), json: body && typeof body === 'object' ? body : undefined };
 }
 

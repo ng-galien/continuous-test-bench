@@ -1434,7 +1434,8 @@ function journeyRow(j: any, scope: string | null) {
             : outcome === 'error'
               ? tag('✕ Erreur', 'red')
               : outcomeTag(outcome);
-  const statusPill = j.lastRun ? pillFor(curOutcome, j.lastRun.deviations) : '<span class="faint">jamais rejoué</span>';
+  const codeNote = j.lastRun && curOutcome !== 'clean' ? ({ uncommitted: ' non commité', stale: ' code changé depuis' } as Record<string, string>)[j.lastRun.code] ?? '' : '';
+  const statusPill = j.lastRun ? `${pillFor(curOutcome, j.lastRun.deviations)}${codeNote ? `<span class="faint">${codeNote}</span>` : ''}` : '<span class="faint">jamais rejoué</span>';
   const lastTime = j.lastRun ? time(j.lastRun.at).slice(0, 5) || time(j.lastRun.at) : '';
   const last = j.lastRun ? `<span class="num faint" title="${esc(time(j.lastRun.at))}">${esc(lastTime)}</span>${statusPill}` : statusPill;
   const isHttp = j.kind === 'http';

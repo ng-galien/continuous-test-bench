@@ -1,7 +1,7 @@
 import type { Project } from './project.ts';
 import { journeyByName, type JourneyDefinition } from './common.ts';
 import { accountOf, accountVariableNames, coupleName, splitCouple } from './accounts.ts';
-import { accountOfText, hurlFaults, parseHurl, stripExportedLogin } from './hurl.ts';
+import { accountOfText, hurlFaults, literalBraces, parseHurl, stripExportedLogin } from './hurl.ts';
 import { loadSecrets } from './http.ts';
 import { requestVariables, sameJourney } from './sessions.ts';
 
@@ -48,7 +48,7 @@ export async function hurlCheck(b: Reading, input: HurlCheckInput) {
     for (const e of entries) {
       for (const name of requestVariables(e.request)) {
         if (known.has(name)) continue;
-        faults.push(`ligne ${e.line} : variable inconnue {{${name}}} : ni déclarée, ni capturée par un pas précédent, ni secret du projet.`);
+        faults.push(`ligne ${e.line} : variable inconnue {{${name}}} : ni déclarée, ni capturée par un pas précédent, ni secret du projet ; ${literalBraces}.`);
         if (!unknown.includes(name)) unknown.push(name);
       }
       for (const name of Object.keys(e.capture ?? {})) known.add(name);

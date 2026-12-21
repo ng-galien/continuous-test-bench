@@ -20,8 +20,10 @@ import { coverage, coverageDigest, deviationDetail, listJourneys, query } from '
 import { natures } from './journey-description.ts';
 import { coverageLines } from './coverage-lines.ts';
 import { runReading } from './run-reading.ts';
+import { projectStatus } from './project-status.ts';
 import { hurlCheck } from './hurl-check.ts';
 import { journeyTexts, searchJourneys } from './journey-search.ts';
+import { searchObserved } from './observed-search.ts';
 import { awaitResponse, replayReply } from './response.ts';
 import { rehearse } from './replay.ts';
 import * as review from './review.ts';
@@ -259,7 +261,8 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       title: 'Proposer une référence',
       description:
         'Enregistre les pas de la session comme référence du parcours puis ferme la session. Auto-appliqué immédiatement dès que 0 défaut d\'affichage (sauf proposeOnly: true). ' +
-        'hurl : texte Hurl corrigé ; nature : nominal ou other ; intent et steps facultatifs (libellés déduits automatiquement si absents).',
+        'hurl : texte Hurl corrigé ; nature : nominal ou other ; intent et steps facultatifs (libellés déduits automatiquement si absents). ' +
+        'Restée en attente, la réponse porte pending : raison (invariant violé, défauts d\'affichage, validation attendue) et commande suivante.',
       inputSchema: {
         session: z.string(),
         agent: z.string(),
@@ -282,7 +285,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         const propRow = await one<{ capture_id: number; journey_name: string }>(owner.pool, 'select capture_id, journey_name from proposal where id = $1', [created.proposal]);
         const defectCount = propRow ? await proposals.displayDefectCount(owner.pool, propRow.capture_id) : 0;
         const refused = propRow ? await review.activationRefusal(owner.pool, propRow.capture_id) : null;
-        if (refused) return { ...created, notActivated: refused };
+        if (refused) return { ...review.withPending(created, await review.pendingReason(owner.pool, created.proposal, propRow!.capture_id)), notActivated: refused };
         if (defectCount === 0) {
           const actor = m?.agent || a.agent;
           const applied = await review.decide(
@@ -296,7 +299,9 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
           return { ...created, status: 'validated', reference: applied.reference, autoApplied: true, ...(set ? { concurrency: set.text } : {}) };
         }
       }
-      return created;
+      if (typeof created?.proposal !== 'number') return created;
+      const capture = await one<{ capture_id: number }>(owner.pool, 'select capture_id from proposal where id = $1', [created.proposal]);
+      return capture ? review.withPending(created, await review.pendingReason(owner.pool, created.proposal, capture.capture_id, Boolean(a.proposeOnly))) : created;
     }),
   );
 
@@ -323,7 +328,13 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         group: z.string().optional().describe("Groupe d'état : ses parcours ne se chevauchent pas entre eux"),
       },
     },
-    guarded(({ project: name, ...a }: any) => proposals.applyHurl(bench.pick(name), { ...a, unit: a.unit ?? m?.unit ?? undefined, mission })),
+    guarded(async ({ project: name, ...a }: any) => {
+      const owner = bench.pick(name);
+      const r: any = await proposals.applyHurl(owner, { ...a, unit: a.unit ?? m?.unit ?? undefined, mission });
+      if (r.autoApplied || typeof r.proposal !== 'number') return r;
+      const capture = await one<{ capture_id: number }>(owner.pool, 'select capture_id from proposal where id = $1', [r.proposal]);
+      return capture ? review.withPending(r, await review.pendingReason(owner.pool, r.proposal, capture.capture_id, Boolean(a.proposeOnly))) : r;
+    }),
   );
 
   register(
@@ -546,6 +557,22 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
   );
 
   register(
+    'project_status',
+    {
+      title: 'Bilan du projet',
+      description:
+        'Bilan des parcours actifs d\'après leur dernier rejeu contre la référence active : nombres propres, en écart, en échec, en erreur, jamais rejoués ; ' +
+        'pour chaque parcours non propre, rejeu, premier pas fautif, cause en une ligne, demandeur et code rejoué (standing : commit, uncommitted pour l\'arbre non commité, stale, unknown) ; ' +
+        'causes communes à plusieurs parcours. Aucun argument.',
+      inputSchema: {},
+    },
+    guarded((a: any) => {
+      const p = bench.pick(a.project);
+      return projectStatus(p.pool, p);
+    }),
+  );
+
+  register(
     'proposal_read',
     {
       title: 'Lire une proposition',
@@ -670,10 +697,13 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       title: 'Chercher dans les parcours',
       description:
         'Recherche plein texte, sans casse, dans les pas des parcours actifs du projet : méthode, chemin, en-têtes, corps et assertions d\'un pas HTTP ; action, cible et texte d\'un pas de navigateur. ' +
-        'Rend chaque ligne trouvée avec son parcours et son numéro de pas. Arguments : text.',
+        'Rend chaque ligne trouvée avec son parcours et son numéro de pas, puis (observed) les valeurs observées par les 300 dernières exécutions du projet qui contiennent le texte : variables résolues, arbre, textes, échanges HTTP, avec parcours, rejeu et pas. Arguments : text.',
       inputSchema: { text: z.string().describe('Texte cherché, ex. /api/apps ou « Enregistrer »') },
     },
-    guarded((a: any) => searchJourneys(bench.pick(a.project), a.text)),
+    guarded(async (a: any) => {
+      const p = bench.pick(a.project);
+      return { ...(await searchJourneys(p, a.text)), observed: await searchObserved(p.pool, p.id, a.text) };
+    }),
   );
 
   register(

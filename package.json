@@ -23,6 +23,7 @@
     "gate": "node scripts/gate.ts",
     "gate:fast": "node scripts/gate.ts --fast",
     "typecheck": "tsc -p tsconfig.json",
+    "check:changed": "node scripts/check-changed.ts",
     "test": "node scripts/test.ts"
   },
   "dependencies": {

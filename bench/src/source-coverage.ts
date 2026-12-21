@@ -142,6 +142,16 @@ export async function fileCoverage(
   const others = rows.filter((r) => r.cov?.hash && r.cov.hash !== head.version);
   const seenVersion = seenRows[0]?.hash ?? null;
   const seen = seenVersion ? await provider.read(path, seenVersion) : null;
+  const seenJourneys = [...new Set(others.filter((r) => r.cov.hash === seenVersion).map((r) => r.journey))];
+  const seenCaptures = seenJourneys.length
+    ? await all<{ journey: string; capture: number; at: Date }>(
+        pool,
+        `select j.name as journey, c.id as capture, c.started_at as at
+           from journey j join reference r on r.journey_id = j.id and r.replaced_at is null join capture c on c.id = r.selection_capture_id
+          where j.name = any($1) and j.project_id = (select id from project where name = $2) order by j.name`,
+        [seenJourneys, contract.name],
+      )
+    : [];
   const serverLoaded = dir.side === 'server' && isScript(path) ? await serverLoadedOf(pool, { name: contract.name }) : null;
   const current = isScript(path) ? analyse(head.content, dir.side, onHead, loadedAt(serverLoaded, path, head.version), path) : null;
   const previous = seen && isScript(path) ? analyse(seen.content, dir.side, others.filter((r) => r.cov.hash === seenVersion), loadedAt(serverLoaded, path, seen.version), path) : null;
@@ -151,7 +161,7 @@ export async function fileCoverage(
     language: languageOf(path),
     script: isScript(path),
     head: { version: head.version, content: head.content },
-    seen: seen ? { version: seen.version, content: seen.content, journeys: [...new Set(others.filter((r) => r.cov.hash === seenVersion).map((r) => r.journey))] } : null,
+    seen: seen ? { version: seen.version, content: seen.content, journeys: seenJourneys, captures: seenCaptures } : null,
     journeys: [...new Set(onHead.map((r) => r.journey))],
     loadedBy: loaded.map((l) => l.journey),
     current,

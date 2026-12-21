@@ -175,7 +175,7 @@ Sans fichier, `ctb coverage` résume le projet (outil **`coverage_read`** avec `
 
 `ctb coverage` (outil MCP **`coverage_lines`**) lit les mêmes captures que `coverage_read` et rend, pour un fichier, les plages de lignes sans exécution attestée et celles exécutées au démarrage seulement, chacune avec sa fonction englobante ; avec `--lines`, les parcours qui exécutent ces lignes et leurs pas.
 
-`ctb search` (outil **`journey_search`**) dit si un comportement est déjà couvert : il cherche, sans casse, dans les pas des parcours actifs (méthode, chemin, en-têtes, corps et assertions d'un pas HTTP ; action, cible et texte d'un pas de navigateur) et rend parcours, numéro de pas et ligne. `ctb texts` (outil **`journey_texts`**) affiche d'un coup le texte de tous les parcours actifs, ou l'écrit avec `--out`, un fichier par parcours.
+`ctb search` (outil **`journey_search`**) dit si un comportement est déjà couvert : il cherche, sans casse, dans les pas des parcours actifs (méthode, chemin, en-têtes, corps et assertions d'un pas HTTP ; action, cible et texte d'un pas de navigateur) et rend parcours, numéro de pas et ligne ; il cherche aussi dans les valeurs observées par les 300 dernières exécutions du projet (variables résolues, arbre, textes, échanges HTTP) et rend parcours, rejeu et pas, pour savoir quel parcours a produit une valeur. `ctb texts` (outil **`journey_texts`**) affiche d'un coup le texte de tous les parcours actifs, ou l'écrit avec `--out`, un fichier par parcours.
 
 ### Retirer un parcours
 

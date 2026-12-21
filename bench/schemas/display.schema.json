@@ -52,6 +52,10 @@
       "minimum": -9007199254740991,
       "maximum": 9007199254740991
     },
+    "measure": {
+      "type": "string",
+      "const": "apart"
+    },
     "thresholds": {
       "type": "boolean"
     },

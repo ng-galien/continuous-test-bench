@@ -1,7 +1,7 @@
 import type { HttpExchange, Measures, NetworkEntry, Variables } from './compare.ts';
 import type { Contract } from './config.ts';
 import type { Runner, StepOptions, StepResult } from './driver.ts';
-import { aliasMax, captureText, captureValue, check, type CheckResult, type HurlCapture, type HurlEntry, type Response } from './hurl.ts';
+import { aliasMax, binaryBody, binaryText, captureText, captureValue, check, isBinary, type BinaryBody, type CheckResult, type HurlCapture, type HurlEntry, type Response } from './hurl.ts';
 import type { TakenCoverage } from './inspector.ts';
 import { insertSpans } from './otlp.ts';
 import { readSecrets } from './settings/secrets.ts';
@@ -49,7 +49,7 @@ export const httpActionSchema = {
         json: {},
         form: stringMap,
         body: { type: 'string' },
-        bodyType: { enum: ['json', 'text'] },
+        bodyType: { enum: ['json', 'text', 'hex', 'base64'] },
         cookies: stringMap,
       },
       additionalProperties: false,
@@ -66,7 +66,7 @@ export const httpActionSchema = {
 
 export const hurlVocabulary =
   'parcours HTTP : hurl, un texte à la syntaxe de Hurl (hurl.dev), adresses absolues sur l\'origine du projet ; chaque requête précédée de son alias en commentaire (# Créer un livre, 40 caractères au plus) ; ' +
-  'variables {{nom}} ; [Captures] nom: jsonpath "$.id" | header "Location" | cookie "sid" | regex "n°(\\d+)" ; [Asserts] ; [Options] retry: 10, retry-interval: 500ms ; ' +
+  'variables {{nom}} ; [Captures] nom: jsonpath "$.id" | header "Location" | cookie "sid" | regex "n°(\\d+)" ; [Asserts] (réponse binaire : bytes startsWith hex,255044462d; · bytes count == n · sha256 == hex,…;) ; [Options] retry: 10, retry-interval: 500ms ; ' +
   'une valeur ignorée : # jsonpath "$.x" ignorée : raison';
 
 export function describeHttpAction(action: HttpAction): string {
@@ -199,7 +199,8 @@ export class HttpClient implements Runner {
     const r = action.request;
     const path = fillIn(r.path);
     const { body: rawBody, type } = requestBody(r.form ? { ...r, form: Object.fromEntries(Object.entries(r.form).map(([k, v]) => [k, fillIn(v)])) } : r);
-    const body = rawBody === undefined ? undefined : r.form ? rawBody : fillIn(rawBody);
+    const octets = r.bodyType === 'hex' || r.bodyType === 'base64';
+    const body = rawBody === undefined ? undefined : octets ? Buffer.from(rawBody, r.bodyType as 'hex' | 'base64') : r.form ? rawBody : fillIn(rawBody);
     const given = Object.fromEntries(Object.entries(r.headers ?? {}).map(([k, v]) => [k, fillIn(v)]));
     const requestPath = new URL(contract.baseUrl + path).pathname;
     const givenCookie = Object.keys(given).find((k) => k.toLowerCase() === 'cookie');
@@ -222,6 +223,7 @@ export class HttpClient implements Runner {
     let status = 0;
     let kept: Record<string, string> = {};
     let parsed: unknown = '';
+    let binary: BinaryBody | undefined;
     let captured: Variables = {};
     let failed: CheckResult[] | undefined;
     let attempts = 0;
@@ -240,26 +242,31 @@ export class HttpClient implements Runner {
           signal: AbortSignal.timeout(Math.max(actionTimeoutMs, 1000)),
         });
         status = res.status;
-        const text = hideSecrets(await res.text(), secrets);
+        const bytes = Buffer.from(await res.arrayBuffer());
+        const contentType = res.headers.get('content-type') ?? '';
+        binary = isBinary(contentType, bytes) ? binaryBody(contentType.split(';')[0].trim(), bytes) : undefined;
+        const text = binary ? '' : hideSecrets(bytes.toString('utf8'), secrets);
         const setCookies = res.headers.getSetCookie();
         for (const c of setCookies) this.jar.receive(c, requestPath);
         const wanted = new Set([...keptHeaders, ...Object.values(action.capture ?? {}).flatMap((c) => ('header' in c ? [c.header.toLowerCase()] : 'query' in c && /^header\s/.test(c.query) ? [/"(.*)"/.exec(c.query)?.[1]?.toLowerCase() ?? ''] : []))]);
         kept = Object.fromEntries([...res.headers].filter(([k]) => wanted.has(k)).map(([k, v]) => [k, hideSecrets(v, secrets)]));
-        parsed = text;
+        parsed = binary ? binaryText(binary) : text;
         let json: unknown = undefined;
-        if (/json/.test(res.headers.get('content-type') ?? '') && text) {
+        if (!binary && /json/.test(contentType) && text) {
           try {
-            json = parsed = JSON.parse(text);
+            json = JSON.parse(text);
+            // Une valeur que la base ne range pas (\u0000, demi-paire isolée) : le corps se garde en texte.
+            parsed = jsonbSafe(json) ? json : text;
           } catch {}
         }
-        const response: Response = { status, headers: [...res.headers], setCookies, text, json };
+        const response: Response = { status, headers: [...res.headers], setCookies, text, json, bytes, ...(binary ? { binary } : {}) };
         for (const [name, from] of Object.entries(action.capture ?? {})) {
           const value = captureValue(from, response, vars);
           if (value === undefined || value === null) {
             error = `capture ${name} : ${captureText(from)} absent de la réponse ; ${receivedText(status, parsed)}`;
             break;
           }
-          captured[name] = hideSecrets(typeof value === 'object' ? JSON.stringify(value) : String(value), secrets);
+          captured[name] = hideSecrets(Buffer.isBuffer(value) ? value.toString('hex') : typeof value === 'object' ? JSON.stringify(value) : String(value), secrets);
         }
         if (action.asserts) {
           const scope = { ...vars, ...captured };
@@ -279,16 +286,18 @@ export class HttpClient implements Runner {
     const durationMs = Math.round(performance.now() - t0);
     const hidden = options.hidden ?? {};
     const shownPath = hideSecrets(hideSecrets(path, secrets), hidden);
-    const exchange: HttpExchange = {
+    if (error) error = withoutNul(error);
+    const exchange: HttpExchange = withoutNul({
       method: r.method,
       path: shownPath,
       status,
       headers: kept,
       body: parsed,
+      ...(binary ? { binary } : {}),
       captured,
       ...(failed ? { failed } : {}),
       ...(attempts > 1 ? { attempts } : {}),
-    };
+    });
     this.last = exchange;
     const network: NetworkEntry[] = [{ method: r.method, path: shownPath, status, type: 'fetch', durationMs, ...(failure ? { failure } : {}) }];
     // Une route du banc (/__ctb/…, bouchons compris) n'émet pas de trace serveur : aucune n'est attendue.
@@ -344,6 +353,22 @@ export class HttpClient implements Runner {
     const measures: Measures = { url: contract.baseUrl + shownPath, aria: [], text: [], network, console: [], pageHeight: 0, durationMs, http: exchange };
     return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
   }
+}
+
+/** Échappement JSON que jsonb refuse : \u0000, ou une demi-paire de substitution isolée. */
+const jsonbRefused = /(?<!\\)(?:\\\\)*\\u(?:0000|d[89a-f][0-9a-f]{2})/i;
+
+/** Valeur JSON que PostgreSQL range en jsonb. */
+export function jsonbSafe(value: unknown): boolean {
+  return !jsonbRefused.test(JSON.stringify(value) ?? '');
+}
+
+/** Valeur dont chaque caractère nul ou demi-paire isolée, que PostgreSQL refuse en texte comme en jsonb, devient U+FFFD. */
+export function withoutNul<T>(value: T): T {
+  if (typeof value === 'string') return value.toWellFormed().replace(/\u0000/g, '\uFFFD') as T;
+  if (Array.isArray(value)) return value.map(withoutNul) as T;
+  if (value && typeof value === 'object' && !Buffer.isBuffer(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [withoutNul(k), withoutNul(v)])) as T;
+  return value;
 }
 
 /** Taille du début de corps reçu cité dans un échec de capture ou d'assertion. */

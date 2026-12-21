@@ -15,12 +15,13 @@ import { all, connect, one } from './db.ts';
 import { BenchError, withTimeout } from './common.ts';
 import { feedback, settleFeedback } from './feedback.ts';
 import { enqueueJob } from './job-queue.ts';
-import { coverageMap } from './readings.ts';
+import { coverageMap, projectSelections } from './readings.ts';
 import { products } from './products.ts';
 import { decide, proposalDetail } from './review.ts';
 import { ownName } from './sources.ts';
 import { coverageTree, fileCoverage, type CoverageMapView } from './source-coverage.ts';
 import { BenchSourceProvider, type SourceFile, type SourceProvider } from './source-provider.ts';
+import { cachedCodeStates, standingOf } from './project-status.ts';
 
 /** Projet inscrit tel que l'écran le lit : son contrat, ses règles, ses sources. */
 type ScreenProject = { id: number; name: string; dir: string; contract: Contract; rules: Rules; sources: BenchSourceProvider };
@@ -184,6 +185,10 @@ export class Screen {
   private signature = '';
   private last: unknown = null;
   private coverageCache: { key: string; value: unknown; map: CoverageMapView } | null = null;
+  /** Rejeux par parcours et par issue, tenus par tranche de rejeux finis. */
+  private outcomes = new OutcomeCounts();
+  /** Couverture de chaque projet, gardée tant que ses captures de sélection, ses sources et sa dernière réponse ne changent pas. */
+  private projectMaps = new Map<string, { key: string; map: Awaited<ReturnType<typeof coverageMap>> }>();
   private pendingCache = new Map<number, any>();
 
   constructor() {
@@ -304,14 +309,14 @@ export class Screen {
 
   async snapshot() {
     await this.refreshProjects();
-    const [activeProducts, state, changes, proposals, journeys, references, runs, feedback, agentRows, recentEvents, decisions, changeCounts, outcomeCounts] = await Promise.all([
+    const changes = await all<any>(
+      this.reader,
+      `select c.id, x.name as project, c.detected_at, c.ready_at, c.origin, c.includes, c.files, r.delay_ms, r.ready_at as response_at, r.body
+         from code_change c left join project x on x.id = c.project_id left join response r on r.change_id = c.id order by c.id desc limit ${changesShown}`,
+    );
+    const [activeProducts, state, proposals, journeys, references, runs, feedback, agentRows, recentEvents, decisions, changeCounts, outcomeCounts] = await Promise.all([
       products(this.reader),
       one<any>(this.reader, 'select to_jsonb(b) as s from bench_state b where id = 1'),
-      all<any>(
-        this.reader,
-        `select c.id, x.name as project, c.detected_at, c.ready_at, c.origin, c.includes, c.files, r.delay_ms, r.ready_at as response_at, r.body
-           from code_change c left join project x on x.id = c.project_id left join response r on r.change_id = c.id order by c.id desc limit ${changesShown}`,
-      ),
       all<any>(
         this.reader,
         `select p.id, p.unit_id, x.name as project, p.journey_name, p.kind, p.run_id, p.definition->'actions'->0 ? 'request' as http, p.proposed_by, p.reason, p.status, p.created_at, p.withdrawn_by, p.withdrawn_at,
@@ -320,9 +325,9 @@ export class Screen {
           where p.status = 'pending'
              or p.id in (select id from proposal where kind = 'reference' order by created_at desc, id limit ${loopSize})
              or p.run_id in (select id from run order by id desc limit ${runsShown})
-             or p.run_id in (select (x->>'run')::int from (select c.id from code_change c order by c.id desc limit ${changesShown}) c
-                               join response r on r.change_id = c.id cross join jsonb_array_elements(r.body->'runs') x where jsonb_typeof(r.body->'runs') = 'array')
+             or p.run_id = any($1::int[])
           order by p.id`,
+        [responseRuns(changes)],
       ),
       all<any>(this.reader, `select j.id, j.unit_id, x.name as project, j.name, j.account, j.title, j.nature, j.intent, j.step_labels, jsonb_array_length(j.definition->'actions') as steps, j.definition->'actions'->0 ? 'request' as http, j.created_at from journey j left join project x on x.id = j.project_id order by j.name`),
       all<any>(
@@ -332,7 +337,7 @@ export class Screen {
       ),
       all<any>(
         this.reader,
-        `select r.id, x.name as project, r.journey_id, j.name as journey, r.reference_id, r.change_id, r.trigger, r.requested_by, r.outcome, r.error, r.started_at, r.finished_at,
+        `select r.id, x.name as project, r.journey_id, j.name as journey, r.reference_id, r.change_id, r.trigger, r.requested_by, r.outcome, r.error, r.started_at, r.finished_at, r.state,
                 (select count(*) from deviation d where d.run_id = r.id)::int as deviations,
                 (select count(*) from capture_step s where s.capture_id = r.capture_id)::int as done_steps
            from run r join journey j on j.id = r.journey_id left join project x on x.id = r.project_id order by r.id desc limit ${runsShown}`,
@@ -364,7 +369,7 @@ export class Screen {
            from validation v join proposal p on p.id = v.proposal_id left join project x on x.id = p.project_id order by v.id desc limit 40`,
       ),
       all<any>(this.reader, `select x.name as project, count(*)::int as n from code_change c left join project x on x.id = c.project_id group by x.name`),
-      all<{ journey_id: number; outcome: string; n: number }>(this.reader, `select journey_id, outcome, count(*)::int as n from run where outcome is not null group by journey_id, outcome`),
+      this.outcomes.read(this.reader),
     ]);
 
     const bench = state?.s ?? null;
@@ -445,6 +450,7 @@ export class Screen {
     const retired = (j: { id: number; name: string }) =>
       !references.some((r) => r.journey_id === j.id && !r.replaced_at) && references.some((r) => r.journey_id === j.id) &&
       !proposals.some((p) => p.journey_name === j.name && p.status === 'pending');
+    const code = new Map(await Promise.all(this.projects.map(async (p) => [p.name, await cachedCodeStates(p.contract)] as const)));
     const journeyItems = journeys.filter((j) => !retired(j)).map((j) => {
       const own = runs.filter((r) => r.journey_id === j.id);
       const last = own.find((r) => r.finished_at) ?? null;
@@ -463,7 +469,7 @@ export class Screen {
         state: active ? 'référence' : 'sans référence',
         running: activeRuns.find((r) => r.journey === j.name && (!r.project || r.project === j.project)) ?? null,
         request: screenRequest(screenJobs.find((x) => x.project === j.project && coupleOf(x.journey, x.account) === j.name)),
-        lastRun: last ? { id: last.id, at: last.finished_at, durationMs: last.finished_at && last.started_at ? Math.max(0, new Date(last.finished_at).getTime() - new Date(last.started_at).getTime()) : null, outcome: last.outcome, trigger: last.trigger, by: last.requested_by, deviations: last.deviations, error: last.error } : null,
+        lastRun: last ? { id: last.id, at: last.finished_at, durationMs: last.finished_at && last.started_at ? Math.max(0, new Date(last.finished_at).getTime() - new Date(last.started_at).getTime()) : null, outcome: last.outcome, trigger: last.trigger, by: last.requested_by, deviations: last.deviations, error: last.error, code: standingOf(last.state, code.get(j.project) ?? { head: null, working: null }) } : null,
         history: own.slice(0, 40).reverse().map((r) => ({ id: r.id, outcome: r.outcome, at: r.started_at, durationMs: r.finished_at && r.started_at ? Math.max(0, new Date(r.finished_at).getTime() - new Date(r.started_at).getTime()) : null, trigger: r.trigger })),
         account: j.account ?? null,
         counts: Object.fromEntries(outcomeOrder.map((o) => [o, outcomeCounts.find((c) => c.journey_id === j.id && c.outcome === o)?.n ?? 0])),
@@ -562,7 +568,24 @@ export class Screen {
     if (this.coverageCache && this.coverageCache.key === k) return this.coverageCache.value;
     type Map = Awaited<ReturnType<typeof coverageMap>>;
     const maps = new globalThis.Map<string, Map>();
-    for (const p of this.projects) maps.set(p.name, await coverageMap({ id: p.id, pool: this.reader, contract: p.contract, sources: p.sources }));
+    const parts = await all<{ id: number; sh: string | null; sl: string | null; resp: number | null }>(
+      this.reader,
+      `select p.id, (select max(observed_at)::text from source_head where path like p.name || '/%') as sh,
+              (select md5(coalesce(e->'serverLoaded', 'null'::jsonb)::text) from bench_state b cross join lateral jsonb_array_elements(b.projects) e where b.id = 1 and e->>'project' = p.name) as sl,
+              (select max(r.id) from response r join code_change c on c.id = r.change_id where c.project_id = p.id) as resp
+         from project p where p.id = any($1::int[])`,
+      [this.projects.map((p) => p.id)],
+    );
+    for (const p of this.projects) {
+      const part = parts.find((x) => x.id === p.id);
+      const selections = await projectSelections(this.reader, p.id, (await p.sources.list()).map((f) => f.path));
+      const projectKey = `${selections.key}|${part?.sh}|${part?.sl}|${part?.resp}|${p.dir}`;
+      const kept = this.projectMaps.get(p.name);
+      const map = kept?.key === projectKey ? kept.map : await coverageMap({ id: p.id, pool: this.reader, contract: p.contract, sources: p.sources });
+      this.projectMaps.set(p.name, { key: projectKey, map });
+      maps.set(p.name, map);
+    }
+    for (const name of [...this.projectMaps.keys()]) if (!maps.has(name)) this.projectMaps.delete(name);
     const merged: Map = {
       exercisedShare: 0,
       files: [...maps.values()].flatMap((m) => m.files),
@@ -1010,6 +1033,65 @@ export class Screen {
       json(res, error instanceof BenchError ? 400 : 500, { error: (error as Error).message });
     }
   };
+}
+
+/** Numéros des rejeux cités par les réponses des changements lus. */
+export function responseRuns(changes: { body?: { runs?: unknown } | null }[]): number[] {
+  const out = new Set<number>();
+  for (const c of changes) {
+    const runs = c.body?.runs;
+    if (!Array.isArray(runs)) continue;
+    for (const r of runs) if (Number.isInteger(Number(r?.run)) && r?.run !== null && r?.run !== undefined) out.add(Number(r.run));
+  }
+  return [...out];
+}
+
+type OutcomeRow = { journey_id: number; outcome: string; n: number };
+
+/**
+ * Rejeux par parcours et par issue. Les rejeux de numéro inférieur au plus ancien rejeu ouvert sont finis : leur décompte est
+ * gardé et ne s'augmente que de la tranche nouvellement finie ; le reste, quelques rejeux, se relit à chaque fois.
+ */
+export class OutcomeCounts {
+  private settled = 0;
+  private base = new Map<string, OutcomeRow>();
+
+  async read(pool: pg.Pool): Promise<OutcomeRow[]> {
+    const bound = await one<{ settled: number }>(
+      pool,
+      'select coalesce((select min(id) from run where finished_at is null) - 1, (select max(id) from run), 0)::int as settled',
+    );
+    const settled = bound?.settled ?? 0;
+    if (settled < this.settled) {
+      this.settled = 0;
+      this.base.clear();
+    }
+    if (settled > this.settled) {
+      const rows = await all<OutcomeRow>(
+        pool,
+        'select journey_id, outcome, count(*)::int as n from run where id > $1 and id <= $2 and outcome is not null group by journey_id, outcome',
+        [this.settled, settled],
+      );
+      for (const r of rows) {
+        const k = `${r.journey_id}|${r.outcome}`;
+        const was = this.base.get(k);
+        this.base.set(k, { journey_id: r.journey_id, outcome: r.outcome, n: (was?.n ?? 0) + r.n });
+      }
+      this.settled = settled;
+    }
+    const live = await all<OutcomeRow>(
+      pool,
+      'select journey_id, outcome, count(*)::int as n from run where id > $1 and outcome is not null group by journey_id, outcome',
+      [this.settled],
+    );
+    const out = new Map([...this.base].map(([k, v]) => [k, { ...v }]));
+    for (const r of live) {
+      const k = `${r.journey_id}|${r.outcome}`;
+      const was = out.get(k);
+      out.set(k, { journey_id: r.journey_id, outcome: r.outcome, n: (was?.n ?? 0) + r.n });
+    }
+    return [...out.values()];
+  }
 }
 
 /** Bornes de l'instantané : derniers changements, derniers rejeux, entrées de la boucle, durée de la frise. */

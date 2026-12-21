@@ -44,6 +44,7 @@ export const displayShape = z
     heights: z.strictObject({ touch: z.number().int(), pointer: z.number().int() }),
     touchBelow: z.number().int(),
     phoneBelow: z.number().int().optional(),
+    measure: z.literal('apart').optional(),
     thresholds: z.boolean().optional(),
     keyAttribute: z.string().optional(),
     ignoreSelectors: z.array(z.string().min(1)).optional(),

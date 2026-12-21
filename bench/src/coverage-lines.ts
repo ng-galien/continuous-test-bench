@@ -110,10 +110,23 @@ export async function coverageLines(b: Reading, file: string, lines?: string) {
     ...(range
       ? { range: { ...range, function: range.from === range.to ? functionOf(range.from) : null, executedBy: executedBy(hits, range.from, range.to) } }
       : {}),
-    ...(fc.seen?.journeys.length ? { seenAtOtherVersion: { version: fc.seen.version, journeys: fc.seen.journeys } } : {}),
+    ...(fc.seen?.journeys.length
+      ? {
+          seenAtOtherVersion: {
+            version: fc.seen.version,
+            journeys: fc.seen.journeys,
+            captures: fc.seen.captures.map((c) => ({
+              journey: c.journey,
+              capture: c.capture,
+              at: c.at,
+              update: `ctb replay ${c.journey} --project ${b.contract.name}`,
+            })),
+          },
+        }
+      : {}),
     note:
       'Lignes significatives de la version courante. notAttestedRanges : sans exécution attestée ; startupOnlyRanges : exécutées au démarrage seulement ; function : fonction englobante, null au niveau module. ' +
       'notAttributed : lignes non rattachables aux pas (scripts dans notAttributedScripts) ; les classes de ce fichier ne valent pas mesure. ' +
-      'range.executedBy : parcours dont un pas de la capture de sélection exécute ces lignes. seenAtOtherVersion : parcours dont la référence a vu une autre version du fichier ; leurs lignes ne comptent pas ici.',
+      'range.executedBy : parcours dont un pas de la capture de sélection exécute ces lignes. seenAtOtherVersion : parcours dont la capture de sélection a vu une autre version du fichier (version, capture, date, commande qui la remet à jour) ; leurs lignes ne comptent pas ici.',
   };
 }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { hurlCheck, checkRefusal } from '../src/hurl-check.ts';
-import { entryTexts, hurlFaults } from '../src/hurl.ts';
+import { entryTexts, hurlFaults, literalBraces } from '../src/hurl.ts';
 
 const base = 'http://127.0.0.1:4466';
 const long = 'Créer une étiquette pour la collection partagée';
@@ -53,7 +53,7 @@ test('les variables inconnues sont toutes rendues avec la déclaration complète
   const good = text.replace(`# ${long}\n`, '# Créer une étiquette\n').replace(`# ${long} encore`, '# Lire').replace(' frobnicate "x"', ' == "{{tag}}"').replace('http://ailleurs.test', base);
   const out = await hurlCheck(reading(), { journey: 'etiquettes', hurl: good, variables: { label: { kind: 'unique', prefix: 'libelle' } } });
   assert.equal(out.ok, false);
-  assert.deepEqual(out.faults, ['ligne 2 : variable inconnue {{tag}} : ni déclarée, ni capturée par un pas précédent, ni secret du projet.']);
+  assert.deepEqual(out.faults, [`ligne 2 : variable inconnue {{tag}} : ni déclarée, ni capturée par un pas précédent, ni secret du projet ; ${literalBraces}.`]);
   assert.equal(out.declare?.vars, `--vars '{"label":{"kind":"unique","prefix":"libelle"},"tag":{"kind":"unique","prefix":"tag"}}'`);
   assert.match(checkRefusal(out), /^Texte Hurl refusé, aucun pas joué \(1 défaut\) :\n- ligne 2 : variable inconnue \{\{tag\}\}.*\nVariables uniques à déclarer : --vars '\{"label"/s);
   const declared = await hurlCheck(reading(), { journey: 'etiquettes', hurl: good, variables: out.declare!.variables });

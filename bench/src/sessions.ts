@@ -4,7 +4,7 @@ import type pg from 'pg';
 import { all, one } from './db.ts';
 import { describeAction, kindOf, openRunner, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
 import { hiddenValues, hideIn, HttpClient, hurlVocabulary, loadSecrets, receivedText, sensitiveNames, type HttpAction } from './http.ts';
-import { checkedPath, HurlError, inferAsserts, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, rereadText, sameShape, type HurlEntry } from './hurl.ts';
+import { checkedPath, HurlError, inferAsserts, literalBraces, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, rereadText, sameShape, type HurlEntry } from './hurl.ts';
 import { ajv, BenchError, generateValues, journeyByName, placeholders, saveDisplay, saveStep, substitute, validateAction, validateVariables, type JourneyDefinition } from './common.ts';
 import type { HttpExchange } from './compare.ts';
 import { unreachableIn, waitReachable } from './replay.ts';
@@ -651,8 +651,8 @@ async function inferSession(b: Project, s: Session) {
     const skip = [...stated, ...(a.ignored ?? []).map((x) => x.query)].map(checkedPath);
     const gen2 = second ? Object.fromEntries(generatedNames.map((n) => [n, pass.vars[n]])) : {};
     const { asserts } = inferAsserts(
-      { body: http.body, headers: http.headers, vars: firstVars[i] },
-      second ? { body: second.body, headers: second.headers, vars: { ...gen2, ...secondVars[i] } } : null,
+      { body: http.body, headers: http.headers, vars: firstVars[i], binary: http.binary },
+      second ? { body: second.body, headers: second.headers, vars: { ...gen2, ...secondVars[i] }, binary: second.binary } : null,
       { skip, generated: generatedNames, ownCaptures: Object.keys(a.capture ?? {}) },
     );
     for (const x of a.ignored ?? []) {
@@ -700,7 +700,7 @@ export async function actHurl(b: Project, sessionId: string, text: string) {
       known.add(x.variable);
     }
     for (const name of requestVariables(e.request)) {
-      if (!known.has(name)) throw new BenchError(`Texte refusé, aucun pas joué : ligne ${e.line} : variable inconnue {{${name}}} (variables de la session, captures des pas précédents, secrets du projet).`);
+      if (!known.has(name)) throw new BenchError(`Texte refusé, aucun pas joué : ligne ${e.line} : variable inconnue {{${name}}} (variables de la session, captures des pas précédents, secrets du projet) ; ${literalBraces}.`);
     }
     for (const name of Object.keys(e.capture ?? {})) known.add(name);
   }

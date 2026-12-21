@@ -1,5 +1,6 @@
 import { diffArrays } from 'diff';
 import type { Invariants, Rules, Tolerance } from './config.ts';
+import type { BinaryBody } from './hurl.ts';
 
 export type NetworkEntry = { method: string; path: string; origin?: string; status: number; type: string; durationMs: number; failure?: string };
 
@@ -15,13 +16,17 @@ export type Measures = {
   http?: HttpExchange;
 };
 
-/** Requête envoyée et réponse reçue par un pas HTTP ; le corps est la valeur JSON lue, ou le texte. */
+/**
+ * Requête envoyée et réponse reçue par un pas HTTP ; le corps est la valeur JSON lue, ou le texte. Un corps binaire est
+ * gardé par son relevé (binary) et son corps est alors ce relevé en clair (binaryText), jamais son texte.
+ */
 export type HttpExchange = {
   method: string;
   path: string;
   status: number;
   headers: Record<string, string>;
   body: unknown;
+  binary?: BinaryBody;
   captured: Variables;
   /** Assertions du pas qui ne tiennent pas ; absent d'un pas sans assertions, comparé à son enregistrement entier. */
   failed?: { expected: string; actual: string }[];
@@ -394,7 +399,10 @@ function compareHttp(ref: Measures, obs: Measures, rules: Rules, refVars: Variab
   const ov = split(obsVars, captured);
   const headerLines = (h: Record<string, string>) => Object.entries(h).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}: ${v}`);
   compareLines('headers', headerLines(r.headers), headerLines(o.headers), rules, refVars, obsVars, out, captured);
-  compareLines('body', bodyLines(r.body, rv.taken), bodyLines(o.body, ov.taken), rules, rv.generated, ov.generated, out);
+  if (r.binary || o.binary) {
+    // Corps binaire : type (en-tête content-type) et statut stricts ; taille et empreinte observées, jugées par les seules assertions.
+    if (!r.binary || !o.binary) out.deviations.push({ measure: 'body', class: 'strict', kind: 'changed', reference: r.binary ? 'corps binaire' : 'corps textuel', observed: o.binary ? 'corps binaire' : 'corps textuel' });
+  } else compareLines('body', bodyLines(r.body, rv.taken), bodyLines(o.body, ov.taken), rules, rv.generated, ov.generated, out);
   budget('latencyMs', ref.durationMs, obs.durationMs, rules.budgets.latencyMs, out);
 }
 

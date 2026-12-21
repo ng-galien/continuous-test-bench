@@ -5,6 +5,8 @@
  * ignorée s'écrit `# jsonpath "$.x" ignorée : raison` dans [Asserts].
  */
 
+import { createHash } from 'node:crypto';
+
 export type HurlCapture = { query: string } | { json: string } | { header: string };
 
 export type HurlRequest = {
@@ -15,9 +17,9 @@ export type HurlRequest = {
   /** Corps JSON d'un pas enregistré avant le texte Hurl. */
   json?: unknown;
   form?: Record<string, string>;
-  /** Corps écrit, variables ${nom} ; JSON quand bodyType vaut json. */
+  /** Corps écrit, variables ${nom} ; JSON quand bodyType vaut json ; octets écrits en hexadécimal ou en base64 quand bodyType vaut hex ou base64. */
   body?: string;
-  bodyType?: 'json' | 'text';
+  bodyType?: 'json' | 'text' | 'hex' | 'base64';
   cookies?: Record<string, string>;
 };
 
@@ -73,6 +75,33 @@ export function accountOfText(text: string): string | null {
 
 /** {{nom}} → ${nom}, forme des variables dans un pas enregistré. */
 export const toInternal = (s: string) => s.replace(/\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g, (_m, n) => '${' + n + '}');
+
+/** Forme d'échappement d'une accolade double littérale, citée par les refus « variable inconnue ». */
+export const literalBraces = 'accolades doubles littérales (gabarit {{ title }}) : \\u007b{ title }} dans un corps JSON, \\u{7b}{ title }} dans un en-tête, une valeur de [Query], [Form], [Cookies] ou un corps `…` ; un corps ``` ne les écrit pas';
+
+/** Texte déjà décodé, accolade \\u{7b} marquée BRACE, en forme interne : variables ${nom}, accolades littérales gardées. */
+const internalOf = (decoded: string) => toInternal(decoded).replace(/\uE000/g, '{');
+
+const escapes: Record<string, string> = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', '\\': '\\', '#': '#', '"': '"' };
+
+/**
+ * Valeur d'un en-tête, de [Query], [Form] ou [Cookies] comme hurl 8 la lit : guillemets gardés comme du texte, échappements
+ * \\n \\t \\r \\b \\f \\\\ \\# \\" \\u{…} décodés, tout autre refusé.
+ */
+function unescapeValue(s: string, line: number): string {
+  return s.replace(/\\(u\{([0-9A-Fa-f]{1,6})\}|.?)/g, (_m, e: string, h: string | undefined) => {
+    if (h) return parseInt(h, 16) === 0x7b ? BRACE : String.fromCodePoint(parseInt(h, 16));
+    if (e in escapes) return escapes[e];
+    throw new HurlError(line, `échappement inconnu \\${e} (\\n, \\t, \\r, \\b, \\f, \\\\, \\#, \\", \\u{…}).`);
+  });
+}
+
+/** Texte interne écrit en Hurl : variables {{nom}}, accolade littérale suivie d'une autre écrite \\u{7b}. */
+const braceEscaped = (s: string) => toHurl(s.replace(/\{(?=\{)/g, '\\u{7b}'));
+
+/** Valeur d'un en-tête, de [Query], [Form] ou [Cookies] écrite pour que hurl 8 la lise à l'identique. */
+export const hurlValue = (s: string) =>
+  braceEscaped(s.replace(/[\\#\n\r\t\b\f]/g, (c) => ({ '\\': '\\\\', '#': '\\#', '\n': '\\n', '\r': '\\r', '\t': '\\t', '\b': '\\b', '\f': '\\f' })[c]!));
 /** ${nom} → {{nom}}. */
 export const toHurl = (s: string) => s.replace(/\$\{([A-Za-z0-9_]+)\}/g, (_m, n) => `{{${n}}}`);
 
@@ -170,10 +199,20 @@ export function parseHurl(text: string, baseUrl: string, anyOrigin = false): Hur
       continue;
     }
     if (sec) throw new HurlError(n, `section inconnue [${sec[1]}].`);
-    if ((section === null || part === 'request') && (line.startsWith('{') || line.startsWith('[') || line.startsWith('`') || line.startsWith('"'))) {
+    if ((section === null || part === 'request') && (line.startsWith('{') || line.startsWith('[') || line.startsWith('`') || line.startsWith('"') || /^(hex|base64|file),/.test(line))) {
       section = null;
-      if (part === 'response') throw new HurlError(n, 'corps de réponse non pris en charge : vérifiez-le par [Asserts] (jsonpath, body).');
+      if (part === 'response') throw new HurlError(n, 'corps de réponse non pris en charge : vérifiez-le par [Asserts] (jsonpath, body, bytes, sha256).');
       if (e.request.body !== undefined || e.request.form) throw new HurlError(n, 'second corps de requête.');
+      const octets = /^(hex|base64|file),([^;]*);\s*(?:#.*)?$/.exec(line);
+      if (/^(hex|base64|file),/.test(line)) {
+        if (!octets) throw new HurlError(n, 'corps d\'octets attendu : hex,0a1b…; ou base64,…;');
+        if (octets[1] === 'file') throw new HurlError(n, 'corps file,…; non pris en charge par le banc : écrivez les octets en hex,…; ou base64,…;');
+        const value = octets[2].replace(/\s+/g, '');
+        if (octets[1] === 'hex' ? !/^([0-9A-Fa-f]{2})*$/.test(value) : !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new HurlError(n, `${octets[1]} invalide : ${octets[2]}`);
+        e.request.body = value;
+        e.request.bodyType = octets[1] as 'hex' | 'base64';
+        continue;
+      }
       const fenced = /^```([^`]+)```\s*(?:#.*)?$/.exec(line);
       if (fenced) throw new HurlError(n, `corps \`\`\`…\`\`\` sur une ligne refusé par hurl ; écrivez \`${fenced[1]}\` (un accent grave de chaque côté) ou ouvrez et fermez \`\`\` sur leurs propres lignes.`);
       if (line.startsWith('```')) {
@@ -190,15 +229,17 @@ export function parseHurl(text: string, baseUrl: string, anyOrigin = false): Hur
       if (line.startsWith('`')) {
         const one = /^`((?:[^`\\]|\\.)*)`\s*(?:#.*)?$/.exec(line);
         if (!one) throw new HurlError(n, 'corps `…` mal fermé.');
-        const content = one[1].replace(/\\(.)/g, (_, c: string) => ({ n: '\n', t: '\t', r: '\r' })[c] ?? c);
-        e.request.body = toInternal(content);
+        const content = one[1].replace(/\\u\{([0-9A-Fa-f]{1,6})\}|\\(.)/g, (_, h: string | undefined, c: string) =>
+          h ? (parseInt(h, 16) === 0x7b ? BRACE : String.fromCodePoint(parseInt(h, 16))) : (({ n: '\n', t: '\t', r: '\r' }) as Record<string, string>)[c] ?? c,
+        );
+        e.request.body = internalOf(content);
         e.request.bodyType = 'text';
         checkVariables(content, n);
         continue;
       }
       if (line.startsWith('"')) {
         const value = parseQuoted(line, 0, n);
-        e.request.body = toInternal(value.value);
+        e.request.body = internalOf(value.value);
         e.request.bodyType = 'text';
         continue;
       }
@@ -222,7 +263,7 @@ export function parseHurl(text: string, baseUrl: string, anyOrigin = false): Hur
       const h = headerLine.exec(text);
       if (!h) throw new HurlError(n, part === 'request' ? 'en-tête « Nom: valeur », section ou corps attendu.' : 'en-tête « Nom: valeur » ou section [Captures], [Asserts] attendu.');
       checkVariables(h[2], n);
-      if (part === 'request') (e.request.headers ??= {})[h[1]] = toInternal(h[2].trim());
+      if (part === 'request') (e.request.headers ??= {})[h[1]] = internalOf(unescapeValue(h[2].trim(), n));
       else (e.asserts ??= []).push(`header "${h[1]}" == ${quote(h[2].trim())}`);
       continue;
     }
@@ -244,12 +285,12 @@ export function parseHurl(text: string, baseUrl: string, anyOrigin = false): Hur
       (e.capture ??= {})[key] = { query: value.trim() };
     } else if (section === 'Query' || section === 'QueryStringParams') {
       const v = unquoteValue(value, n);
-      e.request.path += `${e.request.path.includes('?') ? '&' : '?'}${encodeURIComponent(key)}=${toInternal(encodeURIComponent(v).replace(/%7B%7B/gi, '{{').replace(/%7D%7D/gi, '}}'))}`;
+      e.request.path += `${e.request.path.includes('?') ? '&' : '?'}${encodeURIComponent(key)}=${toInternal(encodeURIComponent(v).replace(/%7B%7B/gi, '{{').replace(/%7D%7D/gi, '}}')).replace(/%EE%80%80/gi, '%7B')}`;
     } else if (section === 'Form' || section === 'FormParams') {
       if (e.request.body !== undefined) throw new HurlError(n, 'second corps de requête.');
-      (e.request.form ??= {})[key] = toInternal(unquoteValue(value, n));
+      (e.request.form ??= {})[key] = internalOf(unquoteValue(value, n));
     } else if (section === 'Cookies') {
-      (e.request.cookies ??= {})[key] = toInternal(unquoteValue(value, n));
+      (e.request.cookies ??= {})[key] = internalOf(unquoteValue(value, n));
     } else if (section === 'Options') {
       if (key === 'retry') {
         const count = Number(value.trim());
@@ -267,6 +308,18 @@ export function parseHurl(text: string, baseUrl: string, anyOrigin = false): Hur
   close();
   if (!entries.length) throw new HurlError(1, 'aucune requête.');
   for (const x of entries) if (x.retry && !x.retry.count) delete x.retry;
+  const bytesCaptures = new Map<string, string>();
+  for (const x of entries) {
+    const sent = JSON.stringify(x.request);
+    for (const [name, kind] of bytesCaptures) {
+      if (sent.includes('${' + name + '}')) throw new HurlError(x.line ?? 1, `{{${name}}} : capture d'octets (${kind}), que hurl n'écrit pas dans une requête ; comparez-la par une assertion (${kind} == {{${name}}}).`);
+    }
+    for (const [name, c] of Object.entries(x.capture ?? {})) {
+      const q = parseQueryWithFilters(captureText(c), x.line ?? 1);
+      if (bytesKinds.has(q.query.kind) && !q.filters.length) bytesCaptures.set(name, q.query.kind);
+      else bytesCaptures.delete(name);
+    }
+  }
   return entries;
 }
 
@@ -295,9 +348,9 @@ function jsonEnd(lines: string[], start: number): number {
   return -1;
 }
 
+/** Valeur de [Query], [Form] ou [Cookies] : comme hurl 8, des guillemets écrits font partie de la valeur. */
 function unquoteValue(value: string, line: number): string {
-  const v = value.trim();
-  return v.startsWith('"') ? parseQuoted(v, 0, line).value : v;
+  return unescapeValue(value.trim(), line);
 }
 
 /** Chaîne entre guillemets de Hurl à partir de `at` ; rend sa valeur et la position qui suit. */
@@ -339,7 +392,14 @@ export type Query =
   | { kind: 'header'; arg: string }
   | { kind: 'cookie'; arg: string }
   | { kind: 'jsonpath'; arg: string }
-  | { kind: 'regex'; arg: string };
+  | { kind: 'regex'; arg: string }
+  | { kind: 'bytes' }
+  | { kind: 'sha256' }
+  | { kind: 'md5' };
+/** Requêtes de hurl 8 qui rendent des octets : le corps brut et ses empreintes. */
+const bytesKinds = new Set<string>(['bytes', 'sha256', 'md5']);
+/** La requête porte un argument entre guillemets. */
+const hasArg = (q: Query): q is Extract<Query, { arg: string }> => 'arg' in q;
 export type Filter = { name: 'count' | 'first' | 'last' | 'toInt' | 'toFloat' | 'toString' } | { name: 'nth'; n: number } | { name: 'regex'; arg: string };
 export type Predicate = { not: boolean; func: string; value?: PredicateValue };
 export type PredicateValue = { type: 'literal'; value: unknown } | { type: 'regex'; source: string } | { type: 'placeholder'; name: string } | { type: 'template'; text: string };
@@ -364,9 +424,9 @@ function regexLiteral(s: string, at: number, line: number): { source: string; en
 
 export function parseQuery(text: string, line: number): { query: Query; rest: string } {
   const s = text.trim();
-  const word = /^[A-Za-z]+/.exec(s)?.[0] ?? '';
+  const word = /^[A-Za-z][A-Za-z0-9]*/.exec(s)?.[0] ?? '';
   let rest = s.slice(word.length);
-  if (word === 'status' || word === 'body') return { query: { kind: word }, rest };
+  if (word === 'status' || word === 'body' || word === 'bytes' || word === 'sha256' || word === 'md5') return { query: { kind: word }, rest };
   if (word === 'header' || word === 'cookie' || word === 'jsonpath' || word === 'regex') {
     rest = rest.trimStart();
     if (word === 'regex' && rest.startsWith('/')) {
@@ -384,7 +444,7 @@ export function parseQuery(text: string, line: number): { query: Query; rest: st
     }
     return { query: { kind: word, arg: q.value }, rest: rest.slice(q.end) };
   }
-  throw new HurlError(line, `requête de réponse non prise en charge : « ${s.split(/\s/)[0]} » (status, header, cookie, body, jsonpath, regex).`);
+  throw new HurlError(line, `requête de réponse non prise en charge : « ${s.split(/\s/)[0]} » (status, header, cookie, body, bytes, sha256, md5, jsonpath, regex).`);
 }
 
 export function parseQueryWithFilters(text: string, line: number): { query: Query; filters: Filter[]; rest: string } {
@@ -450,6 +510,12 @@ export function parseAssert(text: string, line: number): Assert {
     const r = regexLiteral(s, 0, line);
     value = { type: 'regex', source: r.source };
     end = r.end;
+  } else if (/^(hex|base64),/.test(s)) {
+    const m = /^(hex|base64),([^;]*);/.exec(s);
+    const raw = m?.[2].replace(/\s+/g, '') ?? '';
+    if (!m || (m[1] === 'hex' ? !/^([0-9A-Fa-f]{2})*$/.test(raw) : !/^[A-Za-z0-9+/]*={0,2}$/.test(raw))) throw new HurlError(line, `octets invalides : « ${s} » (hex,0a1b…; ou base64,…;).`);
+    value = { type: 'literal', value: Buffer.from(raw, m[1] as 'hex' | 'base64') };
+    end = m[0].length;
   } else if (s.startsWith('{{')) {
     const m = /^\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/.exec(s);
     if (!m) throw new HurlError(line, `variable mal écrite : ${s}`);
@@ -457,7 +523,7 @@ export function parseAssert(text: string, line: number): Assert {
     end = m[0].length;
   } else {
     const m = /^(true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(s);
-    if (!m) throw new HurlError(line, `valeur invalide : « ${s} » (chaîne entre guillemets, nombre, true, false, null, {{variable}}).`);
+    if (!m) throw new HurlError(line, `valeur invalide : « ${s} » (chaîne entre guillemets, nombre, true, false, null, hex,…;, base64,…;, {{variable}}).`);
     value = { type: 'literal', value: JSON.parse(m[1]) };
     end = m[0].length;
   }
@@ -703,6 +769,7 @@ export const nodePath = (path: (string | number)[]) =>
 
 export function deepEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
+  if (Buffer.isBuffer(a) || Buffer.isBuffer(b)) return Buffer.isBuffer(a) && Buffer.isBuffer(b) && a.equals(b);
   if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;
   if (Array.isArray(a)) return a.length === (b as unknown[]).length && a.every((x, i) => deepEqual(x, (b as unknown[])[i]));
@@ -713,7 +780,58 @@ export function deepEqual(a: unknown, b: unknown): boolean {
 
 /* Évaluation sur une réponse. */
 
-export type Response = { status: number; headers: [string, string][]; setCookies: string[]; text: string; json: unknown };
+/**
+ * Corps non textuel, observé par son type, sa taille et ses empreintes, jamais par son texte : head porte ses premiers
+ * octets en hexadécimal (au plus binaryHeadMax).
+ */
+export type BinaryBody = { type: string; size: number; sha256: string; md5: string; head: string };
+
+/** Octets du début d'un corps binaire gardés dans son relevé. */
+export const binaryHeadMax = 64;
+
+/**
+ * Réponse lue. bytes : octets reçus, absents d'une réponse relue depuis son enregistrement ; binary : relevé d'un corps
+ * non textuel, dont text est alors vide.
+ */
+export type Response = { status: number; headers: [string, string][]; setCookies: string[]; text: string; json: unknown; bytes?: Buffer; binary?: BinaryBody };
+
+/** Relevé d'un corps d'octets. */
+export function binaryBody(type: string, bytes: Buffer): BinaryBody {
+  return {
+    type,
+    size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    md5: createHash('md5').update(bytes).digest('hex'),
+    head: bytes.subarray(0, binaryHeadMax).toString('hex'),
+  };
+}
+
+/** Octets en hexadécimal, les premiers seulement au-delà de max. */
+export const hexOf = (bytes: Buffer, max = 16) => bytes.subarray(0, max).toString('hex') + (bytes.length > max ? '…' : '');
+
+/** Corps binaire en clair : type, taille, empreinte sha256 et premiers octets en hexadécimal ; jamais son texte. */
+export function binaryText(b: BinaryBody): string {
+  const head = b.head.slice(0, 32);
+  return `binaire ${b.type || 'sans type'}, ${b.size} octet${b.size > 1 ? 's' : ''}, sha256 ${b.sha256}, début ${head}${b.head.length > head.length || b.size * 2 > b.head.length ? '…' : ''}`;
+}
+
+const binaryType = /^(image\/(?!svg)|audio\/|video\/|font\/|application\/(pdf|zip|gzip|x-gzip|octet-stream|x-tar|x-7z-compressed|x-bzip2|x-rar-compressed|wasm|msword|vnd\.ms-|vnd\.openxmlformats|vnd\.oasis|x-protobuf|protobuf|java-archive|epub))/i;
+
+/**
+ * Corps non textuel : un type de contenu binaire (PDF, zip, image, flux d'octets…) le décide ; un autre type, textuel,
+ * inconnu ou absent, cède au contenu : un octet nul ou de l'UTF-8 invalide le rendent binaire. Un corps vide est textuel.
+ */
+export function isBinary(type: string, bytes: Buffer): boolean {
+  if (!bytes.length) return false;
+  if (binaryType.test(type.trim())) return true;
+  if (bytes.includes(0)) return true;
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 type Found = { found: boolean; value: unknown };
 
@@ -752,6 +870,13 @@ const readsNodeList = (q: Query, filters: Filter[]) => q.kind === 'jsonpath' && 
  */
 export function runQuery(q: Query, r: Response, nodeList = false): Found {
   if (q.kind === 'status') return { found: true, value: r.status };
+  if (q.kind === 'bytes' || q.kind === 'sha256' || q.kind === 'md5') {
+    const bytes = r.bytes ?? (r.binary ? undefined : Buffer.from(r.text));
+    if (q.kind !== 'bytes' && !bytes && r.binary) return { found: true, value: Buffer.from(r.binary[q.kind], 'hex') };
+    if (!bytes) return { found: false, value: undefined };
+    return { found: true, value: q.kind === 'bytes' ? bytes : createHash(q.kind).update(bytes).digest() };
+  }
+  if (r.binary && (q.kind === 'body' || q.kind === 'regex' || q.kind === 'jsonpath')) return { found: false, value: undefined };
   if (q.kind === 'body') return { found: true, value: r.text };
   if (q.kind === 'header') {
     const values = r.headers.filter(([k]) => k.toLowerCase() === q.arg.toLowerCase()).map(([, v]) => v);
@@ -774,7 +899,7 @@ export function applyFilters(found: Found, filters: Filter[]): Found {
   if (!found.found) return found;
   for (const f of filters) {
     if (f.name === 'count') {
-      if (!Array.isArray(value)) return { found: false, value: undefined };
+      if (!Array.isArray(value) && !Buffer.isBuffer(value)) return { found: false, value: undefined };
       value = value.length;
     } else if (f.name === 'nth' || f.name === 'first' || f.name === 'last') {
       if (!Array.isArray(value)) return { found: false, value: undefined };
@@ -820,7 +945,7 @@ function predicateHolds(p: Predicate, found: Found, expected: unknown): boolean 
     case 'exists':
       return found.found;
     case 'isEmpty':
-      return found.found && (v === '' || (Array.isArray(v) && !v.length) || (Boolean(v) && typeof v === 'object' && !Array.isArray(v) && !Object.keys(v as object).length));
+      return found.found && (v === '' || (Buffer.isBuffer(v) && !v.length) || (Array.isArray(v) && !v.length) || (Boolean(v) && typeof v === 'object' && !Array.isArray(v) && !Object.keys(v as object).length));
     case 'isInteger':
       return typeof v === 'number' && Number.isInteger(v);
     case 'isFloat':
@@ -832,16 +957,24 @@ function predicateHolds(p: Predicate, found: Found, expected: unknown): boolean 
     case 'isBoolean':
       return typeof v === 'boolean';
     case 'isList':
-    case 'isCollection':
       return Array.isArray(v);
+    case 'isCollection':
+      return Array.isArray(v) || Buffer.isBuffer(v);
     case 'isObject':
-      return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+      return Boolean(v) && typeof v === 'object' && !Array.isArray(v) && !Buffer.isBuffer(v);
     case 'isIsoDate':
       return typeof v === 'string' && isoDate.test(v);
     case 'isUuid':
       return typeof v === 'string' && uuid.test(v);
   }
   if (!found.found) return false;
+  if (Buffer.isBuffer(v) && p.func !== '==' && p.func !== '!=') {
+    if (!Buffer.isBuffer(expected)) return false;
+    if (p.func === 'startsWith') return v.subarray(0, expected.length).equals(expected);
+    if (p.func === 'endsWith') return v.length >= expected.length && v.subarray(v.length - expected.length).equals(expected);
+    if (p.func === 'contains') return v.includes(expected);
+    return false;
+  }
   switch (p.func) {
     case '==':
     case '!=':
@@ -866,17 +999,20 @@ function predicateHolds(p: Predicate, found: Found, expected: unknown): boolean 
 
 export type CheckResult = { ok: boolean; expected: string; actual: string };
 
-const shown = (v: unknown) => (v === undefined ? 'absent' : JSON.stringify(v));
+const shown = (v: unknown) => (v === undefined ? 'absent' : Buffer.isBuffer(v) ? `octets ${hexOf(v, 32) || 'aucun'} (${v.length})` : JSON.stringify(v));
 
 /** Évalue une assertion écrite sur une réponse, variables {{nom}} remplacées. */
 export function check(text: string, r: Response, vars: Record<string, string>): CheckResult {
   const a = parseAssert(text, 0);
-  if (a.query.kind !== 'status' && a.query.kind !== 'body') (a.query as any).arg = fill((a.query as any).arg, vars);
+  if (hasArg(a.query)) a.query.arg = fill(a.query.arg, vars);
   const filters = a.filters.map((f) => (f.name === 'regex' ? { ...f, arg: fill(f.arg, vars) } : f));
   const found = applyFilters(runQuery(a.query, r, readsNodeList(a.query, filters)), filters);
   const pv = a.predicate.value;
-  const expected =
-    pv?.type === 'placeholder' ? (pv.name in vars ? typed(vars[pv.name]) : undefined) : pv?.type === 'template' ? fill(pv.text, vars) : pv?.type === 'regex' ? pv.source : pv?.value;
+  // Une capture d'octets (sha256, bytes) se garde en hexadécimal : comparée à des octets, elle redevient octets.
+  const asBytes = pv?.type === 'placeholder' && Buffer.isBuffer(found.value) && /^([0-9a-f]{2})*$/i.test(vars[pv.name] ?? '-');
+  const expected = asBytes
+    ? Buffer.from(vars[(pv as { name: string }).name], 'hex')
+    : pv?.type === 'placeholder' ? (pv.name in vars ? typed(vars[pv.name]) : undefined) : pv?.type === 'template' ? fill(pv.text, vars) : pv?.type === 'regex' ? pv.source : pv?.value;
   const holds = predicateHolds(a.predicate, found, expected);
   const resolved = pv && (pv.type === 'placeholder' || pv.type === 'template') ? ` (${shown(expected)})` : '';
   return { ok: a.predicate.not ? !holds : holds, expected: `${text}${resolved}`, actual: shown(found.value) };
@@ -886,7 +1022,7 @@ export function check(text: string, r: Response, vars: Record<string, string>): 
 export function captureValue(c: HurlCapture, r: Response, vars: Record<string, string>): unknown {
   const text = 'query' in c ? c.query : 'json' in c ? `jsonpath ${quote(c.json)}` : `header ${quote(c.header)}`;
   const q = parseQueryWithFilters(text, 0);
-  if (q.query.kind !== 'status' && q.query.kind !== 'body') (q.query as any).arg = fill((q.query as any).arg, vars);
+  if (hasArg(q.query)) q.query.arg = fill(q.query.arg, vars);
   const filters = q.filters.map((f) => (f.name === 'regex' ? { ...f, arg: fill(f.arg, vars) } : f));
   const found = applyFilters(runQuery(q.query, r, readsNodeList(q.query, filters)), filters);
   return found.found ? found.value : undefined;
@@ -1007,7 +1143,7 @@ function literal(v: unknown): string {
 }
 
 type Vars = Record<string, string>;
-export type Pass = { body: unknown; headers: Record<string, string>; vars: Vars };
+export type Pass = { body: unknown; headers: Record<string, string>; vars: Vars; binary?: BinaryBody };
 
 const isoTimestampInText = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
 
@@ -1218,7 +1354,11 @@ export function inferAsserts(first: Pass, second: Pass | null, options: { skip?:
     else if (second && other !== value) out.push(`${q} exists`);
     else out.push(`${q} == ${quote(lit(value))}`);
   }
-  if (typeof first.body === 'string') {
+  if (first.binary) {
+    // Corps binaire : sa signature (quatre premiers octets) quand elle tient aux deux passages ; taille et empreinte ne se vérifient que sur demande.
+    const head = first.binary.head.slice(0, 8);
+    if (head && !skip.includes('bytes') && (!second || second.binary?.head.startsWith(head))) out.push(`bytes startsWith hex,${head};`);
+  } else if (typeof first.body === 'string') {
     if (first.body && !skip.includes('body')) {
       if (second && second.body !== first.body) out.push('body matches /\\S/');
       else if (first.body.length <= 200) out.push(`body == ${quote(lit(first.body))}`);
@@ -1254,9 +1394,9 @@ function renderJson(text: string): string {
  * (hurl ajoute celui de chaque ligne), sinon sur une ligne entre accents graves, \\, \`, \n, \r et \t échappés.
  */
 export function bodyText(body: string): string {
-  if (body.endsWith('\n') && !/^```/m.test(body) && !body.includes('\r')) return ['```', toHurl(body.slice(0, -1)), '```'].join('\n');
+  if (body.endsWith('\n') && !/^```/m.test(body) && !body.includes('\r') && !body.includes('{{')) return ['```', toHurl(body.slice(0, -1)), '```'].join('\n');
   const escaped = body.replace(/[\\`\n\r\t]/g, (c) => ({ '\\': '\\\\', '`': '\\`', '\n': '\\n', '\r': '\\r', '\t': '\\t' })[c]!);
-  return `\`${toHurl(escaped)}\``;
+  return `\`${braceEscaped(escaped)}\``;
 }
 
 /** Texte Hurl d'un parcours enregistré ; adresse absolue sur l'origine du projet. */
@@ -1265,11 +1405,12 @@ export function renderHurl(entries: HurlEntry[], baseUrl: string, account?: stri
   const blocks = entries.map((e) => {
     const r = e.request;
     const lines = [`# ${e.alias}`, `${r.method} ${origin}${toHurl(r.path)}`];
-    for (const [k, v] of Object.entries(r.headers ?? {})) lines.push(`${k}: ${toHurl(v)}`);
+    for (const [k, v] of Object.entries(r.headers ?? {})) lines.push(`${k}: ${hurlValue(v)}`);
     if (e.retry) lines.push('[Options]', `retry: ${e.retry.count}`, `retry-interval: ${e.retry.intervalMs}ms`);
-    if (r.cookies) lines.push('[Cookies]', ...Object.entries(r.cookies).map(([k, v]) => `${k}: ${toHurl(v)}`));
-    if (r.form) lines.push('[Form]', ...Object.entries(r.form).map(([k, v]) => `${k}: ${toHurl(v)}`));
+    if (r.cookies) lines.push('[Cookies]', ...Object.entries(r.cookies).map(([k, v]) => `${k}: ${hurlValue(v)}`));
+    if (r.form) lines.push('[Form]', ...Object.entries(r.form).map(([k, v]) => `${k}: ${hurlValue(v)}`));
     if (r.json !== undefined) lines.push(renderJson(JSON.stringify(r.json)));
+    else if (r.body !== undefined && (r.bodyType === 'hex' || r.bodyType === 'base64')) lines.push(`${r.bodyType},${r.body};`);
     else if (r.body !== undefined && r.body !== '') lines.push(r.bodyType === 'json' ? renderJson(r.body) : bodyText(r.body));
     if (e.status !== undefined) {
       lines.push(`HTTP ${e.status}`);
@@ -1303,6 +1444,25 @@ export function assertLine(text: string, entries: HurlEntry[], i: number, expect
 }
 
 /**
+ * Réponse enregistrée sur laquelle juger une assertion bytes : un corps binaire n'est gardé que par son relevé, qui
+ * suffit à count (sa taille) et à startsWith sur ses premiers octets ; null pour une autre assertion bytes, non jugeable.
+ */
+function recordedBytes(text: string, r: Response): Response | null {
+  if (r.bytes || !r.binary) return r;
+  let a: Assert;
+  try {
+    a = parseAssert(text, 0);
+  } catch {
+    return r;
+  }
+  if (a.query.kind !== 'bytes') return r;
+  if (a.filters[0]?.name === 'count') return r.binary.size <= 1 << 24 ? { ...r, bytes: Buffer.alloc(r.binary.size) } : null;
+  const v = a.predicate.value;
+  const fits = !a.filters.length && a.predicate.func === 'startsWith' && v?.type === 'literal' && Buffer.isBuffer(v.value) && v.value.length * 2 <= r.binary.head.length;
+  return fits ? { ...r, bytes: Buffer.from(r.binary.head, 'hex') } : null;
+}
+
+/**
  * Relecture d'un texte que le banc a écrit : lu comme un texte reçu, chaque assertion vérifiée sur la réponse
  * enregistrée de son pas. Rend les défauts, avec leur ligne ; vide quand le texte se relit et tient.
  */
@@ -1320,9 +1480,11 @@ export function rereadText(text: string, baseUrl: string, steps: { response: Res
     if (e.status !== undefined && e.status !== step.response.status) out.push(`ligne ${e.line} : HTTP ${e.status}, enregistré ${step.response.status}`);
     for (const a of e.asserts ?? []) {
       if (/^cookie\s/.test(a) || (/^header\s/.test(a) && !step.response.headers.some(([k]) => k === /"(.*?)"/.exec(a)?.[1]?.toLowerCase()))) continue;
+      const response = recordedBytes(a, step.response);
+      if (!response) continue;
       let c: CheckResult;
       try {
-        c = check(a, step.response, step.vars);
+        c = check(a, response, step.vars);
       } catch (err) {
         out.push(`ligne ${assertLine(text, entries, i, a)} : ${(err as Error).message}`);
         continue;

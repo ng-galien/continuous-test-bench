@@ -49,6 +49,8 @@ import * as concurrency from '../src/concurrency.ts';
 import { fileView } from '../src/concurrency-file.ts';
 import * as manual from '../src/manual-replay.ts';
 import { runText } from '../src/run-reading.ts';
+import { statusText } from '../src/project-status.ts';
+import { observedLine } from '../src/observed-search.ts';
 import * as relaunch from '../src/relaunch.ts';
 import { awaitBenchBack, NotSent } from '../src/relaunch.ts';
 
@@ -517,7 +519,15 @@ async function waitReady(timeoutS: number): Promise<boolean> {
 }
 
 async function status() {
-  const { values } = parseArgs({ args: rest, options: { 'wait-ready': { type: 'boolean' }, timeout: { type: 'string' } } });
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { 'wait-ready': { type: 'boolean' }, timeout: { type: 'string' }, json: { type: 'boolean' } } });
+  if (positionals.length > 1) throw new UsageError('Usage : ctb status [<projet>] [--json]');
+  if (positionals.length) {
+    const r = await callTool('project_status', { project: positionals[0] });
+    if (values.json) return print(r);
+    for (const line of statusText(r)) console.log(line);
+    if (r.failing.length) process.exitCode = 1;
+    return;
+  }
   const timeoutS = values.timeout === undefined ? 120 : Number(values.timeout);
   if (!(timeoutS > 0)) throw new UsageError('--timeout <secondes> : nombre positif');
   const waited = values['wait-ready'] ? await waitReady(timeoutS) : true;
@@ -1467,7 +1477,10 @@ async function hurlText() {
     });
     if (values.json) return console.log(JSON.stringify(res, null, 2));
     if (res.autoApplied) console.log(`${res.journey} : référence ${res.reference} activée (proposition ${res.proposal}, ${res.steps} pas)${res.concurrency ? `, ${res.concurrency}` : ''}.`);
-    else console.log(`${res.journey} : proposition ${res.proposal} en attente (${res.steps} pas).`);
+    else {
+      console.log(`${res.journey} : proposition ${res.proposal} en attente (${res.steps} pas)${res.pending ? ` : ${res.pending.reason}` : ''}.`);
+      if (res.pending) console.log(`  ensuite : ${res.pending.next}`);
+    }
     return;
   }
   let proposalId = /^\d+$/.test(target) ? Number(target) : null;
@@ -1606,7 +1619,13 @@ async function coverageCommand() {
     console.log(`Lignes ${span(r.range)}${r.range.function ? ` (${r.range.function})` : ''} : ${r.range.executedBy.length ? 'exécutées par' : 'exécutées par aucun parcours'}`);
     for (const j of r.range.executedBy) console.log(`  ${j.journey} · ${j.lines} ligne${j.lines > 1 ? 's' : ''} · pas ${j.steps.map((s: any) => `${s.step} (${s.action})`).join(', ')}`);
   }
-  if (r.seenAtOtherVersion) console.log(`Vu à une autre version, non compté : ${r.seenAtOtherVersion.journeys.join(', ')}`);
+  if (r.seenAtOtherVersion) {
+    const o = r.seenAtOtherVersion;
+    console.log(`Vu à la version ${String(o.version).slice(0, 12)}, non compté (version en service ${String(r.version).slice(0, 12)}) :`);
+    for (const c of o.captures ?? o.journeys.map((journey: string) => ({ journey }))) {
+      console.log(`  ${c.journey}${c.capture ? ` · capture ${c.capture} du ${new Date(c.at).toLocaleString('fr-FR')}` : ''}${c.update ? ` · à jour par ${c.update}` : ''}`);
+    }
+  }
 }
 
 /** Taux en clair, ou « sans taux ». */
@@ -1644,6 +1663,11 @@ async function searchCommand() {
   if (values.json) return print(r);
   for (const f of r.found) console.log(`${f.journey} · pas ${f.step} · ${f.line}`);
   console.log(`${r.found.length} ligne${r.found.length > 1 ? 's' : ''} dans ${r.journeys} parcours sur ${r.searched}`);
+  if (!r.observed) return;
+  const o = r.observed;
+  if (o.found.length) console.log(`\nValeurs observées (${o.searched} dernières exécutions, plus récentes d'abord) :`);
+  for (const h of o.found) console.log(`  ${observedLine(h)}`);
+  console.log(`${o.total} valeur${o.total > 1 ? 's' : ''} observée${o.total > 1 ? 's' : ''} dans ${o.journeys} parcours${o.total > o.found.length ? `, ${o.found.length} montrées (--json pour le détail)` : ''}`);
 }
 
 /** Texte de tous les parcours actifs d'un projet, affiché ou écrit un fichier par parcours. */
@@ -1679,6 +1703,7 @@ async function sql() {
 }
 
 const usage = `ctb up | down | status   base, banc, API, applications et écran
+ctb status <projet> [--json]   bilan des parcours actifs d'après leur dernier rejeu : non propres avec premier pas fautif et cause, causes partagées ; code 1 si un parcours n'est pas propre
 ctb status --wait-ready [--timeout <s>]   rend la main quand le banc et les applications répondent (120 s au plus par défaut) ; code 2 sinon
 ctb --version | config | doctor   version du banc et du schéma ; configuration effective et origine de chaque valeur ; prérequis
 ctb config check <dossier de projet>… [--product <fichier>] [--json]   vérifie les fichiers de projets et d'un produit
@@ -1720,7 +1745,7 @@ ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--u
 ctb accept <run_id...> [--journey <parcours...>] [--project <nom>] --by "<acteur>" --reason "<raison>"   accepte en lot les runs en écart sans défaut d'affichage
 ctb run <rejeu> [--json]   détail d'un rejeu : pas, échec et son arbre, écarts par pas, défauts d'affichage
 ctb coverage [<fichier>] [--project <nom>] [--lines <n | a-b>] [--json]   sans fichier : résumé du projet ; avec : lignes non couvertes par fonction ; --lines : parcours qui les exécutent
-ctb search "<texte>" [--project <nom>] [--json]   lignes des pas des parcours actifs qui contiennent le texte
+ctb search "<texte>" [--project <nom>] [--json]   lignes des pas des parcours actifs qui contiennent le texte, puis valeurs observées par les dernières exécutions (variables, arbre, textes, HTTP) : parcours, rejeu, pas
 ctb texts [--project <nom>] [--out <dossier>] [--json]   texte de tous les parcours actifs ; --out : un fichier par parcours
 ctb display-rules [--project <nom>] [--json]  règles d'affichage en vigueur pour le projet, avec leurs valeurs et exceptions
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
