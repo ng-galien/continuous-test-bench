@@ -39,7 +39,7 @@ playwright_target = "target ~ '**/external_pkg:playwright/**'"
 display_source = "source ~ '**/dir:src/dir:display/**'"
 display_target = "target ~ '**/dir:src/dir:display/**'"
 protocol_sdk_target = "target ~ '**/external_pkg:@modelcontextprotocol/**'"
-page_common_source = "(source ~ '**/dir:screen/module:state/**' OR source ~ '**/dir:screen/module:format/**' OR source ~ '**/dir:screen/module:links/**' OR source ~ '**/dir:screen/module:scope/**')"
+page_common_source = "(source ~ '**/dir:screen/module:state/**' OR source ~ '**/dir:screen/module:format/**' OR source ~ '**/dir:screen/module:links/**' OR source ~ '**/dir:screen/module:scope/**' OR source ~ '**/dir:screen/module:source/**' OR source ~ '**/dir:screen/module:outage/**' OR source ~ '**/dir:screen/module:components/**')"
 page_assembly_target = "target ~ '**/dir:screen/module:screen/**'"
 engine_target = "(target ~ '**/dir:src/module:accounts/**' OR target ~ '**/dir:src/module:replay/**' OR target ~ '**/dir:src/module:selection/**' OR target ~ '**/dir:src/module:response/**' OR target ~ '**/dir:src/module:designation/**' OR target ~ '**/dir:src/module:sessions/**' OR target ~ '**/dir:src/module:proposals/**' OR target ~ '**/dir:src/module:browser/**' OR target ~ '**/dir:src/module:engine/**')"
 
@@ -106,5 +106,5 @@ rationale = "Le moteur d'affichage reçoit la configuration du projet et une pag
 [[refs.where]]
 id        = "page-common-dependency-avoids-assembly"
 expr      = "$page_common_source AND $imports => NOT $page_assembly_target"
-message   = "Un module commun de la page (état, formatage, liens, projet choisi) importe screen.ts."
-rationale = "screen.ts assemble la page : démarrage, adresse, montage des rubriques. Les modules communs (state.ts, format.ts, links.ts, scope.ts) sont importés par lui et par les rubriques ; le rendu leur parvient par setRender de state.ts."
+message   = "Un module commun de la page (état, formatage, liens, projet choisi, source ouverte, panne simulée, composants) importe screen.ts."
+rationale = "screen.ts assemble la page : démarrage, adresse, montage des rubriques. Les modules communs (state.ts, format.ts, links.ts, scope.ts, source.ts, outage.ts, components.ts) sont importés par lui et par les rubriques ; le rendu leur parvient par setRender de state.ts."
