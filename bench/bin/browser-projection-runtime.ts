@@ -7,6 +7,8 @@ type Settings = {
   variables: Record<string, { kind: 'unique'; prefix: string }>;
   rules: { name: string; pattern: string; measures: string[] }[];
   screenWaitMs?: number;
+  /** Scripts initiaux du projet, installés dans chaque page avant ses propres scripts, comme au banc. */
+  initScripts?: string[];
 };
 type Observation = {
   url: string;
@@ -90,6 +92,7 @@ export async function browserProjection(page: Page, browser: Browser, settings: 
   page.on('console', (message) => {
     if (message.type() === 'error' && !message.text().startsWith('Failed to load resource')) errors++;
   });
+  for (const content of settings.initScripts ?? []) await page.context().addInitScript({ content });
   // Comme l'interception de requêtes du banc, la route désactive le cache HTTP.
   await page.route('**/*', (route) => route.continue());
 
@@ -136,6 +139,7 @@ export async function browserProjection(page: Page, browser: Browser, settings: 
   async function login(perform: (page: Page) => Promise<void>) {
     await runStep('Connexion du compte', async () => {
       const context = await browser.newContext({ viewport: browserOptions.viewport, locale: browserOptions.locale });
+      for (const content of settings.initScripts ?? []) await context.addInitScript({ content });
       try {
         const signIn = await context.newPage();
         signIn.setDefaultTimeout(browserOptions.actionTimeout);

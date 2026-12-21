@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { appLogOf, browserScreenWaitMs, loadDisplay, restartWaitMs as restartWaitSetting, runTimeoutMs as runTimeoutSetting, stepTimeoutMs as stepTimeoutSetting } from './config.ts';
+import { appLogOf, browserScreenWaitMs, initScriptsOf, loadDisplay, restartWaitMs as restartWaitSetting, runTimeoutMs as runTimeoutSetting, stepTimeoutMs as stepTimeoutSetting } from './config.ts';
 import { checkInvariants, compareStep, screenMatches, type Deviation, type Measures, type Variables } from './compare.ts';
-import type { StepCoverage } from './coverage.ts';
+import { lateJoinNote, withoutDetail, type StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { actionTimeoutAfterCauseMs } from './browser.ts';
 import { describeAction, kindOf, openRunner, type Action } from './driver.ts';
@@ -22,6 +22,7 @@ import { session } from './sessions.ts';
 import { placeOf } from './live.ts';
 import { accountSession, accountVariables, type AccountSession } from './accounts.ts';
 import { hex } from './step-trace.ts';
+import { concurrencyOf, concurrencyText, locksOf, parallel } from './concurrency.ts';
 import * as states from './states.ts';
 
 import type { DisplayResult } from './display/sweep.ts';
@@ -120,12 +121,26 @@ export type ReplayVerification = {
   sourceState?: { project: string; fingerprint: string; pid: number | null; generation: number | null; state?: string; algorithm?: string; untracked?: string[] }[];
 };
 
-export async function replay(
-  b: Project,
-  journeyName: string,
-  trigger: 'change' | 'agent',
-  options: ReplayVerification & { change?: { id: number; files: ChangedFile[] }; files?: ChangedFile[]; by?: string } = {},
-) {
+type ReplayOptions = ReplayVerification & { change?: { id: number; files: ChangedFile[] }; files?: ChangedFile[]; by?: string };
+
+/**
+ * Rejeu d'un parcours, une fois sa déclaration de concurrence respectée : un parcours exclusif attend que le projet n'ait
+ * aucun autre rejeu en cours, un parcours d'un groupe d'état que les autres parcours de son groupe aient fini.
+ */
+export async function replay(b: Project, journeyName: string, trigger: 'change' | 'agent', options: ReplayOptions = {}) {
+  const row = await journeyByName(b.pool, journeyName, b.id);
+  const want = row ? concurrencyOf(row as { exclusive?: boolean; state_group?: string | null }) : parallel;
+  const locks = locksOf(b);
+  if (locks.blocked(want)) await event(b, 'replay-waiting', { journey: journeyName, actor: options.by, detail: { concurrency: concurrencyText(want), ...locks.state } }).catch(() => {});
+  const release = await locks.take(want);
+  try {
+    return await replayHeld(b, journeyName, trigger, options);
+  } finally {
+    release();
+  }
+}
+
+async function replayHeld(b: Project, journeyName: string, trigger: 'change' | 'agent', options: ReplayOptions) {
   const changedFiles = options.change?.files ?? options.files;
   const journey = await journeyByName(b.pool, journeyName, b.id);
   if (!journey) throw new BenchError(`Parcours inconnu dans ${b.name} : ${journeyName}.`);
@@ -174,7 +189,7 @@ export async function replay(
     const common = kind === 'http' ? await plumbing(b.pool, b.id) : new Set<string>();
     const opened = startError || initialAbort
       ? null
-      : await openRunner(kind, b.browsers, false, accountState?.cookies).catch((e: Error) => {
+      : await openRunner(kind, b.browsers, false, accountState?.cookies, kind === 'browser' ? initScriptsOf(b.contract) : []).catch((e: Error) => {
           startError = `navigateur impossible à démarrer : ${String(e.message || e).split('\n')[0]}`;
           return null;
         });
@@ -484,7 +499,9 @@ export async function replay(
     await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, hideIn(values, hiddenNow())]);
     if (pendingScreens.length) await Promise.allSettled(pendingScreens);
     if (kind === 'browser') await keepScreens(b.pool, journey.id, capture!.id, outcome === 'clean').catch(() => {});
-    if (outcome === 'clean' && !coverageMissing.length) await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
+    // Une capture sans détail de blocs (banc joint à une application déjà démarrée) ne remplace pas la capture de sélection.
+    const undetailed = executed.some(withoutDetail);
+    if (outcome === 'clean' && !coverageMissing.length && !undetailed) await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
     await event(b, 'replay-finished', {
       run: run!.id, change: options.change?.id, journey: journeyName,
       detail: { outcome, deviations: deviations.length, error, ...(outcome === 'clean' && options.sourceState && !(coverageMissing.length && b.contract.coverage?.server) ? { sourceState: options.sourceState } : {}) },
@@ -497,6 +514,7 @@ export async function replay(
       state: sourceState,
       ...(account ? { account } : {}),
       outcome,
+      ...(undetailed ? { coverageNote: lateJoinNote } : {}),
       ...(error ? { error } : {}),
       deviations: deviations.map((d) => ({
         id: d.id,
@@ -735,7 +753,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   const captured = capturedNames(recorded.map((r) => r.action));
   const sensitive = sensitiveNames(recorded.map((r) => r.action), loadSecrets(b.contract));
   const common = kindOf(recorded[0].action) === 'http' ? await plumbing(b.pool, b.id) : new Set<string>();
-  const tab = await openRunner(kindOf(recorded[0].action), b.browsers, false, accountState?.cookies).catch((e: Error) => {
+  const tab = await openRunner(kindOf(recorded[0].action), b.browsers, false, accountState?.cookies, kindOf(recorded[0].action) === 'browser' ? initScriptsOf(b.contract) : []).catch((e: Error) => {
     b.live.end(live, { outcome: 'error', error: e.message });
     throw e;
   });

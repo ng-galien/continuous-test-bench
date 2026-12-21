@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { browserLogin, describeBrowserAction, type BrowserAction, type SessionCookie } from './browser.ts';
 import { ajv, BenchError } from './common.ts';
+import { initScriptsOf } from './config.ts';
 import { browserInputSchema, type DriverKind } from './driver.ts';
 import { hideSecrets, loadSecrets, requestBody, type HttpAction } from './http.ts';
 import { captureValue, check, HurlError, parseHurl, portableHurl, type Response } from './hurl.ts';
@@ -316,7 +317,7 @@ async function obtain(b: Project, name: string, spec: Account, connection: Conne
     const actions = JSON.parse(fillSecrets(JSON.stringify(spec.browser), Object.fromEntries(Object.entries(secrets).map(([k, v]) => [k, JSON.stringify(v).slice(1, -1)])))) as BrowserAction[];
     await b.server.hold(owner);
     try {
-      const { cookies, path: page, alerts, origins } = await browserLogin(await b.browsers.get(false), b.contract.baseUrl, actions, shown, connection.traceId);
+      const { cookies, path: page, alerts, origins } = await browserLogin(await b.browsers.get(false), b.contract.baseUrl, actions, shown, connection.traceId, undefined, initScriptsOf(b.contract));
       for (const origin of origins) connection.origins.add(origin);
       if (!cookies.length) throw new Error(`${alerts.length ? `${alerts.join(' ; ')} ` : ''}(connexion de navigateur sans cookie, page ${page})`);
       return { ...base, method: 'browser', cookies, expiresAt: cookieExpiry(cookies), pid: b.server.pid ?? null };

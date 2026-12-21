@@ -3,16 +3,19 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import * as z from 'zod';
 import { baseline } from './baseline.ts';
-import { BenchError } from './common.ts';
+import { BenchError, resolveJourneyName } from './common.ts';
 import { loadDisplay } from './config.ts';
 import { one, queryLimit } from './db.ts';
 import { rulesInForce } from './display/config.ts';
 import type { Bench } from './engine.ts';
 import { feedback, settleFeedback } from './feedback.ts';
 import * as proposals from './proposals.ts';
+import * as concurrency from './concurrency.ts';
 import { products } from './products.ts';
 import { coverage, deviationDetail, listJourneys, query } from './readings.ts';
 import { natures } from './journey-description.ts';
+import { coverageLines } from './coverage-lines.ts';
+import { journeyTexts, searchJourneys } from './journey-search.ts';
 import { awaitResponse, replayReply } from './response.ts';
 import { rehearse } from './replay.ts';
 import * as review from './review.ts';
@@ -387,7 +390,8 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     guarded(async (a: any) => {
       const p = bench.pick(a.project);
       if (a.account && a.journey.includes('@')) throw new BenchError('replay : le compte se donne par account ou par parcours@compte, pas les deux.');
-      const { run, files } = await agentReplay(p, coupleName(a.journey, a.account), a.agent);
+      const journey = a.account ? coupleName(a.journey, a.account) : await resolveJourneyName(p.pool, a.journey, p.id);
+      const { run, files } = await agentReplay(p, journey, a.agent);
       if (mission !== null && typeof run.run === 'number') await markRow(p.pool, 'run', run.run, mission);
       return Object.assign(replayReply(run, files, a.detail === true, p.rules), { [denseReply]: a.detail !== true });
     }),
@@ -521,7 +525,33 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     },
     guarded(async (a: any) => {
       const p = bench.pick(a.project);
-      return review.retireJourney(p.pool, { id: p.id, name: p.name }, { journey: a.journey, agent: a.agent, reason: a.reason, mission });
+      return review.retireJourney(p.pool, { id: p.id, name: p.name }, { journey: await resolveJourneyName(p.pool, a.journey, p.id), agent: a.agent, reason: a.reason, mission });
+    }),
+  );
+
+  register(
+    'journey_concurrency',
+    {
+      title: 'Concurrence d\'un parcours',
+      description:
+        'Lit ou pose la concurrence d\'un parcours existant, sans le réenregistrer. exclusive: true : le parcours tourne seul dans son projet. ' +
+        'group : groupe d\'état nommé, ses parcours ne se chevauchent pas entre eux et tournent avec le reste. exclusive: false sans group : parallèle. ' +
+        'Sans exclusive ni group : lecture. Pour un état global du serveur que le parcours ne peut pas isoler ; le parcours remet quand même l\'état de départ. ' +
+        'Arguments : journey (parcours[@compte]), project, agent (pour poser), exclusive, group.',
+      inputSchema: {
+        journey: z.string(),
+        project: z.string().optional(),
+        agent: z.string().optional(),
+        exclusive: z.boolean().optional(),
+        group: z.string().nullable().optional().describe("Groupe d'état : minuscules, chiffres et tirets"),
+      },
+    },
+    guarded(async (a: any) => {
+      const p = bench.pick(a.project);
+      const journey = await resolveJourneyName(p.pool, a.journey, p.id);
+      if (a.exclusive === undefined && a.group === undefined) return concurrency.readConcurrency(p.pool, { id: p.id, name: p.name }, journey);
+      if (!a.agent) throw new BenchError('agent : votre nom, pour poser la concurrence d\'un parcours.');
+      return concurrency.applyConcurrency(p.pool, { id: p.id, name: p.name }, journey, { exclusive: a.exclusive, group: a.group }, a.agent, 'mcp');
     }),
   );
 
@@ -546,6 +576,40 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     'coverage_read',
     { title: 'Couverture', description: 'Part de l\'application exercée par les références actives, fonctions par parcours, code modifié non exercé au dernier changement. Aucun argument.', inputSchema: {} },
     guarded((a: any) => coverage(bench.pick(a.project))),
+  );
+
+  register(
+    'coverage_lines',
+    {
+      title: 'Lignes non couvertes',
+      description:
+        'Couverture d\'un fichier par plages de lignes, mêmes captures que coverage_read : plages sans exécution attestée (notAttestedRanges) et exécutées au démarrage seulement (startupOnlyRanges), chacune avec sa fonction englobante ; ' +
+        'avec lines (« n » ou « a-b »), plages de cette zone et parcours qui l\'exécutent, avec leurs pas (range.executedBy). Arguments : file (chemin du projet, avec ou sans son nom), lines (facultatif).',
+      inputSchema: { file: z.string().describe('Fichier source, ex. store/lib/row.ts'), lines: z.string().optional().describe('Ligne ou plage : « 42 » ou « 40-60 »') },
+    },
+    guarded((a: any) => coverageLines(bench.pick(a.project), a.file, a.lines)),
+  );
+
+  register(
+    'journey_search',
+    {
+      title: 'Chercher dans les parcours',
+      description:
+        'Recherche plein texte, sans casse, dans les pas des parcours actifs du projet : méthode, chemin, en-têtes, corps et assertions d\'un pas HTTP ; action, cible et texte d\'un pas de navigateur. ' +
+        'Rend chaque ligne trouvée avec son parcours et son numéro de pas. Arguments : text.',
+      inputSchema: { text: z.string().describe('Texte cherché, ex. /api/apps ou « Enregistrer »') },
+    },
+    guarded((a: any) => searchJourneys(bench.pick(a.project), a.text)),
+  );
+
+  register(
+    'journey_texts',
+    {
+      title: 'Texte des parcours',
+      description: 'Texte de chaque parcours actif du projet, d\'un coup : HTTP en Hurl, navigateur un pas décrit par ligne. Aucun argument.',
+      inputSchema: {},
+    },
+    guarded((a: any) => journeyTexts(bench.pick(a.project))),
   );
 
   register(

@@ -291,8 +291,9 @@ export type SessionCookie = { name: string; value: string; domain: string; path:
  * Connexion de navigateur d'un compte : les actions jouées une fois dans un contexte neuf, sans mesure ; rend les cookies
  * du contexte. Une action impossible lève une erreur qui nomme son rang et `shown`, sa description sans valeur secrète.
  */
-export async function browserLogin(browser: Browser, baseUrl: string, actions: BrowserAction[], shown: string[], traceId: string, timeoutMs = 5000): Promise<{ cookies: SessionCookie[]; path: string; alerts: string[]; origins: Set<string> }> {
+export async function browserLogin(browser: Browser, baseUrl: string, actions: BrowserAction[], shown: string[], traceId: string, timeoutMs = 5000, initScripts: string[] = []): Promise<{ cookies: SessionCookie[]; path: string; alerts: string[]; origins: Set<string> }> {
   const context = await browser.newContext({ viewport: { width: 1100, height: 800 }, locale: 'fr-FR' });
+  for (const content of initScripts) await context.addInitScript({ content });
   try {
     const page = await context.newPage();
     const origins = new Set<string>();
@@ -356,9 +357,13 @@ export class Tab implements Runner {
     this.requests = new AppRequests(cdp);
   }
 
-  /** Ouvre un onglet dans un contexte neuf ; `cookies` : session d'un compte, posée avant le premier pas. */
-  static async open(browser: Browser, cookies: SessionCookie[] = []): Promise<Tab> {
+  /**
+   * Ouvre un onglet dans un contexte neuf ; `cookies` : session d'un compte, posée avant le premier pas ; `initScripts` :
+   * textes des scripts initiaux du projet, installés dans chaque page avant ses propres scripts.
+   */
+  static async open(browser: Browser, cookies: SessionCookie[] = [], initScripts: string[] = []): Promise<Tab> {
     const context = await browser.newContext({ viewport: { width: 1100, height: 800 }, locale: 'fr-FR' });
+    for (const content of initScripts) await context.addInitScript({ content });
     if (cookies.length) await context.addCookies(cookies);
     const page = await context.newPage();
     const cdp = await context.newCDPSession(page);

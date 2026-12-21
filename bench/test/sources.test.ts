@@ -90,3 +90,17 @@ test('un fichier temporaire d éditeur n est pas une source', () => {
   for (const name of ['store.js.tmp.69634.326692bbb032', 'store.js.tmp', 'store.js~', '.store.js.swp', 'store.js.swp', '#store.js#'])
     assert.equal(sourceDirOf(contract, `app/features/tags/${name}`), undefined, name);
 });
+
+test('exclude écarte par motif à toute profondeur et garde le chemin exact et le préfixe de dossier', () => {
+  const contract = { sources: [{ dir: 'app', side: 'server', exclude: ['**/*.test.ts', '**/*.test.tsx', '**/__tests__/**', '**/fixtures', 'gen', 'main.config.ts'] }] } as any;
+  for (const kept of ['app/a.ts', 'app/x/b.tsx', 'app/x/tests.ts', 'app/general/a.ts', 'app/x/main.config.ts', 'app/x/a.test.js'])
+    assert.ok(sourceDirOf(contract, kept), kept);
+  for (const dropped of ['app/a.test.ts', 'app/x/y/b.test.tsx', 'app/__tests__/a.ts', 'app/x/__tests__/deep/a.ts', 'app/x/fixtures/a.ts', 'app/gen/a.ts', 'app/gen', 'app/main.config.ts'])
+    assert.equal(sourceDirOf(contract, dropped), undefined, dropped);
+});
+
+test('ctb config check refuse une entrée exclude invalide', async () => {
+  const { excludeFault } = await import('../src/settings/contract.ts');
+  for (const ok of ['**/*.test.ts', '**/__tests__/**', 'public', 'a/b.js', '*.[jt]s']) assert.equal(excludeFault(ok), null, ok);
+  for (const bad of ['/abs', '../up', 'a//b', 'a/./b', '[abc', 'a]', '**.test.ts', 'x/**y']) assert.ok(excludeFault(bad), bad);
+});

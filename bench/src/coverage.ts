@@ -65,6 +65,13 @@ export function attestingRanges(functions: V8Function[], source?: string): V8Ran
 /** Fonction exécutée connue seulement par son appel. */
 export const coarselyExecuted = (fn: V8Function) => fn.isBlockCoverage === false && (fn.ranges[0]?.count ?? 0) > 0 && !isModuleFunction(fn);
 
+/** État de la mesure quand le banc s'est joint à une application déjà démarrée. */
+export const lateJoinNote = 'mesure sans détail, application à redémarrer';
+
+/** Couverture d'un pas sans détail de blocs : une fonction n'y est connue que par son appel (banc joint en retard). */
+export const withoutDetail = (coverage: StepCoverage | null | undefined) =>
+  Object.values(coverage ?? {}).some((file) => file.functions?.some((fn) => fn.coarse));
+
 export function executedLines(source: string, functions: V8Function[]): { lines: number[]; functions: ExecutedFunction[] } {
   const starts = lineStarts(source);
   const state = new Int8Array(source.length).fill(-1);

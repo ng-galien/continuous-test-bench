@@ -144,9 +144,22 @@ ctb baseline <produit>                                # vérifie le lot complet 
 
 Le rejeu parallèle (`replay.parallel`, 4 par défaut) garantit des résultats déterministes et rapides :
 - les exécutions partageant un même `@compte` sont **sérialisées** pour éviter les collisions de session ;
+- un parcours déclaré exclusif (`ctb concurrency <parcours> --exclusive`) tourne seul dans son projet, et les parcours d'un même groupe d'état (`--group <nom>`) ne se chevauchent pas entre eux ;
 - la couverture V8 serveur prend une fenêtre exclusive par requête, tandis que les relevés navigateur et d'affichage tournent en parallèle ;
 - le contrôle `display-check` met en cache les résultats par empreinte d'écran ;
 - la collecte des traces OTLP est synchronisée sur la fin des requêtes du pas.
+
+### Trouver quoi couvrir
+
+```sh
+ctb coverage <fichier> [--project <projet>] [--lines <n | a-b>]   # plages non couvertes d'un fichier, par fonction
+ctb search "<texte>" [--project <projet>]                         # lignes des parcours actifs qui contiennent le texte
+ctb texts [--project <projet>] [--out <dossier>]                  # texte de tous les parcours actifs
+```
+
+`ctb coverage` (outil MCP **`coverage_lines`**) lit les mêmes captures que `coverage_read` et rend, pour un fichier, les plages de lignes sans exécution attestée et celles exécutées au démarrage seulement, chacune avec sa fonction englobante ; avec `--lines`, les parcours qui exécutent ces lignes et leurs pas.
+
+`ctb search` (outil **`journey_search`**) dit si un comportement est déjà couvert : il cherche, sans casse, dans les pas des parcours actifs (méthode, chemin, en-têtes, corps et assertions d'un pas HTTP ; action, cible et texte d'un pas de navigateur) et rend parcours, numéro de pas et ligne. `ctb texts` (outil **`journey_texts`**) affiche d'un coup le texte de tous les parcours actifs, ou l'écrit avec `--out`, un fichier par parcours.
 
 ### Retirer un parcours
 

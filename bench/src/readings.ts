@@ -1,4 +1,4 @@
-import { classifyContent, loadedAt, type ServerLoaded, type StepCoverage } from './coverage.ts';
+import { classifyContent, lateJoinNote, loadedAt, type ServerLoaded, type StepCoverage } from './coverage.ts';
 import { all, one, readOnlyQuery } from './db.ts';
 import { functionIndex, innermostFunction, sourceDirOf, unchangedLineMap } from './sources.ts';
 import { BenchError, isScript, servedPath } from './common.ts';
@@ -13,7 +13,7 @@ type Reading = Pick<Project, 'id' | 'pool' | 'contract' | 'sources'>;
 export async function listJourneys(b: Reading, activeOnly = false) {
   const rows = await all<{ id: number; unit_id: number; name: string }>(
     b.pool,
-    `select j.id, j.unit_id, j.name, j.account, j.title, jsonb_array_length(j.definition->'actions') as steps, r.id as reference, r.created_at as reference_since,
+    `select j.id, j.unit_id, j.name, j.account, j.title, j.exclusive, j.state_group, jsonb_array_length(j.definition->'actions') as steps, r.id as reference, r.created_at as reference_since,
             v.validated_by, (select count(*) from proposal p where p.journey_name = j.name and p.project_id = j.project_id and p.status = 'pending')::int as pending_proposals,
             case when r.id is null then null else jsonb_build_object('capture', c.id, 'run', run.id, 'at', c.finished_at) end as seen_by_reference,
             x.replays, x.clean_share, x.last_replay_at, (select max(a.created_at) from reference a where a.journey_id = j.id) as last_reference_at
@@ -100,9 +100,12 @@ export async function coverage(b: Reading) {
   const map = await coverageMap(b);
   const pending = await pendingCoverage(b, new Map(map.files.map((f) => [f.file, f.byStep])));
   const sum = (k: 'lines' | 'byStep' | 'startupOnly' | 'notAttested') => map.files.reduce((n, f) => n + f[k], 0);
+  const undetailed = map.withoutDetail.length > 0;
   return {
-    exercisedShare: map.exercisedShare,
-    byStepShare: share(sum('byStep'), sum('lines')),
+    // Mesure sans détail : la part serait fausse ; elle n'est pas donnée tant que l'application n'a pas redémarré.
+    ...(undetailed ? { measure: `${lateJoinNote} : ${map.withoutDetail.length} fichier(s) mesurés sans détail de blocs par une capture de référence`, withoutDetail: map.withoutDetail } : {}),
+    exercisedShare: undetailed ? null : map.exercisedShare,
+    byStepShare: undetailed ? null : share(sum('byStep'), sum('lines')),
     lines: sum('lines'),
     byStep: sum('byStep'),
     startupOnly: sum('startupOnly'),
@@ -139,9 +142,11 @@ export async function coverageMap(b: Reading) {
   };
   const linesByFile = new Map<string, Set<number>>();
   const heads = new Map(list.map((f) => [f.path, f.version]));
+  const undetailed = new Set<string>();
   for (const r of refs) {
     perJourney[r.name] ||= {};
     for (const [file, c] of Object.entries(r.coverage)) {
+      if (c.functions.some((f) => f.coarse)) undetailed.add(file);
       perJourney[r.name][file] = [...new Set([...(perJourney[r.name][file] || []), ...c.functions.map((f) => f.name)])];
       const head = heads.get(file);
       if (!head) continue;
@@ -219,6 +224,8 @@ export async function coverageMap(b: Reading) {
     otherFiles,
     journeys: perJourney,
     lastUncovered: (last?.body?.uncovered || []) as { file: string; function: string; lines: number[] }[],
+    /** Fichiers dont une capture de sélection n'a que l'appel de fonctions, sans leurs blocs : lignes non attestées à tort. */
+    withoutDetail: [...undetailed].filter((f) => heads.has(f)).sort(),
   };
 }
 

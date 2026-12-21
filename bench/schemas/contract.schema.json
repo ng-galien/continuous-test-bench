@@ -153,7 +153,8 @@
             "type": "array",
             "items": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "description": "Chemin exact, préfixe de dossier, ou motif glob relatif au dossier de la source (**/*.test.ts, **/__tests__/**)"
             }
           },
           "urlPrefix": {
@@ -166,6 +167,23 @@
         ],
         "additionalProperties": false
       }
+    },
+    "browser": {
+      "type": "object",
+      "properties": {
+        "initScripts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\.js$"
+          },
+          "description": "Scripts du projet installés dans chaque page avant ses propres scripts (addInitScript), chemins relatifs au dossier du projet"
+        }
+      },
+      "required": [
+        "initScripts"
+      ],
+      "additionalProperties": false
     },
     "rules": {
       "type": "string",

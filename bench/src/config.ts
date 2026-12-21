@@ -92,6 +92,8 @@ export type ContractFile = {
   traces: { protocol: string; propagation: string; serviceName?: string; origins?: string[] };
   coverage: { server?: { adapter: string; address: string }; browser?: { adapter: string } };
   sources: SourceDir[];
+  /** Scripts installés dans chaque page avant les siens ; chemins relatifs au dossier du projet, gardés tels quels. */
+  browser?: { initScripts: string[] };
   rules: string;
   invariants: string;
   /** Configuration d'affichage du projet ; sans elle, l'affichage n'est pas mesuré. */
@@ -262,6 +264,15 @@ export const pgEnv = (): Record<string, string> => {
 };
 
 /** Configuration d'affichage du projet, relue à chaque appel ; null quand le contrat n'en déclare pas. */
+/** Chemins enregistrés (préfixés du nom du projet) des scripts initiaux du navigateur. */
+export const initScriptPaths = (contract: Pick<Contract, 'name' | 'browser'>): string[] =>
+  (contract.browser?.initScripts ?? []).map((rel) => `${contract.name}/${path.posix.normalize(rel)}`);
+
+/** Textes des scripts initiaux du navigateur, lus à chaque ouverture de contexte. */
+export function initScriptsOf(contract: Pick<Contract, 'dir' | 'browser'>): string[] {
+  return (contract.browser?.initScripts ?? []).map((rel) => fs.readFileSync(path.join(contract.dir, rel), 'utf8'));
+}
+
 export function loadDisplay(contract: Contract): DisplayConfig | null {
   return contract.display ? parseDisplayConfig(JSON.parse(fs.readFileSync(contract.display, 'utf8'))) : null;
 }

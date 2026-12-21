@@ -12,11 +12,35 @@ export const secretName = z.string().regex(/^[a-zA-Z_][a-zA-Z0-9_]*$/, { error: 
 const relPath = z.string().min(1);
 const strings = z.array(z.string().min(1));
 
+/** Raison du refus d'une entrée `exclude` ; null quand elle est admise. */
+export function excludeFault(entry: string): string | null {
+  if (entry.startsWith('/') || entry.includes('\\')) return `chemin relatif au dossier de la source attendu : ${entry}`;
+  if (entry.split('/').some((part) => part === '..' || part === '.' || part === '')) return `segment vide, . ou .. interdit : ${entry}`;
+  let depth = 0;
+  for (const ch of entry) {
+    if (ch === '[') depth++;
+    else if (ch === ']') depth--;
+    if (depth < 0 || depth > 1) return `crochets déséquilibrés : ${entry}`;
+  }
+  if (depth !== 0) return `crochets déséquilibrés : ${entry}`;
+  if (/[^/]\*\*|\*\*[^/]/.test(entry)) return `** forme un segment entier (**/ ou /**) : ${entry}`;
+  return null;
+}
+
+const excludeEntry = z
+  .string()
+  .min(1)
+  .superRefine((entry, ctx) => {
+    const fault = excludeFault(entry);
+    if (fault) ctx.addIssue({ code: 'custom', message: fault });
+  })
+  .describe('Chemin exact, préfixe de dossier, ou motif glob relatif au dossier de la source (**/*.test.ts, **/__tests__/**)');
+
 const source = z.strictObject({
   dir: relPath,
   side: z.enum(['server', 'browser']),
   extensions: strings.optional(),
-  exclude: strings.optional(),
+  exclude: z.array(excludeEntry).optional(),
   urlPrefix: z.string().optional(),
 });
 
@@ -49,6 +73,13 @@ export const contractSchema = z
       browser: z.strictObject({ adapter: z.string().min(1) }).optional(),
     }),
     sources: z.array(source).min(1),
+    browser: z
+      .strictObject({
+        initScripts: z
+          .array(z.string().regex(/\.js$/, { error: 'fichier JavaScript .js attendu' }))
+          .describe('Scripts du projet installés dans chaque page avant ses propres scripts (addInitScript), chemins relatifs au dossier du projet'),
+      })
+      .optional(),
     rules: relPath,
     invariants: relPath,
     display: relPath.optional(),
@@ -177,6 +208,7 @@ export function checkContract(dir: string, shown = path.basename(dir)): Contract
   named('invariants', c.invariants, 'file');
   if (c.display) named('display', c.display, 'file');
   if (c.accounts) named('accounts', c.accounts, 'file');
+  c.browser?.initScripts.forEach((rel, i) => named(`browser.initScripts[${i}]`, rel, 'file'));
   if (c.secrets) named('secrets', c.secrets, 'any');
   if (c.start) {
     for (const [k, v] of Object.entries(c.start.env)) {

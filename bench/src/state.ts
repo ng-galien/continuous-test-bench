@@ -1,3 +1,4 @@
+import { lateJoinNote } from './coverage.ts';
 import fs from 'node:fs';
 import { fileOf } from './config.ts';
 import { all, one } from './db.ts';
@@ -110,6 +111,6 @@ export function state(b: Project) {
     since: b.status.since,
     activeRuns: [...b.active].map(([run, a]) => ({ run, project: b.name, ...a, runningMs: Date.now() - a.startedAt.getTime() })),
     sessions: [...b.sessions.values()].map((s) => ({ session: s.id, project: b.name, agent: s.agent, ...(s.mission !== null ? { mission: s.mission } : {}), journey: s.journey, steps: s.steps.length, startedAt: s.startedAt, lastActionAt: s.lastActionAt })),
-    app: { ...b.app, url: b.contract.baseUrl, pid: b.server.pid, failure: b.appFailure },
+    app: { ...b.app, url: b.contract.baseUrl, pid: b.server.pid, failure: b.appFailure, ...(b.server.connected && b.server.joinedLate ? { coverage: lateJoinNote } : {}) },
   };
 }

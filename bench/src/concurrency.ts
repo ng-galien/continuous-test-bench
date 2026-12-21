@@ -1,0 +1,108 @@
+import type pg from 'pg';
+import { BenchError, insertEvent } from './common.ts';
+import { one } from './db.ts';
+
+/**
+ * Déclaration de concurrence d'un parcours. `exclusive` : le parcours tourne seul dans son projet. `group` : groupe d'état
+ * nommé ; ses parcours ne se chevauchent pas entre eux et tournent avec le reste. Aucun des deux : parallèle.
+ */
+export type Concurrency = { exclusive: boolean; group: string | null };
+
+export const parallel: Concurrency = { exclusive: false, group: null };
+const groupName = /^[a-z0-9][a-z0-9-]*$/;
+
+/** Deux parcours ne peuvent pas tourner en même temps. */
+export const conflicts = (a: Concurrency, b: Concurrency) => a.exclusive || b.exclusive || (a.group !== null && a.group === b.group);
+
+/** Libellé court d'une déclaration : « exclusif », « groupe <nom> » ou « parallèle ». */
+export const concurrencyText = (c: Concurrency) => (c.exclusive ? 'exclusif' : c.group ? `groupe ${c.group}` : 'parallèle');
+
+/**
+ * Verrous des rejeux d'un projet. Un rejeu démarre quand aucun rejeu en cours ni aucun rejeu qui attend avant lui n'entre
+ * en conflit avec lui : un parcours exclusif en attente fait attendre les suivants, il n'est jamais affamé.
+ */
+export class JourneyLocks {
+  private running: Concurrency[] = [];
+  private queue: { want: Concurrency; start: () => void }[] = [];
+
+  /** Vrai quand un rejeu de cette déclaration attendrait. */
+  blocked(want: Concurrency): boolean {
+    return this.queue.some((q) => conflicts(q.want, want)) || this.running.some((r) => conflicts(r, want));
+  }
+
+  async take(want: Concurrency): Promise<() => void> {
+    if (!this.blocked(want)) {
+      this.running.push(want);
+    } else {
+      await new Promise<void>((start) => this.queue.push({ want, start }));
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.running.splice(this.running.indexOf(want), 1);
+      this.admit();
+    };
+  }
+
+  /** Rejeux en cours et en attente, pour lecture. */
+  get state() {
+    return { running: this.running.length, waiting: this.queue.length };
+  }
+
+  private admit() {
+    const ahead: Concurrency[] = [];
+    for (const q of [...this.queue]) {
+      if (!ahead.some((a) => conflicts(a, q.want)) && !this.running.some((r) => conflicts(r, q.want))) {
+        this.queue.splice(this.queue.indexOf(q), 1);
+        this.running.push(q.want);
+        q.start();
+      } else {
+        ahead.push(q.want);
+      }
+    }
+  }
+}
+
+const locks = new WeakMap<object, JourneyLocks>();
+
+/** Verrous des rejeux d'un projet du banc, créés au premier usage. */
+export function locksOf(project: object): JourneyLocks {
+  let l = locks.get(project);
+  if (!l) locks.set(project, (l = new JourneyLocks()));
+  return l;
+}
+
+/** Déclaration lue d'une ligne de journey. */
+export const concurrencyOf = (row: { exclusive?: boolean | null; state_group?: string | null }): Concurrency => ({
+  exclusive: Boolean(row.exclusive),
+  group: row.state_group ?? null,
+});
+
+/** Vérifie une déclaration demandée : exclusif ou groupe, pas les deux ; nom de groupe en minuscules, chiffres et tirets. */
+export function checkConcurrency(input: { exclusive?: unknown; group?: unknown }): Concurrency {
+  const exclusive = input.exclusive === true;
+  const group = input.group === undefined || input.group === null || input.group === '' ? null : input.group;
+  if (input.exclusive !== undefined && typeof input.exclusive !== 'boolean') throw new BenchError('exclusive : true ou false.');
+  if (group !== null && (typeof group !== 'string' || !groupName.test(group))) throw new BenchError(`groupe d'état : minuscules, chiffres et tirets, pas ${JSON.stringify(group)}.`);
+  if (exclusive && group !== null) throw new BenchError("Un parcours est exclusif ou dans un groupe d'état, pas les deux : exclusif l'isole déjà de tout le projet.");
+  return { exclusive, group: group as string | null };
+}
+
+/** Pose la déclaration de concurrence d'un parcours existant, sans le réenregistrer ; consigne l'auteur. */
+export async function applyConcurrency(pool: pg.Pool, project: { id: number; name: string }, journey: string, input: { exclusive?: unknown; group?: unknown }, by: string, via: string) {
+  const next = checkConcurrency(input);
+  const current = await one<{ id: number; exclusive: boolean; state_group: string | null }>(pool, 'select id, exclusive, state_group from journey where project_id = $1 and name = $2', [project.id, journey]);
+  if (!current) throw new BenchError(`Parcours inconnu dans ${project.name} : ${journey}.`);
+  await pool.query('update journey set exclusive = $2, state_group = $3 where id = $1', [current.id, next.exclusive, next.group]);
+  await insertEvent(pool, project.id, 'journey-concurrency', { journey, actor: by, detail: { ...next, previous: concurrencyOf(current), via } });
+  return { journey, project: project.name, ...next, text: concurrencyText(next) };
+}
+
+/** Lit la déclaration de concurrence d'un parcours. */
+export async function readConcurrency(pool: Pick<pg.Pool, 'query'>, project: { id: number; name: string }, journey: string) {
+  const row = await one<{ exclusive: boolean; state_group: string | null }>(pool as pg.Pool, 'select exclusive, state_group from journey where project_id = $1 and name = $2', [project.id, journey]);
+  if (!row) throw new BenchError(`Parcours inconnu dans ${project.name} : ${journey}.`);
+  const c = concurrencyOf(row);
+  return { journey, project: project.name, ...c, text: concurrencyText(c) };
+}

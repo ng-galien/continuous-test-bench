@@ -5,20 +5,38 @@ import path from 'node:path';
 import * as acorn from 'acorn';
 import * as walk from 'acorn-walk';
 import { diffArrays } from 'diff';
-import { fileOf, relOf, type Contract, type SourceDir } from './config.ts';
+import { fileOf, initScriptPaths, relOf, type Contract, type SourceDir } from './config.ts';
 
 export const hashOf = (content: string) => crypto.createHash('sha256').update(content).digest('hex').slice(0, 16);
 
 /** Fichier temporaire d'un éditeur : écriture atomique (store.js.tmp.1234.abcd), sauvegarde (~), échange (.swp). */
 export const editorTemporary = (name: string) => /\.tmp(\.[^/]*)?$|~$|\.sw[a-p]$|^#.*#$|\.crswap$/.test(name);
 
+/** Vrai lorsqu'une entrée `exclude` est un motif (`*`, `?`, `[`) plutôt qu'un chemin exact ou un préfixe de dossier. */
+export const isExcludePattern = (entry: string) => /[*?[]/.test(entry);
+
+/**
+ * Vrai lorsqu'un chemin relatif au dossier d'une source est écarté par une entrée `exclude` : chemin exact ou préfixe de
+ * dossier, ou motif glob (`**` à toute profondeur, `*` dans un segment) qui désigne le fichier ou l'un de ses dossiers.
+ */
+export function excludedBy(rest: string, entry: string): boolean {
+  if (!isExcludePattern(entry)) return rest === entry || rest.startsWith(entry + '/');
+  const parts = rest.split('/');
+  for (let i = parts.length; i > 0; i--) if (path.posix.matchesGlob(parts.slice(0, i).join('/'), entry)) return true;
+  return false;
+}
+
+/** Vrai pour un script initial du navigateur déclaré par le contrat : jamais une source mesurée. */
+export const isInitScript = (contract: Pick<Contract, 'name' | 'browser'>, relPath: string) => initScriptPaths(contract).includes(relPath);
+
 export function sourceDirOf(contract: Contract, relPath: string): SourceDir | undefined {
   const name = path.posix.basename(relPath);
   if (relPath.split('/').some((part) => part.startsWith('.') || part === 'node_modules') || editorTemporary(name)) return undefined;
+  if (isInitScript(contract, relPath)) return undefined;
   const matches = contract.sources.filter((s) => {
     if (!relPath.startsWith(s.dir + '/')) return false;
     const rest = relPath.slice(s.dir.length + 1);
-    if ((s.exclude || []).some((e) => rest === e || rest.startsWith(e + '/'))) return false;
+    if ((s.exclude || []).some((e) => excludedBy(rest, e))) return false;
     return !s.extensions?.length || s.extensions.some((ext) => relPath.endsWith(ext));
   });
   return matches.sort((a, b) => b.dir.length - a.dir.length)[0];

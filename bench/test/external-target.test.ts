@@ -7,7 +7,7 @@ import path from 'node:path';
 import { after, test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { parseCiArgs, runCi } from '../bin/ci.ts';
-import { projectStatus, startApp } from '../bin/ctb.ts';
+import { measuredFromStart, projectStatus, startApp } from '../bin/ctb.ts';
 import { baselineSources } from '../src/baseline-sources.ts';
 import { loadProject, type Contract, type ContractFile } from '../src/config.ts';
 import { relatedJourneys } from '../src/cross-project.ts';
@@ -468,4 +468,14 @@ test('AC-07.2 : runCi --external résout un dépôt autonome mono-projet sans op
   );
   const nonGitRun = await runCi(nonGitProduct, { external: true, reportsDir: reports, healthTimeoutMs: 3000 });
   assert.equal(nonGitRun.ok, true);
+});
+
+test('relance du banc : seule une application lancée par lui, mesurée par l inspecteur et qui l attend, redémarre avec lui', () => {
+  const server = { server: { adapter: 'v8-inspector', address: '127.0.0.1:9346' } };
+  const start = (flag: string) => ({ cwd: '.', command: ['node', flag, 'server.mjs'], env: {} });
+  assert.equal(measuredFromStart({ start: start('--inspect-wait=127.0.0.1:9346'), coverage: server } as any), true);
+  assert.equal(measuredFromStart({ start: start('--inspect-brk=127.0.0.1:9346'), coverage: server } as any), true);
+  assert.equal(measuredFromStart({ start: start('--inspect=127.0.0.1:9346'), coverage: server } as any), false);
+  assert.equal(measuredFromStart({ start: start('--inspect-wait=127.0.0.1:9346'), coverage: {} } as any), false);
+  assert.equal(measuredFromStart({ coverage: server } as any), false);
 });

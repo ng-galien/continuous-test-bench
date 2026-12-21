@@ -1,11 +1,11 @@
-import { executedLines, type V8Script } from './coverage.ts';
+import { executedLines, type V8Function, type V8Script } from './coverage.ts';
 
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void };
 
 export type ScriptWithSource = V8Script & { source?: string };
 
 /** Lignes exécutées au chargement d'un script, sur la source que le processus a chargée. */
-export type StartupScript = { source: string; lines: number[] };
+export type StartupScript = { source: string; lines: number[]; functions?: V8Function[] };
 
 /** Couverture prise sur le serveur ; missed dit pourquoi elle n'a pas pu l'être. */
 export type TakenCoverage = ScriptWithSource[] & { missed?: string };
@@ -34,6 +34,12 @@ export class ServerCoverage {
   startupPending = false;
   /** Couverture du chargement du processus joint, par adresse ; null quand le banc s'est joint après le démarrage. */
   startup: Map<string, StartupScript> | null = null;
+  /**
+   * Jonction faite après le chargement des scripts serveur du projet : V8 ne rend, pour les fonctions déjà compilées, que
+   * leur appel sans leurs blocs, ni un arrêt-redémarrage de la couverture ni un ramasse-miettes n'y changent rien. La mesure
+   * à la ligne revient au redémarrage de l'application.
+   */
+  joinedLate = false;
 
   constructor(address: string, isServerScript?: (url: string) => boolean) {
     this.address = address;
@@ -135,6 +141,7 @@ export class ServerCoverage {
     await this.send('Profiler.enable');
     await this.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
     this.startupPending = before;
+    this.joinedLate = Boolean(this.isServerScript) && !before;
     // Sans effet sur un processus déjà en marche ; libère un processus lancé avec --inspect-wait, qui n'évalue rien avant.
     await this.send('Runtime.runIfWaitingForDebugger');
     // Un processus tout juste libéré n'a pas encore son objet process : réessayer un court instant.
@@ -196,7 +203,7 @@ export class ServerCoverage {
         for (const s of scripts) {
           if (!s.scriptId || !s.url || !this.isServerScript?.(s.url)) continue;
           const source = await this.scriptSource(s.scriptId);
-          measured.set(s.url, { source, lines: executedLines(source, s.functions).lines });
+          measured.set(s.url, { source, lines: executedLines(source, s.functions).lines, functions: s.functions });
         }
         this.startup = measured;
         return taken([]);

@@ -80,9 +80,10 @@ export function describeAction(action: Action): string {
 
 /**
  * Ouvre le pilote d'une sorte : un onglet de navigateur (visible pour une session) ou un client HTTP. `cookies` : session
- * d'un compte, posée dans le contexte du navigateur ; un pas HTTP reçoit la sienne par ses variables.
+ * d'un compte, posée dans le contexte du navigateur ; un pas HTTP reçoit la sienne par ses variables. `initScripts` : textes
+ * des scripts initiaux du projet, installés dans chaque page du navigateur.
  */
-export async function openRunner(kind: DriverKind, browsers: Browsers, visible: boolean, cookies: SessionCookie[] = []): Promise<Runner> {
+export async function openRunner(kind: DriverKind, browsers: Browsers, visible: boolean, cookies: SessionCookie[] = [], initScripts: string[] = []): Promise<Runner> {
   if (kind === 'http') return new HttpClient();
-  return Tab.open(await browsers.get(visible), cookies);
+  return Tab.open(await browsers.get(visible), cookies, initScripts);
 }

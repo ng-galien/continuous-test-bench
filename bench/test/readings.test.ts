@@ -60,3 +60,20 @@ test('chargé à une autre version, le niveau module n est pas attesté ; covera
   const none = await coverage(reading(null));
   assert.equal(none.startupOnly, 0);
 });
+
+test('une capture de référence sans détail de blocs : coverage_read ne donne pas de part et dit d attendre le redémarrage', async () => {
+  const b = reading({ 'app/server/loaded.js': hashOf(loadedSrc) });
+  const query = b.pool.query;
+  b.pool.query = async (sql: string) =>
+    sql.includes('select j.name, s.coverage from journey')
+      ? { rows: [{ name: 'parcours', coverage: { 'app/server/loaded.js': { hash: hashOf(loadedSrc), side: 'server', lines: [], functions: [{ name: 'a', start: 2, end: 4, coarse: true }] } } }] }
+      : query(sql);
+  const out = await coverage(b);
+  assert.equal(out.exercisedShare, null);
+  assert.equal(out.byStepShare, null);
+  assert.deepEqual(out.withoutDetail, ['app/server/loaded.js']);
+  assert.match(out.measure ?? '', /^mesure sans détail, application à redémarrer/);
+  const detailed = await coverage(reading({ 'app/server/loaded.js': hashOf(loadedSrc) }));
+  assert.equal(detailed.measure, undefined);
+  assert.equal(typeof detailed.exercisedShare, 'number');
+});

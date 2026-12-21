@@ -5,7 +5,7 @@ import { zoneGroups } from './response.ts';
 import { all, one } from './db.ts';
 import { describeAction, kindOf } from './driver.ts';
 import type { HttpAction } from './http.ts';
-import { activeReference, ajv, BenchError, validateJourney, type JourneyDefinition, capturedNames } from './common.ts';
+import { activeReference, ajv, BenchError, resolveJourneyName, validateJourney, type JourneyDefinition, capturedNames } from './common.ts';
 import type { Project } from './project.ts';
 import { event } from './state.ts';
 import { actHurl, closeSession, openSession, secondPass, session } from './sessions.ts';
@@ -619,7 +619,8 @@ export async function acceptRuns(
   if (!input.agent?.trim()) throw new BenchError("Le nom de l'acteur (--by / agent) est obligatoire.");
   if (!input.reason?.trim()) throw new BenchError('Une raison (--reason) est obligatoire.');
   const runIds = new Set<number>(input.runs ?? []);
-  for (const jName of input.journeys ?? []) {
+  for (const given of input.journeys ?? []) {
+    const jName = await resolveJourneyName(b.pool, given, b.id);
     const latest = await one<{ id: number }>(
       b.pool,
       `select r.id from run r join journey j on j.id = r.journey_id
@@ -694,7 +695,7 @@ export async function applyHurl(
     journey: named.journey,
     account,
     agent: input.agent,
-    title: input.title ?? existing?.title ?? `Parcours ${named.journey}`,
+    title: input.title ?? existing?.title ?? input.intent ?? `Parcours ${named.journey}`,
     variables: input.variables ?? existing?.definition.variables,
     mission: input.mission ?? null,
   });

@@ -569,6 +569,7 @@ export class Screen {
       otherFiles: [...maps.values()].flatMap((m) => m.otherFiles),
       journeys: Object.assign({}, ...[...maps.values()].map((m) => m.journeys)),
       lastUncovered: [],
+      withoutDetail: [...maps.values()].flatMap((m) => m.withoutDetail),
     };
     const summary = (map: Map, project: string | null) => {
       const seen = new Set<string>();

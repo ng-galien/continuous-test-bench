@@ -18,8 +18,41 @@ Un fichier désigne son schéma par la clé `$schema`, sans effet sur la lecture
 ## Contrat
 
 Chemins relatifs au dossier du projet, sans en sortir. Les fichiers et dossiers nommés existent : `start.cwd` (lorsque `start`
-est présent), `sources[].dir`, `rules`, `invariants`, `display`, `accounts`. Les gabarits `${NOM}` de `start.env` se limitent
+est présent), `sources[].dir`, `rules`, `invariants`, `display`, `accounts`, `browser.initScripts[]`. Les gabarits `${NOM}` de `start.env` se limitent
 aux noms que fournit le banc : `PGHOST`, `PGPORT`, `PGUSER`, `CTB_PG_PORT`, `OTLP_TRACES_ENDPOINT`.
+
+### Fichiers écartés d'une source
+
+`sources[].exclude` liste des chemins relatifs au dossier de la source. Une entrée sans `*`, `?` ni `[` est un chemin exact
+ou un préfixe de dossier (`public` écarte `public/…`). Une entrée qui en contient est un motif glob : `*` reste dans un
+segment, `**` couvre zéro ou plusieurs dossiers, et un motif qui désigne un dossier écarte tout ce qu'il contient.
+
+```json
+"exclude": ["bench", "**/*.test.ts", "**/*.test.tsx", "**/__tests__/**", "**/fixtures"]
+```
+
+Un fichier écarté n'est pas une source : ni lignes significatives, ni couverture, ni sélection des parcours, ni rapport.
+`ctb config check` refuse un chemin absolu, un segment vide, `.` ou `..`, des crochets déséquilibrés et un `**` collé à
+un autre texte (`**.test.ts`).
+
+### Scripts initiaux du navigateur
+
+`browser.initScripts` liste des fichiers JavaScript (`.js`) du projet, relatifs à son dossier :
+
+```json
+"browser": { "initScripts": ["bench/speech-double.js"] }
+```
+
+Le banc installe chacun, dans l'ordre, par `addInitScript` dans chaque contexte de navigateur qu'il ouvre pour le
+projet : session d'enregistrement, rejeu, `display-check`, baseline et connexion de navigateur d'un compte. Le script
+s'exécute dans chaque page avant les scripts de la page ; il est relu à chaque ouverture. La projection Playwright de
+`ctb baseline` embarque le texte des scripts dans le test projeté, qui les installe de la même façon.
+
+Un script initial n'est pas une source mesurée, même placé dans un dossier de `sources` : ni lignes significatives, ni
+« sans exécution attestée ». Son changement fait rejouer tous les parcours de navigateur du projet. Le banc ne connaît
+pas le contenu du script : le comportement d'une doublure se choisit dans le parcours par ce que le script lit (paramètre
+d'adresse, valeur de la page). `ctb config check` refuse un fichier absent, un chemin hors du projet, un fichier non
+`.js` et une entrée qui n'est pas une liste de chemins.
 
 ### Cible gérée et cible externe
 

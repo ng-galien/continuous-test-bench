@@ -55,6 +55,7 @@ test('une faute du contrat nomme le fichier et la clé', () => {
     [(c) => (c.start.env.APP_PORT = '4601'), 'start.env.APP_PORT', /port 4601 différent du port de baseUrl 4600/],
     [(c) => (c.rules = '../ailleurs.json'), 'rules', /hors du dossier du projet/],
     [(c) => (c.coverage = { server: { adapter: 'v8-inspector', address: '127.0.0.1:9400' } }), 'coverage.server.address', /sans --inspect/],
+    [(c) => (c.sources[0].exclude = ['**/*.test.ts', '[abc']), 'sources[0].exclude[1]', /crochets déséquilibrés/],
   ];
   for (const [edit, key, message] of cases) {
     const dir = project('fautif');

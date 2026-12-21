@@ -41,6 +41,13 @@ export function nearNames(name: string, names: readonly string[]): string[] {
     .map((x) => x.n);
 }
 
+/** Parcours d'un nom : ceux de ce nom exact ; à défaut, pour un nom sans compte, ceux de « nom@compte ». */
+export function journeysNamed(name: string, journeys: readonly Journey[]): Journey[] {
+  const exact = journeys.filter((j) => j.name === name);
+  if (exact.length || name.includes('@')) return exact;
+  return journeys.filter((j) => j.name.startsWith(`${name}@`));
+}
+
 /** Refus d'un nom inconnu : les noms proches, ou la liste des parcours. */
 export function unknownJourney(name: string, journeys: readonly Journey[], project?: string): string {
   const names = journeys.map((j) => j.name);

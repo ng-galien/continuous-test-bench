@@ -4,7 +4,7 @@ import { fileOf, loadProject, parallelReplays as parallelReplaysSetting, relOf, 
 import type { StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { storeBlob } from './step-trace.ts';
-import { changedLines, expandSourcePaths, urlToSource, functionIndex, listSources, moduleLevelLines, sourceDirOf } from './sources.ts';
+import { changedLines, expandSourcePaths, urlToSource, functionIndex, isInitScript, listSources, moduleLevelLines, sourceDirOf } from './sources.ts';
 import { isScript, servedPath, type ChangedFile } from './common.ts';
 import * as designation from './designation.ts';
 import * as replays from './replay.ts';
@@ -170,8 +170,9 @@ async function handleChange(
   const files: ChangedFile[] = [];
   const newHeads: { path: string; hash: string | null }[] = [];
   const known = (await all<{ path: string }>(b.pool, `select path from source_head where ${ofProject('path', 1)}`, [b.name])).map((r) => r.path);
-  for (const rel of expandSourcePaths(b.contract, paths, known)) {
-    const dir = sourceDirOf(b.contract, rel);
+  const initScripts = paths.filter((rel) => isInitScript(b.contract, rel));
+  for (const rel of [...expandSourcePaths(b.contract, paths, known), ...initScripts]) {
+    const dir = sourceDirOf(b.contract, rel) ?? (initScripts.includes(rel) ? { side: 'browser' as const } : undefined);
     if (!dir) continue;
     const head = await one<{ hash: string }>(b.pool, 'select hash from source_head where path = $1', [rel]);
     const abs = fileOf(b.contract, rel);
@@ -329,7 +330,7 @@ async function handleChange(
     ? []
     : await designation.markLeftPages(
         b,
-        await designation.withoutCauseEffects(b, designation.uncovered(files, runs.flatMap((r) => r.executed), runs.flatMap((r) => r.notExecuted), loadedServerScripts(b, detectedAt), (rel) => fs.readFileSync(fileOf(b.contract, rel), 'utf8')), runs),
+        await designation.withoutCauseEffects(b, designation.uncovered(files.filter((f) => !isInitScript(b.contract, f.path)), runs.flatMap((r) => r.executed), runs.flatMap((r) => r.notExecuted), loadedServerScripts(b, detectedAt), (rel) => fs.readFileSync(fileOf(b.contract, rel), 'utf8')), runs),
         runs.map((r) => r.run),
       );
   const notClean = (
@@ -346,7 +347,7 @@ async function handleChange(
 }
 
 /** Pas d'un parcours lus par la sélection : ceux de la version vue par sa référence, et ceux de sa dernière exécution quand elle n'est pas propre. */
-export type SelectionStep = { name: string; ordinal?: number; coverage: StepCoverage; network: { path: string }[] | null; run?: { id: number; outcome: string } };
+export type SelectionStep = { name: string; ordinal?: number; coverage: StepCoverage; network: { path: string }[] | null; run?: { id: number; outcome: string }; /** Pas HTTP ; absent ou faux pour un pas de navigateur. */ http?: boolean };
 
 /** Parcours rejoué et sa raison, dite dans la réponse. */
 export type Selected = { journey: string; why: string };
@@ -370,7 +371,12 @@ export function chooseJourneys(
   for (const s of steps) if (s.run) lastRun.set(s.name, s.run);
   const everyJourney = [...new Set(refs.map((r) => r.name))];
   const unlinked: { file: string; reason: string }[] = [];
+  const browserJourneys = [...new Set(refs.filter((r) => !r.http).map((r) => r.name))];
   for (const f of files) {
+    if (isInitScript(contract, f.path)) {
+      for (const name of browserJourneys) pick(name, `script initial du navigateur ${f.path} changé : installé dans chaque page des parcours de navigateur`);
+      continue;
+    }
     const current = f.toHash ? contentOf(f.toHash) : '';
     const url = servedPath(contract, f.path);
     const reach = pageWideReach(f, url, current, refs, f.fromHash ? contentOf(f.fromHash) : '');
@@ -440,12 +446,12 @@ function loadedServerScripts(b: Project, since: Date): Set<string> {
 async function select(b: Project, files: ChangedFile[]): Promise<{ selected: Selected[]; unlinked: { file: string; reason: string }[] }> {
   const steps = await all<SelectionStep & { run_id: number | null; run_outcome: string | null }>(
     b.pool,
-    `select j.name, s.ordinal, s.coverage, s.measures->'network' as network, null::int as run_id, null::text as run_outcome
+    `select j.name, s.ordinal, s.coverage, s.measures->'network' as network, null::int as run_id, null::text as run_outcome, s.action ? 'request' as http
        from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
        join capture_step s on s.capture_id = r.selection_capture_id and s.ordinal > 0
       where j.project_id = $1
      union all
-     select j.name, s.ordinal, s.coverage, s.measures->'network', last.id, last.outcome
+     select j.name, s.ordinal, s.coverage, s.measures->'network', last.id, last.outcome, s.action ? 'request'
        from journey j join reference r on r.journey_id = j.id and r.replaced_at is null
        join lateral (select id, outcome, capture_id from run where journey_id = j.id and reference_id = r.id order by id desc limit 1) last on last.outcome <> 'clean'
        join capture_step s on s.capture_id = last.capture_id and s.ordinal > 0
@@ -559,7 +565,7 @@ export function startWatching(b: Project, quietMs = 250): { close(): void } {
     if (abs === b.contract.file) void reload();
     if (abs === b.contract.accounts) void checkAccounts();
     const rel = relOf(b.contract, abs);
-    const watched = rel && sourceDirOf(b.contract, rel);
+    const watched = rel && (sourceDirOf(b.contract, rel) || isInitScript(b.contract, rel));
     if (watched || [b.contract.file, b.contract.rules, b.contract.invariants, b.contract.display, b.contract.accounts].includes(abs)) noteSourceActivity(b);
     if (!rel || !watched) return;
     pendingPaths.add(rel);

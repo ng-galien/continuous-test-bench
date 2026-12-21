@@ -2,7 +2,8 @@ import type pg from 'pg';
 import { createRulesLoader, loadInvariants, loadProject, type Contract } from './config.ts';
 import { originalSourceOf } from './baseline-sources.ts';
 import { hashOf, urlToSource } from './sources.ts';
-import type { ServerLoaded } from './coverage.ts';
+import type { ServerLoaded, V8Function } from './coverage.ts';
+import { executedLinesViaSourceMap, serverSourceMap } from './sourcemap.ts';
 import { Browsers } from './browser.ts';
 import { ServerCoverage } from './inspector.ts';
 import { BenchSourceProvider } from './source-provider.ts';
@@ -66,7 +67,7 @@ export function createProject(shared: Shared, row: ProjectRow): Project {
 type LoadedSource = {
   connected: boolean;
   generation: number;
-  startup?: Map<string, { source: string; lines: number[] }> | null;
+  startup?: Map<string, { source: string; lines: number[]; functions?: V8Function[] }> | null;
   inspectSources(wanted: (url: string) => boolean): Promise<{ generation: number; pid: number; scripts: { url: string; source: string }[] }> };
 
 /**
@@ -86,7 +87,10 @@ export async function readServerLoaded(server: LoadedSource, contract: Contract)
   for (const [url, measured] of server.startup) {
     const source = urlToSource(contract, url);
     if (source?.side === 'server' && out[source.path] === hashOf(originalSourceOf(contract, source.path, measured.source))) {
-      startup[source.path] = measured.lines;
+      // Module transpilé : les lignes du chargement se lisent par sa carte de sources, sur le fichier d'origine.
+      const map = measured.functions ? serverSourceMap(measured.source, url) : null;
+      const mapped = map ? executedLinesViaSourceMap(measured.source, measured.functions!, map, contract, 'server', url).get(source.path) : undefined;
+      startup[source.path] = map ? (mapped?.lines ?? []) : measured.lines;
     }
   }
   return { generation, pid, scripts: out, startup };

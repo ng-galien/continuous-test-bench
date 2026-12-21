@@ -28,19 +28,27 @@ export async function unitsOf(db: Query, project: number): Promise<UnitRow[]> {
   return rows;
 }
 
+/**
+ * Unité d'une proposition : celle donnée, sinon celle du parcours déjà enregistré. L'unité d'un parcours existant ne se
+ * change que par l'affectation du fichier du produit (assignments), relu par ctb product add ; une autre unité est refusée.
+ */
 export async function proposalUnit(db: Query, project: number, journey: string, unit: string | undefined): Promise<UnitRow> {
   const units = await unitsOf(db, project);
   if (!units.length) throw new BenchError('Projet sans produit inscrit.');
-  const chosen = units.find((candidate) => candidate.name === unit);
   const labels = units.map((candidate) => candidate.name).join(', ');
-  if (!chosen) throw new BenchError(`${unit ? `Unité inconnue : ${unit}` : 'Unité requise'} · Unités du produit : ${labels}`);
   const { rows: [existing] } = await db.query<{ unit_id: number }>(
     'select unit_id from journey where name = $1 and project_id = $2',
     [journey, project],
   );
+  const current = existing?.unit_id ? units.find((candidate) => candidate.id === existing.unit_id) : undefined;
+  const chosen = unit === undefined && current ? current : units.find((candidate) => candidate.name === unit);
+  if (!chosen) throw new BenchError(`${unit ? `Unité inconnue : ${unit}` : 'Unité requise'} · Unités du produit : ${labels}`);
   if (existing?.unit_id && existing.unit_id !== chosen.id) {
-    const current = units.find((candidate) => candidate.id === existing.unit_id);
-    throw new BenchError(`Unité du parcours : ${current?.name ?? 'indisponible'} · Unités du produit : ${labels}`);
+    throw new BenchError(
+      `Unité du parcours ${journey} : ${current?.name ?? 'indisponible'}, demandée : ${chosen.name}. ` +
+        `L'unité d'un parcours existant se change dans le fichier du produit : "assignments": { "${journey}": "${chosen.name}" }, puis ctb product add <fichier> ; ` +
+        `ou relancez sans --unit pour garder ${current?.name ?? 'son unité'}.`,
+    );
   }
   return chosen;
 }

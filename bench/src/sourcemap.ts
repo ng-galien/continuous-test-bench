@@ -159,10 +159,19 @@ export function resolveSourceMapPath(
   rawSource: string | null | undefined,
   sourceRoot: string,
   knownFiles: readonly string[],
+  side: 'server' | 'browser' = 'browser',
+  scriptUrl?: string,
 ): string | null {
   if (!rawSource) return null;
   let candidate = rawSource.trim().replaceAll('\\', '/');
   if (!candidate) return null;
+  // Carte d'un module serveur : une source relative se lit depuis l'adresse file:// du module.
+  if (scriptUrl?.startsWith('file://') && !candidate.includes('://')) {
+    try {
+      const fromScript = relOf(contract, new URL(sourceRoot ? `${sourceRoot.replace(/\/+$/, '')}/${candidate}` : candidate, scriptUrl).pathname);
+      if (fromScript && sourceDirOf(contract, fromScript)?.side === side) return fromScript;
+    } catch {}
+  }
   if (sourceRoot && !candidate.includes('://') && !candidate.startsWith('/')) {
     candidate = `${sourceRoot.replaceAll('\\', '/').replace(/\/+$/, '')}/${candidate.replace(/^\/+/, '')}`;
   }
@@ -175,14 +184,14 @@ export function resolveSourceMapPath(
   if (normalized.startsWith('file://')) {
     try {
       const fromAbs = relOf(contract, new URL(normalized).pathname);
-      if (fromAbs && sourceDirOf(contract, fromAbs)?.side === 'browser') return fromAbs;
+      if (fromAbs && sourceDirOf(contract, fromAbs)?.side === side) return fromAbs;
     } catch {}
     normalized = normalized.replace(/^file:\/\//, '');
   } else if (/^package:[^/]+\//.test(normalized)) {
     // Ex. package:budget_mobile/budget.dart -> lib/budget.dart (si présent dans le projet)
     const afterPkg = normalized.replace(/^package:[^/]+\//, '');
     const asLib = `${contract.name}/lib/${afterPkg}`;
-    if (sourceDirOf(contract, asLib)?.side === 'browser' && fs.existsSync(fileOf(contract, asLib))) {
+    if (sourceDirOf(contract, asLib)?.side === side && fs.existsSync(fileOf(contract, asLib))) {
       return asLib;
     }
     return null;
@@ -197,7 +206,7 @@ export function resolveSourceMapPath(
   // Enlève les préfixes relatifs `../../` générés par dart2js (`../../lib/main.dart` depuis `build/web/`)
   const stripped = normalized.replace(/^(?:\.\.\/)+/, '').replace(/^\/+/, '');
   const direct = `${contract.name}/${stripped}`;
-  if (sourceDirOf(contract, direct)?.side === 'browser' && fs.existsSync(fileOf(contract, direct))) {
+  if (sourceDirOf(contract, direct)?.side === side && fs.existsSync(fileOf(contract, direct))) {
     return direct;
   }
 
@@ -205,7 +214,7 @@ export function resolveSourceMapPath(
   for (const known of knownFiles) {
     const projectRel = known.slice(contract.name.length + 1);
     if (stripped === projectRel || stripped.endsWith('/' + projectRel)) {
-      if (sourceDirOf(contract, known)?.side === 'browser') return known;
+      if (sourceDirOf(contract, known)?.side === side) return known;
     }
   }
   return null;
@@ -218,25 +227,48 @@ export function extractSourceMapUrl(scriptSource: string): string | null {
   return matches.length ? matches[matches.length - 1]![1]! : null;
 }
 
+/** Carte de sources d'un module serveur : en ligne (data:) ou fichier voisin de son adresse file:// ; null sans carte lisible. */
+export function serverSourceMap(scriptSource: string, scriptUrl: string): string | null {
+  const url = extractSourceMapUrl(scriptSource);
+  if (!url) return null;
+  const inline = /^data:application\/json(?:;[^;,]+)*?(;base64)?,(.*)$/i.exec(url);
+  if (inline) {
+    try {
+      return inline[1] ? Buffer.from(inline[2], 'base64').toString('utf8') : decodeURIComponent(inline[2]);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const file = new URL(url, scriptUrl);
+    return file.protocol === 'file:' && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Projette les plages V8 exécutées d'un bundle navigateur sur les fichiers sources d'origine via son Source Map v3.
+ * Projette les plages V8 exécutées d'un script transpilé (bundle navigateur, module serveur chargé par un transpileur)
+ * sur les fichiers sources d'origine du côté donné, via son Source Map v3.
  */
 export function executedLinesViaSourceMap(
   scriptSource: string,
   functions: V8Function[],
   rawSourceMap: string,
   contract: Contract,
+  side: 'server' | 'browser' = 'browser',
+  scriptUrl?: string,
 ): Map<string, { content: string; lines: number[]; functions: ExecutedFunction[] }> {
   const out = new Map<string, { content: string; lines: number[]; functions: ExecutedFunction[] }>();
   const decoded = decodeSourceMap(rawSourceMap);
   if (!decoded || !decoded.sources.length) return out;
 
-  const knownFiles = listSources(contract).filter((p) => sourceDirOf(contract, p)?.side === 'browser');
+  const knownFiles = listSources(contract).filter((p) => sourceDirOf(contract, p)?.side === side);
   if (!knownFiles.length) return out;
 
   const resolvedByIdx = new Map<number, string>();
   for (let idx = 0; idx < decoded.sources.length; idx++) {
-    const resolved = resolveSourceMapPath(contract, decoded.sources[idx], decoded.sourceRoot, knownFiles);
+    const resolved = resolveSourceMapPath(contract, decoded.sources[idx], decoded.sourceRoot, knownFiles, side, scriptUrl);
     if (resolved) resolvedByIdx.set(idx, resolved);
   }
   if (!resolvedByIdx.size) return out;
@@ -282,7 +314,7 @@ export function executedLinesViaSourceMap(
       if (segStart >= scriptSource.length) continue;
       const nextSeg = segs[s + 1];
       const segEnd = nextSeg ? Math.min(lineStart + nextSeg.genCol, lineEnd) : lineEnd;
-      let hit = state[segStart] === 1;
+      let hit = state[segStart] === 1 && scriptSource.charCodeAt(segStart) > 32;
       if (!hit && segEnd > segStart) {
         const probeLimit = Math.min(segEnd, segStart + 64);
         for (let off = segStart; off < probeLimit; off++) {

@@ -5,7 +5,7 @@ import { loadAccounts } from './accounts.ts';
 import type { BrowserAction } from './browser.ts';
 import { BenchError, validateAction, type JourneyDefinition } from './common.ts';
 import { mask, type Measures, type Variables } from './compare.ts';
-import { loadRules, type Contract } from './config.ts';
+import { initScriptsOf, loadRules, type Contract } from './config.ts';
 import { loadSecrets, requestBody } from './http.ts';
 import { parseHurl, toHurl, type HurlEntry } from './hurl.ts';
 
@@ -116,6 +116,7 @@ export async function projectBrowser(
     for (const [, name] of JSON.stringify(action).matchAll(/\$\{(\w+)\}/g)) if (!Object.hasOwn(spec, name)) fail('Variable inconnue · ' + name);
     return sourceOfAction(action, contract.baseUrl, 'value');
   }
+  const initScripts = initScriptsOf(contract);
   const commands = definition?.hurl ? hurlLoginCommands(definition.hurl) : login.map((action) => '    await ' + loginSource(action) + ';');
   const content = [
     '// Généré par le banc. Ne pas modifier à la main.',
@@ -130,6 +131,7 @@ export async function projectBrowser(
     '  const runner = await browserProjection(page, browser, ' + JSON.stringify({
       variables: spec,
       rules: rules.volatile.map(({ name, pattern, measures }) => ({ name, pattern, measures })),
+      ...(initScripts.length ? { initScripts } : {}),
     }) + ');',
   ];
   if (commands.length) content.push('  await runner.login(async (page) => {', ...commands, '  });');

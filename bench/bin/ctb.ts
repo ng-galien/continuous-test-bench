@@ -27,6 +27,7 @@ import {
   type Contract,
 } from '../src/config.ts';
 import { splitCouple } from '../src/accounts.ts';
+import { resolveJourneyName } from '../src/common.ts';
 import { runByAccount } from '../src/selection.ts';
 import { accountLine } from '../src/account-view.ts';
 import { doctor } from '../src/doctor.ts';
@@ -43,6 +44,7 @@ import * as states from '../src/states.ts';
 import * as feedbackRecords from '../src/feedback.ts';
 import * as review from '../src/review.ts';
 import * as description from '../src/journey-description.ts';
+import * as concurrency from '../src/concurrency.ts';
 import * as manual from '../src/manual-replay.ts';
 
 class UsageError extends Error {}
@@ -251,14 +253,19 @@ async function up() {
   await migrate(pool);
   await pool.end();
   const env = serviceEnv();
-  if (!alive('bench')) await launchBench(env);
+  const projects = await registered();
+  const benchWasUp = Boolean(alive('bench'));
+  // Banc lancé à côté d'une application déjà en marche : elle redémarre pour que le banc la mesure dès son premier code.
+  const late = benchWasUp ? [] : projects.flatMap((p) => (p.contract && measuredFromStart(p.contract) && alive(appRunName(p.name)) ? [p.contract] : []));
+  for (const c of late) await stopProcess(appRunName(c.name));
+  if (!benchWasUp) await launchBench(env);
   else if (!(await waitBench(limits.startTimeoutMs))) throw new Error(`le banc n'est pas prêt : voir ${logOf('bench')}`);
   await startApi(env);
-  const projects = await registered();
   for (const p of projects) {
     if (!p.contract) console.error(`${p.name} : ${p.error}`);
     else await startApp(p.contract);
   }
+  if (late.length) console.log(`applications relancées pour la mesure à la ligne : ${late.map((c) => c.name).join(', ')}`);
   if (!alive('screen')) launch('screen', process.execPath, [here, 'screen'], root, env);
   if (!(await waitFor(screenUrl, undefined, 10000))) throw new Error(`l'écran de suivi ne répond pas : voir ${logOf('screen')}`);
   console.log(`base, banc, API, applications et écran de suivi en marche (${Date.now() - t0} ms)`);
@@ -413,15 +420,28 @@ async function restartBench() {
   const t0 = Date.now();
   const before = alive('bench');
   const screenBefore = alive('screen');
+  // Un banc qui se joint à une application déjà en marche ne mesure plus ses lignes : elle redémarre avec lui.
+  const measured = (await registered()).flatMap((p) => (p.contract && measuredFromStart(p.contract) && alive(appRunName(p.name)) ? [p.contract] : []));
   await stopProcess('screen');
   await stopProcess('bench');
   if (alive('bench')) throw new Error(`le processus du banc ${before} ne s'arrête pas`);
+  for (const c of measured) await stopProcess(appRunName(c.name));
   await launchBench(serviceEnv());
+  for (const c of measured) await startApp(c);
   launch('screen', process.execPath, [here, 'screen'], root, serviceEnv());
   if (!(await waitFor(screenUrl, undefined, 10000))) throw new Error(`l'écran de suivi ne répond pas : voir ${logOf('screen')}`);
+  const apps = measured.length ? `applications relancées pour la mesure à la ligne : ${measured.map((c) => c.name).join(', ')}` : 'applications inchangées';
   console.log(
-    `banc relancé (processus ${before ?? 'absent'} → ${alive('bench')}), écran relancé (processus ${screenBefore ?? 'absent'} → ${alive('screen')}), ${Date.now() - t0} ms ; base et applications inchangées`,
+    `banc relancé (processus ${before ?? 'absent'} → ${alive('bench')}), écran relancé (processus ${screenBefore ?? 'absent'} → ${alive('screen')}), ${Date.now() - t0} ms ; base inchangée, ${apps}`,
   );
+}
+
+/**
+ * Application que le banc mesure depuis son premier code : lancée par lui, couverture serveur par l'inspecteur, processus
+ * qui attend l'inspecteur (--inspect-wait, --inspect-brk). Le banc la redémarre quand il se relance.
+ */
+export function measuredFromStart(contract: Pick<Contract, 'start' | 'coverage'>): boolean {
+  return Boolean(contract.start && contract.coverage?.server && contract.start.command.some((a) => /^--inspect-(wait|brk)\b/.test(a)));
 }
 
 async function responds(url: string, init?: RequestInit): Promise<boolean> {
@@ -479,10 +499,11 @@ async function status() {
   if (db) {
     const pool = connect('bench_reader', 1);
     try {
-      const { rows } = await pool.query('select phase, phase_since, active_runs, app_reachable, updated_at from bench_state where id = 1');
+      const { rows } = await pool.query('select phase, phase_since, active_runs, app_reachable, updated_at, projects from bench_state where id = 1');
       const st = rows[0];
       if (st) {
         console.log(`phase        ${st.phase} depuis ${new Date(st.phase_since).toLocaleTimeString('fr-FR')}`);
+        for (const p of st.projects ?? []) if (p.app?.coverage) console.log(`couverture   ${p.project} : ${p.app.coverage}`);
         for (const r of st.active_runs) console.log(`rejeu        ${r.run} ${r.project ? `${r.project} ` : ''}${r.journey} (${r.trigger}), pas ${r.step}, depuis ${Math.round((Date.now() - new Date(r.startedAt).getTime()) / 1000)} s`);
       }
       const open = await pool.query("select id, journey_id, started_at from run where finished_at is null order by id");
@@ -631,14 +652,44 @@ async function journeysCommand() {
       if (nominal.length) console.log('    Parcours nominaux');
       for (const j of nominal) {
         console.log(`      ${j.intent}`);
-        console.log(`        ${j.name} · ${j.project} · ${lastReplayText(j)}`);
+        console.log(`        ${j.name} · ${j.project} · ${lastReplayText(j)}${concurrencyNote(j)}`);
         for (const step of j.walkthrough) console.log(`        ${step.ordinal}. ${step.label ?? step.action}${step.screen ? ' · écran' : ''}`);
       }
       if (other.length) console.log('    Autres parcours');
-      for (const j of other) console.log(`      ${j.name} · ${j.project} · ${j.title} · ${lastReplayText(j)}`);
+      for (const j of other) console.log(`      ${j.name} · ${j.project} · ${j.intent ?? j.title} · ${lastReplayText(j)}${concurrencyNote(j)}`);
       for (const proposal of unit.pendingProposals) console.log(`    ${proposal.journey_name} · proposition ${proposal.id} en attente`);
     }
   }
+}
+
+/** Concurrence d'un parcours dans ctb journeys : rien pour un parcours parallèle. */
+function concurrencyNote(j: any): string {
+  const c = concurrency.concurrencyOf(j);
+  return c.exclusive || c.group ? ` · ${concurrency.concurrencyText(c)}` : '';
+}
+
+/** Lit ou pose la concurrence d'un parcours existant : exclusif, groupe d'état nommé ou parallèle. */
+async function concurrencyCommand() {
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: { project: { type: 'string' }, exclusive: { type: 'boolean' }, group: { type: 'string' }, parallel: { type: 'boolean' }, by: { type: 'string' }, json: { type: 'boolean' } },
+  });
+  const chosen = [values.exclusive, values.group !== undefined, values.parallel].filter(Boolean).length;
+  if (positionals.length !== 1 || chosen > 1 || (chosen === 1 && !values.by)) {
+    throw new UsageError('Usage : ctb concurrency <parcours> [--project <nom>] [--exclusive | --group <nom> | --parallel] [--by "<nom>"] [--json]');
+  }
+  const p0 = values.project ? await pickProject(values.project) : null;
+  const name = await withPool((pool) => resolveJourneyName(pool, positionals[0], p0?.id ?? null));
+  const p = p0 ?? (await withPool((pool) => one<{ id: number; name: string }>(pool, 'select x.id, x.name from journey j join project x on x.id = j.project_id where j.name = $1', [name])));
+  if (!p) throw new UsageError(`Parcours inconnu : ${name}.`);
+  const result = await withPool((pool) =>
+    chosen
+      ? concurrency.applyConcurrency(pool, p, name, { exclusive: Boolean(values.exclusive), group: values.group ?? null }, values.by!, 'cli')
+      : concurrency.readConcurrency(pool, p, name),
+  );
+  if (values.json) return print(result);
+  console.log(`${name} · ${p.name} · ${result.text}`);
 }
 
 /** Change la description d'un parcours : nature, phrase, libellés ; un --step absent garde le libellé courant. */
@@ -651,10 +702,9 @@ async function describeCommand() {
   if (positionals.length !== 1 || !values.nature || !values.by) {
     throw new UsageError('Usage : ctb describe <parcours> [--project <nom>] --nature nominal|other [--intent "Pour …, l\'utilisateur …"] [--step "<n>=<libellé>"]… --by "<nom>"');
   }
-  const name = positionals[0];
-  const p = values.project
-    ? await pickProject(values.project)
-    : await withPool((pool) => one<{ id: number; name: string }>(pool, 'select x.id, x.name from journey j join project x on x.id = j.project_id where j.name = $1', [name]));
+  const chosen = values.project ? await pickProject(values.project) : null;
+  const name = await withPool((pool) => resolveJourneyName(pool, positionals[0], chosen?.id ?? null));
+  const p = chosen ?? (await withPool((pool) => one<{ id: number; name: string }>(pool, 'select x.id, x.name from journey j join project x on x.id = j.project_id where j.name = $1', [name])));
   if (!p) throw new UsageError(`Parcours inconnu : ${name}.`);
   const result = await withPool(async (pool) => {
     const current = await description.currentDescription(pool, p.id, name);
@@ -1129,16 +1179,17 @@ async function replayCommand() {
   }
   if (!clusterRunning()) throw new UsageError('la base est arrêtée : ctb up démarre tout');
   if (values.product) return replayProduct(values.product, Boolean(values.json));
-  const name = positionals[0];
   const journeys = await withReader((db) => manual.registeredJourneys(db));
   const inProject = values.project ? journeys.filter((j) => j.project === values.project) : journeys;
   if (values.project && !journeys.some((j) => j.project === values.project) && !(await registered()).some((p) => p.name === values.project)) {
     throw new UsageError(`Projet inconnu : ${values.project}. Projets inscrits : ${(await registered()).map((p) => p.name).join(', ') || 'aucun'}.`);
   }
-  const found = inProject.filter((j) => j.name === name);
-  if (!found.length) throw new UsageError(manual.unknownJourney(name, inProject, values.project));
-  if (found.length > 1) throw new UsageError(`Parcours ${name} présent dans plusieurs projets : --project parmi ${found.map((j) => j.project).join(', ')}.`);
-  const { project } = found[0];
+  const found = manual.journeysNamed(positionals[0], inProject);
+  if (!found.length) throw new UsageError(manual.unknownJourney(positionals[0], inProject, values.project));
+  const names = [...new Set(found.map((j) => j.name))];
+  if (names.length > 1) throw new UsageError(`Parcours ambigu : ${positionals[0]}. Précisez le compte : ${names.join(', ')}.`);
+  if (found.length > 1) throw new UsageError(`Parcours ${names[0]} présent dans plusieurs projets : --project parmi ${found.map((j) => j.project).join(', ')}.`);
+  const { project, name } = found[0];
   const r = await replayOnce(name, project);
   if (r.refused) throw new UsageError(`Rejeu refusé · ${name} · ${project} : ${r.refused}`);
   if (values.json) print(r.reply);
@@ -1202,12 +1253,17 @@ async function displayCheck() {
         where not (s.action ? 'request') and j.project_id = ${Number(p.id)} order by j.name`,
       500,
     );
-    names = rows.map((r: any) => r.name).filter((n: string) => !positionals.length || positionals.includes(n));
+    names = rows.map((r: any) => r.name);
   } finally {
     await pool.end();
   }
-  const unknown = positionals.filter((n) => !names.includes(n));
+  const candidates = names.map((name) => ({ name, project: p.name }));
+  const named = positionals.map((n) => ({ n, found: manual.journeysNamed(n, candidates).map((j) => j.name) }));
+  const unknown = named.filter((x) => !x.found.length).map((x) => x.n);
   if (unknown.length) throw new UsageError(`Parcours de navigateur inconnu dans ${p.name} : ${unknown.join(', ')}.`);
+  const ambiguous = named.find((x) => x.found.length > 1);
+  if (ambiguous) throw new UsageError(`Parcours ambigu : ${ambiguous.n}. Précisez le compte : ${ambiguous.found.join(', ')}.`);
+  if (positionals.length) names = names.filter((n) => named.some((x) => x.found[0] === n));
   for (const journey of names) {
     const t0 = Date.now();
     const body = await callTool('replay', { journey, agent: 'ctb display-check', project: p.name }, 300000).catch((e: Error) => ({ error: e.message }));
@@ -1282,6 +1338,8 @@ async function hurlText() {
   if (proposalId === null) {
     const pool = connect('bench_reader', 1);
     try {
+      const scope = values.project ? (await registered()).find((x) => x.name === values.project)?.id ?? null : null;
+      const target = await resolveJourneyName(pool, positionals[0], scope);
       const row = await one<{ proposal_id: number }>(
         pool,
         `select r.proposal_id from reference r join journey j on j.id = r.journey_id join project x on x.id = j.project_id
@@ -1355,6 +1413,52 @@ async function acceptCommand() {
   }
 }
 
+/** Plages de lignes d'un fichier sans exécution attestée ou au démarrage seulement ; avec --lines, parcours qui les exécutent. */
+async function coverageCommand() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' }, lines: { type: 'string' }, json: { type: 'boolean' } } });
+  if (positionals.length !== 1) throw new UsageError('Usage : ctb coverage <fichier> [--project <nom>] [--lines <n | a-b>] [--json]');
+  const r = await callTool('coverage_lines', { file: positionals[0], ...(values.project ? { project: values.project } : {}), ...(values.lines ? { lines: values.lines } : {}) });
+  if (values.json) return print(r);
+  if (r.script === false) return console.log(`${r.file} : sans lignes mesurées ; chargé par ${r.loadedBy.length ? r.loadedBy.join(', ') : 'aucun parcours'}`);
+  const span = (x: { from: number; to: number }) => (x.from === x.to ? `${x.from}` : `${x.from}-${x.to}`);
+  const rangeLine = (x: { from: number; to: number; lines: number; function: string | null }) => `  ${span(x).padEnd(11)} ${x.function ?? '(niveau module)'} · ${x.lines} ligne${x.lines > 1 ? 's' : ''}`;
+  console.log(`${r.file} · ${r.side === 'server' ? 'serveur' : 'navigateur'} · ${r.lines} lignes : ${r.byStep} par un pas, ${r.startupOnly} au démarrage seulement, ${r.notAttested} sans exécution attestée`);
+  if (r.notAttestedRanges.length) console.log('Sans exécution attestée');
+  for (const x of r.notAttestedRanges) console.log(rangeLine(x));
+  if (r.startupOnlyRanges.length) console.log('Au démarrage seulement');
+  for (const x of r.startupOnlyRanges) console.log(rangeLine(x));
+  if (r.range) {
+    console.log(`Lignes ${span(r.range)}${r.range.function ? ` (${r.range.function})` : ''} : ${r.range.executedBy.length ? 'exécutées par' : 'exécutées par aucun parcours'}`);
+    for (const j of r.range.executedBy) console.log(`  ${j.journey} · ${j.lines} ligne${j.lines > 1 ? 's' : ''} · pas ${j.steps.map((s: any) => `${s.step} (${s.action})`).join(', ')}`);
+  }
+  if (r.seenAtOtherVersion) console.log(`Vu à une autre version, non compté : ${r.seenAtOtherVersion.journeys.join(', ')}`);
+}
+
+/** Lignes des pas des parcours actifs qui contiennent un texte. */
+async function searchCommand() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' }, json: { type: 'boolean' } } });
+  if (positionals.length !== 1) throw new UsageError('Usage : ctb search "<texte>" [--project <nom>] [--json]');
+  const r = await callTool('journey_search', { text: positionals[0], ...(values.project ? { project: values.project } : {}) });
+  if (values.json) return print(r);
+  for (const f of r.found) console.log(`${f.journey} · pas ${f.step} · ${f.line}`);
+  console.log(`${r.found.length} ligne${r.found.length > 1 ? 's' : ''} dans ${r.journeys} parcours sur ${r.searched}`);
+}
+
+/** Texte de tous les parcours actifs d'un projet, affiché ou écrit un fichier par parcours. */
+async function textsCommand() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' }, out: { type: 'string' }, json: { type: 'boolean' } } });
+  if (positionals.length) throw new UsageError('Usage : ctb texts [--project <nom>] [--out <dossier>] [--json]');
+  const r = await callTool('journey_texts', values.project ? { project: values.project } : {});
+  if (values.json) return print(r);
+  if (!values.out) {
+    for (const j of r.journeys) process.stdout.write(`# parcours : ${j.journey}\n${j.text}\n`);
+    return;
+  }
+  fs.mkdirSync(values.out, { recursive: true });
+  for (const j of r.journeys) fs.writeFileSync(path.join(values.out, `${j.journey}.${j.kind === 'http' ? 'hurl' : 'txt'}`), j.text);
+  console.log(`${r.journeys.length} parcours écrits dans ${path.resolve(values.out)}`);
+}
+
 async function displayRules() {
   const { values } = parseArgs({ args: rest, options: { project: { type: 'string' }, json: { type: 'boolean' } } });
   const config = loadDisplay((await pickProject(values.project)).contract);
@@ -1387,6 +1491,7 @@ ctb report …                rapports d'exécution (ctb report pour l'aide)
 ctb product add <fichier> | remove <nom>
 ctb journeys [--product <nom>] [--project <nom>] [--json]   parcours par unité : nominaux (action de l'utilisateur, pas lisibles), puis autres
 ctb describe <parcours> [--project <nom>] --nature nominal|other [--intent "Pour …, l'utilisateur …"] [--step "<n>=<libellé>"]… --by "<nom>"   change la description d'un parcours
+ctb concurrency <parcours> [--project <nom>] [--exclusive | --group <nom> | --parallel] [--by "<nom>"]   lit ou pose la concurrence d'un parcours : exclusif, groupe d'état, parallèle
 ctb baseline <produit>
 ctb replay <parcours | parcours@compte> [--project <nom>] [--json]   rejoue le parcours contre sa référence active ; code 0 si propre
 ctb replay --product <produit> [--json]   rejoue chaque parcours à référence active du produit, un à la fois, en attendant une place au plafond ; aucune baseline
@@ -1408,6 +1513,9 @@ ctb display-check [--project <nom>] [parcours…]   rejoue les parcours de navig
 ctb hurl <parcours@compte | proposition> [--project <nom>] [--run]   texte Hurl rejouable seul ; --run le rejoue par hurl --test
 ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--by <acteur>] [--reason "..."] [--propose-only]   injecte et active un parcours Hurl en 1 étape
 ctb accept <run_id...> [--journey <parcours...>] [--project <nom>] --by "<acteur>" --reason "<raison>"   accepte en lot les runs en écart sans défaut d'affichage
+ctb coverage <fichier> [--project <nom>] [--lines <n | a-b>] [--json]   lignes non couvertes d'un fichier, par fonction ; --lines : parcours qui les exécutent
+ctb search "<texte>" [--project <nom>] [--json]   lignes des pas des parcours actifs qui contiennent le texte
+ctb texts [--project <nom>] [--out <dossier>] [--json]   texte de tous les parcours actifs ; --out : un fichier par parcours
 ctb display-rules [--project <nom>] [--json]  règles d'affichage en vigueur pour le projet, avec leurs valeurs et exceptions
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
 ctb sql "<requête en lecture seule>"`;
@@ -1440,10 +1548,14 @@ if (import.meta.main) {
     else if (command === 'query') await query();
     else if (command === 'screen') await screen();
     else if (command === 'display-rules') await displayRules();
+    else if (command === 'coverage') await coverageCommand();
+    else if (command === 'search') await searchCommand();
+    else if (command === 'texts') await textsCommand();
     else if (command === 'project') await project();
     else if (command === 'product') await productCommand();
     else if (command === 'journeys') await journeysCommand();
     else if (command === 'describe') await describeCommand();
+    else if (command === 'concurrency') await concurrencyCommand();
     else if (command === 'baseline') await baselineCommand();
     else if (command === 'replay') await replayCommand();
     else if (command === 'commit') await commitCommand();

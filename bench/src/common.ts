@@ -153,6 +153,23 @@ export async function journeyByName(pool: pg.Pool, name: string, project: number
   return one<{ id: number; name: string; title: string; definition: JourneyDefinition; project_id: number }>(pool, 'select * from journey where name = $1 and project_id = $2', [name, project]);
 }
 
+/**
+ * Nom complet d'un parcours donné sans son compte : le nom tel quel s'il existe ; sinon l'unique parcours « nom@compte »
+ * (du projet s'il est donné). Plusieurs candidats : BenchError qui les liste. Aucun : le nom tel quel, que l'appelant refuse.
+ */
+export async function resolveJourneyName(db: Pick<pg.Pool, 'query'>, name: string, project?: number | null): Promise<string> {
+  const scope = project ?? null;
+  const exact = await db.query('select 1 from journey where name = $1 and ($2::int is null or project_id = $2)', [name, scope]);
+  if (exact.rows.length || name.includes('@')) return name;
+  const { rows } = await db.query<{ name: string }>(
+    "select name from journey where starts_with(name, $1 || '@') and ($2::int is null or project_id = $2) order by name",
+    [name, scope],
+  );
+  if (rows.length === 1) return rows[0].name;
+  if (rows.length > 1) throw new BenchError(`Parcours ambigu : ${name}. Précisez le compte : ${rows.map((r) => r.name).join(', ')}.`);
+  return name;
+}
+
 export async function activeReference(pool: pg.Pool, journeyId: number) {
   return one<{ id: number; capture_id: number; selection_capture_id: number }>(
     pool,

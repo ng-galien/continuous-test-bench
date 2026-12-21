@@ -5,7 +5,7 @@ import type pg from 'pg';
 import { fileOf, type Contract } from './config.ts';
 import { executedLines, type ExecutedFunction, type FileCoverage, type StepCoverage, type V8Script } from './coverage.ts';
 import { functionIndex, hashOf, innermostFunction, listSources, sourceDirOf, urlToSource } from './sources.ts';
-import { executedLinesViaSourceMap } from './sourcemap.ts';
+import { executedLinesViaSourceMap, serverSourceMap } from './sourcemap.ts';
 
 /** Mesures communes aux pilotes : identifiants de trace, traces reçues du serveur, couverture rapportée aux fichiers. */
 
@@ -375,15 +375,18 @@ export async function storeBlob(pool: pg.Pool, relPath: string, content: string)
 
 export async function mapCoverage(pool: pg.Pool, contract: Contract, scripts: (V8Script & { source?: string; sourceMap?: string })[]): Promise<StepCoverage> {
   const coverage: StepCoverage = {};
-  const recordFile = async (relPath: string, side: 'server' | 'browser', content: string, lines: number[], functions: ExecutedFunction[]) => {
+  /** Fichier dont la version retenue est celle du disque : un module rechargé (adresse ?v=N) l'emporte sur l'ancien. */
+  const onDisk = new Set<string>();
+  const recordFile = async (relPath: string, side: 'server' | 'browser', content: string, lines: number[], functions: ExecutedFunction[], current = false) => {
     if (!lines.length && !functions.length) return;
     const hash = await storeBlob(pool, relPath, content);
     const previous = coverage[relPath];
     if (previous && previous.hash === hash) {
       previous.lines = [...new Set([...previous.lines, ...lines])].sort((a, b) => a - b);
       coverage[relPath] = mergeStepCoverage({ [relPath]: previous }, { [relPath]: { hash, side, lines: [], functions } })[relPath];
-    } else {
+    } else if (!previous || (current && !onDisk.has(relPath)) || (!onDisk.has(relPath) && lines.length > previous.lines.length)) {
       coverage[relPath] = { hash, side, lines, functions };
+      if (current) onDisk.add(relPath);
     }
   };
   for (const script of scripts) {
@@ -391,9 +394,17 @@ export async function mapCoverage(pool: pg.Pool, contract: Contract, scripts: (V
     if (source) {
       const file = fileOf(contract, source.path);
       if (script.source === undefined && !fs.existsSync(file)) continue;
-      const content = script.source ?? fs.readFileSync(file, 'utf8');
+      const disk = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined;
+      // Module transpilé au chargement (tsx, esbuild, retrait des types) : ses lignes se lisent par sa carte de sources.
+      const map = script.source !== undefined && script.source !== disk ? serverSourceMap(script.source, script.url) : null;
+      if (map) {
+        const mapped = executedLinesViaSourceMap(script.source!, script.functions, map, contract, source.side, script.url);
+        for (const [relPath, entry] of mapped) await recordFile(relPath, source.side, entry.content, entry.lines, entry.functions, true);
+        if (mapped.size) continue;
+      }
+      const content = script.source ?? disk!;
       const { lines, functions } = executedLines(content, script.functions);
-      await recordFile(source.path, source.side, content, lines, functions);
+      await recordFile(source.path, source.side, content, lines, functions, content === disk);
       continue;
     }
     if (script.source && script.sourceMap) {
