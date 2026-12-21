@@ -122,7 +122,7 @@ test('réglages du moteur, des missions et de l\'API : valeurs d\'aujourd\'hui, 
   assert.deepEqual(d.browser, { quietMs: 60, minWaitMs: 40, actionTimeoutAfterCauseMs: 400, screenWaitMs: 5000, renderingWaitMs: 2000 });
   assert.equal(d.limits.sessionCloseIdleMs, 90000);
   assert.equal(d.limits.maxAgentSessions, 8);
-  assert.equal(d.limits.maxAgentReplays, 4);
+  assert.equal(d.limits.maxAgentReplays, 6);
   assert.equal(d.missions.required, false);
   assert.deepEqual(d.api, {
     listen: '127.0.0.1',

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { filterTargets, parseTargets } from './targets.ts';
 import { checkInvariants, lineChanges, type Deviation, type Variables } from './compare.ts';
 import type pg from 'pg';
 import { all, one } from './db.ts';
@@ -303,6 +304,7 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     contract: b.contract,
     pool: b.pool,
     server: b.server,
+    rules: b.rules,
     visited: s.steps.map((st) => st.measures.url),
     variables: { ...s.values, ...acc.vars },
     hidden: { ...hiddenValues(sensitive, s.values), ...acc.vars },
@@ -491,6 +493,19 @@ export async function observe(b: Project, sessionId: string) {
   return s.kind === 'http' ? hideIn({ ...m, steps: s.steps.length }, hidden) : { url: m.url, aria: m.aria, pageHeight: m.pageHeight, steps: s.steps.length };
 }
 
+/**
+ * Cibles actionnables de la page courante d'une session, telles qu'un pas les désigne (rôle et nom exact, libellé d'un
+ * champ, cadre), filtrées par un texte du nom ou un rôle ; chacune avec l'action prête à passer à session_act.
+ */
+export async function sessionTargets(b: Project, sessionId: string, filter?: string) {
+  const s = session(b, sessionId);
+  if (!s.tab || s.kind !== 'browser') throw new BenchError('session_targets : aucune page ouverte dans cette session (parcours de navigateur, après un premier pas goto).');
+  const m = (await s.tab.observe()) as { url?: string; aria?: string[] };
+  const all = parseTargets(m.aria ?? []);
+  const targets = filterTargets(all, filter);
+  return { url: m.url ?? null, count: targets.length, ...(filter ? { of: all.length } : {}), targets };
+}
+
 export type CloseReason = 'fermée' | 'proposée' | 'arrêt du banc' | 'inactive' | 'mission finie';
 
 /** Raison de fermeture des sessions fermées par le banc, dite à l'agent qui les rappelle. */
@@ -619,7 +634,7 @@ export async function secondPass(b: Project, s: Pick<Session, 'variables' | 'acc
   const exchanges: HttpExchange[] = [];
   let stopped: string | null = null;
   for (const [i, a] of actions.entries()) {
-    const step = await client.step({ action: substitute(a, vars), contract: b.contract, pool: b.pool, server: b.server, variables: { ...vars, ...acc.vars }, hidden: { ...hiddenValues(sensitive, vars), ...acc.vars } }).catch((e: Error) => {
+    const step = await client.step({ action: substitute(a, vars), contract: b.contract, pool: b.pool, server: b.server, rules: b.rules, variables: { ...vars, ...acc.vars }, hidden: { ...hiddenValues(sensitive, vars), ...acc.vars } }).catch((e: Error) => {
       stopped = `pas ${i + 1} : ${e.message}`;
       return null;
     });

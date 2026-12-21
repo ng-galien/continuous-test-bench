@@ -31,7 +31,7 @@ import { awaitResponse, replayReply } from './response.ts';
 import { rehearse } from './replay.ts';
 import * as review from './review.ts';
 import { agentReplay } from './selection.ts';
-import { actAll, act, actHurl, actionVocabulary, closeSession, observe, openSession, undo } from './sessions.ts';
+import { actAll, act, actHurl, actionVocabulary, closeSession, observe, openSession, sessionTargets, undo } from './sessions.ts';
 import { state } from './state.ts';
 import { coupleName } from './accounts.ts';
 import { markRow, parseDuration } from './missions.ts';
@@ -259,6 +259,19 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     'session_observe',
     { title: 'Observer', description: 'Renvoie l\'état courant de la page de la session, arbre d\'accessibilité entier, sans enregistrer de pas. Arguments : session.', inputSchema: { session: z.string() } },
     guarded((a: any) => observe(bench.ofSession(a.session, a.project), a.session)),
+  );
+
+  register(
+    'session_targets',
+    {
+      title: 'Cibles de la page',
+      description:
+        'Cibles actionnables de la page courante d\'une session de navigateur, telles que session_act les désigne : rôle, nom exact (compteurs compris), ' +
+        'cadre (rang) hors de la page, et l\'action prête (click, fill, select ; remplacez « … »). filter : texte contenu dans le nom, ou un rôle. ' +
+        'Une partie d\'un nom couverte par une règle volatile du projet (mesure aria) peut changer au rejeu sans faire manquer la cible. Arguments : session, filter.',
+      inputSchema: { session: z.string(), filter: z.string().optional() },
+    },
+    guarded((a: any) => sessionTargets(bench.ofSession(a.session, a.project), a.session, a.filter)),
   );
 
   register(

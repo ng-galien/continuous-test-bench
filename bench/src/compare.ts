@@ -257,7 +257,19 @@ export function lineChanges(measure: string, before: string[], after: string[]):
 }
 
 function signature(e: NetworkEntry, rules: Rules, vars: Variables): { key: string; status: string } {
-  return { key: `${e.method} ${mask(e.path, 'network', rules, vars).masked}`, status: e.failure ? `échec ${e.failure}` : e.departed ? 'partie avec la page' : String(e.status) };
+  return { key: `${e.method} ${mask(e.path, 'network', rules, vars).masked}`, status: e.failure ? `échec ${e.failure}` : e.departed ? departedStatus : String(e.status) };
+}
+
+const departedStatus = 'partie avec la page';
+
+/**
+ * Même issue de requête : statuts égaux, ou requête partie avec sa page d'un côté et réponse reçue de l'autre (une requête
+ * émise au départ de la page est tantôt vue répondue, tantôt poursuivie hors de la page) ; un échec reste un échec.
+ */
+function sameOutcome(a: string, b: string): boolean {
+  if (a === b) return true;
+  const answered = (s: string) => /^\d+$/.test(s) && s !== '0';
+  return (a === departedStatus && answered(b)) || (b === departedStatus && answered(a));
 }
 
 /** Requêtes d'icône navigateur automatiques (headed vs headless) : ignorées à la comparaison réseau. */
@@ -269,7 +281,7 @@ function compareNetwork(ref: NetworkEntry[], obs: NetworkEntry[], rules: Rules, 
   const pending = obs.filter((e) => !isBrowserIconRequest(e)).map((e) => signature(e, rules, obsVars));
   const unmatched: { key: string; status: string }[] = [];
   for (const r of ref.filter((e) => !isBrowserIconRequest(e)).map((e) => signature(e, rules, refVars))) {
-    const exact = pending.findIndex((o) => o.key === r.key && o.status === r.status);
+    const exact = pending.findIndex((o) => o.key === r.key && sameOutcome(o.status, r.status));
     if (exact >= 0) {
       pending.splice(exact, 1);
       continue;

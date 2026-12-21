@@ -30,10 +30,10 @@ test('les limites chiffrées d\'une mission se lisent ; une forme fautive est re
   assert.throws(() => capsOf(['rejeux: -1']), /Limite illisible/);
 });
 
-test('les plafonds du banc partent de 8 sessions et 4 rejeux et se règlent par la configuration', () => {
+test('les plafonds du banc partent de 8 sessions et 6 rejeux et se règlent par la configuration', () => {
   const start = defaultBenchConfig('/tmp/etat').limits;
   assert.equal(start.maxAgentSessions, 8);
-  assert.equal(start.maxAgentReplays, 4);
+  assert.equal(start.maxAgentReplays, 6);
   assert.deepEqual(agentCaps(), { sessions: 2, replays: 2 });
 });
 

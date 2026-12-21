@@ -286,7 +286,8 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     if (frames) b.live.attach(live, frames);
     const tab = opened!;
     const drivers = stepDrivers(b, tab, accountVars);
-    const deadline = Date.now() + runTimeoutMs;
+    // Plafond compté depuis la fin du dernier pas : un parcours qui avance n'est pas coupé ; un pas bloqué l'est à stepTimeoutMs.
+    let deadline = Date.now() + runTimeoutMs;
     let error: string | null = null;
     const deviations: (Deviation & { id?: number; step: number; action: string; traceId: string; changedFunctions: unknown[] })[] = [];
     const volatile: { step: number; measure: string; rules: string[]; reference: string; observed: string }[] = [];
@@ -332,7 +333,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
         const remaining = deadline - Date.now();
         if (remaining <= 0) {
           outcome = 'error';
-          error = `délai limite du rejeu dépassé (${runTimeoutMs} ms) avant le pas ${ref.ordinal}`;
+          error = `délai limite du rejeu dépassé : ${runTimeoutMs} ms sans pas terminé, avant le pas ${ref.ordinal}`;
           break;
         }
         reached = ref.ordinal;
@@ -354,6 +355,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
               contract: b.contract,
               pool: b.pool,
               server: b.server,
+              rules: b.rules,
               visited,
               variables: { ...values, ...driver.vars },
               hidden: { ...hiddenNow(), ...drivers.hidden() },
@@ -367,14 +369,16 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
           ),
           appDown,
         ]).catch((e: Error) => {
+          const waited = driver.runner.waitingOn?.() ?? 'la réponse du serveur';
           error = /^sans réponse après/.test(e.message)
             ? remaining < stepTimeoutMs
-              ? `délai limite du rejeu dépassé (${runTimeoutMs} ms) pendant le pas ${ref.ordinal} (${describeAction(ref.action)})`
-              : `délai limite du pas dépassé (${stepTimeoutMs} ms) au pas ${ref.ordinal} (${describeAction(ref.action)})`
+              ? `délai limite du rejeu dépassé (${runTimeoutMs} ms sans pas terminé) pendant le pas ${ref.ordinal} (${describeAction(ref.action)}), qui attendait ${waited}`
+              : `délai limite du pas dépassé (${stepTimeoutMs} ms) au pas ${ref.ordinal} (${describeAction(ref.action)}), qui attendait ${waited}`
             : `pas ${ref.ordinal} (${describeAction(ref.action)}) : ${e.message}`;
           return null;
         });
         b.downWaiters = b.downWaiters.filter((w) => w !== down);
+        if (step && step !== 'down') deadline = Date.now() + runTimeoutMs;
         if (step && step !== 'down') screenWait.spend(step.screen);
         if (!step) {
           outcome = 'error';
@@ -489,7 +493,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
             .of(ref.action)
             .then((driver) =>
               withTimeout(
-                driver.runner.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, visited, variables: { ...values, ...driver.vars }, hidden: { ...hiddenNow(), ...drivers.hidden() } }),
+                driver.runner.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, rules: b.rules, visited, variables: { ...values, ...driver.vars }, hidden: { ...hiddenNow(), ...drivers.hidden() } }),
                 stepTimeoutMs,
               ),
             )
@@ -984,6 +988,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
           contract: b.contract,
           pool: b.pool,
           server: b.server,
+          rules: b.rules,
           visited,
           variables: { ...values, ...driver.vars },
           hidden: { ...hiddenValues(sensitive, values), ...accountVars, ...drivers.hidden() },
@@ -1046,7 +1051,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
           .of(ref.action)
           .then((driver) =>
             withTimeout(
-              driver.runner.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, visited, variables: { ...values, ...driver.vars }, hidden: { ...hiddenValues(sensitive, values), ...accountVars, ...drivers.hidden() } }),
+              driver.runner.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, rules: b.rules, visited, variables: { ...values, ...driver.vars }, hidden: { ...hiddenValues(sensitive, values), ...accountVars, ...drivers.hidden() } }),
               stepTimeoutMs,
             ),
           )

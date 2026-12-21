@@ -106,7 +106,7 @@ const keys: KeySpec[] = [
   { key: 'limits.sessionIdleMs', env: 'CTB_SESSION_IDLE_MS', kind: 'ms', def: 300000 },
   { key: 'limits.sessionCloseIdleMs', env: 'CTB_SESSION_CLOSE_IDLE_MS', kind: 'ms0', def: 90000 },
   { key: 'limits.maxAgentSessions', env: 'CTB_MAX_AGENT_SESSIONS', kind: 'count0', def: 8 },
-  { key: 'limits.maxAgentReplays', env: 'CTB_MAX_AGENT_REPLAYS', kind: 'count0', def: 4 },
+  { key: 'limits.maxAgentReplays', env: 'CTB_MAX_AGENT_REPLAYS', kind: 'count0', def: 6 },
   { key: 'limits.placeWaitMs', env: 'CTB_PLACE_WAIT_MS', kind: 'ms0', def: 600000 },
   { key: 'missions.required', env: 'CTB_MISSION_REQUIRED', kind: 'bool', def: false },
   { key: 'replay.parallel', env: 'CTB_PARALLEL_REPLAYS', kind: 'count', def: 4 },

@@ -237,6 +237,7 @@ dist/src/sources.js
 dist/src/state.js
 dist/src/states.js
 dist/src/step-trace.js
+dist/src/targets.js
 dist/src/thread.js
 dist/src/trace-read.js
 dist/src/trace-view.js

@@ -9,6 +9,8 @@ import { spawn } from 'node:child_process';
 const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-replay-test-'));
 process.env.CTB_STATE_DIR = stateDir;
 delete process.env.CTB_RESTART_WAIT_MS;
+// Plafond sans pas terminé court : un parcours lent qui avance le dépasse au total sans être coupé.
+process.env.CTB_RUN_TIMEOUT_MS = '3000';
 const { appLogOf } = await import('../src/config.ts');
 const { restartWaitMs, waitForRestart } = await import('../src/replay.ts');
 const { ServerCoverage } = await import('../src/inspector.ts');
@@ -130,7 +132,7 @@ test('pendant l\'attente le banc ne se rejoint pas à l\'ancien processus, qui s
 });
 
 /** Projet simulé pour un rejeu HTTP : base en mémoire qui consigne ses requêtes, application locale, inspecteur réglé. */
-async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string; restore?: boolean; stopAt?: string; atRunInsert?: () => void; brokenAt?: string; brokenPolls?: number }) {
+async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string; restore?: boolean; stopAt?: string; atRunInsert?: () => void; brokenAt?: string; brokenPolls?: number; slowMs?: number; journey3?: boolean }) {
   const { parseHurl } = await import('../src/hurl.ts');
   const { HttpClient } = await import('../src/http.ts');
   const { Browsers, Tab } = await import('../src/browser.ts');
@@ -154,6 +156,14 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
       hits.push(`${req.url} (500)`);
       res.statusCode = 500;
       return res.end('hot reload error');
+    }
+    if (armed && options.slowMs) {
+      setTimeout(() => {
+        hits.push(req.url ?? '');
+        res.setHeader('content-type', 'application/json');
+        res.end('{"ok":true}');
+      }, options.slowMs);
+      return;
     }
     hits.push(req.url ?? '');
     if (req.url === options.stopAt) stop();
@@ -181,12 +191,12 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
   } as any;
   const entries = options.browser
     ? [{ goto: '/' } as any]
-    : parseHurl(options.brokenAt ? `# Créer\nGET ${origin}/creer\nHTTP 200\n\n# Lire\nGET ${origin}/lire\nHTTP 200\n\n# Remettre\nGET ${origin}/remettre\nHTTP 200\n` : options.restore ? `# Casser\nGET ${origin}/casse\nHTTP 200\n[Captures]\njeton: jsonpath "$.jeton"\n\n# Remettre\nGET ${origin}/remettre\nHTTP 200\n` : `# Lire\nGET ${origin}${options.route ?? '/x'}\nHTTP 200\n`, origin);
+    : parseHurl(options.brokenAt || options.journey3 ? `# Créer\nGET ${origin}/creer\nHTTP 200\n\n# Lire\nGET ${origin}/lire\nHTTP 200\n\n# Remettre\nGET ${origin}/remettre\nHTTP 200\n` : options.restore ? `# Casser\nGET ${origin}/casse\nHTTP 200\n[Captures]\njeton: jsonpath "$.jeton"\n\n# Remettre\nGET ${origin}/remettre\nHTTP 200\n` : `# Lire\nGET ${origin}${options.route ?? '/x'}\nHTTP 200\n`, origin);
   const [entry] = entries;
   const queries: { sql: string; params: unknown[] }[] = [];
   let refMeasures: unknown[] = [];
   const rows = (sql: string): unknown[] => {
-    if (/from journey where name/.test(sql)) return [{ id: 1, name: 'lire', definition: { variables: {}, ...(options.restore || options.brokenAt ? { restore: 1 } : {}) }, project_id: 1, nature: options.nature ?? 'other' }];
+    if (/from journey where name/.test(sql)) return [{ id: 1, name: 'lire', definition: { variables: {}, ...(options.restore || options.brokenAt || options.journey3 ? { restore: 1 } : {}) }, project_id: 1, nature: options.nature ?? 'other' }];
     if (/from reference where journey_id/.test(sql)) return [{ id: 10, capture_id: 20, selection_capture_id: 20 }];
     if (/select variables from capture/.test(sql)) return [{ variables: {} }];
     if (/from capture_step where capture_id/.test(sql)) return entries.map((action: unknown, i: number) => ({ ordinal: i + 1, action, measures: refMeasures[i], trace_id: 't' }));
@@ -549,4 +559,18 @@ test('une connexion refusée vaut application injoignable', async () => {
   assert.equal(connectionRefused('Connexion compte carole : fournisseur injoignable (http://127.0.0.1:4466/__ctb/login) : ECONNREFUSED'), true);
   assert.equal(connectionRefused('Connexion compte carole : mot de passe refusé (401)'), false);
   assert.equal(connectionRefused(null), false);
+});
+
+test('un rejeu qui avance n est pas coupé par le plafond sans pas terminé, même s il le dépasse au total', async () => {
+  const { replay } = await import('../src/replay.ts');
+  const { b, hits, close } = await replayBench({ coverage: 'server', journey3: true, slowMs: 1200 });
+  try {
+    const t0 = Date.now();
+    const r = (await replay(b, 'lire', 'agent')) as any;
+    assert.ok(Date.now() - t0 > 3000, `rejeu de ${Date.now() - t0} ms`);
+    assert.equal(r.outcome, 'clean', r.error ?? '');
+    assert.deepEqual(hits, ['/creer', '/lire', '/remettre']);
+  } finally {
+    close();
+  }
 });

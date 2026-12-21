@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import type { Browser, BrowserContext, CDPSession, Frame, Page, Request, Response, WebSocketRoute } from 'playwright';
+import type { Browser, BrowserContext, CDPSession, Frame, Locator, Page, Request, Response, WebSocketRoute } from 'playwright';
 import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserRenderingWaitMs, browserScreenWaitMs, headlessSessions, traceLateMs, loadDisplay, type Contract, type Rules } from './config.ts';
 import { mask, type Measures, type NetworkEntry, type SettleTime } from './compare.ts';
 import type { V8Script } from './coverage.ts';
@@ -26,6 +26,7 @@ import { displayMeasureRule, measureDisplay, type DisplayResult, type DisplaySur
 import type { DisplayConfig } from './display/config.ts';
 import { correlate, rewrite, type IdPairs } from './ws-correlation.ts';
 import { hrNs } from './clock.ts';
+import { nearestTargets, nearestText, parseTargets, volatileName } from './targets.ts';
 import { describeUploads, readUploads, uploadDirOf, type UploadedFile } from './upload.ts';
 
 /** Playwright, chargé au premier lancement d'un navigateur : un module qui importe ce pilote se charge sans lui. */
@@ -546,7 +547,47 @@ class AppRequests {
   }
 }
 
-async function perform(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir = ''): Promise<void> {
+/** Cible par rôle et nom : nom exact, ou, quand une règle volatile du projet en couvre une partie, toute valeur de cette partie. */
+function byRole(root: Frame, role: string, name: string, rules: Pick<Rules, 'volatile'> | undefined): Locator {
+  const exact = root.getByRole(role as Parameters<Frame['getByRole']>[0], { name, exact: true });
+  const variable = volatileName(name, rules);
+  return variable ? exact.or(root.getByRole(role as Parameters<Frame['getByRole']>[0], { name: variable })) : exact;
+}
+
+function byLabel(root: Frame, label: string, rules: Pick<Rules, 'volatile'> | undefined): Locator {
+  const exact = root.getByLabel(label, { exact: true });
+  const variable = volatileName(label, rules);
+  return variable ? exact.or(root.getByLabel(variable)) : exact;
+}
+
+/** Action d'un pas ; une cible introuvable est dite avec les trois cibles de la page aux noms les plus proches. */
+async function perform(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir = '', rules?: Pick<Rules, 'volatile'>): Promise<void> {
+  try {
+    await performAction(page, action, baseUrl, timeout, visited, uploadDir, rules);
+  } catch (e) {
+    const message = String((e as Error).message || e);
+    const wanted = wantedOf(action);
+    if (!wanted || !/cible introuvable|Timeout \d+ms exceeded/.test(message)) throw e;
+    const targets = parseTargets(await frameAria(page.mainFrame(), 2000).catch(() => []));
+    // Cible présente sous ce nom exact : le geste a échoué pour une autre raison (masquée, recouverte).
+    if (targets.some((t) => t.name === wanted.name && (!wanted.role || t.role === wanted.role))) throw e;
+    const near = nearestTargets(targets, wanted);
+    throw new Error(`cible ${wanted.role ? `${wanted.role} ` : ''}« ${wanted.name} » introuvable${near.length ? ` ; cibles proches : ${nearestText(near)}` : ' ; aucune cible actionnable nommée sur la page'} (${message.split('\n')[0]})`);
+  }
+}
+
+/** Rôle et nom (ou libellé) visés par une action, pour proposer les cibles proches. */
+function wantedOf(action: BrowserAction): { role?: string; name: string } | null {
+  if ('click' in action) return { role: action.click.role, name: action.click.name };
+  if ('hold' in action) return { role: action.hold.role, name: action.hold.name };
+  if ('fill' in action) return { role: 'textbox', name: action.fill.label };
+  if ('select' in action) return { role: 'combobox', name: action.select.label };
+  if ('press' in action && action.press.label) return { role: 'textbox', name: action.press.label };
+  if ('upload' in action) return action.upload.label !== undefined ? { name: action.upload.label } : { role: action.upload.role, name: action.upload.name ?? '' };
+  return null;
+}
+
+async function performAction(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir: string, rules: Pick<Rules, 'volatile'> | undefined): Promise<void> {
   if ('goto' in action) await page.goto(baseUrl + action.goto, { timeout });
   else if ('reload' in action) await page.reload({ timeout });
   else if ('revisit' in action) {
@@ -556,20 +597,20 @@ async function perform(page: Page, action: BrowserAction, baseUrl: string, timeo
   }
   else if ('click' in action) {
     const { role, name, frame } = action.click;
-    const found = await locate(page, (root) => root.getByRole(role as any, { name, exact: true }), frame, timeout);
+    const found = await locate(page, (root) => byRole(root, role, name, rules), frame, timeout);
     await found.locator.click({ timeout: found.timeout });
   } else if ('hold' in action) {
     const { role, name, ms, frame } = action.hold;
-    const found = await locate(page, (root) => root.getByRole(role as any, { name, exact: true }), frame, timeout);
+    const found = await locate(page, (root) => byRole(root, role, name, rules), frame, timeout);
     await hold(page, found.locator, ms, found.timeout);
   } else if ('upload' in action) {
     const { files, label, role, name, frame } = action.upload;
     const payload = readUploads(uploadDir, files);
     if (label !== undefined) {
-      const found = await locate(page, (root) => root.getByLabel(label, { exact: true }), frame, timeout);
+      const found = await locate(page, (root) => byLabel(root, label, rules), frame, timeout);
       await found.locator.setInputFiles(payload, { timeout: found.timeout });
     } else {
-      const found = await locate(page, (root) => root.getByRole(role as any, { name, exact: true }), frame, timeout);
+      const found = await locate(page, (root) => byRole(root, role ?? '', name ?? '', rules), frame, timeout);
       const chooser = page.waitForEvent('filechooser', { timeout: found.timeout });
       chooser.catch(() => {});
       await found.locator.click({ timeout: found.timeout });
@@ -579,15 +620,15 @@ async function perform(page: Page, action: BrowserAction, baseUrl: string, timeo
     }
   } else if ('fill' in action) {
     const { label, value, frame } = action.fill;
-    const found = await locate(page, (root) => root.getByLabel(label, { exact: true }), frame, timeout);
+    const found = await locate(page, (root) => byLabel(root, label, rules), frame, timeout);
     await found.locator.fill(value, { timeout: found.timeout });
   } else if ('select' in action) {
     const { label, option, frame } = action.select;
-    const found = await locate(page, (root) => root.getByLabel(label, { exact: true }), frame, timeout);
+    const found = await locate(page, (root) => byLabel(root, label, rules), frame, timeout);
     await found.locator.selectOption({ label: option }, { timeout: found.timeout });
   } else if (action.press.label) {
     const { label, key, frame } = action.press;
-    const found = await locate(page, (root) => root.getByLabel(label, { exact: true }), frame, timeout);
+    const found = await locate(page, (root) => byLabel(root, label, rules), frame, timeout);
     await found.locator.press(key, { timeout: found.timeout });
   } else await page.keyboard.press(action.press.key);
 }
@@ -735,6 +776,10 @@ export class Tab implements Runner {
   page: Page;
   cdp: CDPSession;
   private tracked: Tracked[] = [];
+  /** Action du pas en cours tant qu'elle n'a pas rendu la main ; null ensuite. */
+  private acting: BrowserAction | null = null;
+  /** Règles volatiles du projet appliquées aux noms des cibles (StepOptions.rules), reprises par la page de mesure. */
+  private nameRules: Pick<Rules, 'volatile'> | undefined;
   /** Instants des navigations du document principal : une requête abandonnée après l'une d'elles est partie avec sa page. */
   departures: number[] = [];
   private inflight = 0;
@@ -1115,7 +1160,7 @@ export class Tab implements Runner {
       const entry = this.journey[mirror.done]!;
       try {
         if ('restore' in entry) await mirror.page.goto(entry.restore ?? 'about:blank', { timeout: 5000 });
-        else await perform(mirror.page, entry.action, entry.baseUrl, actionTimeoutDefaultMs, entry.visited, entry.uploadDir);
+        else await perform(mirror.page, entry.action, entry.baseUrl, actionTimeoutDefaultMs, entry.visited, entry.uploadDir, this.nameRules);
       } catch (e) {
         if (!('restore' in entry) && !entry.failed) {
           return `pas ${mirror.done + 1} (${describeBrowserAction(entry.action)}) impossible sur la page de mesure : ${String((e as Error).message || e).split('\n')[0]}`;
@@ -1584,6 +1629,13 @@ export class Tab implements Runner {
     return { url: page.url(), aria, text, pageHeight };
   }
 
+  waitingOn(): string {
+    if (this.acting) return `l'action ${describeBrowserAction(this.acting)}`;
+    const pending = this.tracked.filter((t) => !t.answered && !t.settled).map((t) => `${t.entry.method} ${t.entry.path}`);
+    if (pending.length) return `la réponse de ${[...new Set(pending)].slice(0, 5).join(', ')}${pending.length > 5 ? ` et ${pending.length - 5} autres` : ''}`;
+    return 'la stabilisation du rendu ou l\'écran attendu';
+  }
+
   async step(options: StepOptions): Promise<StepResult> {
     const { action: anyAction, contract, pool, server, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace, expectScreen, screenWaitMs = browserScreenWaitMs() } = options;
     const action = anyAction as BrowserAction;
@@ -1597,6 +1649,7 @@ export class Tab implements Runner {
     for (const { cdp } of this.v8Sessions()) await cdp.send('Profiler.takePreciseCoverage').catch(() => null);
     this.departed = [];
     this.coverageContract = contract;
+    this.nameRules = options.rules;
     const holder = this.requests.begin(traceId, actionSpanId);
     this.lastActivity = Date.now();
     // Une requête restée en vol à la clôture du pas précédent est rangée au pas où elle se termine.
@@ -1614,10 +1667,13 @@ export class Tab implements Runner {
     this.journey.push(entry);
     try {
       if ('upload' in action) uploaded = describeUploads(uploadDir, action.upload.files);
-      await perform(this.page, action, contract.baseUrl, actionTimeoutMs, visited, uploadDir);
+      this.acting = action;
+      await perform(this.page, action, contract.baseUrl, actionTimeoutMs, visited, uploadDir, this.nameRules);
     } catch (e) {
       error = String((e as Error).message || e).split('\n')[0];
       entry.failed = true;
+    } finally {
+      this.acting = null;
     }
     await this.settle();
     const t1 = performance.now();

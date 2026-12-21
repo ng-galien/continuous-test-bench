@@ -48,11 +48,15 @@ export type StepOptions = {
    */
   expectScreen?: (screen: { url: string; aria: string[]; text: string[] }) => boolean;
   screenWaitMs?: number;
+  /** Règles volatiles du projet : une partie variable du nom d'une cible (compteur) ne la fait pas manquer. */
+  rules?: Pick<Rules, 'volatile'>;
 };
 
 export interface Runner {
   readonly kind: DriverKind;
   step(options: StepOptions): Promise<StepResult>;
+  /** Ce que le pas en cours attend encore (action, réponses en vol, rendu), pour le message d'un pas coupé. */
+  waitingOn?(): string;
   /**
    * Mesure l'affichage de la page pilotée ; absent pour un pilote sans page. `rules` : règles volatiles du projet,
    * appliquées à la comparaison de l'arbre d'avant et d'après la mesure.

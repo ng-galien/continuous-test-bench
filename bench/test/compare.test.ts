@@ -182,3 +182,13 @@ test("écran attendu d'un pas : adresse, arbre et texte conformes, règles volat
   assert.equal(screenMatches(ref, measures({ aria: ['- paragraph: Ouverture du budget…'], text: ['Ouverture du budget…'] }), rules, {}, {}), false);
   assert.equal(screenMatches(ref, measures({ url: 'http://127.0.0.1:4460/' }), rules, {}, {}), false);
 });
+
+test('une requête partie avec la page et la même requête répondue se valent, dans les deux sens ; un échec reste un écart', () => {
+  const beacon = { method: 'POST', path: '/api/games/balltrap/events', type: 'fetch', durationMs: 5 };
+  const answered = measures({ network: [...measures().network, { ...beacon, status: 202 }] });
+  const departed = measures({ network: [...measures().network, { ...beacon, status: 0, departed: true as const }] });
+  const failed = measures({ network: [...measures().network, { ...beacon, status: 0, failure: 'net::ERR_ABORTED' }] });
+  assert.deepEqual(compareStep(answered, departed, rules, {}, {}).deviations, []);
+  assert.deepEqual(compareStep(departed, answered, rules, {}, {}).deviations, []);
+  assert.deepEqual(compareStep(departed, failed, rules, {}, {}).deviations.map((d) => d.kind), ['changed']);
+});

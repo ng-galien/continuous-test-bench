@@ -132,6 +132,7 @@ ctb mcp session_act '{"session":"<id>","actions":[{"goto":"/shelves/${shelf}"},{
 ctb mcp session_propose '{"session":"<id>","agent":"dev","unit":"catalogue","reason":"Parcours vérifié"}'
 ```
 
+- `session_targets {session, filter?}` rend les cibles actionnables de la page courante telles qu'un pas les désigne (rôle, nom exact, cadre) avec l'action prête ; une partie d'un nom couverte par une règle volatile de l'arbre (`aria`, un compteur) peut changer sans faire manquer la cible ; une cible introuvable est refusée avec les trois cibles les plus proches.
 - `session_observe` renvoie l'arbre d'accessibilité complet sans enregistrer de pas ; `session_undo` retire le dernier pas ; `rehearse` rejoue la session à blanc avec des variables neuves sans rien écrire en base.
 - `session_propose` **active automatiquement la référence** dès qu'il y a **0 défaut d'affichage** (sauf `proposeOnly: true`). Si un défaut d'affichage est présent, l'activation est refusée et la proposition reste bloquée.
 

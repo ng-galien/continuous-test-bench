@@ -11,7 +11,7 @@ export const rolesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 export const missionToolNames = ['mission_brief', 'mission_end'] as const;
 
 const reads = ['journeys', 'deviation_read', 'run_read', 'step_screen', 'run_trace', 'project_status', 'coverage_read', 'coverage_lines', 'journey_search', 'journey_texts', 'display_rules', 'query', 'feedback', 'report'];
-const sessionTools = ['session_open', 'session_act', 'session_undo', 'session_observe', 'session_propose', 'session_close', 'hurl_check', 'hurl_apply', 'accept_runs'];
+const sessionTools = ['session_open', 'session_act', 'session_undo', 'session_observe', 'session_targets', 'session_propose', 'session_close', 'hurl_check', 'hurl_apply', 'accept_runs'];
 
 export const roles: Record<Role, { label: string; tools: readonly string[] }> = {
   proposer: {
