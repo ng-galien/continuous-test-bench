@@ -165,7 +165,7 @@
 
 /* Exécutions simultanées : tuiles gardées en place, même en-tête pour HTTP et navigateur, progression animée. */
 .lv-tiles-slot { margin-bottom: 12px; }
-.lv-tiles-slot .lv-tiles { position: relative; margin-bottom: 0; align-items: stretch; grid-auto-rows: 286px; }
+.lv-tiles-slot .lv-tiles { position: relative; margin-bottom: 0; align-items: stretch; grid-auto-rows: 286px; grid-template-columns: repeat(auto-fit, minmax(240px, 320px)); justify-content: center; }
 .lv-tile .lv-tile-meta { padding: 0; }
 .lv-tile.is-browser, .lv-tile.is-http { padding: 10px 12px 12px; gap: 7px; }
 .lv-tile-dur { margin-left: auto; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }

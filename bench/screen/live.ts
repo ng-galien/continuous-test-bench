@@ -498,7 +498,7 @@ export function createLive(h: LiveHelpers) {
         else places[free] = e.id;
       }
     while (places.length && places[places.length - 1] === null) places.pop();
-    // Une place restée libre un moment reçoit la dernière carte de la grille : une seule carte bouge, jamais celle mise en avant.
+    // Une place restée libre un moment reçoit la dernière carte de la grille : une seule carte bouge, celle mise en avant en dernier recours.
     const at = Date.now();
     for (let i = 0; i < places.length; i++) {
       if (places[i] !== null) {
@@ -509,6 +509,11 @@ export function createLive(h: LiveHelpers) {
       if (at - freeSince[i]! < FREE_PLACE_HELD_MS) continue;
       let last = places.length - 1;
       while (last > i && (places[last] === null || places[last] === shownId)) last--;
+      // Seule la carte mise en avant reste après la place libre : elle la prend, la grille ne garde pas de trou.
+      if (last <= i) {
+        last = places.length - 1;
+        while (last > i && places[last] === null) last--;
+      }
       if (last <= i) continue;
       places[i] = places[last]!;
       places[last] = null;
