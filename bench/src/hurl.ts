@@ -170,10 +170,12 @@ export function parseHurl(text: string, baseUrl: string, anyOrigin = false): Hur
       continue;
     }
     if (sec) throw new HurlError(n, `section inconnue [${sec[1]}].`);
-    if ((section === null || part === 'request') && (line.startsWith('{') || line.startsWith('[') || line.startsWith('```') || line.startsWith('"'))) {
+    if ((section === null || part === 'request') && (line.startsWith('{') || line.startsWith('[') || line.startsWith('`') || line.startsWith('"'))) {
       section = null;
       if (part === 'response') throw new HurlError(n, 'corps de réponse non pris en charge : vérifiez-le par [Asserts] (jsonpath, body).');
       if (e.request.body !== undefined || e.request.form) throw new HurlError(n, 'second corps de requête.');
+      const fenced = /^```([^`]+)```\s*(?:#.*)?$/.exec(line);
+      if (fenced) throw new HurlError(n, `corps \`\`\`…\`\`\` sur une ligne refusé par hurl ; écrivez \`${fenced[1]}\` (un accent grave de chaque côté) ou ouvrez et fermez \`\`\` sur leurs propres lignes.`);
       if (line.startsWith('```')) {
         const end = lines.findIndex((l, k) => k > i && l.trim() === '```');
         if (end < 0) throw new HurlError(n, 'corps ``` sans fin.');
@@ -182,6 +184,15 @@ export function parseHurl(text: string, baseUrl: string, anyOrigin = false): Hur
         e.request.bodyType = line.slice(3).trim() === 'json' ? 'json' : 'text';
         checkVariables(content, n);
         i = end;
+        continue;
+      }
+      if (line.startsWith('`')) {
+        const one = /^`((?:[^`\\]|\\.)*)`\s*(?:#.*)?$/.exec(line);
+        if (!one) throw new HurlError(n, 'corps `…` mal fermé.');
+        const content = one[1].replace(/\\(.)/g, (_, c: string) => ({ n: '\n', t: '\t', r: '\r' })[c] ?? c);
+        e.request.body = toInternal(content);
+        e.request.bodyType = 'text';
+        checkVariables(content, n);
         continue;
       }
       if (line.startsWith('"')) {
@@ -1248,7 +1259,7 @@ export function renderHurl(entries: HurlEntry[], baseUrl: string, account?: stri
     if (r.cookies) lines.push('[Cookies]', ...Object.entries(r.cookies).map(([k, v]) => `${k}: ${toHurl(v)}`));
     if (r.form) lines.push('[Form]', ...Object.entries(r.form).map(([k, v]) => `${k}: ${toHurl(v)}`));
     if (r.json !== undefined) lines.push(renderJson(JSON.stringify(r.json)));
-    else if (r.body !== undefined && r.body !== '') lines.push(r.bodyType === 'json' ? renderJson(r.body) : ['```', toHurl(r.body), '```'].join('\n'));
+    else if (r.body !== undefined && r.body !== '') lines.push(r.bodyType === 'json' ? renderJson(r.body) : /[\n\r`\\]/.test(r.body) ? ['```', toHurl(r.body), '```'].join('\n') : `\`${toHurl(r.body)}\``);
     if (e.status !== undefined) {
       lines.push(`HTTP ${e.status}`);
       if (e.capture && Object.keys(e.capture).length) lines.push('[Captures]', ...Object.entries(e.capture).map(([k, c]) => `${k}: ${captureText(c)}`));

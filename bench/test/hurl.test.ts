@@ -295,9 +295,7 @@ test('corps texte vide omis dans renderHurl (pas de bloc ```\\n\\n```) et relu p
       '# Import maket invalide refusé',
       `POST ${base}/api/import-maket`,
       'content-type: application/octet-stream',
-      '```',
-      'not-a-valid-bundle',
-      '```',
+      '`not-a-valid-bundle`',
       'HTTP 400',
       '[Asserts]',
       'jsonpath "$.error" exists',
@@ -497,6 +495,43 @@ test('hurl rend le même verdict que le banc sur le texte rendu pour lui', { ski
       const run = await runHurl(text);
       assert.equal(run.status === 0, expected, `hurl : ${a}\n${run.stderr}`);
     }
+  } finally {
+    server.close();
+  }
+});
+
+test('corps texte sur une ligne : `…` lu, rejoué, réécrit et envoyé par hurl à l identique ; ```…``` sur une ligne refusé comme par hurl', { skip: !hasHurl() && 'hurl absent' }, async () => {
+  const http = await import('node:http');
+  const { HttpClient } = await import('../src/http.ts');
+  const received: string[] = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => (body += d));
+    req.on('end', () => {
+      received.push(body);
+      res.end('ok');
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const source = `# Échanger le code\nPOST ${origin}/token\nContent-Type: application/x-www-form-urlencoded\n\`code=demo-access-code\` # code de démonstration\nHTTP 200\n`;
+  const fenced = source.replace('`code=demo-access-code` # code de démonstration', '```code=demo-access-code```');
+  try {
+    const [entry] = parseHurl(source, origin);
+    assert.equal(entry.request.body, 'code=demo-access-code');
+    const rendered = renderHurl([entry], origin);
+    assert.match(rendered, /^`code=demo-access-code`$/m);
+    assert.throws(() => parseHurl(fenced, origin), /écrivez `code=demo-access-code`/);
+    assert.equal((await runHurl(fenced)).status, 2);
+    assert.deepEqual(parseHurl(rendered, origin)[0].request, entry.request);
+    const pool = { query: async () => ({ rows: [{ n: 1 }] }) } as any;
+    const coverage = { hold: async () => {}, release: async () => [] } as any;
+    await new HttpClient().step({ action: entry, contract: { baseUrl: origin, sources: [] } as any, pool, server: coverage, variables: {} });
+    for (const text of [source, rendered]) {
+      const run = await runHurl(text);
+      assert.equal(run.status, 0, run.stderr);
+    }
+    assert.deepEqual(received, ['code=demo-access-code', 'code=demo-access-code', 'code=demo-access-code']);
   } finally {
     server.close();
   }
