@@ -179,7 +179,53 @@ const stableScreenMs = 400;
 export const actionTimeoutAfterCauseMs = actionTimeoutAfterCauseSetting();
 
 /** Requête de la page ; `answered` : réponse reçue (en-têtes au moins), terminée ou flux encore ouvert. */
-type Tracked = { entry: NetworkEntry; started: number; startedNs: bigint; endedNs?: bigint; request: Request; answered?: true };
+type Tracked = { entry: NetworkEntry; started: number; startedNs: bigint; endedNs?: bigint; request: Request; answered?: true; settled?: true };
+
+/**
+ * Corps de réponse reçu en entier, d'après le réseau (octets reçus égaux à Content-Length) : la requête est finie pour le
+ * pas même quand la page ne lit pas ce corps (Chromium ne la dit alors finie qu'à sa lecture, ou abandonnée).
+ */
+export class ReceivedBodies {
+  private expected = new Map<string, { url: string; length: number; got: number }>();
+  private onComplete: (url: string) => void;
+  constructor(onComplete: (url: string) => void) {
+    this.onComplete = onComplete;
+  }
+  response(e: { requestId: string; response: { url: string; headers: Record<string, string> } }): void {
+    const header = Object.entries(e.response.headers).find(([k]) => k.toLowerCase() === 'content-length')?.[1];
+    const length = header !== undefined && /^\d+$/.test(header.trim()) ? Number(header) : null;
+    if (length === null) return;
+    this.expected.set(e.requestId, { url: e.response.url, length, got: 0 });
+    this.check(e.requestId);
+  }
+  data(e: { requestId: string; dataLength: number; encodedDataLength: number }): void {
+    const x = this.expected.get(e.requestId);
+    if (!x) return;
+    x.got += Math.max(e.dataLength, e.encodedDataLength);
+    this.check(e.requestId);
+  }
+  forget(e: { requestId: string }): void {
+    this.expected.delete(e.requestId);
+  }
+  private check(id: string): void {
+    const x = this.expected.get(id);
+    if (!x || x.got < x.length) return;
+    this.expected.delete(id);
+    this.onComplete(x.url);
+  }
+}
+
+/**
+ * Abandon d'une requête qui ne dit rien de l'application : corps déjà reçu en entier (la page ne l'a pas lu avant son
+ * propre délai), ou document parti pendant la requête (keepalive, sendBeacon au départ d'une page, que le navigateur
+ * poursuit hors de la page).
+ */
+export function benignAbort(failure: string, o: { bodyReceived: boolean; departedDuring: boolean }): 'body-received' | 'page-departed' | null {
+  if (!/ERR_ABORTED/.test(failure)) return null;
+  if (o.bodyReceived) return 'body-received';
+  if (o.departedDuring) return 'page-departed';
+  return null;
+}
 
 /** Attente bornée des tâches en file et des animations de la page, à chaque calme du réseau et avant chaque relevé. */
 const renderingWaitMs = browserRenderingWaitMs();
@@ -689,6 +735,8 @@ export class Tab implements Runner {
   page: Page;
   cdp: CDPSession;
   private tracked: Tracked[] = [];
+  /** Instants des navigations du document principal : une requête abandonnée après l'une d'elles est partie avec sa page. */
+  departures: number[] = [];
   private inflight = 0;
   private lastActivity = Date.now();
   /** Dernière trame WebSocket envoyée par la page, dernière reçue. */
@@ -774,13 +822,35 @@ export class Tab implements Runner {
         request,
       });
     });
+    // Corps reçu en entier : la requête compte pour finie, la page le lise ou non.
+    const bodies = new ReceivedBodies((url) => {
+      const t = tab.tracked.find((x) => x.answered && !x.settled && x.request.url() === url);
+      if (!t) return;
+      t.settled = true;
+      t.entry.durationMs = Date.now() - t.started;
+      t.endedNs = hrNs();
+      tab.inflight = Math.max(0, tab.inflight - 1);
+      tab.lastActivity = Date.now();
+    });
+    cdp.on('Network.responseReceived', (e) => bodies.response(e));
+    cdp.on('Network.dataReceived', (e) => bodies.data(e));
+    cdp.on('Network.loadingFinished', (e) => bodies.forget(e));
+    cdp.on('Network.loadingFailed', (e) => bodies.forget(e));
+    await cdp.send('Network.enable');
+    // Départ du document : dès la requête de navigation du cadre principal, avant le déchargement qui abandonne ses requêtes.
+    page.on('request', (request) => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) tab.departures.push(Date.now());
+    });
     const done = async (request: Request, failure?: string) => {
       const t = tab.tracked.find((x) => x.request === request);
+      if (t?.settled) return;
       if (t) {
         t.answered = true;
         t.entry.durationMs = Date.now() - t.started;
         t.endedNs = hrNs();
-        if (failure) t.entry.failure = failure;
+        const benign = failure ? benignAbort(failure, { bodyReceived: false, departedDuring: tab.departures.some((at) => at >= t.started) }) : null;
+        if (benign === 'page-departed') t.entry.departed = true;
+        else if (failure) t.entry.failure = failure;
         else t.entry.status = (await request.response().catch(() => null))?.status() ?? 0;
       }
       tab.inflight = Math.max(0, tab.inflight - 1);

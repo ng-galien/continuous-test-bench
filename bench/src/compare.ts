@@ -2,7 +2,17 @@ import { diffArrays } from 'diff';
 import type { Invariants, Rules, Tolerance } from './config.ts';
 import type { BinaryBody } from './hurl.ts';
 
-export type NetworkEntry = { method: string; path: string; origin?: string; status: number; type: string; durationMs: number; failure?: string };
+export type NetworkEntry = {
+  method: string;
+  path: string;
+  origin?: string;
+  status: number;
+  type: string;
+  durationMs: number;
+  failure?: string;
+  /** Requête partie avec sa page (keepalive, sendBeacon au départ du document) : poursuivie par le navigateur, sans réponse lue par la page. */
+  departed?: true;
+};
 
 /**
  * Attente de stabilisation d'un pas. transientMs : attente de zones passagères vides (display.json transientSelectors),
@@ -247,7 +257,7 @@ export function lineChanges(measure: string, before: string[], after: string[]):
 }
 
 function signature(e: NetworkEntry, rules: Rules, vars: Variables): { key: string; status: string } {
-  return { key: `${e.method} ${mask(e.path, 'network', rules, vars).masked}`, status: e.failure ? `échec ${e.failure}` : String(e.status) };
+  return { key: `${e.method} ${mask(e.path, 'network', rules, vars).masked}`, status: e.failure ? `échec ${e.failure}` : e.departed ? 'partie avec la page' : String(e.status) };
 }
 
 /** Requêtes d'icône navigateur automatiques (headed vs headless) : ignorées à la comparaison réseau. */
