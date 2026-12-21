@@ -74,6 +74,13 @@ Le bloc `start` est facultatif :
   projet (`contract.dir`). Les ports de `baseUrl` et de `coverage.server.address` (s'il est renseigné) participent toujours à
   la détection de collisions.
 
+La route `health` distingue trois états. Sans réponse, l'application est injoignable. Une réponse 2xx la dit prête. Une
+réponse d'un autre statut la dit en construction cassée : un serveur à rechargement à chaud dont la reconstruction a
+échoué répond par exemple 503 avec le texte de l'erreur. Le banc publie alors ce texte (`ctb status`, `--wait-ready`),
+attend au plus `CTB_BROKEN_WAIT_MS` (60 s par défaut) avant chaque rejeu, puis le refuse en erreur « application en
+construction cassée : <erreur> », sans écart imputé au parcours. Une réponse 5xx pendant un pas relit la santé de la même
+façon. Un rejeu coupé ainsi joue sa remise en état dès que la santé répond 2xx, dans la même attente.
+
 Un port n'est employé que par un projet et jamais par le banc (base 5470, MCP 4470, OTLP 4471, écran 4472, API 4473, ou les
 ports de la configuration du banc).
 
@@ -96,6 +103,11 @@ Le fichier désigné par `display` définit les largeurs vérifiées, les seuils
 (`touchBelow`), les règles d'ergonomie actives et la liste `exceptions` (recommandation : `"exceptions": []`). Chaque
 défaut d'affichage bloque l'auto-activation d'une référence (`session_propose`), l'acceptation en lot (`ctb accept` /
 `accept_runs`) et la génération de baseline (`ctb baseline`).
+
+Les règles de placement (`overlap`, `off-screen`, `edge-margin`, `hidden-name`) mesurent la partie affichée d'un texte :
+un texte rogné par son propre `overflow: hidden` ou `clip` (points de suspension compris) ou par un ancêtre compte pour sa
+boîte visible, pas pour l'étendue de son texte entier. Un texte tronqué voisin d'un bouton n'est donc pas un
+chevauchement ; un texte qui déborde réellement sur un bouton en reste un.
 
 Les largeurs se mesurent sur la page du parcours, puis le banc vérifie que son arbre d'accessibilité est celui d'avant
 la mesure ; sinon le pas porte un défaut `display-measure` et les mesures suivantes se font à part. Une application qui

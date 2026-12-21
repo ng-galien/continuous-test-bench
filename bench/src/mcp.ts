@@ -630,6 +630,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       description:
         'Vue d\'une proposition : référence comparée (et son remplacement éventuel depuis), sources vues avant et après (déplacements au contenu identique), écarts par explication et par zone, ' +
         'pour un réenregistrement la comparaison avec la référence comparée, valeurs ignorées par règle, et chaque pas par ce qui change depuis le précédent ; detail: true rend chaque pas en entier. ' +
+        'Défauts d\'affichage bloquants par règle et largeur (display : éléments, valeur, détail, pas ; displayDefectCount) ; en attente, pending dit ce qui retient la proposition (hold : activation, display ou validation), sa raison et la commande suivante. ' +
         'Avec waitMs, attend la décision (120000 au plus), rend la main dès qu\'elle est prise ou que la référence comparée est remplacée, et rend la décision seule : statut, validateur (by), raison, référence née de la validation ; ' +
         'avec waitMs et detail: true, la décision attendue puis chaque pas en entier. Arguments : proposal, waitMs, detail (facultatifs).',
       inputSchema: {

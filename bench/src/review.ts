@@ -70,31 +70,37 @@ export async function displayDefectsByRule(pool: Pick<pg.Pool, 'query'>, capture
   return rows;
 }
 
+/** Ce qui retient une proposition en attente : invariant global violé, défauts d'affichage, ou validation attendue. */
+export type PendingHold = 'activation' | 'display' | 'validation';
+export type Pending = { hold: PendingHold; reason: string; next: string };
+
 /**
  * Raison d'une proposition restée en attente et commande suivante : invariant global violé (pas et message), défauts
  * d'affichage (règles et pas), ou validation de l'autorité attendue.
  */
-export async function pendingReason(pool: Pick<pg.Pool, 'query'>, proposal: number, captureId: number, proposeOnly = false): Promise<{ reason: string; next: string }> {
+export async function pendingReason(pool: Pick<pg.Pool, 'query'>, proposal: number, captureId: number, proposeOnly = false): Promise<Pending> {
   const refused = await activationRefusal(pool, captureId);
-  if (refused) return { reason: refused, next: `corrigez puis réenregistrez le parcours ; détail : ctb proposal ${proposal}` };
+  if (refused) return { hold: 'activation', reason: refused, next: `corrigez puis réenregistrez le parcours ; détail : ctb proposal ${proposal}` };
   const defects = await displayDefectsByRule(pool, captureId);
   if (defects.length) {
     const n = defects.reduce((sum, d) => sum + d.n, 0);
     return {
+      hold: 'display',
       reason: `${n} défaut${n > 1 ? 's' : ''} d'affichage, aucun admis pour activer : ${defects.map((d) => `${d.rule} ${d.n} (pas ${d.steps.join(', ')})`).join(' ; ')}`,
       next: `ctb proposal ${proposal} pour les éléments ; corrigez l'affichage puis réenregistrez`,
     };
   }
   return {
+    hold: 'validation',
     reason: proposeOnly ? 'proposition seule demandée (proposeOnly) : validation attendue' : 'validation attendue',
     next: `ctb validate ${proposal} --by "<nom>" --reason "<raison>"`,
   };
 }
 
 /** Réponse d'un dépôt resté en attente : sa raison et la commande suivante, sans l'invitation à valider quand rien ne s'y prête. */
-export function withPending<T extends { validation?: string }>(reply: T, pending: { reason: string; next: string }) {
+export function withPending<T extends { validation?: string }>(reply: T, pending: Pending) {
   const { validation, ...rest } = reply;
-  return pending.next.startsWith('ctb validate') ? { ...reply, pending } : { ...rest, pending };
+  return pending.hold === 'validation' ? { ...reply, pending } : { ...rest, pending };
 }
 
 /** Description déclarée par le validateur à la validation : nature, phrase, libellés ; prime sur celle de la proposition. */
@@ -299,6 +305,7 @@ export async function proposalDetail(pool: pg.Pool, rules: Rules, id: number, al
     },
     variables,
     deviations,
+    ...(proposal.status === 'pending' ? { pending: await pendingReason(pool, proposal.id, proposal.capture_id) } : {}),
     ...(await captureDisplay(pool, proposal.capture_id, allElements)),
     steps,
     validation,

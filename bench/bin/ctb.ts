@@ -56,7 +56,7 @@ import { runTraceText } from '../src/run-trace.ts';
 import { statusText } from '../src/project-status.ts';
 import { pauseText } from '../src/watch-pause.ts';
 import { appsNotReady } from '../src/state.ts';
-import { displayLines } from '../src/display-defects.ts';
+import { proposalDisplayLines } from '../src/display-defects.ts';
 import { defectRows, lastBrowserRuns, runPeriod, summarizeDefects, summaryText } from '../src/display-summary.ts';
 import { observedLine } from '../src/observed-search.ts';
 import { readRestore, setRestore } from '../src/restore.ts';
@@ -1280,7 +1280,7 @@ async function proposal() {
       console.log(`     explication : ${d.explanation ?? '(aucune)'}`);
     }
   }
-  for (const line of displayLines(detail.display, detail.displayDefectCount)) console.log(line);
+  for (const line of proposalDisplayLines(detail, '--all')) console.log(line);
   console.log(`\nPas ${p.kind === 'reference' ? 'enregistrés' : 'observés, futurs pas de référence'} :`);
   for (const s of detail.steps) {
     if (s.status !== undefined) {
@@ -1344,7 +1344,7 @@ function printProposalView(v: any) {
     console.log(`Console sur les ${c.steps} pas : ${typeof c.console === 'string' ? c.console : c.console.map((x: any) => `pas ${x.step} : ${x.messages.join(' | ')}`).join(' ; ')}`);
   }
   if (v.deviationCount !== undefined) console.log(`Écarts : ${v.deviationCount}, ${v.allExplained ? 'tous expliqués' : 'pas tous expliqués'}`);
-  for (const line of displayLines(v.display, v.displayDefectCount, '--full')) console.log(line);
+  for (const line of proposalDisplayLines(v, '--full')) console.log(line);
   if (v.siblings?.length) {
     console.log(`Remplacements mesurés sur la même version du code (${v.siblings[0].codeVersion === null ? 'initiale' : `changement ${v.siblings[0].codeVersion}`}) :`);
     for (const x of v.siblings) console.log(`  ${x.proposal}  ${x.journey}  ${x.status}  ${x.deviationCount} écarts  ${x.sameExplanations ? 'mêmes explications' : 'explications différentes'}`);

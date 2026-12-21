@@ -14,7 +14,7 @@ import { accountOfText, HurlError, parseHurl, portableHurl, renderHurl, requestB
 import { accountSession, coupleName, operatorHurl, splitCouple, withAccount } from './accounts.ts';
 import { journeyText, textCheck } from './thread.ts';
 import { accountLogin } from './account-view.ts';
-import { activationRefusal, decide, noRules, proposalDescription, writtenIn } from './review.ts';
+import { activationRefusal, decide, noRules, pendingReason, proposalDescription, writtenIn } from './review.ts';
 import { hiddenValues, hideIn, loadSecrets, receivedText, sensitiveNames } from './http.ts';
 export { awaitDecision, awaitProposal, capNote, decisionOf, maxWaitMs, writtenIn } from './review.ts';
 import { urlToSource } from './sources.ts';
@@ -515,6 +515,7 @@ export async function proposalView(b: Project, id: number, allElements = false) 
     proposal: { id: proposal.id, project: proposal.project, journey: proposal.journey_name, ...(proposal.definition?.account ? { account: proposal.definition.account, login: accountLogin(b.contract, proposal.definition.account) } : {}), kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at, ...(proposal.kind === 'reference' ? { description: proposalDescription(proposal) } : {}) },
     ...(proposal.run_id ? { deviationCount: deviationIds.length, allExplained: explainedCount === deviationIds.length } : {}),
     checks,
+    ...(proposal.status === 'pending' ? { pending: await pendingReason(b.pool, proposal.id, proposal.capture_id) } : {}),
     ...(await captureDisplay(b.pool, proposal.capture_id, allElements)),
     comparedTo: base,
     ...(versions.mixed ? { codeVersions: versions.groups, codeVersionsNote: versions.note } : { codeVersion: versions.steps[0]?.codeVersion ?? null }),

@@ -280,7 +280,7 @@ export function createLive(h: LiveHelpers) {
         </section>
         <section class="lv-steps" aria-label="Pas">
           <div class="block-title">${plural(e.steps.length, 'pas', 'pas')}${e.total ? `<span class="faint">sur ${e.total}</span>` : ''}</div>
-          <div class="steps">${steps || '<div class="lv-traces-empty faint">aucun pas</div>'}</div>
+          <div class="steps">${steps || '<div class="lv-none faint">aucun pas</div>'}</div>
         </section>
       </div>`}
     </article>`;
