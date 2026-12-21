@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type pg from 'pg';
 import type { Contract } from '../src/config.ts';
-import { decodeSourceMap, executedLinesViaSourceMap, extractSourceMapUrl, resolveSourceMapPath } from '../src/sourcemap.ts';
+import { decodeSourceMap, executedLinesViaSourceMap, extractSourceMapUrl, inlineSourceMap, resolveSourceMapPath } from '../src/sourcemap.ts';
 import { mapCoverage } from '../src/step-trace.ts';
 
 const base64Chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -193,4 +193,12 @@ test('executedLinesViaSourceMap & mapCoverage projettent les plages V8 de main.d
   assert.equal(stepCov['budget-mobile/lib/budget.dart']!.side, 'browser');
   assert.deepEqual(stepCov['budget-mobile/lib/budget.dart']!.lines, [5, 7, 9]);
   assert.deepEqual(stepCov['budget-mobile/lib/filtres.dart']!.lines, [2]);
+});
+
+test('une carte en ligne avec plusieurs paramètres avant base64 (forme de Vite) est décodée', () => {
+  const map = JSON.stringify({ version: 3, sources: ['src/main.ts'], names: [], mappings: 'AAAA' });
+  const b64 = Buffer.from(map).toString('base64');
+  assert.equal(inlineSourceMap(`data:application/json;charset=utf-8;base64,${b64}`), map);
+  assert.equal(inlineSourceMap(`data:application/json;base64,${b64}`), map);
+  assert.equal(inlineSourceMap('main.js.map'), null);
 });

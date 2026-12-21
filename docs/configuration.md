@@ -81,6 +81,10 @@ ports de la configuration du banc).
 `traces.serviceName`, sinon `start.env.OTEL_SERVICE_NAME`, sinon `name`). `traces.protocol`, `traces.propagation` et
 `coverage.browser.adapter` (`chromium-v8`) sont déclarés dans le contrat ; côté navigateur, les sourcemaps inline ou liés
 des bundles compilés sont résolus automatiquement vers les fichiers sources déclarés dans `sources`.
+La couverture d'un document qui part pendant un pas (navigation, rechargement, `location.reload()`) est relevée pendant son
+`beforeunload` et comptée dans le pas. Chromium est lancé sans cache de code (`--v8-cache-options=none`), qui ferait perdre
+le détail des blocs d'un script chargé plusieurs fois ; un fichier mesuré sans ce détail est seul sans taux, et la
+lecture de couverture nomme la capture et le rejeu qui la remplace.
 
 Pour une exécution locale déterministe sans dépendance réseau externe, les services tiers (paiement, SSO, API distantes)
 sont bouchonnés par l'application ou un serveur local dédié ; la base de l'application n'est jamais réinitialisée entre
@@ -97,7 +101,23 @@ Les largeurs se mesurent sur la page du parcours, puis le banc vérifie que son 
 la mesure ; sinon le pas porte un défaut `display-measure` et les mesures suivantes se font à part. Une application qui
 change d'état selon la largeur déclare `"measure": "apart"` : chaque mesure se fait dans un contexte isolé amené à l'état
 du parcours en rejouant ses pas, avec les réponses HTTP et les trames WebSocket reçues par la page du parcours ; aucune
-écriture n'est envoyée deux fois au serveur.
+écriture n'est envoyée deux fois au serveur. La comparaison de l'arbre d'avant et d'après la mesure applique les règles
+volatiles de `bench/rules.json`, comme la comparaison des rejeux : un chronomètre déclaré volatil ne fait pas de défaut.
+
+Une notification qui se retire seule (toast) se déclare comme zone passagère :
+`"transientSelectors": ["#maket-toast-region"]`, et au besoin `"transientWaitMs": 5000` (attente au plus, défaut
+5000 ms). Pour chaque zone déclarée :
+
+- le texte de chaque notification apparue pendant le pas (enfant de la zone, sous-arbres `aria-hidden` exclus, donc sans
+  la croix de fermeture en icône) est relevé dès son apparition et rangé dans `measures.transient`, comparé à la
+  référence comme le texte de la page (écart `transient` : notification absente, en plus ou autre) ;
+- la zone est retirée de l'arbre d'accessibilité et du texte comparés, et ignorée par les règles d'affichage ;
+- à la fin du pas, le banc attend qu'elle soit vide ; l'attente est rangée dans `measures.settle.transientMs`, montrée
+  par `ctb run`, et `transientCapped` dit une notification encore affichée au plafond. La mesure d'affichage ne voit donc
+  rien disparaître, et le pas suivant commence sans notification : un parcours n'a pas à fermer la notification.
+
+Une référence enregistrée avant la déclaration n'a pas de `transient` : ses notifications ne sont pas comparées tant
+qu'elle n'est pas réenregistrée.
 
 Le banc ajoute l'en-tête `traceparent` du pas aux requêtes que la page envoie à `baseUrl`, et à aucune autre origine.
 Une application dont une partie est servie sur une autre origine (API, service) la déclare dans `traces.origins` :

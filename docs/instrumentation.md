@@ -47,7 +47,7 @@ garde son code sans dépendance OpenTelemetry : le serveur du banc porte le SDK 
 | `http.route` | modèle de route (`/api/apps/:slug/state`), pas le chemin concret ; regroupe les pas qui passent par le même gestionnaire |
 | `http.request.method`, `url.path`, `http.response.status_code` | libellé et issue de la requête |
 | `db.system.name`, `db.operation.name`, `db.collection.name`, `db.query.text` | requête SQL ; `db.query.text` est le texte paramétré (`WHERE id = ?`), jamais les valeurs des paramètres |
-| `code.function.name`, `code.file.path`, `code.line.number` | relie un span au code source (gestionnaire, outil appelé) ; les anciens `code.function` et `code.namespace` restent lus |
+| `code.function.name`, `code.file.path`, `code.line.number` | relie un span au code source (gestionnaire, outil appelé) ; `code.file.path` relatif à la racine du projet, comme les `sources` du contrat, ou absolu ; les anciens `code.function` et `code.namespace` restent lus |
 | événement `exception` (`exception.type`, `exception.message`, `exception.stacktrace`) et statut `ERROR` | erreur attachée au span où elle s'est produite (`span.recordException(err)` puis `span.setStatus({ code: ERROR })`) ; le message du statut est gardé aussi |
 | attributs de ressource (`service.version`, hôte…) | gardés avec le span |
 
@@ -67,6 +67,8 @@ attributs.
 - Lien OTLP (`links` du span) : un span dont un lien vise la trace d'un pas est gardé même dans une trace neuve, et sa
   trace devient suivie à son tour. `ctb run <rejeu> --trace` le range sous ce pas, dans la branche « après la réponse »,
   avec ses enfants et son délai.
+- Spans tardifs : après la fin d'un pas, le banc reçoit encore `traces.lateMs` (30 s par défaut) les spans de sa trace et
+  des traces liées, sans retarder le pas suivant ni la clôture du rejeu ; au-delà, ils sont refusés.
 
 ## Export vers le banc
 

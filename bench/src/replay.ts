@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { appLogOf, browserScreenWaitMs, initScriptsOf, loadDisplay, restartWaitMs as restartWaitSetting, runTimeoutMs as runTimeoutSetting, stepTimeoutMs as stepTimeoutSetting } from './config.ts';
 import { checkInvariants, compareStep, screenMatches, type Deviation, type Measures, type Variables } from './compare.ts';
-import { lateJoinNote, withoutDetail, type StepCoverage } from './coverage.ts';
+import { undetailedNote, type StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { actionTimeoutAfterCauseMs } from './browser.ts';
 import { describeAction, kindOf, openRunner, type Action } from './driver.ts';
@@ -342,7 +342,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
           if (cached) {
             measured = cached;
           } else {
-            measured = await tab.display(display);
+            measured = await tab.display(display, b.rules);
             if (!measured.error) putCachedDisplay(dKey, measured);
           }
         }
@@ -532,12 +532,12 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     if (pendingScreens.length) await Promise.allSettled(pendingScreens);
     if (kind === 'browser') await keepScreens(b.pool, journey.id, capture!.id, outcome === 'clean').catch(() => {});
     // Une capture sans détail de blocs (banc joint à une application déjà démarrée) ne remplace pas la capture de sélection.
-    const undetailed = executed.some(withoutDetail);
+    const undetailed = undetailedNote(executed);
     // Rejeu propre qui ne remplace pas la mesure de la référence : il le dit, avec la raison.
     const selectionKept =
       outcome !== 'clean' ? null
       : coverageMissing.length ? `mesure de la référence gardée : couverture serveur absente au pas ${coverageMissing[0].step} (${coverageMissing[0].reason})`
-      : undetailed ? `mesure de la référence gardée : ${lateJoinNote}`
+      : undetailed ? `mesure de la référence gardée : ${undetailed}`
       : null;
     if (outcome === 'clean' && !selectionKept) await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
     await event(b, 'replay-finished', {
@@ -554,7 +554,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
       outcome,
       ...(restored.length ? { restored } : {}),
       ...(selectionKept ? { selectionKept } : {}),
-      ...(undetailed ? { coverageNote: lateJoinNote } : {}),
+      ...(undetailed ? { coverageNote: undetailed } : {}),
       ...(error ? { error } : {}),
       deviations: deviations.map((d) => ({
         id: d.id,
@@ -862,7 +862,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
       const hidden = { ...hiddenValues(sensitive, { ...values }), ...accountVars };
       for (const d of hideIn(found, hidden)) deviations.push({ ...base, ...d });
       for (const v of comparison.volatileIgnored) for (const rule of v.rules) volatile[rule] = (volatile[rule] || 0) + 1;
-      const measured = display && tab.display ? await tab.display(display) : undefined;
+      const measured = display && tab.display ? await tab.display(display, b.rules) : undefined;
       const defects = (measured?.findings ?? []).map(({ touch, ...f }) => ({ ...f, input: touch ? ('doigt' as const) : ('souris' as const) }));
       if (measured?.unityMeasures?.length) {
         for (const m of measured.unityMeasures) unityMeasures.push({ ...m, view: `pas ${ref.ordinal}` });

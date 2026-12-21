@@ -50,6 +50,14 @@ export type DisplayConfig = {
   /** Attribut qui nomme un élément dans un défaut (data-testid par exemple). */
   keyAttribute: string;
   ignoreSelectors?: string[];
+  /**
+   * Zones passagères (notifications qui se retirent seules) : le texte de chaque notification apparue pendant un pas est
+   * relevé et comparé ; la zone est exclue de l'arbre d'accessibilité et du texte comparés et de la mesure d'affichage,
+   * qui attend qu'elle soit vide, au plus `transientWaitMs`.
+   */
+  transientSelectors?: string[];
+  /** Attente au plus de zones passagères vides, à la fin de chaque pas et avant la mesure d'affichage (défaut 5000 ms). */
+  transientWaitMs?: number;
   stateLabelSelector?: string;
   fieldSelector?: string;
   horizontalScrollSelector?: string;
@@ -114,6 +122,8 @@ const knownKeys = [
   'thresholds',
   'keyAttribute',
   'ignoreSelectors',
+  'transientSelectors',
+  'transientWaitMs',
   'stateLabelSelector',
   'fieldSelector',
   'horizontalScrollSelector',
@@ -145,6 +155,9 @@ export function parseDisplayConfig(raw: unknown): DisplayConfig {
   if (!Number.isInteger(raw.touchBelow)) fail('touchBelow : entier attendu');
   if (raw.phoneBelow !== undefined && !Number.isInteger(raw.phoneBelow)) fail('phoneBelow : entier attendu');
   if (raw.measure !== undefined && raw.measure !== 'apart') fail('measure : "apart" attendu');
+  if (raw.transientWaitMs !== undefined && !(Number.isInteger(raw.transientWaitMs) && (raw.transientWaitMs as number) >= 0 && (raw.transientWaitMs as number) <= 60000)) {
+    fail('transientWaitMs : entier entre 0 et 60000 attendu');
+  }
 
   const rules = raw.rules === undefined ? {} : isObject(raw.rules) ? raw.rules : fail('rules : objet attendu');
   for (const [id, setting] of Object.entries(rules)) {
@@ -307,6 +320,8 @@ export function parseDisplayConfig(raw: unknown): DisplayConfig {
     thresholds: raw.thresholds === true,
     keyAttribute: typeof raw.keyAttribute === 'string' ? raw.keyAttribute : '',
     ...(optTextArray(raw.ignoreSelectors, 'ignoreSelectors') ? { ignoreSelectors: raw.ignoreSelectors as string[] } : {}),
+    ...(optTextArray(raw.transientSelectors, 'transientSelectors') ? { transientSelectors: raw.transientSelectors as string[] } : {}),
+    ...(raw.transientWaitMs !== undefined ? { transientWaitMs: raw.transientWaitMs as number } : {}),
     ...(optText(raw.stateLabelSelector, 'stateLabelSelector') ? { stateLabelSelector: raw.stateLabelSelector as string } : {}),
     ...(optText(raw.fieldSelector, 'fieldSelector') ? { fieldSelector: raw.fieldSelector as string } : {}),
     ...(optText(raw.horizontalScrollSelector, 'horizontalScrollSelector') ? { horizontalScrollSelector: raw.horizontalScrollSelector as string } : {}),

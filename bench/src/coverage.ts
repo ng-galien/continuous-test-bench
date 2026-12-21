@@ -68,6 +68,17 @@ export const coarselyExecuted = (fn: V8Function) => fn.isBlockCoverage === false
 /** État de la mesure quand le banc s'est joint à une application déjà démarrée. */
 export const lateJoinNote = 'mesure sans détail, application à redémarrer';
 
+/** Mesure du navigateur sans détail : un script a tourné avant que le banc mesure son document. */
+export const browserUndetailedNote =
+  'mesure du navigateur sans détail : script compilé hors mesure (cache de code de Chromium, coupé depuis par le banc, ou cadre rattaché après son chargement) ; un nouveau rejeu propre la remplace';
+
+/** Note d'une mesure sans détail de blocs, selon le côté des fichiers concernés. */
+export function undetailedNote(coverages: (StepCoverage | null | undefined)[]): string | null {
+  const sides = new Set(coverages.flatMap((c) => Object.values(c ?? {}).filter((f) => f.functions?.some((fn) => fn.coarse)).map((f) => f.side)));
+  const notes = [...(sides.has('server') ? [lateJoinNote] : []), ...(sides.has('browser') ? [browserUndetailedNote] : [])];
+  return notes.length ? notes.join(' ; ') : null;
+}
+
 /** Couverture d'un pas sans détail de blocs : une fonction n'y est connue que par son appel (banc joint en retard). */
 export const withoutDetail = (coverage: StepCoverage | null | undefined) =>
   Object.values(coverage ?? {}).some((file) => file.functions?.some((fn) => fn.coarse));

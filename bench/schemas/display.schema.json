@@ -69,6 +69,20 @@
         "minLength": 1
       }
     },
+    "transientSelectors": {
+      "description": "Zones passagères (notifications qui se retirent seules) : texte relevé et comparé, zone hors de l’arbre comparé, attendue vide avant la mesure.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "transientWaitMs": {
+      "description": "Attente au plus de zones passagères vides ; défaut 5000.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 60000
+    },
     "stateLabelSelector": {
       "type": "string"
     },

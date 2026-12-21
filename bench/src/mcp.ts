@@ -225,7 +225,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         'requêtes, erreurs console, hauteur, durée, écarts aux invariants globaux, identifiant de trace, fonctions exécutées hors plomberie (executedOmitted), codeVersions quand les pas couvrent plusieurs versions du code, refused quand l\'application ne répondait pas. ' +
         'session_observe rend l\'arbre entier. Actions, une seule clé : ' + actionVocabulary + '. Écrivez ${nom} pour une variable du parcours. ' +
         'Une action refusée ou impossible n\'est pas enregistrée ; l\'action suivante d\'une autre sorte est alors retenue une fois (held) pour ne pas enregistrer un pas sur une page restée en l\'état. ' +
-        'session_undo retire le dernier pas. Plusieurs pas en un appel : actions [action, …] à la place de action ; l\'enregistrement s\'arrête au premier pas refusé, impossible ou retenu (stoppedAt : rang dans la liste, action, raison) ; ' +
+        'session_undo retire le dernier pas. Plusieurs pas en un appel : actions [action, …] à la place de action ; l\'enregistrement s\'arrête au premier pas refusé, impossible ou retenu (stoppedAt : numéro du pas que l’action aurait pris, action, raison) ; ' +
         'la réponse résume chaque pas enregistré (recorded) et donne le détail du dernier (last). ' +
         'Parcours HTTP : hurl, un texte Hurl ; ses requêtes sont jouées et ajoutées à la session, puis toute la session est rejouée avec des variables neuves ; ' +
         'la réponse rend chaque pas (statut, corps, captured), les valeurs liées d\'elles-mêmes (bound) et text, le parcours complété des assertions déduites : exacte (==), liée (== {{variable}}), de forme (isInteger, isIsoDate, isUuid, matches). ' +

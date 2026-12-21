@@ -19,7 +19,12 @@ export const productSpecSchema = z.strictObject({
   projection,
   assignments: z.record(journeyName, slug).optional(),
   concurrency: z
-    .record(journeyName, z.union([z.enum(['exclusive', 'parallel']), z.strictObject({ group: slug })]))
+    .record(
+      journeyName,
+      z.union([z.enum(['exclusive', 'parallel']), z.strictObject({ group: slug })], {
+        error: (issue) => `"exclusive", "parallel" ou { "group": "<nom>" } attendu, pas ${JSON.stringify(issue.input)} ; ctb concurrency <parcours> donne la ligne à écrire`,
+      }),
+    )
     .optional()
     .describe('Concurrence des parcours nommés : "exclusive", "parallel" ou { "group": "<nom>" } ; un parcours absent garde celle de la base'),
 });

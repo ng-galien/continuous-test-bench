@@ -55,6 +55,7 @@ import { runText } from '../src/run-reading.ts';
 import { runTraceText } from '../src/run-trace.ts';
 import { statusText } from '../src/project-status.ts';
 import { pauseText } from '../src/watch-pause.ts';
+import { appsNotReady } from '../src/state.ts';
 import { displayLines } from '../src/display-defects.ts';
 import { defectRows, lastBrowserRuns, runPeriod, summarizeDefects, summaryText } from '../src/display-summary.ts';
 import { observedLine } from '../src/observed-search.ts';
@@ -612,7 +613,21 @@ async function notReady(): Promise<string[]> {
   for (const p of await registered()) {
     if (p.contract && !(await responds(p.contract.baseUrl + p.contract.health))) out.push(`${p.name} ne répond pas sur ${p.contract.health}`);
   }
+  // Une application qui répond encore peut être en plein redémarrage côté banc : l'état publié par le banc le dit.
+  if (probe.state === 'up') out.push(...appsNotReady(await publishedProjects()).filter((line) => !out.some((o) => o.startsWith(line.split(' : ')[0] + ' '))));
   return out;
+}
+
+/** État des projets publié par le banc en marche (bench_state) ; vide s'il n'est pas lisible. */
+async function publishedProjects(): Promise<{ project: string; phase?: string; since?: string; app?: { reachable?: boolean } }[]> {
+  const pool = connect('bench_reader', 1);
+  try {
+    return (await pool.query<{ projects: any[] }>('select projects from bench_state where id = 1')).rows[0]?.projects ?? [];
+  } catch {
+    return [];
+  } finally {
+    await pool.end().catch(() => {});
+  }
 }
 
 /** ctb status --wait-ready : rend la main quand banc et applications répondent, au plus --timeout secondes (120 par défaut). */
@@ -913,7 +928,7 @@ async function concurrencyCommand() {
     return { ...set, ...(await fileView(pool, p.id, name, set)) };
   });
   if (values.json) return print(result);
-  console.log(`${name} · ${p.name} · ${result.text}`);
+  console.log(`${name} · ${p.name} · ${result.text} · dans le fichier du produit : ${JSON.stringify(result.declaration)}`);
   if (result.diverges) console.log(`Fichier du produit ${result.file} : ${result.inFile ? JSON.stringify(result.inFile) : 'aucune déclaration'} ; pour qu'il porte celle de la base : ${result.fileLine}`);
 }
 
@@ -1840,12 +1855,13 @@ function notAttributedLines(n: any, indent = ''): string[] {
 export function coverageDigestText(d: any): string[] {
   const out = [`Couverture : ${rate(d.exercisedShare)} exercée (${rate(d.byStepShare)} par un pas) sur ${d.lines} lignes ; ${d.notAttested} sans exécution attestée`];
   if (d.measure) out.push(d.measure);
+  for (const w of d.withoutDetail ?? []) out.push(`  ${w.file} : capture ${w.capture} (${w.journey}) ; ${w.repair}`);
   out.push(...notAttributedLines(d.notAttributed));
   for (const [label, side] of [['serveur', d.server], ['navigateur', d.browser]] as const) {
     if (side?.files) out.push(`  ${label.padEnd(11)} ${rate(side.exercisedShare).padStart(8)} · ${side.files} fichiers · ${side.lines} lignes · ${side.byStep} par un pas`);
   }
   if (d.byDirectory?.length) out.push('Par dossier');
-  for (const x of d.byDirectory ?? []) out.push(`  ${rate(d.measure ? null : x.exercisedShare).padStart(8)}  ${x.dir} · ${x.files} fichiers · ${x.lines} lignes · ${x.notAttested} sans exécution attestée`);
+  for (const x of d.byDirectory ?? []) out.push(`  ${rate(x.exercisedShare).padStart(8)}  ${x.dir} · ${x.files} fichiers · ${x.lines} lignes · ${x.notAttested} sans exécution attestée`);
   if (d.mostNotAttested?.length) out.push(`Les ${d.mostNotAttested.length} fichiers aux plus nombreuses lignes sans exécution attestée`);
   for (const f of d.mostNotAttested ?? []) out.push(`  ${String(f.notAttested).padStart(5)} / ${String(f.lines).padEnd(5)} ${f.file}`);
   return out;

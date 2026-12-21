@@ -128,3 +128,12 @@ test('après un return, les lignes de la suite du bloc ne sont pas attestées, m
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('la note d une mesure sans détail suit le côté : inspecteur joint en retard pour le serveur, document mesuré trop tard pour le navigateur', async () => {
+  const { undetailedNote, lateJoinNote, browserUndetailedNote } = await import('../src/coverage.ts');
+  const file = (side: 'server' | 'browser', coarse: boolean) => ({ hash: 'h', side, lines: [], functions: [{ name: 'f', start: 1, end: 2, ...(coarse ? { coarse: true } : {}) }] }) as any;
+  assert.equal(undetailedNote([{ 'store/browser/player.ts': file('browser', true) }, { 'srv/a.ts': file('server', false) }]), browserUndetailedNote);
+  assert.equal(undetailedNote([{ 'srv/a.ts': file('server', true) }]), lateJoinNote);
+  assert.equal(undetailedNote([{ 'srv/a.ts': file('server', true), 'web/b.ts': file('browser', true) }]), `${lateJoinNote} ; ${browserUndetailedNote}`);
+  assert.equal(undetailedNote([{ 'srv/a.ts': file('server', false) }, null]), null);
+});

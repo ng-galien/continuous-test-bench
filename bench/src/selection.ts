@@ -10,7 +10,7 @@ import * as designation from './designation.ts';
 import * as replays from './replay.ts';
 import * as response from './response.ts';
 import type { Project } from './project.ts';
-import { event, ofProject, setPhase } from './state.ts';
+import { appRestartPhase, event, ofProject, setPhase } from './state.ts';
 import { loadAccounts, splitCouple } from './accounts.ts';
 import { relatedJourneys, type RelatedJourney } from './cross-project.ts';
 import { reserveAgentReplay, type PlaceWait } from './limits.ts';
@@ -233,7 +233,7 @@ async function handleChange(
   const logOffset = replays.appLogSize(b);
   let restart: replays.RestartOutcome | null = null;
   if (files.some((f) => f.side === 'server' && isScript(f.path))) {
-    setPhase(b, 'redémarrage de l\'application');
+    setPhase(b, appRestartPhase);
     restart = await replays.waitForRestart(b, superseded, logOffset);
   }
   await b.pool.query('update code_change set ready_at = now() where id = $1', [changeId]);

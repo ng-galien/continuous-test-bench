@@ -225,6 +225,15 @@ export function resolveSourceMapPath(
  * Dernière directive `//# sourceMappingURL=...` d'un script JS, cherchée sur tout le texte : une carte en ligne
  * (tsx, esbuild) embarque le source d'origine et dépasse vite la fin du script.
  */
+/**
+ * Carte de sources en ligne (`data:…;base64,…`) décodée ; plusieurs paramètres peuvent précéder `;base64,`
+ * (`data:application/json;charset=utf-8;base64,…`, forme écrite par Vite). Null pour une autre adresse.
+ */
+export function inlineSourceMap(url: string): string | null {
+  const match = /^data:[^,]*;base64,(.+)$/i.exec(url);
+  return match ? Buffer.from(match[1]!, 'base64').toString('utf8') : null;
+}
+
 export function extractSourceMapUrl(scriptSource: string): string | null {
   let at = scriptSource.length;
   while (at > 0) {

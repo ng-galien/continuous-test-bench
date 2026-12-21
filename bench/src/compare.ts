@@ -4,7 +4,11 @@ import type { BinaryBody } from './hurl.ts';
 
 export type NetworkEntry = { method: string; path: string; origin?: string; status: number; type: string; durationMs: number; failure?: string };
 
-export type SettleTime = { networkMs: number; renderingMs: number; capped: boolean };
+/**
+ * Attente de stabilisation d'un pas. transientMs : attente de zones passagères vides (display.json transientSelectors),
+ * transientCapped quand son plafond a été atteint avec une notification encore affichée.
+ */
+export type SettleTime = { networkMs: number; renderingMs: number; capped: boolean; transientMs?: number; transientCapped?: boolean };
 
 export type Measures = {
   url: string;
@@ -16,6 +20,8 @@ export type Measures = {
   durationMs: number;
   /** Attente de stabilisation du pas, sommée sur ses attentes : calme du réseau, puis rendu ; capped quand un plafond a été atteint. */
   settle?: SettleTime;
+  /** Texte de chaque notification apparue pendant le pas dans une zone passagère déclarée, dans l'ordre d'apparition. */
+  transient?: string[];
   /** Échange d'un pas HTTP : les mesures de page restent vides. */
   http?: HttpExchange;
 };
@@ -420,6 +426,8 @@ export function compareStep(ref: Measures, obs: Measures, rules: Rules, refVars:
   compareLines('aria', ref.aria, obs.aria, rules, refVars, obsVars, out);
   compareLines('text', ref.text, obs.text, rules, refVars, obsVars, out);
   compareLines('console', ref.console, obs.console, rules, refVars, obsVars, out);
+  // Une référence enregistrée sans zone passagère déclarée n'a rien relevé : rien à comparer.
+  if (ref.transient) compareLines('transient', ref.transient, obs.transient ?? [], rules, refVars, obsVars, out);
   compareNetwork(ref.network, obs.network, rules, refVars, obsVars, out);
   budget('requests', ref.network.length, obs.network.length, rules.budgets.requests, out);
   budget('latencyMs', ref.durationMs, obs.durationMs, rules.budgets.latencyMs, out);

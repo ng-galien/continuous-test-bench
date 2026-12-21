@@ -2,16 +2,21 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import type http from 'node:http';
+import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 import { pgBin } from '../src/cluster.ts';
+import { saveStep } from '../src/common.ts';
+import type { Contract } from '../src/config.ts';
+import type { StepOptions } from '../src/driver.ts';
+import { HttpClient } from '../src/http.ts';
+import { parseHurl } from '../src/hurl.ts';
 import { listMigrations } from '../src/db.ts';
 import { startOtlpReceiver, type SpanRow } from '../src/otlp.ts';
 import { retentionPlan } from '../src/perf.ts';
-import { acceptTrackedSpans, isTrackedTrace, trackTrace } from '../src/step-trace.ts';
+import { acceptTrackedSpans, isTrackedTrace, settleTrace, trackTrace } from '../src/step-trace.ts';
 import { readRunTrace } from '../src/run-trace.ts';
 import { readStepTraces } from '../src/trace-read.ts';
 
@@ -23,6 +28,7 @@ let pool: pg.Pool;
 let receiver: http.Server;
 let otlpUrl = '';
 const received: SpanRow[][] = [];
+let receiverHook: () => void = () => {};
 
 const q = (sql: string, params: unknown[] = []) => pool.query(sql, params).then((r) => r.rows[0]);
 
@@ -33,7 +39,10 @@ before(async () => {
   execFileSync(path.join(bin, 'createdb'), ['-h', dir, '-p', String(port), '-U', 'bench', 'bench'], { stdio: 'ignore', env });
   pool = new pg.Pool({ host: dir, port, user: 'bench', database: 'bench', max: 4 });
   for (const m of listMigrations()) await pool.query(fs.readFileSync(m.file, 'utf8'));
-  receiver = startOtlpReceiver(pool, 0, (rows) => received.push(rows), '127.0.0.1', acceptTrackedSpans, isTrackedTrace);
+  receiver = startOtlpReceiver(pool, 0, (rows) => {
+    received.push(rows);
+    receiverHook();
+  }, '127.0.0.1', acceptTrackedSpans, isTrackedTrace);
   await new Promise<void>((resolve) => (receiver.listening ? resolve() : receiver.once('listening', () => resolve())));
   otlpUrl = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/v1/traces`;
 });
@@ -167,7 +176,7 @@ async function post(body: Buffer, contentType: string) {
   assert.equal(res.status, 200);
 }
 
-async function openCaptureWithStep(name: string, stepTrace: string): Promise<number> {
+async function openCaptureWithStep(name: string, stepTrace: string | null): Promise<{ runId: number; capture: number }> {
   const project = (await q("insert into project (name, dir, registered_at) values ($1, '/srv/p', now()) returning id", [name])).id;
   await q("insert into ruleset (hash, kind, content) values ('r1', 'rules', '{}') on conflict do nothing");
   const product = (await q("insert into product (name, label, repository, projection) values ($1, $1, '/srv/' || $1, 'bench') returning id", [name])).id;
@@ -175,15 +184,18 @@ async function openCaptureWithStep(name: string, stepTrace: string): Promise<num
   const unit = (await q("insert into product_unit (product_id, name, label, ci, position) values ($1, $2, $2, true, 0) returning id", [product, name])).id;
   const journey = (await q(`insert into journey (name, title, definition, project_id, unit_id) values ($1, $1, '{"actions": []}', $2, $3) returning id`, [name, project, unit])).id;
   const capture = (await q(`insert into capture (journey_id, journey_name, origin, rules_hash, project_id) values ($1, $2, 'run', 'r1', $3) returning id`, [journey, name, project])).id;
-  await q(
-    `insert into capture_step (capture_id, ordinal, action, outcome, measures, coverage, trace_id, started_at, duration_ms)
-     values ($1, 1, '{"click": "Recalculer"}', 'done', '{}', '{}', $2, now(), 5)`,
-    [capture, stepTrace],
-  );
+  if (stepTrace) {
+    await q(
+      `insert into capture_step (capture_id, ordinal, action, outcome, measures, coverage, trace_id, started_at, duration_ms)
+       values ($1, 1, '{"click": "Recalculer"}', 'done', '{}', '{}', $2, now(), 5)`,
+      [capture, stepTrace],
+    );
+  }
   const proposal = (await q("insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition, status, project_id, unit_id) values ($1, 'reference', $2, 'a', 'r', '{}', 'validated', $3, $4) returning id", [name, capture, project, unit])).id;
   const validation = (await q("insert into validation (proposal_id, decision, validated_by, reason) values ($1, 'validated', 'b', 'ok') returning id", [proposal])).id;
   const reference = (await q('insert into reference (journey_id, capture_id, proposal_id, validation_id, selection_capture_id, project_id) values ($1, $2, $3, $4, $2, $5) returning id', [journey, capture, proposal, validation, project])).id;
-  return (await q("insert into run (journey_id, reference_id, capture_id, trigger, project_id) values ($1, $2, $3, 'agent', $4) returning id", [journey, reference, capture, project])).id as number;
+  const runId = (await q("insert into run (journey_id, reference_id, capture_id, trigger, project_id) values ($1, $2, $3, 'agent', $4) returning id", [journey, reference, capture, project])).id as number;
+  return { runId, capture };
 }
 
 for (const [format, contentType, encode] of [
@@ -200,7 +212,7 @@ for (const [format, contentType, encode] of [
       childId: `${seed}5`.repeat(8),
     };
     const stranger = `${seed}6`.repeat(16);
-    const runId = await openCaptureWithStep(`trace-${format}`, a.stepTrace);
+    const { runId } = await openCaptureWithStep(`trace-${format}`, a.stepTrace);
     assert.equal(isTrackedTrace(a.traceId), false);
 
     await post(encode({ ...a, traceId: stranger, stepTrace: `${seed}7`.repeat(16) }), contentType);
@@ -246,3 +258,67 @@ for (const [format, contentType, encode] of [
     assert.equal(plan.spans.purged, 0, 'les spans liés à la trace d\'un pas gardé ne sont pas purgés');
   });
 }
+
+test('spans tardifs : un service qui émet 2 s après sa réponse, dans la même trace puis dans une trace liée, est rangé sous son pas après la réponse', async () => {
+  const late: { traceId: string; spanId: string }[] = [];
+  let lateTrace = '';
+  const arrived = new Promise<void>((resolve) => {
+    const seen = () => {
+      const ids = new Set(received.flat().map((r) => r.span_id));
+      if (late.length === 2 && late.every((l) => ids.has(l.spanId))) resolve();
+    };
+    receiverHook = seen;
+  });
+  const post = (spans: object[]) =>
+    fetch(otlpUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ resourceSpans: [{ resource: { attributes: [{ key: 'service.name', value: { stringValue: 'budget-api' } }] }, scopeSpans: [{ spans }] }] }),
+    });
+  const nowNs = () => String(BigInt(Date.now()) * 1_000_000n);
+  const service = http.createServer((req, res) => {
+    const [, traceId, parent] = String(req.headers.traceparent ?? '').split('-');
+    const start = nowNs();
+    res.setHeader('content-type', 'application/json');
+    res.end('{"ok":true}');
+    void post([{ traceId, spanId: 'c0c0c0c0c0c0c0c0', parentSpanId: parent, name: 'POST /budget/recalculate', kind: 2, startTimeUnixNano: start, endTimeUnixNano: nowNs(), status: { code: 1 } }]);
+    // Le service d'essai émet ses spans tardifs 2 s après sa réponse.
+    setTimeout(() => {
+      lateTrace = 'e1'.repeat(16);
+      late.push({ traceId, spanId: 'd1d1d1d1d1d1d1d1' }, { traceId: lateTrace, spanId: 'd2d2d2d2d2d2d2d2' });
+      const t = nowNs();
+      void post([
+        { traceId, spanId: 'd1d1d1d1d1d1d1d1', parentSpanId: 'c0c0c0c0c0c0c0c0', name: 'audit.flush', kind: 1, startTimeUnixNano: t, endTimeUnixNano: t, status: { code: 1 } },
+        { traceId: lateTrace, spanId: 'd2d2d2d2d2d2d2d2', name: 'process budget.notify', kind: 5, startTimeUnixNano: t, endTimeUnixNano: t, links: [{ traceId, spanId: 'c0c0c0c0c0c0c0c0' }], status: { code: 2, message: 'destinataire absent' } },
+      ]);
+    }, 2000);
+  });
+  await new Promise<void>((resolve) => service.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
+  try {
+    const [action] = parseHurl(`# Recalculer\nPOST ${origin}/api/budget/recalculate\nHTTP 200\n`, origin);
+    const t0 = performance.now();
+    const step = await new HttpClient().step({ action, contract: { baseUrl: origin, sources: [] } as unknown as Contract, pool, server: { hold: async () => {}, release: async () => [] } as unknown as StepOptions['server'], variables: {} });
+    assert.ok(performance.now() - t0 < 1500, `le pas n'attend pas les spans tardifs : ${Math.round(performance.now() - t0)} ms`);
+    const { runId, capture } = await openCaptureWithStep('trace-late', null);
+    await saveStep(pool, capture, 1, step, []);
+    await arrived;
+
+    const trace = await readRunTrace(pool, runId);
+    const s = trace!.steps[0];
+    assert.equal(s.traceId, step.traceId);
+    assert.ok(JSON.stringify(s.tree).includes('c0c0c0c0c0c0c0c0'), 'le span serveur de la réponse est dans l\'arbre du pas');
+    assert.deepEqual(s.after.map((n) => n.spanId).sort(), ['d1d1d1d1d1d1d1d1', 'd2d2d2d2d2d2d2d2']);
+    for (const n of s.after) assert.ok((n.afterMs ?? 0) >= 1900, `${n.name} : ${n.afterMs} ms après la réponse`);
+    const linked = s.after.find((n) => n.spanId === 'd2d2d2d2d2d2d2d2');
+    assert.equal(linked?.linked, true);
+    assert.equal(linked?.error?.message, 'destinataire absent');
+
+    settleTrace(step.traceId!, 0);
+    settleTrace(lateTrace, 0);
+    await post([{ traceId: step.traceId, spanId: 'f0f0f0f0f0f0f0f0', name: 'trop tard', kind: 1, startTimeUnixNano: nowNs(), endTimeUnixNano: nowNs() }]);
+    assert.equal((await q('select count(*)::int as n from span where span_id = $1', ['f0f0f0f0f0f0f0f0'])).n, 0, 'après traces.lateMs, la trace n\'est plus reçue');
+  } finally {
+    service.close();
+  }
+});

@@ -48,6 +48,11 @@ export const displayShape = z
     thresholds: z.boolean().optional(),
     keyAttribute: z.string().optional(),
     ignoreSelectors: z.array(z.string().min(1)).optional(),
+    transientSelectors: z
+      .array(z.string().min(1))
+      .optional()
+      .meta({ description: 'Zones passagères (notifications qui se retirent seules) : texte relevé et comparé, zone hors de l’arbre comparé, attendue vide avant la mesure.' }),
+    transientWaitMs: z.number().int().min(0).max(60000).optional().meta({ description: 'Attente au plus de zones passagères vides ; défaut 5000.' }),
     stateLabelSelector: z.string().optional(),
     fieldSelector: z.string().optional(),
     horizontalScrollSelector: z.string().optional(),

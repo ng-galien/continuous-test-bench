@@ -1,13 +1,13 @@
 import type pg from 'pg';
 import type { Browser, BrowserContext, CDPSession, Frame, Page, Request, Response, WebSocketRoute } from 'playwright';
-import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserScreenWaitMs, headlessSessions, traceLateMs, type Contract } from './config.ts';
-import type { Measures, NetworkEntry, SettleTime } from './compare.ts';
+import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserScreenWaitMs, headlessSessions, traceLateMs, loadDisplay, type Contract, type Rules } from './config.ts';
+import { mask, type Measures, type NetworkEntry, type SettleTime } from './compare.ts';
 import type { V8Script } from './coverage.ts';
 import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspector.ts';
 import type { Runner, StepOptions, StepResult } from './driver.ts';
 import { insertSpans, type SpanRow } from './otlp.ts';
 import { urlToSource } from './sources.ts';
-import { extractSourceMapUrl } from './sourcemap.ts';
+import { extractSourceMapUrl, inlineSourceMap } from './sourcemap.ts';
 import {
   defaultSpanWaitMs,
   hasRemoteCoverageCollector,
@@ -152,6 +152,101 @@ const renderingWaitMs = 2000;
 const wsReplyMs = 2000;
 /** Attente bornée, à la clôture d'un pas, des requêtes encore en vol. */
 const inflightAtCloseMs = 10000;
+/** Attente au plus de zones passagères vides (display.json transientWaitMs). */
+export const transientWaitDefaultMs = 5000;
+
+type TransientWindow = { __ctbTransient?: { selectors: string[] }; __ctbTransientSeen?: (text: string) => void };
+
+/**
+ * Posé dans chaque document de la page du parcours : relève, dès son apparition, le texte de chaque notification d'une
+ * zone passagère (enfant de la zone, ou la zone elle-même sans enfant), sans les sous-arbres aria-hidden ; un texte qui
+ * change est relevé de nouveau.
+ */
+function recordTransient(selectors: string[]): void {
+  const w = window as unknown as TransientWindow;
+  if (w.__ctbTransient) {
+    w.__ctbTransient.selectors = selectors;
+    return;
+  }
+  const state = { selectors };
+  w.__ctbTransient = state;
+  const last = new WeakMap<Element, string>();
+  const textOf = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
+    if (!(node instanceof Element) || node.getAttribute('aria-hidden') === 'true' || node.hasAttribute('hidden')) return '';
+    let out = '';
+    for (const child of Array.from(node.childNodes)) out += ` ${textOf(child)}`;
+    return out;
+  };
+  const scan = () => {
+    for (const selector of state.selectors) {
+      let zones: Element[] = [];
+      try {
+        zones = Array.from(document.querySelectorAll(selector));
+      } catch {
+        continue;
+      }
+      for (const zone of zones) {
+        for (const unit of zone.children.length ? Array.from(zone.children) : [zone]) {
+          const text = textOf(unit).replace(/\s+/g, ' ').trim();
+          if (text && last.get(unit) !== text) {
+            last.set(unit, text);
+            w.__ctbTransientSeen?.(text);
+          }
+        }
+      }
+    }
+  };
+  const start = () => {
+    new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    scan();
+  };
+  if (document.documentElement) start();
+  else document.addEventListener('readystatechange', start, { once: true });
+}
+
+/** Zones passagères vides : aucune présente, ou sans enfant ni texte. */
+function transientEmpty(selectors: string[]): boolean {
+  for (const selector of selectors) {
+    let zones: Element[] = [];
+    try {
+      zones = Array.from(document.querySelectorAll(selector));
+    } catch {
+      continue;
+    }
+    if (zones.some((zone) => zone.children.length > 0 || (zone.textContent ?? '').trim() !== '')) return false;
+  }
+  return true;
+}
+
+/** Retire les zones passagères de l'arbre d'accessibilité le temps d'un relevé et rend leurs lignes de texte ; showTransient les rend telles qu'elles étaient. */
+function hideTransient(selectors: string[]): string[] {
+  const lines: string[] = [];
+  for (const selector of selectors) {
+    let zones: HTMLElement[] = [];
+    try {
+      zones = Array.from(document.querySelectorAll<HTMLElement>(selector));
+    } catch {
+      continue;
+    }
+    for (const zone of zones) {
+      lines.push(...zone.innerText.split('\n').map((l) => l.trim()).filter(Boolean));
+      if (zone.hasAttribute('data-ctb-transient')) continue;
+      zone.setAttribute('data-ctb-transient', zone.getAttribute('aria-hidden') ?? 'ctb-absent');
+      zone.setAttribute('aria-hidden', 'true');
+    }
+  }
+  return lines;
+}
+
+function showTransient(): void {
+  for (const zone of Array.from(document.querySelectorAll('[data-ctb-transient]'))) {
+    const was = zone.getAttribute('data-ctb-transient');
+    if (was === 'ctb-absent' || was === null) zone.removeAttribute('aria-hidden');
+    else zone.setAttribute('aria-hidden', was);
+    zone.removeAttribute('data-ctb-transient');
+  }
+}
 
 /** Détenteur de la fenêtre du serveur pour une page : un pas, ou la page hors de ses pas. */
 type Holder = { traceId: string | null; spanId: string | null; keep: boolean; scripts: ScriptWithSource[]; missed?: string };
@@ -420,7 +515,8 @@ export async function browserLogin(browser: Browser, baseUrl: string, actions: B
  * Sans cache de compilation, un script rechargé dans le même onglet (goto suivant) est recompilé : V8 en rend les blocs.
  * Avec le cache, ses fonctions déjà compilées ne sont connues que par leur appel jusqu'à la fin de la session.
  */
-export const measuredChromiumArgs = ['--js-flags=--no-compilation-cache'];
+/** Ni cache de compilation de V8 ni cache de code de Chromium : un script chargé depuis l'un d'eux perd le détail de ses blocs. */
+export const measuredChromiumArgs = ['--js-flags=--no-compilation-cache', '--v8-cache-options=none'];
 
 /** Navigateurs du banc : un sans fenêtre pour les rejeux, un visible pour les sessions ; lancés au premier usage. */
 export class Browsers {
@@ -512,6 +608,12 @@ export class Tab implements Runner {
   private mirror: Mirror | null = null;
 
   private requests: AppRequests;
+  /** Zones passagères du projet (display.json) : sélecteurs, attente au plus, fichier lu, sélecteurs posés dans la page. */
+  private transient = { selectors: [] as string[], waitMs: transientWaitDefaultMs, from: null as string | null, installed: '' };
+  /** Textes des notifications apparues depuis le début du pas en cours. */
+  private transientSeen: string[] = [];
+  /** Normalise un arbre avant la comparaison d'avant et d'après la mesure d'affichage : règles volatiles du projet. */
+  private sameAria: (lines: string[]) => string[] = (lines) => lines;
 
   private constructor(context: BrowserContext, page: Page, cdp: CDPSession) {
     this.context = context;
@@ -599,15 +701,41 @@ export class Tab implements Runner {
     return tab;
   }
 
-  /** Collecte V8 d'une session : scripts analysés (cartes de sources) et couverture précise. */
+  /**
+   * Collecte V8 d'une session : scripts analysés (cartes de sources) et couverture précise. La couverture d'un document
+   * qui part (navigation, rechargement) est relevée pendant son beforeunload, où le document est arrêté sur un point
+   * d'arrêt d'événement : une fois la navigation commencée, Chromium ne transmet plus de commande au document sortant.
+   */
   private async collect(cdp: CDPSession, key: string): Promise<void> {
     cdp.on('Debugger.scriptParsed', (e: { scriptId?: string; sourceMapURL?: string }) => {
       if (e.scriptId && e.sourceMapURL) this.sourceMapUrls.set(key + e.scriptId, e.sourceMapURL);
     });
+    cdp.on('Debugger.paused', (e: { reason: string; data?: { eventName?: string } }) => {
+      if (e.reason !== 'EventListener' || e.data?.eventName !== 'listener:beforeunload') return;
+      this.departing = this.departing.then(async () => {
+        try {
+          const contract = this.coverageContract;
+          if (contract) this.departed.push(...(await this.takeSessionCoverage(contract, cdp, key)));
+        } finally {
+          await cdp.send('Debugger.resume').catch(() => {});
+        }
+      });
+    });
     await cdp.send('Debugger.enable');
     await cdp.send('Profiler.enable');
     await cdp.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+    const listener = "addEventListener('beforeunload', () => {})";
+    await cdp.send('Page.enable').catch(() => {});
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: listener }).catch(() => {});
+    await cdp.send('Runtime.evaluate', { expression: listener }).catch(() => {});
+    await cdp.send('DOMDebugger.setEventListenerBreakpoint', { eventName: 'beforeunload' }).catch(() => {});
   }
+
+  /** Contrat du pas en cours : la couverture d'un document qui part n'est relevée que pendant un pas. */
+  private coverageContract: Contract | null = null;
+  /** Couverture des documents partis pendant le pas, ajoutée à celle relevée à sa fin. */
+  private departed: (V8Script & { source?: string; sourceMap?: string })[] = [];
+  private departing: Promise<void> = Promise.resolve();
 
   /** Iframes que Chromium exécute dans un autre processus : leur propre session V8, rattachée à chaque navigation. */
   frameSessions = new Map<Frame, { cdp: CDPSession; targetId: string; key: string }>();
@@ -767,8 +895,59 @@ export class Tab implements Runner {
     }
   }
 
-  private aria(page: Page): Promise<string[]> {
-    return frameAria(page.mainFrame(), 3000).catch(() => []);
+  /** Arbre d'accessibilité de la page, zones passagères exclues. */
+  private async aria(page: Page): Promise<string[]> {
+    return (await this.withoutTransient(page, () => frameAria(page.mainFrame(), 3000).catch(() => []))).value;
+  }
+
+  /** Relevé fait zones passagères retirées de l'arbre ; rend aussi les lignes de texte de ces zones. */
+  private async withoutTransient<T>(page: Page, read: () => Promise<T>): Promise<{ value: T; transientLines: string[] }> {
+    const selectors = this.transient.selectors;
+    if (!selectors.length) return { value: await read(), transientLines: [] };
+    const transientLines = await page.evaluate(hideTransient, selectors).catch(() => []);
+    try {
+      return { value: await read(), transientLines };
+    } finally {
+      await page.evaluate(showTransient).catch(() => {});
+    }
+  }
+
+  /** Lit les zones passagères de display.json une fois par fichier et pose leur relevé dans la page du parcours. */
+  private async useTransient(contract: Contract): Promise<void> {
+    const from = contract.display ?? '';
+    if (this.transient.from !== from) {
+      this.transient.from = from;
+      let display: ReturnType<typeof loadDisplay> = null;
+      try {
+        display = loadDisplay(contract);
+      } catch {
+        display = null;
+      }
+      this.transient.selectors = display?.transientSelectors ?? [];
+      this.transient.waitMs = display?.transientWaitMs ?? transientWaitDefaultMs;
+    }
+    const key = JSON.stringify(this.transient.selectors);
+    if (!this.transient.selectors.length || this.transient.installed === key) return;
+    if (!this.transient.installed) {
+      await this.context.exposeBinding('__ctbTransientSeen', (source: { page: Page | null }, text: string) => {
+        if (source.page === this.page && typeof text === 'string') this.transientSeen.push(text);
+      });
+    }
+    this.transient.installed = key;
+    await this.context.addInitScript(recordTransient, this.transient.selectors);
+    await this.page.evaluate(recordTransient, this.transient.selectors).catch(() => {});
+  }
+
+  /** Attend, au plus l'attente déclarée, que les zones passagères de la page soient vides ; null sans zone déclarée. */
+  private async transientGone(page: Page): Promise<{ ms: number; capped: boolean } | null> {
+    const selectors = this.transient.selectors;
+    if (!selectors.length) return null;
+    const started = Date.now();
+    const capped = await page
+      .waitForFunction(transientEmpty, selectors, { timeout: Math.max(1, this.transient.waitMs), polling: 50 })
+      .then(() => false)
+      .catch(() => true);
+    return { ms: Date.now() - started, capped };
   }
 
   /** Arbre de la page au plus tard après `waitMs`, dès qu'il égale `target`. */
@@ -776,7 +955,7 @@ export class Tab implements Runner {
     const deadline = Date.now() + waitMs;
     for (;;) {
       const aria = await this.aria(page);
-      if (!ariaDifference(target, aria, '', '') || Date.now() >= deadline) return aria;
+      if (!ariaDifference(this.sameAria(target), this.sameAria(aria), '', '') || Date.now() >= deadline) return aria;
       await sleep(100);
     }
   }
@@ -808,7 +987,8 @@ export class Tab implements Runner {
         this.pushFrames(mirror);
         await this.settleMirror(mirror);
       }
-      const difference = failure || ariaDifference(target, await this.converge(mirror.page, target, 3000), 'page du parcours seulement', 'page de mesure seulement');
+      const difference =
+        failure || ariaDifference(this.sameAria(target), this.sameAria(await this.converge(mirror.page, target, 3000)), 'page du parcours seulement', 'page de mesure seulement');
       if (!difference) return '';
       await this.closeMirror();
       if (fresh) return difference;
@@ -891,15 +1071,7 @@ export class Tab implements Runner {
   private sourceMapBodies = new Map<string, string | null>();
 
   private async fetchSourceMap(scriptUrl: string, rawMapUrl: string): Promise<string | null> {
-    if (rawMapUrl.startsWith('data:')) {
-      const match = /^data:[^,]*;base64,(.+)$/i.exec(rawMapUrl);
-      if (!match) return null;
-      try {
-        return Buffer.from(match[1]!, 'base64').toString('utf8');
-      } catch {
-        return null;
-      }
-    }
+    if (rawMapUrl.startsWith('data:')) return inlineSourceMap(rawMapUrl);
     let resolvedUrl: string;
     try {
       resolvedUrl = new URL(rawMapUrl, scriptUrl).href;
@@ -930,7 +1102,8 @@ export class Tab implements Runner {
   }
 
   async takeBrowserCoverage(contract: Contract): Promise<(V8Script & { source?: string; sourceMap?: string })[]> {
-    const all: (V8Script & { source?: string; sourceMap?: string })[] = [];
+    await this.departing;
+    const all: (V8Script & { source?: string; sourceMap?: string })[] = this.departed.splice(0);
     for (const { cdp, key } of this.v8Sessions()) all.push(...(await this.takeSessionCoverage(contract, cdp, key)));
     return all;
   }
@@ -981,7 +1154,16 @@ export class Tab implements Runner {
    * à part (`measure: "apart"`, ou après une mesure qui a changé la page du parcours) dans la page de mesure, amenée à
    * l'état du parcours. Dans tous les cas l'arbre d'accessibilité de la page du parcours doit être celui d'avant la mesure.
    */
-  async display(config: DisplayConfig): Promise<DisplayResult> {
+  async display(config: DisplayConfig, rules?: Rules): Promise<DisplayResult> {
+    this.sameAria = rules ? (lines) => lines.map((line) => mask(line, 'aria', rules, {}).masked) : (lines) => lines;
+    const zones = config.transientSelectors ?? [];
+    if (zones.length) {
+      this.transient.selectors = zones;
+      this.transient.waitMs = config.transientWaitMs ?? transientWaitDefaultMs;
+      // Une notification apparue pendant la mesure n'est pas un défaut de la page mesurée.
+      config = { ...config, ignoreSelectors: [...(config.ignoreSelectors ?? []), ...zones] };
+    }
+    await this.transientGone(this.page);
     const before = await this.aria(this.page);
     const width = this.page.viewportSize()?.width ?? 1100;
     const defect = (result: DisplayResult, title: string, value: string, expected: string) => {
@@ -997,6 +1179,7 @@ export class Tab implements Runner {
         result = defect({ widths: [], findings: [], images: [], durationMs: Math.round(performance.now() - t0) }, 'Page de mesure différente de la page du parcours', difference, 'la page de mesure à l’état de la page du parcours');
       } else {
         const mirror = this.mirror!;
+        await this.transientGone(mirror.page);
         mirror.state.measuring = true;
         try {
           result = await measureDisplay(this.surface(mirror.page, mirror.cdp), config);
@@ -1004,13 +1187,13 @@ export class Tab implements Runner {
           mirror.state.measuring = false;
         }
         // Une page de mesure que la mesure a changée est reconstruite à la prochaine mesure.
-        if (ariaDifference(before, await this.converge(mirror.page, before, 1000), '', '')) await this.closeMirror();
+        if (ariaDifference(this.sameAria(before), this.sameAria(await this.converge(mirror.page, before, 1000)), '', '')) await this.closeMirror();
         result.durationMs = Math.round(performance.now() - t0);
       }
     } else {
       result = await measureDisplay(this.surface(), config);
     }
-    const changed = ariaDifference(before, await this.converge(this.page, before, 1000), 'disparu', 'apparu');
+    const changed = ariaDifference(this.sameAria(before), this.sameAria(await this.converge(this.page, before, 1000)), 'disparu', 'apparu');
     if (changed) {
       this.apart = true;
       defect(
@@ -1126,11 +1309,16 @@ export class Tab implements Runner {
 
   async measure(): Promise<Omit<Measures, 'network' | 'console' | 'durationMs'>> {
     const page = this.page;
-    const aria = await frameAria(page.mainFrame(), 3000).catch(() => []);
+    const { value: aria, transientLines } = await this.withoutTransient(page, () => frameAria(page.mainFrame(), 3000).catch(() => []));
     const text = (await page.locator('body').innerText({ timeout: 3000 }).catch(() => ''))
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
+    // Le texte des zones passagères est relevé à part (measures.transient), une fois par notification.
+    for (const line of transientLines) {
+      const at = text.indexOf(line);
+      if (at >= 0) text.splice(at, 1);
+    }
     const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight).catch(() => 0);
     return { url: page.url(), aria, text, pageHeight };
   }
@@ -1142,7 +1330,12 @@ export class Tab implements Runner {
     const traceId = trackTrace(hex(16));
     onTrace?.(traceId);
     const actionSpanId = hex(8);
+    await this.useTransient(contract);
+    this.transientSeen = [];
+    await this.departing;
     for (const { cdp } of this.v8Sessions()) await cdp.send('Profiler.takePreciseCoverage').catch(() => null);
+    this.departed = [];
+    this.coverageContract = contract;
     const holder = this.requests.begin(traceId, actionSpanId);
     this.lastActivity = Date.now();
     // Une requête restée en vol à la clôture du pas précédent est rangée au pas où elle se termine.
@@ -1195,7 +1388,20 @@ export class Tab implements Runner {
     }
     const warnings = received < expectedServer ? [`traces serveur : ${received} reçue(s) sur ${expectedServer} requête(s) vers l'application après ${spanWaitMs} ms`] : [];
     const baseMeasure = lastMeasure && lastMeasure.url === this.page.url() ? lastMeasure : await this.measure();
-    const measures: Measures = { ...baseMeasure, network, console: [...this.consoleErrors], durationMs, settle: { ...this.settleTime } };
+    // Une notification encore affichée disparaîtrait pendant la mesure d'affichage ou entre deux pas : le pas attend qu'elle parte.
+    const gone = await this.transientGone(this.page);
+    if (gone) {
+      this.settleTime.transientMs = gone.ms;
+      if (gone.capped) this.settleTime.transientCapped = true;
+    }
+    const measures: Measures = {
+      ...baseMeasure,
+      network,
+      console: [...this.consoleErrors],
+      durationMs,
+      settle: { ...this.settleTime },
+      ...(gone ? { transient: [...this.transientSeen] } : {}),
+    };
     const browserScripts = await this.takeBrowserCoverage(contract);
     const localCoverage = await mapCoverage(pool, contract, [...browserScripts, ...serverScripts]);
     const remoteCoverage = await resolveRemoteCoverage(pool, contract, takeRemoteCoverage(traceId));

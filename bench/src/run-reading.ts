@@ -54,7 +54,7 @@ export async function runReading(db: Pick<ApiDb, 'pool' | 'rulesOf'>, id: number
       outcome: s.outcome === 'failed' ? 'failed' : 'done',
       ...(s.error ? { error: s.error } : {}),
       durationMs: s.duration_ms,
-      ...(s.settle && (s.settle.capped || s.settle.networkMs + s.settle.renderingMs >= settleShownMs) ? { settle: s.settle } : {}),
+      ...(s.settle && (s.settle.capped || s.settle.transientCapped || s.settle.networkMs + s.settle.renderingMs + (s.settle.transientMs ?? 0) >= settleShownMs) ? { settle: s.settle } : {}),
       ...(s.url ? { url: s.url } : {}),
       deviations: deviationsAt.get(s.ordinal) ?? 0,
       displayDefects: own.length,
@@ -127,7 +127,10 @@ export function runText(r: RunReading): string[] {
     ].filter(Boolean);
     lines.push(`  ${String(s.step).padStart(2)}. ${label[s.outcome].padEnd(8)} ${s.action}${extra.length ? ` · ${extra.join(' · ')}` : ''}`);
     if (s.error) lines.push(`        ${s.error}`);
-    if (s.settle) lines.push(`        attente de stabilisation : réseau ${s.settle.networkMs} ms, rendu ${s.settle.renderingMs} ms${s.settle.capped ? ', plafond atteint' : ''}`);
+    if (s.settle) {
+      const transient = s.settle.transientMs !== undefined ? `, notifications passagères ${s.settle.transientMs} ms${s.settle.transientCapped ? ' (plafond atteint, notification encore affichée)' : ''}` : '';
+      lines.push(`        attente de stabilisation : réseau ${s.settle.networkMs} ms, rendu ${s.settle.renderingMs} ms${s.settle.capped ? ', plafond atteint' : ''}${transient}`);
+    }
     if (s.displayError) lines.push(`        mesure d'affichage incomplète : ${s.displayError}`);
   }
   if (r.failure) {

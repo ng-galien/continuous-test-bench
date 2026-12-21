@@ -1,4 +1,4 @@
-import { classifyContent, lateJoinNote, loadedAt, type ServerLoaded, type StepCoverage } from './coverage.ts';
+import { classifyContent, loadedAt, type ServerLoaded, type StepCoverage } from './coverage.ts';
 import { all, one, readOnlyQuery } from './db.ts';
 import { functionIndex, innermostFunction, sourceDirOf, unchangedLineMap } from './sources.ts';
 import { BenchError, isScript, servedPath } from './common.ts';
@@ -162,21 +162,23 @@ export async function coverage(b: Reading) {
     return r ? [[f.file, r] as const] : [];
   }));
   const pending = await pendingCoverage(b, new Map(map.files.map((f) => [f.file, f.byStep])));
-  const counted = map.files.filter((f) => !reasons.has(f.file));
+  // Fichier mesuré sans détail de blocs : ses lignes non attestées seraient fausses ; lui seul est sans taux, hors des parts.
+  const sides = new Map(map.files.map((f) => [f.file, f.side]));
+  const withoutDetail = map.withoutDetail.map((w) => ({ ...w, side: sides.get(w.file) ?? 'browser', repair: withoutDetailRepair(sides.get(w.file) ?? 'browser', w.journey, b.contract.name) }));
+  const undetailed = new Map(withoutDetail.map((w) => [w.file, w]));
+  const counted = map.files.filter((f) => !reasons.has(f.file) && !undetailed.has(f.file));
   const sum = (k: 'lines' | 'byStep' | 'startupOnly' | 'notAttested') => counted.reduce((n, f) => n + f[k], 0);
-  const undetailed = map.withoutDetail.length > 0;
   const notAttributed = unattributedSummary(unattributed, [...reasons.keys()]);
   const bySide = (side: string) => {
     const fs = counted.filter((f) => f.side === side);
     const lines = fs.reduce((n, f) => n + f.lines, 0);
-    return { files: fs.length, lines, byStep: fs.reduce((n, f) => n + f.byStep, 0), exercisedShare: undetailed ? null : share(fs.reduce((n, f) => n + f.byStep + f.startupOnly, 0), lines) };
+    return { files: fs.length, lines, byStep: fs.reduce((n, f) => n + f.byStep, 0), exercisedShare: share(fs.reduce((n, f) => n + f.byStep + f.startupOnly, 0), lines) };
   };
   const head = {
-    // Mesure sans détail : la part serait fausse ; elle n'est pas donnée tant que l'application n'a pas redémarré.
-    ...(undetailed ? { measure: `${lateJoinNote} : ${map.withoutDetail.length} fichier(s) mesurés sans détail de blocs par une capture de référence`, withoutDetail: map.withoutDetail } : {}),
+    ...(withoutDetail.length ? { measure: `${withoutDetail.length} fichier(s) sans taux, mesurés sans détail de blocs par une capture de référence ; les autres parts les excluent`, withoutDetail } : {}),
     ...(notAttributed ? { notAttributed } : {}),
-    exercisedShare: undetailed ? null : share(sum('byStep') + sum('startupOnly'), sum('lines')),
-    byStepShare: undetailed ? null : share(sum('byStep'), sum('lines')),
+    exercisedShare: share(sum('byStep') + sum('startupOnly'), sum('lines')),
+    byStepShare: share(sum('byStep'), sum('lines')),
     server: bySide('server'),
     browser: bySide('browser'),
     lines: sum('lines'),
@@ -186,7 +188,11 @@ export async function coverage(b: Reading) {
   };
   return {
     ...head,
-    files: map.files.map(({ file, side, lines, exercised, byStep, startupOnly, notAttested }) => ({ file, side, lines, exercised, byStep, startupOnly, notAttested, ...(reasons.has(file) ? { notAttributed: reasons.get(file) } : {}) })),
+    files: map.files.map(({ file, side, lines, exercised, byStep, startupOnly, notAttested }) => ({
+      file, side, lines, exercised, byStep, startupOnly, notAttested,
+      ...(reasons.has(file) ? { notAttributed: reasons.get(file) } : {}),
+      ...(undetailed.has(file) ? { withoutDetail: `mesuré sans détail de blocs par la capture ${undetailed.get(file)!.capture} (${undetailed.get(file)!.journey}) ; ${undetailed.get(file)!.repair}` } : {}),
+    })),
     otherFiles: map.otherFiles,
     journeys: map.journeys,
     lastUncovered: map.lastUncovered,
@@ -198,7 +204,7 @@ export async function coverage(b: Reading) {
 /** Couverture résumée : taux global, par côté, par dossier, et les fichiers aux plus nombreuses lignes sans exécution attestée. */
 export async function coverageDigest(b: Reading) {
   const { files, otherFiles, journeys, lastUncovered, pendingProposals, note, ...head } = await coverage(b);
-  return { ...head, ...coverageSummary(files.filter((f) => !f.notAttributed)) };
+  return { ...head, ...coverageSummary(files.filter((f) => !f.notAttributed && !f.withoutDetail)) };
 }
 
 /** Pas d'une capture de sélection tels que la couverture les lit : couverture des pas (ordinal > 0) et chemins réseau chargés. */
@@ -263,7 +269,7 @@ export async function projectSelections(pool: Reading['pool'], projectId: number
   });
   return {
     key: relevant.map((r) => r.capture).sort((x, y) => x - y).join(','),
-    refs: relevant.flatMap((r) => captures.get(r.capture)!.steps.map((coverage) => ({ name: r.name, coverage }))),
+    refs: relevant.flatMap((r) => captures.get(r.capture)!.steps.map((coverage) => ({ name: r.name, capture: r.capture, coverage }))),
     loadedBy: relevant.filter((r) => r.project_id === projectId).flatMap((r) => captures.get(r.capture)!.network.map((path) => ({ name: r.name, path }))),
   };
 }
@@ -285,11 +291,11 @@ export async function coverageMap(b: Reading) {
   };
   const linesByFile = new Map<string, Set<number>>();
   const heads = new Map(list.map((f) => [f.path, f.version]));
-  const undetailed = new Set<string>();
+  const undetailed = new Map<string, { journey: string; capture: number }>();
   for (const r of refs) {
     perJourney[r.name] ||= {};
     for (const [file, c] of Object.entries(r.coverage)) {
-      if (c.functions.some((f) => f.coarse)) undetailed.add(file);
+      if (c.functions.some((f) => f.coarse) && !undetailed.has(file)) undetailed.set(file, { journey: r.name, capture: r.capture });
       perJourney[r.name][file] = [...new Set([...(perJourney[r.name][file] || []), ...c.functions.map((f) => f.name)])];
       const head = heads.get(file);
       if (!head) continue;
@@ -362,8 +368,15 @@ export async function coverageMap(b: Reading) {
     journeys: perJourney,
     lastUncovered: (last?.body?.uncovered || []) as { file: string; function: string; lines: number[] }[],
     /** Fichiers dont une capture de sélection n'a que l'appel de fonctions, sans leurs blocs : lignes non attestées à tort. */
-    withoutDetail: [...undetailed].filter((f) => heads.has(f)).sort(),
+    withoutDetail: [...undetailed].filter(([f]) => heads.has(f)).sort(([a], [b]) => a.localeCompare(b)).map(([file, by]) => ({ file, ...by })),
   };
+}
+
+/** Réparation d'une mesure sans détail : côté serveur, relancer l'application (inspecteur joint dès le départ) puis rejouer ; côté navigateur, rejouer. */
+export function withoutDetailRepair(side: string, journey: string, project: string): string {
+  return side === 'server'
+    ? `réparation : ctb app restart ${project}, puis ctb replay ${journey} (un rejeu propre mesuré en détail remplace la capture)`
+    : `réparation : ctb replay ${journey} (un rejeu propre mesuré en détail remplace la capture)`;
 }
 
 const share = (n: number, total: number) => (total ? Math.round((n / total) * 1000) / 10 : 0);

@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import type { Contract } from './config.ts';
+import type { Contract, Rules } from './config.ts';
 import type { Measures } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import type { ServerCoverage } from './inspector.ts';
@@ -53,8 +53,11 @@ export type StepOptions = {
 export interface Runner {
   readonly kind: DriverKind;
   step(options: StepOptions): Promise<StepResult>;
-  /** Mesure l'affichage de la page pilotée ; absent pour un pilote sans page. */
-  display?(config: DisplayConfig): Promise<DisplayResult>;
+  /**
+   * Mesure l'affichage de la page pilotée ; absent pour un pilote sans page. `rules` : règles volatiles du projet,
+   * appliquées à la comparaison de l'arbre d'avant et d'après la mesure.
+   */
+  display?(config: DisplayConfig, rules?: Rules): Promise<DisplayResult>;
   /** Copie de la fenêtre pilotée (jpeg) ; absent pour un pilote sans page. */
   shot?(): Promise<{ jpeg: Uint8Array; width: number; height: number }>;
   /** Images de la page pilotée ; null pour un pilote sans page. */

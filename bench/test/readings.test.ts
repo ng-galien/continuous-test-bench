@@ -12,7 +12,7 @@ test('la couverture d une exécution en attente de validation est dite avec sa p
   assert.deepEqual(out, [{ proposal: 33, journey: 'creation-livre', run: 600, files: [{ file: 'sample-app/public/books/detail.js', executedLines: 4, exercisedByReferences: 0 }] }]);
 });
 
-import { coverage, coverageMap } from '../src/readings.ts';
+import { coverage, coverageMap, withoutDetailRepair } from '../src/readings.ts';
 import { hashOf } from '../src/sources.ts';
 
 const loadedSrc = ['const routes = [];', 'function a() {', '  return 1;', '}'].join('\n');
@@ -73,17 +73,29 @@ test('chargé à une autre version, le niveau module n est pas attesté ; covera
   assert.equal(none.startupOnly, 0);
 });
 
-test('une capture de référence sans détail de blocs : coverage_read ne donne pas de part et dit d attendre le redémarrage', async () => {
+test('un fichier mesuré sans détail de blocs par une capture de référence est seul sans taux ; la sortie nomme la capture et sa réparation', async () => {
   const b = reading({ 'app/server/loaded.js': hashOf(loadedSrc) });
   const query = b.pool.query;
   b.pool.query = async (sql: string) =>
     selectionRows(sql, b.pool.capture, { 'app/server/loaded.js': { hash: hashOf(loadedSrc), side: 'server', lines: [], functions: [{ name: 'a', start: 2, end: 4, coarse: true }] } }) ?? query(sql);
   const out = await coverage(b);
-  assert.equal(out.exercisedShare, null);
-  assert.equal(out.byStepShare, null);
-  assert.deepEqual(out.withoutDetail, ['app/server/loaded.js']);
-  assert.match(out.measure ?? '', /^mesure sans détail, application à redémarrer/);
+  // unloaded.js garde son taux : 3 lignes sans exécution attestée.
+  assert.deepEqual([out.exercisedShare, out.byStepShare, out.lines, out.server.exercisedShare], [0, 0, 3, 0]);
+  assert.equal(out.withoutDetail?.length, 1);
+  const w = out.withoutDetail![0];
+  assert.equal(w.file, 'app/server/loaded.js');
+  assert.equal(w.side, 'server');
+  assert.equal(typeof w.capture, 'number');
+  assert.match(w.repair, new RegExp(`^réparation : ctb app restart app, puis ctb replay ${w.journey} `));
+  assert.match(out.measure ?? '', /^1 fichier\(s\) sans taux, mesurés sans détail de blocs/);
+  assert.match(out.files.find((f) => f.file === 'app/server/loaded.js')!.withoutDetail ?? '', /^mesuré sans détail de blocs par la capture \d+ /);
+  assert.equal(out.files.find((f) => f.file === 'app/server/unloaded.js')!.withoutDetail, undefined);
   const detailed = await coverage(reading({ 'app/server/loaded.js': hashOf(loadedSrc) }));
   assert.equal(detailed.measure, undefined);
   assert.equal(typeof detailed.exercisedShare, 'number');
+});
+
+test('la réparation d une mesure sans détail suit son côté : relancer l application côté serveur, rejouer côté navigateur', () => {
+  assert.equal(withoutDetailRepair('browser', 'store-communaute@dora', 'token-hub'), 'réparation : ctb replay store-communaute@dora (un rejeu propre mesuré en détail remplace la capture)');
+  assert.match(withoutDetailRepair('server', 'j', 'p'), /^réparation : ctb app restart p, puis ctb replay j/);
 });

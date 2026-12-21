@@ -79,6 +79,18 @@ async function storeRuleset(b: Project, kind: string, content: unknown): Promise
   return hash;
 }
 
+/** Phase d'un projet dont l'application redémarre après un changement de son code. */
+export const appRestartPhase = "redémarrage de l'application";
+
+/** Applications qu'un banc en marche ne tient pas pour prêtes : redémarrage en cours, ou injoignables. */
+export function appsNotReady(projects: { project: string; phase?: string; since?: string; app?: { reachable?: boolean } }[]): string[] {
+  return projects.flatMap((p) =>
+    p.phase === appRestartPhase ? [`${p.project} : redémarrage de l'application en cours${p.since ? ` depuis ${new Date(p.since).toTimeString().slice(0, 8)}` : ''}`]
+    : p.app && p.app.reachable === false ? [`${p.project} : application injoignable pour le banc`]
+    : [],
+  );
+}
+
 export function event(b: Project, kind: string, fields: EventFields) {
   return insertEvent(b.pool, b.id, kind, fields);
 }

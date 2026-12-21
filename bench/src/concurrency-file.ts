@@ -36,16 +36,18 @@ export function productFile(repository: string, product: string): string | null 
 }
 
 /** Déclaration du fichier du produit d'un projet pour un parcours, et l'écart avec la base. */
-export type FileView = { file: string | null; inFile: FileConcurrency | null; diverges: boolean; fileLine?: string; note?: string };
+export type FileView = { declaration: FileConcurrency; file: string | null; inFile: FileConcurrency | null; diverges: boolean; fileLine?: string; note?: string };
 
 export async function fileView(db: Pick<pg.Pool, 'query'>, projectId: number, journey: string, inBase: Concurrency): Promise<FileView> {
   const { rows: [product] } = await db.query<{ name: string; repository: string }>(
     `select p.name, p.repository from product p join product_project px on px.product_id = p.id where px.project_id = $1 and p.retired_at is null`,
     [projectId],
   );
-  if (!product) return { file: null, inFile: null, diverges: false };
+  // Déclaration de la base telle que le fichier du produit l'écrit : la valeur à recopier.
+  const declaration = toFile(inBase);
+  if (!product) return { declaration, file: null, inFile: null, diverges: false };
   const file = productFile(product.repository, product.name);
-  if (!file) return { file: null, inFile: null, diverges: false, note: `fichier du produit ${product.name} introuvable dans ${product.repository}` };
+  if (!file) return { declaration, file: null, inFile: null, diverges: false, note: `fichier du produit ${product.name} introuvable dans ${product.repository}` };
   let declared: FileConcurrency | undefined;
   try {
     declared = JSON.parse(fs.readFileSync(file, 'utf8')).concurrency?.[journey];
@@ -55,9 +57,10 @@ export async function fileView(db: Pick<pg.Pool, 'query'>, projectId: number, jo
   const inFile = declared === undefined ? null : fromFile(declared);
   const diverges = inFile ? !same(inFile, inBase) : inBase.exclusive || inBase.group !== null;
   return {
+    declaration,
     file,
     inFile: declared ?? null,
     diverges,
-    ...(diverges ? { fileLine: `"concurrency": { ${JSON.stringify(journey)}: ${JSON.stringify(toFile(inBase))} }` } : {}),
+    ...(diverges ? { fileLine: `"concurrency": { ${JSON.stringify(journey)}: ${JSON.stringify(declaration)} }` } : {}),
   };
 }

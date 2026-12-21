@@ -9,7 +9,7 @@ import { pgBin } from '../src/cluster.ts';
 import { migrate } from '../src/db.ts';
 import { applyConcurrency, readConcurrency } from '../src/concurrency.ts';
 import { fileView, productFile } from '../src/concurrency-file.ts';
-import { loadProductSpec } from '../src/product-spec.ts';
+import { loadProductSpec, productSpecSchema } from '../src/product-spec.ts';
 import { registerProduct } from '../src/products.ts';
 import { concurrencyAtProposal } from '../src/proposals.ts';
 
@@ -74,11 +74,18 @@ test('ctb concurrency dit quand la base et le fichier divergent, avec la ligne �
   assert.equal(productFile(repo, 'boutique'), file);
   assert.equal(productFile(repo, 'autre'), null);
   await applyConcurrency(pool, project, 'payer@client', { exclusive: true }, 'agent', 'cli');
-  assert.deepEqual(await fileView(pool, project.id, 'payer@client', { exclusive: true, group: null }), { file, inFile: 'exclusive', diverges: false });
+  assert.deepEqual(await fileView(pool, project.id, 'payer@client', { exclusive: true, group: null }), { declaration: 'exclusive', file, inFile: 'exclusive', diverges: false });
   const lister = await fileView(pool, project.id, 'lister', { exclusive: false, group: 'catalogue' });
   assert.equal(lister.diverges, true);
   assert.equal(lister.fileLine, '"concurrency": { "lister": {"group":"catalogue"} }');
+  assert.deepEqual(lister.declaration, { group: 'catalogue' });
   assert.equal((await fileView(pool, project.id, 'reglages@admin', { exclusive: false, group: null })).diverges, false, 'parallèle sans déclaration : rien à écrire');
+});
+
+test('le fichier du produit refuse la forme de la base { "exclusive": true } en donnant la forme attendue', () => {
+  const r = productSpecSchema.safeParse({ concurrency: { 'payer@client': { exclusive: true } } });
+  const issue = r.error?.issues.find((i) => i.path[0] === 'concurrency');
+  assert.equal(issue?.message, '"exclusive", "parallel" ou { "group": "<nom>" } attendu, pas {"exclusive":true} ; ctb concurrency <parcours> donne la ligne à écrire');
 });
 
 test('au dépôt d une proposition, la concurrence se vérifie avant tout pas et se refuse sur une proposition laissée en attente', () => {

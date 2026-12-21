@@ -331,7 +331,7 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     if (kind === 'browser' && s.tab?.display) {
       const display = loadDisplay(b.contract);
       if (display) {
-        const measured = await s.tab.display(display);
+        const measured = await s.tab.display(display, b.rules);
         await saveDisplay(b.pool, s.captureId, ordinal, measured);
       }
     }
@@ -369,12 +369,12 @@ export async function actAll(b: Project, sessionId: string, actions: unknown[]) 
       result = await act(b, sessionId, actions[i]);
     } catch (error) {
       if (!(error instanceof BenchError)) throw error;
-      return { recorded, steps: session(b, sessionId).steps.length, stoppedAt: { index: i + 1, action: actions[i], reason: error.message }, notRun: actions.length - i - 1, ...(last ? { last } : {}) };
+      return { recorded, steps: session(b, sessionId).steps.length, stoppedAt: { step: session(b, sessionId).steps.length + 1, action: actions[i], reason: error.message }, notRun: actions.length - i - 1, ...(last ? { last } : {}) };
     }
     last = result;
     if (!result.recorded) {
       const reason = result.held ?? result.refused ?? result.error ?? result.note ?? 'pas non enregistré';
-      return { recorded, steps: session(b, sessionId).steps.length, stoppedAt: { index: i + 1, action: actions[i], reason }, notRun: actions.length - i - 1, last };
+      return { recorded, steps: session(b, sessionId).steps.length, stoppedAt: { step: session(b, sessionId).steps.length + 1, action: actions[i], reason }, notRun: actions.length - i - 1, last };
     }
     if (result.status !== undefined) {
       const { recorded: _r, codeVersion: _c, outcome: _o, error: _e, ...detail } = result;
