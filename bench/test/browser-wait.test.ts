@@ -17,6 +17,7 @@ document.getElementById('go').onclick = () => setTimeout(() => fetch('/api/apps/
 }), 600);
 </script></body></html>`;
 
+let saved: () => void = () => {};
 let server: http.Server;
 let origin: string;
 const browsers = new Browsers();
@@ -27,6 +28,7 @@ before(async () => {
   server = http.createServer((req, res) => {
     if (req.url?.startsWith('/api/apps/2048/state')) {
       res.setHeader('content-type', 'application/json');
+      res.on('finish', () => setImmediate(saved));
       return res.end('{"score":4}');
     }
     res.setHeader('content-type', 'text/html; charset=utf-8');
@@ -67,4 +69,22 @@ test('un pas wait rend quand la requête de la minuterie est répondue et l éta
   const missed = await act({ wait: { visible: { role: 'button', name: 'Rejouer' }, gone: { text: '2048' }, maxMs: 300 } });
   assert.equal(missed.outcome, 'failed');
   assert.match(missed.error ?? '', /^attente non satisfaite après 300 ms : button « Rejouer » visible, texte « 2048 » disparu/);
+});
+
+test('un pas wait prend la requête de minuterie finie entre deux pas, pendant que l agent choisit le pas suivant', async (t) => {
+  const tab = await Tab.open(await browsers.get(false));
+  t.after(() => tab.close());
+  const contract = { name: 'essai', dir: '/tmp', baseUrl: origin, health: '/', sources: [], coverage: {} } as never;
+  const act = (action: object) => tab.step({ action: action as never, contract, pool, server: coverage, variables: {}, screenWaitMs: 0 });
+  await act({ goto: '/' });
+  const answered = new Promise<void>((resolve) => (saved = resolve));
+  const click = await act({ click: { role: 'button', name: 'Jouer' } });
+  assert.equal(click.measures.network.filter((n) => n.path.startsWith('/api/')).length, 0);
+  await answered;
+  await tab.observe();
+  const waited = await act({ wait: { request: { method: 'GET', path: '/api/apps/2048/state', status: 200 }, maxMs: 2000 } });
+  assert.equal(waited.outcome, 'done', waited.error ?? '');
+  assert.deepEqual(waited.measures.network.map((n) => n.path.split('?')[0]), ['/api/apps/2048/state']);
+  const again = await act({ wait: { request: { method: 'GET', path: '/api/apps/2048/state' }, maxMs: 300 } });
+  assert.equal(again.outcome, 'failed', 'une requête déjà comptée par un pas ne compte pas deux fois');
 });

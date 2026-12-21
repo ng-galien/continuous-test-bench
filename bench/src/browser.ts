@@ -36,11 +36,11 @@ const chromiumOf = async () => (await import('playwright')).chromium;
 
 export type BrowserAction =
   | { goto: string }
-  | { click: { role: string; name: string; frame?: FrameDesignation } }
-  | { fill: { label: string; value: string; frame?: FrameDesignation } }
-  | { select: { label: string; option: string; frame?: FrameDesignation } }
+  | { click: { role: string; name: string; frame?: FrameDesignation } & TargetPick }
+  | { fill: { label: string; value: string; frame?: FrameDesignation } & TargetPick }
+  | { select: { label: string; option: string; frame?: FrameDesignation } & TargetPick }
   | { press: { key: string; label?: string; frame?: FrameDesignation } }
-  | { hold: { role: string; name: string; ms: number; frame?: FrameDesignation } }
+  | { hold: { role: string; name: string; ms: number; frame?: FrameDesignation } & TargetPick }
   | { upload: UploadTarget }
   | { reload: true }
   | { back: true }
@@ -58,6 +58,12 @@ export type WaitFor = { visible?: WaitTarget; gone?: WaitTarget; request?: { met
 export const waitDefaultMs = 10000;
 
 /**
+ * Choix parmi plusieurs cibles de même nom : `within`, conteneur nommé (rôle et nom exact) qui contient la cible ;
+ * `nth`, rang de la cible parmi celles de ce nom (1 : la première dans l'ordre du document).
+ */
+export type TargetPick = { within?: { role: string; name: string }; nth?: number };
+
+/**
  * Dépôt de fichiers : `files`, chemins relatifs au dossier bench/ du projet ; cible désignée par `label` (le champ de
  * fichier par son nom accessible) ou par `role` et `name` (le bouton qui ouvre le sélecteur de fichiers).
  */
@@ -65,6 +71,11 @@ export type UploadTarget = { files: string[]; label?: string; role?: string; nam
 
 /** Cadre d'une action : titre ou nom de l'iframe, ou rang (0 : la page). */
 const frameSchema = { oneOf: [{ type: 'string', minLength: 1 }, { type: 'integer', minimum: 0 }] } as const;
+
+const pickSchema = {
+  within: { type: 'object', required: ['role', 'name'], properties: { role: { type: 'string', minLength: 1 }, name: { type: 'string', minLength: 1 } }, additionalProperties: false },
+  nth: { type: 'integer', minimum: 1 },
+} as const;
 
 const waitTargetSchema = {
   type: 'object',
@@ -88,7 +99,7 @@ export const browserActionSchema = {
         click: {
           type: 'object',
           required: ['role', 'name'],
-          properties: { role: { type: 'string', minLength: 1 }, name: { type: 'string', minLength: 1 }, frame: frameSchema },
+          properties: { role: { type: 'string', minLength: 1 }, name: { type: 'string', minLength: 1 }, frame: frameSchema, ...pickSchema },
           additionalProperties: false,
         },
       },
@@ -100,7 +111,7 @@ export const browserActionSchema = {
         fill: {
           type: 'object',
           required: ['label', 'value'],
-          properties: { label: { type: 'string', minLength: 1 }, value: { type: 'string' }, frame: frameSchema },
+          properties: { label: { type: 'string', minLength: 1 }, value: { type: 'string' }, frame: frameSchema, ...pickSchema },
           additionalProperties: false,
         },
       },
@@ -112,7 +123,7 @@ export const browserActionSchema = {
         select: {
           type: 'object',
           required: ['label', 'option'],
-          properties: { label: { type: 'string', minLength: 1 }, option: { type: 'string' }, frame: frameSchema },
+          properties: { label: { type: 'string', minLength: 1 }, option: { type: 'string' }, frame: frameSchema, ...pickSchema },
           additionalProperties: false,
         },
       },
@@ -141,6 +152,7 @@ export const browserActionSchema = {
             name: { type: 'string', minLength: 1 },
             ms: { type: 'integer', minimum: holdMinMs, maximum: holdMaxMs },
             frame: frameSchema,
+            ...pickSchema,
           },
           additionalProperties: false,
         },
@@ -198,14 +210,16 @@ export const browserActionSchema = {
   ],
 } as const;
 
+const picked = (p: TargetPick) => `${p.nth ? ` (n° ${p.nth})` : ''}${p.within ? ` dans ${p.within.role} « ${p.within.name} »` : ''}`;
+
 const inFrame = (frame: FrameDesignation | undefined) => (frame === undefined ? '' : typeof frame === 'number' ? ` (cadre de rang ${frame})` : ` (cadre « ${frame} »)`);
 
 export function describeBrowserAction(action: BrowserAction): string {
   if ('goto' in action) return `aller à ${action.goto}`;
-  if ('click' in action) return `cliquer sur ${action.click.role} « ${action.click.name} »${inFrame(action.click.frame)}`;
-  if ('fill' in action) return `remplir « ${action.fill.label} » avec « ${action.fill.value} »${inFrame(action.fill.frame)}`;
-  if ('select' in action) return `choisir « ${action.select.option} » dans « ${action.select.label} »${inFrame(action.select.frame)}`;
-  if ('hold' in action) return `maintenir l'appui ${action.hold.ms} ms sur ${action.hold.role} « ${action.hold.name} »${inFrame(action.hold.frame)}`;
+  if ('click' in action) return `cliquer sur ${action.click.role} « ${action.click.name} »${picked(action.click)}${inFrame(action.click.frame)}`;
+  if ('fill' in action) return `remplir « ${action.fill.label} »${picked(action.fill)} avec « ${action.fill.value} »${inFrame(action.fill.frame)}`;
+  if ('select' in action) return `choisir « ${action.select.option} » dans « ${action.select.label} »${picked(action.select)}${inFrame(action.select.frame)}`;
+  if ('hold' in action) return `maintenir l'appui ${action.hold.ms} ms sur ${action.hold.role} « ${action.hold.name} »${picked(action.hold)}${inFrame(action.hold.frame)}`;
   if ('upload' in action) {
     const { files, label, role, name, frame } = action.upload;
     return `déposer ${files.join(', ')} dans ${label !== undefined ? `« ${label} »` : `${role} « ${name} »`}${inFrame(frame)}`;
@@ -275,7 +289,7 @@ const stableScreenMs = 400;
 export const actionTimeoutAfterCauseMs = actionTimeoutAfterCauseSetting();
 
 /** Requête de la page ; `answered` : réponse reçue (en-têtes au moins), terminée ou flux encore ouvert. */
-type Tracked = { entry: NetworkEntry; started: number; startedNs: bigint; endedNs?: bigint; request: Request; answered?: true; settled?: true };
+type Tracked = { entry: NetworkEntry; started: number; startedNs: bigint; endedNs?: bigint; request: Request; answered?: true; settled?: true; measured?: true };
 
 /**
  * Corps de réponse reçu en entier, d'après le réseau (octets reçus égaux à Content-Length) : la requête est finie pour le
@@ -643,16 +657,37 @@ class AppRequests {
 }
 
 /** Cible par rôle et nom : nom exact, ou, quand une règle volatile du projet en couvre une partie, toute valeur de cette partie. */
-function byRole(root: Frame, role: string, name: string, rules: Pick<Rules, 'volatile'> | undefined): Locator {
+function byRole(root: Frame | Locator, role: string, name: string, rules: { volatile: Rules['volatile'] } | undefined): Locator {
   const exact = root.getByRole(role as Parameters<Frame['getByRole']>[0], { name, exact: true });
   const variable = volatileName(name, rules);
   return variable ? exact.or(root.getByRole(role as Parameters<Frame['getByRole']>[0], { name: variable })) : exact;
 }
 
-function byLabel(root: Frame, label: string, rules: Pick<Rules, 'volatile'> | undefined): Locator {
+function byLabel(root: Frame | Locator, label: string, rules: { volatile: Rules['volatile'] } | undefined): Locator {
   const exact = root.getByLabel(label, { exact: true });
   const variable = volatileName(label, rules);
   return variable ? exact.or(root.getByLabel(variable)) : exact;
+}
+
+/** Racine où chercher une cible : le conteneur nommé (`within`), ou le cadre. */
+const scopeOf = (root: Frame, within: TargetPick['within']): Frame | Locator => (within ? root.getByRole(within.role as Parameters<Frame['getByRole']>[0], { name: within.name, exact: true }) : root);
+
+/**
+ * Cible retenue parmi celles de ce nom : le rang `nth` s'il est donné ; sinon, quand un dialogue modal est ouvert,
+ * celle du dialogue (le contenu derrière est inerte pour l'utilisateur) ; plusieurs restantes : refus qui donne le moyen
+ * d'en viser une.
+ */
+async function chosen(locator: Locator, p: TargetPick): Promise<Locator> {
+  if (p.nth) {
+    const n = await locator.count();
+    if (p.nth > n) throw new Error(`cible n° ${p.nth} absente : ${n} cible${n > 1 ? 's' : ''} de ce nom`);
+    return locator.nth(p.nth - 1);
+  }
+  const n = await locator.count();
+  if (n <= 1) return locator;
+  const inModal = locator.locator('xpath=self::*[ancestor::*[@aria-modal="true"] or ancestor::dialog[@open]]');
+  if ((await inModal.count()) === 1) return inModal;
+  throw new Error(`${n} cibles de ce nom : précisez "nth" (1 à ${n}, ordre du document) ou "within" {"role", "name"} du conteneur ; session_targets donne le rang de chacune`);
 }
 
 /** Action d'un pas ; une cible introuvable est dite avec les trois cibles de la page aux noms les plus proches. */
@@ -698,12 +733,12 @@ async function performAction(page: Page, action: BrowserAction, baseUrl: string,
   }
   else if ('click' in action) {
     const { role, name, frame } = action.click;
-    const found = await locate(page, (root) => byRole(root, role, name, rules), frame, timeout);
-    await found.locator.click({ timeout: found.timeout });
+    const found = await locate(page, (root) => byRole(scopeOf(root, action.click.within), role, name, rules), frame, timeout);
+    await (await chosen(found.locator, action.click)).click({ timeout: found.timeout });
   } else if ('hold' in action) {
     const { role, name, ms, frame } = action.hold;
-    const found = await locate(page, (root) => byRole(root, role, name, rules), frame, timeout);
-    await hold(page, found.locator, ms, found.timeout);
+    const found = await locate(page, (root) => byRole(scopeOf(root, action.hold.within), role, name, rules), frame, timeout);
+    await hold(page, await chosen(found.locator, action.hold), ms, found.timeout);
   } else if ('upload' in action) {
     const { files, label, role, name, frame } = action.upload;
     const payload = readUploads(uploadDir, files);
@@ -721,12 +756,12 @@ async function performAction(page: Page, action: BrowserAction, baseUrl: string,
     }
   } else if ('fill' in action) {
     const { label, value, frame } = action.fill;
-    const found = await locate(page, (root) => byLabel(root, label, rules), frame, timeout);
-    await found.locator.fill(value, { timeout: found.timeout });
+    const found = await locate(page, (root) => byLabel(scopeOf(root, action.fill.within), label, rules), frame, timeout);
+    await (await chosen(found.locator, action.fill)).fill(value, { timeout: found.timeout });
   } else if ('select' in action) {
     const { label, option, frame } = action.select;
-    const found = await locate(page, (root) => byLabel(root, label, rules), frame, timeout);
-    await found.locator.selectOption({ label: option }, { timeout: found.timeout });
+    const found = await locate(page, (root) => byLabel(scopeOf(root, action.select.within), label, rules), frame, timeout);
+    await (await chosen(found.locator, action.select)).selectOption({ label: option }, { timeout: found.timeout });
   } else if (action.press.label) {
     const { label, key, frame } = action.press;
     const found = await locate(page, (root) => byLabel(root, label, rules), frame, timeout);
@@ -1767,7 +1802,9 @@ export class Tab implements Runner {
     const holder = this.requests.begin(traceId, actionSpanId);
     this.lastActivity = Date.now();
     // Une requête restée en vol à la clôture du pas précédent est rangée au pas où elle se termine.
-    this.tracked = this.tracked.filter((t) => !t.answered);
+    // Requête finie entre deux pas (minuterie après le pas précédent, pendant que l'agent choisit le suivant) : un pas
+    // `wait` la prend, elle lui appartient ; un autre pas ne la compte pas.
+    this.tracked = this.tracked.filter((t) => !t.answered || ('wait' in action && !t.measured));
     this.consoleErrors = [];
     this.settleTime = { networkMs: 0, renderingMs: 0, capped: false };
     const startedAt = new Date();
@@ -1803,6 +1840,7 @@ export class Tab implements Runner {
     }
     await this.finishRequests(inflightAtCloseMs);
     const finished = this.tracked.filter((t) => t.answered);
+    for (const t of finished) t.measured = true;
     const network = finished.map((t) => ({ ...t.entry }));
     const appOrigin = new URL(contract.baseUrl).origin;
     const staticOrInternal = /(?:^\/__ctb\/|^\/(?:favicon\.ico|icon\.svg|apple-touch-icon)|\.(?:css|m?js|map|png|jpe?g|webp|svg|woff2?|ttf|ico)(?:[?#]|$))/i;

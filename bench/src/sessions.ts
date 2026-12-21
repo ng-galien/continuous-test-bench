@@ -65,6 +65,7 @@ export const actionVocabulary =
   'hold {"hold": {"role": "button", "name": "Hold to delete", "ms": 1500}} (appui maintenu ms millisecondes, 100 à 10000, puis relâché) ; ' +
   'upload {"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} (dépose un ou plusieurs fichiers dans le champ de fichier de ce nom accessible ; ' +
   'ou {"upload": {"files": ["fixtures/a.png", "fixtures/b.jpg"], "role": "button", "name": "Drag or click to import"}} : le bouton qui ouvre le sélecteur ; chemins relatifs au dossier bench/ du projet, sans en sortir ; glisser-déposer non traité) ; ' +
+  'deux cibles de même nom : celle du dialogue modal ouvert, sinon "nth": 2 (rang, ordre du document) ou "within": {"role": "article", "name": "Note de Bob"} dans click, hold, fill, select ; ' +
   'back {"back": true} et forward {"forward": true} (retour et avance du navigateur, popstate compris) ; ' +
   'revisit {"revisit": 3} (revient à l\'adresse du pas 3 de l\'exécution, page créée pendant le parcours comprise) ; ' +
   'wait {"wait": {"visible": {"role": "button", "name": "Rejouer"}}} ou {"wait": {"gone": {"text": "Chargement"}}} ou {"wait": {"request": {"method": "GET", "path": "/api/apps/2048/state", "status": 200}, "visible": {"text": "Partie enregistrée"}, "maxMs": 8000}} ' +

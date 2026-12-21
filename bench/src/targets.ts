@@ -4,7 +4,7 @@ import type { Rules } from './config.ts';
  * Cibles actionnables d'une page lues dans son arbre d'accessibilité (cadres imbriqués compris), telles que le banc les
  * désigne dans un pas : rôle et nom exact, ou libellé d'un champ ; cadre (rang dans l'arbre) hors de la page.
  */
-export type Target = { role: string; name: string; frame?: number; action: Record<string, unknown> };
+export type Target = { role: string; name: string; frame?: number; nth?: number; action: Record<string, unknown> };
 
 const clickable = new Set(['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem', 'gridcell', 'row', 'slider', 'spinbutton']);
 const fillable = new Set(['textbox', 'searchbox']);
@@ -36,6 +36,19 @@ export function parseTargets(aria: string[]): Target[] {
     else if (fillable.has(role)) action = { fill: { label: name, value: '…', ...inFrame } };
     else if (selectable.has(role)) action = { select: { label: name, option: '…', ...inFrame } };
     if (action) out.push({ role, name, ...inFrame, action });
+  }
+  // Même rôle, même nom, même cadre : chacune reçoit son rang (nth), dans l'ordre de la page.
+  const seen = new Map<string, number>();
+  const total = new Map<string, number>();
+  const key = (t: Target) => `${t.role}|${t.name}|${t.frame ?? 0}`;
+  for (const t of out) total.set(key(t), (total.get(key(t)) ?? 0) + 1);
+  for (const t of out) {
+    if ((total.get(key(t)) ?? 0) < 2) continue;
+    const nth = (seen.get(key(t)) ?? 0) + 1;
+    seen.set(key(t), nth);
+    t.nth = nth;
+    const verb = Object.keys(t.action)[0]!;
+    t.action = { [verb]: { ...(t.action[verb] as object), nth } };
   }
   return out;
 }

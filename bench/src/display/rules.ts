@@ -601,8 +601,12 @@ const underHeader: DisplayRule = {
   },
 };
 
-/** Haut du premier élément de contenu du premier écran, ou null quand l'écran n'en montre aucun. */
+/**
+ * Haut du premier élément de contenu du premier écran, ou null quand l'écran n'en montre aucun ou que la page est
+ * défilée : l'écran montré n'est alors plus le premier, et ce qui précède le contenu est passé au-dessus.
+ */
 export function contentStart(s: Snapshot, fullWidthRow: number): number | null {
+  if (s.document.scrollY > 0) return null;
   let start: number | null = null;
   for (const e of s.elements) {
     if (e.chrome || e.inHeader || e.position === 'fixed') continue;

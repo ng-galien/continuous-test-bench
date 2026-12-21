@@ -371,3 +371,13 @@ test('un texte tronqué par points de suspension compte pour sa boîte visible ;
   );
   assert.ok(real.some((f) => f.rule === 'overlap' && /cancel|long/.test(`${f.element} ${f.detail}`)), JSON.stringify(real));
 });
+
+test('la hauteur avant le contenu ne se mesure que sur le premier écran : une page défilée n est pas jugée', () => {
+  const header = el({ key: 'header', tag: 'header', header: true, inHeader: true, rect: { x: 0, y: 0, w: 390, h: 60 }, visibleRect: { x: 0, y: 0, w: 390, h: 60 } });
+  const content = el({ key: 'p', tag: 'p', content: true, rect: { x: 10, y: 400, w: 300, h: 40 }, visibleRect: { x: 10, y: 400, w: 300, h: 40 } });
+  const first = findingsOf(snap([header, content]), parseDisplayConfig(base), 390, true).filter((f) => f.rule === 'chrome-height');
+  assert.equal(first.length, 1, 'premier écran : contenu à 47 % de la hauteur');
+  const scrolled = snap([header, content]);
+  scrolled.document.scrollY = 600;
+  assert.deepEqual(findingsOf(scrolled, parseDisplayConfig(base), 390, true).filter((f) => f.rule === 'chrome-height' || f.rule === 'chrome-rows'), []);
+});

@@ -25,12 +25,16 @@ export function sourceOfAction(action: BrowserAction, baseUrl: string, resolver:
   // Comme au banc : la cible est cherchée dans la page et ses cadres, ou dans le cadre désigné.
   const found = (locator: string, frame: string | number | undefined) =>
     'runner.inFrames(page, (root) => root.' + locator + (frame === undefined ? '' : ', ' + JSON.stringify(frame)) + ')';
-  const field = (label: string, frame: string | number | undefined) => found('getByLabel(' + value(label) + ', { exact: true })', frame);
+  // Choix parmi plusieurs cibles de même nom : conteneur nommé, puis rang.
+  type Pick = { within?: { role: string; name: string }; nth?: number };
+  const scoped = (p: Pick, locator: string) => (p.within ? 'getByRole(' + JSON.stringify(p.within.role) + ', { name: ' + value(p.within.name) + ', exact: true }).' : '') + locator;
+  const ranked = (p: Pick) => (p.nth ? '.then((target) => target.nth(' + (p.nth - 1) + '))' : '');
+  const field = (label: string, frame: string | number | undefined, p: Pick = {}) => found(scoped(p, 'getByLabel(' + value(label) + ', { exact: true })'), frame) + ranked(p);
   if ('goto' in action) return 'page.goto(' + JSON.stringify(baseUrl) + ' + ' + value(action.goto) + ')';
-  if ('click' in action) return found('getByRole(' + JSON.stringify(action.click.role) + ', { name: ' + value(action.click.name) + ', exact: true })', action.click.frame) + '.then((target) => target.click())';
-  if ('fill' in action) return field(action.fill.label, action.fill.frame) + '.then((target) => target.fill(' + value(action.fill.value) + '))';
-  if ('select' in action) return field(action.select.label, action.select.frame) + '.then((target) => target.selectOption({ label: ' + value(action.select.option) + ' }))';
-  if ('hold' in action) return found('getByRole(' + JSON.stringify(action.hold.role) + ', { name: ' + value(action.hold.name) + ', exact: true })', action.hold.frame) + '.then((target) => runner.hold(page, target, ' + action.hold.ms + '))';
+  if ('click' in action) return found(scoped(action.click, 'getByRole(' + JSON.stringify(action.click.role) + ', { name: ' + value(action.click.name) + ', exact: true })'), action.click.frame) + ranked(action.click) + '.then((target) => target.click())';
+  if ('fill' in action) return field(action.fill.label, action.fill.frame, action.fill) + '.then((target) => target.fill(' + value(action.fill.value) + '))';
+  if ('select' in action) return field(action.select.label, action.select.frame, action.select) + '.then((target) => target.selectOption({ label: ' + value(action.select.option) + ' }))';
+  if ('hold' in action) return found(scoped(action.hold, 'getByRole(' + JSON.stringify(action.hold.role) + ', { name: ' + value(action.hold.name) + ', exact: true })'), action.hold.frame) + ranked(action.hold) + '.then((target) => runner.hold(page, target, ' + action.hold.ms + '))';
   if ('reload' in action) return 'page.reload()';
   if ('back' in action) return "page.goBack({ waitUntil: 'commit' })";
   if ('forward' in action) return "page.goForward({ waitUntil: 'commit' })";
