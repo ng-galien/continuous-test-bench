@@ -169,8 +169,8 @@ test('couverture cumulée : trois classes, script jamais chargé compté, ligne 
   const by = Object.fromEntries(cov.files.map((f) => [f.file, f]));
   assert.deepEqual(Object.keys(by).sort(), ['notes/public/app.js', 'notes/server/app.js', 'notes/server/boot.js', 'notes/server/unused.js']);
   assert.deepEqual(cov.otherFiles.map((f) => f.file), ['notes/public/app.css']);
-  assert.deepEqual(by['notes/server/app.js'].classes, { byStep: [4, 5], startupOnly: [], notAttested: [1, 2, 3, 7] });
-  assert.deepEqual(by['notes/server/boot.js'].classes, { byStep: [3], startupOnly: [1, 5], notAttested: [2] });
+  assert.deepEqual(by['notes/server/app.js'].classes, { byStep: [3, 4, 5], startupOnly: [], notAttested: [1, 2, 7] });
+  assert.deepEqual(by['notes/server/boot.js'].classes, { byStep: [2, 3], startupOnly: [1, 5], notAttested: [] });
   assert.equal(by['notes/server/unused.js'].exercised, 0);
   assert.equal(by['notes/public/app.js'].startupOnly, 0);
 });
@@ -182,6 +182,19 @@ test('pour les captures des références actives, le rapport et le LCOV donnent 
   assert.deepEqual(cov.files.map(pick).sort(), map.files.map(pick).sort());
   assert.equal(cov.totals.exercisedShare, map.exercisedShare);
   const lcov = toLcov({ coverage: cov, subject: { kind: 'product' } } as any);
+  for (const f of map.files) {
+    const record = lcov.split('end_of_record\n').find((r) => r.includes(`SF:${f.file}\n`))!;
+    assert.deepEqual([Number(/LF:(\d+)/.exec(record)![1]), Number(/LH:(\d+)/.exec(record)![1])], [f.lines, f.exercised]);
+  }
+});
+
+test('le rapport d un produit et son LCOV classent chaque ligne comme coverageMap, même quand la dernière exécution n est pas la référence', async () => {
+  const map = await coverageMap({ id: ids.project, pool, contract, sources: new BenchSourceProvider(pool, contract) } as any);
+  const p = await productReport(ctx(), 'carnets');
+  const pick = (f: any) => [f.file, f.lines, f.byStep, f.startupOnly, f.notAttested, f.exercised];
+  assert.deepEqual(p.coverage.files.map(pick).sort(), map.files.map(pick).sort());
+  assert.deepEqual(p.coverage.files.find((f) => f.file === 'notes/server/app.js')!.classes.byStep, [3, 4, 5]);
+  const lcov = toLcov(p);
   for (const f of map.files) {
     const record = lcov.split('end_of_record\n').find((r) => r.includes(`SF:${f.file}\n`))!;
     assert.deepEqual([Number(/LF:(\d+)/.exec(record)![1]), Number(/LH:(\d+)/.exec(record)![1])], [f.lines, f.exercised]);

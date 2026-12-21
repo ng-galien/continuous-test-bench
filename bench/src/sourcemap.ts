@@ -243,7 +243,7 @@ export function executedLinesViaSourceMap(
 
   // Construit le masque d'octets exécutés (même algorithme V8 nested-range que `executedLines`).
   const state = new Int8Array(scriptSource.length).fill(-1);
-  const ranges = attestingRanges(functions.filter((fn) => fn.ranges?.length));
+  const ranges = attestingRanges(functions.filter((fn) => fn.ranges?.length), scriptSource);
   ranges.sort((a, b) => a.startOffset - b.startOffset || b.endOffset - a.endOffset);
   for (const r of ranges) {
     const end = Math.min(r.endOffset, scriptSource.length);

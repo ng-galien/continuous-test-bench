@@ -1,4 +1,4 @@
-import { functionIndex, functionSignatures, innermostFunction, significantLines } from './sources.ts';
+import { functionIndex, functionSignatures, innermostFunction, significantLines, statementListEnds } from './sources.ts';
 
 export type V8Range = { startOffset: number; endOffset: number; count: number };
 export type V8Function = { functionName: string; ranges: V8Range[]; isBlockCoverage?: boolean };
@@ -43,9 +43,23 @@ function isModuleFunction(fn: V8Function): boolean {
 /**
  * Plages V8 qui attestent des lignes : celles d'une fonction couverte par blocs. Une fonction couverte seulement par
  * appel (isBlockCoverage false) n'atteste aucune de ses lignes : sa plage compte comme non exécutée.
+ *
+ * Avec le source, une plage de bloc qui commence à la fin d'une instruction est le compte de la suite de son bloc
+ * (après un return, un throw, une boucle) : V8 l'arrête au début de la plage voisine suivante, et le code entre deux
+ * plages reprendrait le compte de la fonction. Elle est prolongée jusqu'à la fin du bloc ; les plages qu'elle contient
+ * gardent leur compte.
  */
-export function attestingRanges(functions: V8Function[]): V8Range[] {
-  return functions.flatMap((fn) => (fn.isBlockCoverage === false ? fn.ranges.slice(0, 1).map((r) => ({ ...r, count: 0 })) : fn.ranges));
+export function attestingRanges(functions: V8Function[], source?: string): V8Range[] {
+  const ends = source === undefined ? null : statementListEnds(source);
+  return functions.flatMap((fn) => {
+    if (fn.isBlockCoverage === false) return fn.ranges.slice(0, 1).map((r) => ({ ...r, count: 0 }));
+    if (!ends?.size) return fn.ranges;
+    const head = fn.ranges[0];
+    return fn.ranges.map((r, i) => {
+      const end = i > 0 ? ends.get(r.startOffset) : undefined;
+      return end !== undefined && end > r.endOffset && head && end <= head.endOffset ? { ...r, endOffset: end } : r;
+    });
+  });
 }
 
 /** Fonction exécutée connue seulement par son appel. */
@@ -68,7 +82,7 @@ export function executedLines(source: string, functions: V8Function[]): { lines:
       });
     }
   }
-  const ranges = attestingRanges(functions);
+  const ranges = attestingRanges(functions, source);
   ranges.sort((a, b) => a.startOffset - b.startOffset || b.endOffset - a.endOffset);
   for (const r of ranges) state.fill(r.count > 0 ? 1 : 0, r.startOffset, Math.min(r.endOffset, source.length));
   const lines = new Set<number>();

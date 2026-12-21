@@ -297,6 +297,45 @@ export function functionSignatures(source: string, filePath?: string): FunctionS
   return out.sort((a, b) => a.start - b.start);
 }
 
+const statementListCache = new Map<string, Map<number, number>>();
+
+/**
+ * Fins d'instruction d'un source JavaScript, ou TypeScript aux types effacés à positions égales : fin d'une instruction
+ * → fin de la dernière instruction de son bloc. Vide pour un source illisible.
+ */
+export function statementListEnds(source: string): Map<number, number> {
+  const key = hashOf(source);
+  const cached = statementListCache.get(key);
+  if (cached) return cached;
+  const parse = (text: string): acorn.Node | null => {
+    for (const sourceType of ['module', 'script'] as const) {
+      try {
+        return acorn.parse(text, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: sourceType === 'script' });
+      } catch {
+        /* essai suivant */
+      }
+    }
+    return null;
+  };
+  let ast = parse(source);
+  if (!ast) {
+    const untyped = linesWithoutTypes(source)?.join('\n');
+    if (untyped && untyped.length === source.length) ast = parse(untyped);
+  }
+  const ends = new Map<number, number>();
+  if (ast) {
+    walk.full(ast, (node: any) => {
+      const list: any[] | undefined = node.type === 'SwitchCase' ? node.consequent : node.type !== 'ClassBody' && Array.isArray(node.body) ? node.body : undefined;
+      if (!list?.length) return;
+      const last = list[list.length - 1].end;
+      for (const s of list.slice(0, -1)) ends.set(s.end, Math.max(ends.get(s.end) ?? 0, last));
+    });
+  }
+  if (statementListCache.size > 64) statementListCache.delete(statementListCache.keys().next().value!);
+  statementListCache.set(key, ends);
+  return ends;
+}
+
 export function innermostFunction(index: FunctionSpan[], line: number): FunctionSpan | undefined {
   return index
     .filter((f) => f.start <= line && line <= f.end)

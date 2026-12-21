@@ -87,3 +87,44 @@ test('une fonction compilée avant la couverture précise n atteste aucune de se
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('après un return, les lignes de la suite du bloc ne sont pas attestées, même entre deux plages de V8', async () => {
+  const inspector = await import('node:inspector/promises');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const nodePath = await import('node:path');
+  const { executedLines } = await import('../src/coverage.ts');
+  const source = [
+    'export function label(x) {',
+    '  if (!x) {',
+    '    return 2;',
+    '  }',
+    '  const a = String(x);',
+    "  const b = a.length > 3 ? 'long' : 'short';",
+    '  const c = a + b;',
+    "  const d = c || 'z';",
+    '  return d;',
+    '}',
+    '',
+  ].join('\n');
+  const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'ctb-v8-'));
+  const file = nodePath.join(dir, 'label.mjs');
+  fs.writeFileSync(file, source);
+  const session = new inspector.Session();
+  session.connect();
+  try {
+    await session.post('Profiler.enable');
+    await session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+    const m = await import(file);
+    m.label('abcd');
+    await session.post('Profiler.takePreciseCoverage');
+    m.label('');
+    const taken = (await session.post('Profiler.takePreciseCoverage')) as { result: { url: string; functions: any[] }[] };
+    const script = taken.result.find((s) => s.url.endsWith('/label.mjs'))!;
+    // V8 arrête le compte nul de la suite au début de la branche « short » : la ligne 7 reprendrait le compte de la fonction.
+    assert.deepEqual(executedLines(source, script.functions).lines, [1, 2, 3, 4, 10]);
+  } finally {
+    session.disconnect();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

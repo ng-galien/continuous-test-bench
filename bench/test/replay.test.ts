@@ -130,7 +130,7 @@ test('pendant l\'attente le banc ne se rejoint pas à l\'ancien processus, qui s
 });
 
 /** Projet simulé pour un rejeu HTTP : base en mémoire qui consigne ses requêtes, application locale, inspecteur réglé. */
-async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean }) {
+async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string }) {
   const { parseHurl } = await import('../src/hurl.ts');
   const { HttpClient } = await import('../src/http.ts');
   const { Browsers, Tab } = await import('../src/browser.ts');
@@ -156,7 +156,7 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
     name: 'essai', dir, baseUrl: origin, health: '/health', sources: [{ dir: 'essai/srv', side: 'server' }],
     ...(options.declared ? { coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9' } } } : {}),
   } as any;
-  const [entry] = options.browser ? [{ goto: '/' } as any] : parseHurl(`# Lire\nGET ${origin}/x\nHTTP 200\n`, origin);
+  const [entry] = options.browser ? [{ goto: '/' } as any] : parseHurl(`# Lire\nGET ${origin}${options.route ?? '/x'}\nHTTP 200\n`, origin);
   const queries: { sql: string; params: unknown[] }[] = [];
   let refMeasures: unknown = null;
   const rows = (sql: string): unknown[] => {
@@ -287,6 +287,21 @@ test('un rejeu de baseline sans couverture serveur d\'un projet qui la déclare 
     const detail = finishedDetail(queries);
     assert.ok(detail, 'replay-finished écrit');
     assert.equal(detail.sourceState, undefined);
+  } finally {
+    close();
+  }
+});
+
+test('un rejeu de baseline dont un pas vise une route du banc sans couverture serveur reste propre et garde son état des sources', async () => {
+  const { replay } = await import('../src/replay.ts');
+  const { b, queries, close } = await replayBench({ coverage: 'missed', declared: true, route: '/__ctb/stubs/google/auth?state=e' });
+  const sourceState = [{ project: 'essai', fingerprint: 'f', pid: 1, generation: 1 }];
+  try {
+    const run = await replay(b, 'lire', 'agent', { sourceState, verify: async () => {} });
+    assert.equal(run.outcome, 'clean', String(run.error));
+    assert.deepEqual(run.coverageMissing, []);
+    assert.deepEqual(finishedDetail(queries)?.sourceState, sourceState);
+    assert.ok(queries.some((q) => /update reference set selection_capture_id/.test(q.sql)));
   } finally {
     close();
   }

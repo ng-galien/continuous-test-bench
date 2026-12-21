@@ -279,7 +279,8 @@ export class HttpClient implements Runner {
       },
     ]);
     const serverCoverageExpected = contract.coverage === undefined || Boolean(contract.coverage.server) || hasRemoteCoverageCollector();
-    if (!failure && serverCoverageExpected && !Object.values(coverage).some((c) => c.side === 'server')) {
+    // Une route du banc (/__ctb/…) n'est pas du code du produit : sans couverture serveur, rien ne manque.
+    if (!failure && !internal && serverCoverageExpected && !Object.values(coverage).some((c) => c.side === 'server')) {
       warnings.push(
         `couverture serveur absente : ${(serverScripts as TakenCoverage).missed ?? (hasRemoteCoverageCollector() ? 'aucune donnée reçue pour cette trace' : 'inspecteur non joint')}`,
       );
