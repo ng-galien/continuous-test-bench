@@ -602,7 +602,8 @@ const underHeader: DisplayRule = {
 };
 
 /**
- * Haut du premier élément de contenu du premier écran, ou null quand l'écran n'en montre aucun ou que la page est
+ * Haut du premier élément de contenu du premier écran (élément de contenu, rangée de commande pleine largeur, paragraphe
+ * de deux lignes hors d'une commande), ou null quand l'écran n'en montre aucun ou que la page est
  * défilée : l'écran montré n'est alors plus le premier, et ce qui précède le contenu est passé au-dessus.
  */
 export function contentStart(s: Snapshot, fullWidthRow: number): number | null {
@@ -611,7 +612,8 @@ export function contentStart(s: Snapshot, fullWidthRow: number): number | null {
   for (const e of s.elements) {
     if (e.chrome || e.inHeader || e.position === 'fixed') continue;
     const row = e.interactive && !e.insideInteractive && e.rect.w >= s.viewport.width * fullWidthRow;
-    const paragraph = e.textRect && e.textRect.lines >= 2 && !/^h[1-6]$/.test(e.tag) && !e.interactive;
+    // Un libellé de commande sur deux lignes (bouton, lien) n'est pas un paragraphe de contenu.
+    const paragraph = e.textRect && e.textRect.lines >= 2 && !/^h[1-6]$/.test(e.tag) && !e.interactive && !e.insideInteractive;
     if (!e.content && !row && !paragraph) continue;
     const top = e.visibleRect.y;
     if (top < 0 || top >= s.viewport.height || e.visibleRect.h < 1) continue;

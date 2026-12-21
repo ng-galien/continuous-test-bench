@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { hurlCheck, checkRefusal } from '../src/hurl-check.ts';
-import { entryTexts, hurlFaults, literalBraces } from '../src/hurl.ts';
+import { aliasTooLong, entryTexts, hurlFaults, literalBraces } from '../src/hurl.ts';
 
 const base = 'http://127.0.0.1:4466';
 const long = 'Créer une étiquette pour la collection partagée';
@@ -41,8 +41,8 @@ test('chaque requête se lit seule, à ses numéros de ligne', () => {
 test('tous les refus de lecture d un coup : deux alias trop longs, un prédicat inconnu, une adresse hors du projet', () => {
   const faults = hurlFaults(text, base).map((e) => e.message);
   assert.deepEqual(faults, [
-    `ligne 1 : alias trop long (${[...long].length} caractères, 40 au plus) : « ${long} ».`,
-    `ligne 8 : alias trop long (${[...long].length + 7} caractères, 40 au plus) : « ${long} encore ».`,
+    `ligne 1 : ${aliasTooLong([...long].length, long)}`,
+    `ligne 8 : ${aliasTooLong([...long].length + 7, `${long} encore`)}`,
     'ligne 12 : prédicat inconnu : frobnicate.',
     `ligne 15 : adresse sur ${base} attendue : http://ailleurs.test/api/tags/{{id}}`,
   ]);

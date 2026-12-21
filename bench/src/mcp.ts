@@ -300,13 +300,13 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     {
       title: 'Proposer une référence',
       description:
-        'Enregistre les pas de la session comme référence du parcours puis ferme la session. Auto-appliqué immédiatement dès que 0 défaut d\'affichage (sauf proposeOnly: true). ' +
+        'Enregistre les pas de la session comme référence du parcours puis ferme la session ; session, agent et reason obligatoires. Auto-appliqué immédiatement dès que 0 défaut d\'affichage (sauf proposeOnly: true). ' +
         'hurl : texte Hurl corrigé ; nature : nominal ou other ; intent et steps facultatifs (libellés déduits automatiquement si absents). ' +
         'Restée en attente, la réponse porte pending : raison (invariant violé, défauts d\'affichage, validation attendue) et commande suivante. ' +
         'Un remplacement qui ferait perdre des lignes couvertes par la référence active est refusé, avec les fichiers et les pas perdus ; forceLoss : raison écrite pour forcer.',
       inputSchema: {
         session: z.string(),
-        agent: z.string(),
+        agent: z.string().describe("Votre nom d'agent, obligatoire : il signe la proposition"),
         reason: z.string(),
         unit: z.string().optional().describe('Unité fonctionnelle requise'),
         hurl: z.string().optional().describe('Texte Hurl corrigé du parcours HTTP'),
@@ -353,7 +353,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
           }
           const set = declared && propRow ? await concurrency.applyConcurrency(owner.pool, { id: owner.id, name: owner.name }, propRow.journey_name, declared, actor, 'proposal') : null;
           const restore = a.restore && propRow ? await setRestore(owner.pool, { id: owner.id, name: owner.name }, propRow.journey_name, a.restore, actor) : null;
-          return { ...created, status: 'validated', reference: applied.reference, autoApplied: true, ...(set ? { concurrency: set.text } : {}), ...(restore ? { restore: restore.text } : {}) };
+          return { ...created, status: 'validated', validation: proposals.appliedValidation(applied.reference, actor), reference: applied.reference, autoApplied: true, ...(set ? { concurrency: set.text } : {}), ...(restore ? { restore: restore.text } : {}) };
         }
       }
       if (typeof created?.proposal !== 'number') return created;
@@ -553,7 +553,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
             actor,
             a.reason || `Référence mise à jour par ${actor}`,
           );
-          return { ...created, status: 'validated', reference: applied.reference, autoApplied: true };
+          return { ...created, status: 'validated', validation: proposals.appliedValidation(applied.reference, actor), reference: applied.reference, autoApplied: true };
         }
       }
       return created;

@@ -9,14 +9,15 @@ import { hiddenValues, hideIn, HttpClient, hurlVocabulary, loadSecrets, received
 import { checkedPath, HurlError, inferAsserts, literalBraces, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, rereadText, sameShape, type HurlEntry } from './hurl.ts';
 import { ajv, BenchError, generateValues, journeyByName, placeholders, saveDisplay, saveStep, substitute, validateAction, validateVariables, type JourneyDefinition } from './common.ts';
 import type { HttpExchange } from './compare.ts';
-import { unreachableIn, waitReachable } from './replay.ts';
+import { playRestore, stepDrivers, unreachableIn, waitReachable } from './replay.ts';
+import { activeRestore, restorePlan, writesOf, type Restored } from './restore.ts';
 import { resumePendingChanges } from './selection.ts';
 import type { Project } from './project.ts';
 import { event, publishState } from './state.ts';
 import { placeOf } from './live.ts';
 import { checkSessionOpen } from './limits.ts';
 import { initScriptsOf, loadDisplay, runTimeoutMs, sessionRestartWaitMs } from './config.ts';
-import { concurrencyOf, concurrencyText, locksOf, parallel } from './concurrency.ts';
+import { concurrencyOf, locksOf, parallel, placeText, type Place } from './concurrency.ts';
 import { httpStepView, plumbing, plumbingShare, responseOf, serverFunctions } from './thread.ts';
 import { accountOf, accountSession, accountVariableNames, accountVariables, coupleName, splitCouple, withAccount, type AccountSession } from './accounts.ts';
 import { accountOfText } from './hurl.ts';
@@ -195,6 +196,12 @@ export async function openSession(b: Project, input: OpenSessionInput) {
   }
 }
 
+/** Place d'une session : la déclaration de concurrence de son parcours et son compte ; deux exécutions d'un même compte ne se chevauchent pas, session comprise. */
+export const sessionPlace = (existing: { exclusive?: boolean; state_group?: string | null } | undefined, account: string | null): Place => ({
+  ...(existing ? concurrencyOf(existing) : parallel),
+  account,
+});
+
 async function openWithinCaps(b: Project, input: OpenSessionInput) {
   const named = splitCouple(input.journey);
   if (named.account && input.account && named.account !== input.account) throw new BenchError(`Compte en double : ${named.account} dans journey, ${input.account} dans account.`);
@@ -231,7 +238,7 @@ async function openWithinCaps(b: Project, input: OpenSessionInput) {
   // La session prend la place de concurrence de son parcours, comme un rejeu : elle attend les rejeux et sessions en
   // conflit au plus la durée d'un rejeu, puis est refusée en les nommant ; tant qu'elle est ouverte, ils l'attendent.
   const id = crypto.randomBytes(6).toString('hex');
-  const want = existing ? concurrencyOf(existing as { exclusive?: boolean; state_group?: string | null }) : parallel;
+  const want = sessionPlace(existing as { exclusive?: boolean; state_group?: string | null } | undefined, account ?? null);
   const releasePlace = await locksOf(b).take(want, `session ${id} (${input.journey}, ${input.agent})`, runTimeoutMs());
   try {
     return await openHeld(b, input, { id, title, variables, values, account: account ?? null, existing, releasePlace, want });
@@ -244,7 +251,7 @@ async function openWithinCaps(b: Project, input: OpenSessionInput) {
 async function openHeld(
   b: Project,
   input: OpenSessionInput,
-  o: { id: string; title: string; variables: Session['variables']; values: Variables; account: string | null; existing: Awaited<ReturnType<typeof journeyByName>>; releasePlace: () => void; want: ReturnType<typeof concurrencyOf> },
+  o: { id: string; title: string; variables: Session['variables']; values: Variables; account: string | null; existing: Awaited<ReturnType<typeof journeyByName>>; releasePlace: () => void; want: Place },
 ) {
   const { id, title, variables, values, account, existing, releasePlace } = o;
   const capture = await one<{ id: number }>(
@@ -263,7 +270,7 @@ async function openHeld(
     journey: input.journey,
     ...(account ? { account } : {}),
     existingReference: Boolean(existing),
-    ...(o.want.exclusive || o.want.group ? { concurrency: `${concurrencyText(o.want)} : les rejeux et sessions en conflit attendent la fermeture de cette session` } : {}),
+    ...(o.want.exclusive || o.want.group || o.want.account ? { concurrency: `${placeText(o.want)} : les rejeux et sessions en conflit attendent la fermeture de cette session` } : {}),
     variables: values,
     hint: 'Écrivez ${nom} dans les actions pour une variable du parcours ; le banc la remplace à chaque exécution.',
   };
@@ -526,11 +533,7 @@ export async function undo(b: Project, sessionId: string) {
   await publishState(b);
   const previous = s.steps.at(-1);
   // Requêtes d'écriture du pas retiré : leurs effets restent dans l'application, rien ne les défait.
-  const reads = ['GET', 'HEAD', 'OPTIONS'];
-  const http = kindOf(last.action) === 'http' ? (last.action as HttpAction) : null;
-  const writes = http
-    ? reads.includes(http.request.method.toUpperCase()) ? [] : [`${http.request.method.toUpperCase()} ${http.request.path}`]
-    : [...new Set((last.measures.network ?? []).filter((n) => !reads.includes(n.method) && !n.failure).map((n) => `${n.method} ${n.path.split('?')[0]} → ${n.status}`))];
+  const writes = writesOf(last);
   return {
     removed: { step: ordinal, action: describeAction(last.action) },
     steps: s.steps.length,
@@ -582,9 +585,54 @@ export function closedNote(sessionId: string): string | undefined {
     : `Session ${sessionId} fermée par le banc le ${c.at.toISOString()} : sa mission est finie.`;
 }
 
+/**
+ * Remise en état d'une session fermée sans proposition : quand elle a joué au moins un pas qui écrit, les gestes de
+ * remise en état de la référence active du parcours, avec les valeurs de la session, sur sa page ; sans remise en état,
+ * les écritures jouées sont nommées. Rien quand les derniers pas de la session sont déjà ces gestes.
+ */
+export async function restoreAtClose(b: Project, s: Session): Promise<{ restored?: Restored[]; notUndone?: string[]; restoreNote?: string }> {
+  const writes = [...new Set(s.steps.flatMap((st) => writesOf(st)))];
+  if (!writes.length) return {};
+  const active = await activeRestore(b.pool, b.id, s.journey);
+  if (!active.actions.length) {
+    return {
+      notUndone: writes,
+      restoreNote: `Parcours sans remise en état active : les écritures de la session restent dans l'application (${writes.join(', ')}) ; défaites-les par un pas de l'application, ou déclarez une remise en état (ctb restore, restore de session_propose).`,
+    };
+  }
+  const plan = restorePlan(s.steps.map((st) => st.action), s.steps.length, active);
+  if (plan.own) return {};
+  const range = `pas ${active.from} à ${active.from + active.actions.length - 1} de la référence active`;
+  if (!(await waitReachable(b, restartWaitMs))) {
+    const restored: Restored[] = plan.steps.map((x) => ({ step: x.step, outcome: 'failed', error: `application injoignable depuis ${restartWaitMs / 1000} s` }));
+    return { restored, notUndone: writes, restoreNote: `Remise en état non jouée (${range}) : application injoignable ; les écritures de la session restent (${writes.join(', ')}).` };
+  }
+  const acc = await accountValues(b, s.account, s.kind);
+  const tab = s.tab ?? s.aside ?? new HttpClient();
+  const drivers = stepDrivers(b, tab, acc.vars);
+  const hidden = { ...hiddenValues(sensitiveNames(s.steps.map((st) => st.action), loadSecrets(b.contract)), s.values), ...acc.vars };
+  try {
+    const restored = await playRestore(b, drivers, plan.steps, { ...s.values }, hidden, s.steps.map((st) => st.measures.url));
+    const failed = restored.filter((r) => r.outcome === 'failed');
+    return {
+      restored,
+      restoreNote: failed.length
+        ? `Remise en état jouée en partie (${range}) : ${failed.map((r) => `pas ${r.step} : ${r.error}`).join(' ; ')} ; les écritures de la session peuvent rester (${writes.join(', ')}).`
+        : `Remise en état de la référence active jouée (${range}) avec les valeurs de la session, après ses écritures (${writes.join(', ')}).`,
+    };
+  } finally {
+    await drivers.close().catch(() => {});
+    if (!s.tab && !s.aside) await tab.close().catch(() => {});
+  }
+}
+
 export async function closeSession(b: Project, sessionId: string, reason: CloseReason = 'fermée', idleMs?: number) {
   const s = session(b, sessionId);
   b.sessions.delete(sessionId);
+  // Fermée sans proposition (par l'agent ou pour inactivité) : remise en état jouée avant de rendre la place.
+  const undone = reason === 'fermée' || reason === 'inactive'
+    ? await restoreAtClose(b, s).catch((e: Error) => ({ restoreNote: `Remise en état non jouée : ${e.message}` }))
+    : {};
   s.releasePlace?.();
   if (reason === 'inactive' || reason === 'mission finie') {
     closedByBench.set(sessionId, { reason, at: new Date(), ...(idleMs !== undefined ? { idleMs } : {}) });
@@ -595,10 +643,10 @@ export async function closeSession(b: Project, sessionId: string, reason: CloseR
   await s.aside?.close();
   await recordingVersions(b.pool, s.captureId);
   await b.pool.query('update capture set finished_at = now() where id = $1', [s.captureId]);
-  await event(b, 'session-closed', { journey: s.journey, actor: s.agent, mission: s.mission, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason } });
+  await event(b, 'session-closed', { journey: s.journey, actor: s.agent, mission: s.mission, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason, ...undone } });
   await publishState(b);
   if (reason !== 'arrêt du banc' && b.sessions.size === 0) resumePendingChanges(b);
-  return { closed: sessionId };
+  return { closed: sessionId, ...undone };
 }
 
 /** Sessions sans action depuis plus de `idleMs` (dernière action, ou ouverture) ; aucune pour 0. */
@@ -688,14 +736,16 @@ async function autoBind(b: Project, s: Session, entry: HurlEntry) {
  * Second passage d'un parcours HTTP : ses pas rejoués avec des variables neuves, sans enregistrement. Rend l'échange de
  * chaque pas joué, ses variables, et la raison d'un arrêt.
  */
-export async function secondPass(b: Project, s: Pick<Session, 'variables' | 'account'>, actions: HttpAction[]) {
+export async function secondPass(b: Project, s: Pick<Session, 'variables' | 'account' | 'journey' | 'id' | 'captureId' | 'agent'>, actions: HttpAction[]) {
   const vars = generateValues(s.variables);
   const acc = await accountValues(b, s.account, 'http');
   const sensitive = sensitiveNames(actions, loadSecrets(b.contract));
   const client = new HttpClient();
   const exchanges: HttpExchange[] = [];
   let stopped: string | null = null;
+  let reached = 0;
   for (const [i, a] of actions.entries()) {
+    reached = i + 1;
     const step = await client.step({ action: substitute(a, vars), contract: b.contract, pool: b.pool, server: b.server, rules: b.rules, variables: { ...vars, ...acc.vars }, hidden: { ...hiddenValues(sensitive, vars), ...acc.vars } }).catch((e: Error) => {
       stopped = `pas ${i + 1} : ${e.message}`;
       return null;
@@ -708,7 +758,21 @@ export async function secondPass(b: Project, s: Pick<Session, 'variables' | 'acc
     Object.assign(vars, step.measures.http.captured);
     exchanges.push(step.measures.http);
   }
-  return { exchanges, vars, stopped, hidden: acc.vars };
+  // Le second passage écrit avec ses propres valeurs : il remet l'état comme un rejeu, puis s'inscrit, relié à sa session.
+  const writes = [...new Set(actions.slice(0, reached).flatMap((action) => writesOf({ action })))];
+  const active = await activeRestore(b.pool, b.id, s.journey);
+  const plan = restorePlan(actions, reached, active);
+  const hidden = { ...hiddenValues(sensitive, vars), ...acc.vars };
+  const drivers = stepDrivers(b, client, acc.vars);
+  const restored = plan.own || writes.length ? await playRestore(b, drivers, plan.steps, vars, hidden).finally(() => drivers.close().catch(() => {})) : [];
+  await client.close().catch(() => {});
+  const notUndone = writes.length && !active.actions.length ? writes : [];
+  await event(b, 'session-second-pass', {
+    journey: s.journey,
+    actor: s.agent,
+    detail: { session: s.id, capture: s.captureId, variables: hideIn(vars, hidden), ...(stopped ? { stopped } : {}), ...(writes.length ? { writes } : {}), ...(restored.length ? { restored } : {}), ...(notUndone.length ? { notUndone } : {}) },
+  }).catch(() => {});
+  return { exchanges, vars, stopped, hidden: acc.vars, restored, notUndone };
 }
 
 /** Variables connues avant chaque pas, captures du pas comprises (Hurl capture avant de vérifier). */
@@ -752,6 +816,9 @@ async function inferSession(b: Project, s: Session) {
     await b.pool.query('update capture_step set action = $3 where capture_id = $1 and ordinal = $2', [s.captureId, i + 1, next]);
   }
   if (pass.stopped) notes.unshift(`second passage arrêté, ${pass.stopped} : les pas suivants n'ont aucune valeur de forme`);
+  const failedRestore = pass.restored.filter((r) => r.outcome === 'failed');
+  if (failedRestore.length) notes.push(`remise en état du second passage en échec : ${failedRestore.map((r) => `pas ${r.step} : ${r.error}`).join(' ; ')}`);
+  if (pass.notUndone.length) notes.push(`parcours sans remise en état active : seuls les pas joués défont les écritures du second passage (${pass.notUndone.join(', ')})`);
   const text = sessionText(b, s);
   const flaws = rereadText(text, b.contract.baseUrl, s.steps.map((st, i) => ({ response: responseOf(st.measures.http), vars: firstVars[i] })));
   if (flaws.length) notes.push(`texte rendu relu avec des défauts : ${flaws.join(' ; ')}`);

@@ -10,7 +10,7 @@ import { activeReference, ajv, BenchError, resolveJourneyName, validateJourney, 
 import type { Project } from './project.ts';
 import { event } from './state.ts';
 import { actHurl, closeSession, openSession, secondPass, session } from './sessions.ts';
-import { accountOfText, HurlError, parseHurl, portableHurl, renderHurl, requestBlock, stripComment, stripExportedLogin } from './hurl.ts';
+import { accountOfText, aliasTooLong, HurlError, parseHurl, portableHurl, renderHurl, requestBlock, stripComment, stripExportedLogin } from './hurl.ts';
 import { accountSession, coupleName, operatorHurl, splitCouple, withAccount } from './accounts.ts';
 import { journeyText, textCheck } from './thread.ts';
 import { accountLogin } from './account-view.ts';
@@ -224,7 +224,7 @@ export async function proposeReference(b: Project, sessionId: string, agent: str
   }
   if (loss) reason = `${reason} · remplacement avec perte de couverture, forcé : ${forceLoss!.trim()} (${lossText(loss)})`;
   const definition: JourneyDefinition = { name: s.journey, title: s.title, variables: s.variables, ...(s.account ? { account: s.account } : {}), actions: s.steps.map((st) => st.action) };
-  if (!validateJourney(definition)) throw new BenchError(`Parcours invalide : ${ajv.errorsText(validateJourney.errors)}`);
+  if (!validateJourney(definition)) throw new BenchError(`Parcours invalide : ${journeyErrorsText(definition, validateJourney.errors ?? [])}`);
   const proposal = await one<{ id: number }>(
     b.pool,
     `insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition, project_id, unit_id, nature, intent, step_labels, described)
@@ -247,6 +247,20 @@ export async function proposeReference(b: Project, sessionId: string, agent: str
     validation: `En attente de l'autorité : ctb validate ${proposal!.id} --by "<nom>" --reason "<raison>" (geste hors des outils des agents).`,
   };
 }
+
+/** Erreurs de validation d'une définition ; un alias trop long d'un pas HTTP nommé par son pas, son texte et la limite. */
+export function journeyErrorsText(definition: Pick<JourneyDefinition, 'actions'>, errors: { instancePath: string; keyword: string }[]): string {
+  const alias = errors.map((e) => (e.keyword === 'maxLength' ? /^\/actions\/(\d+)\/alias$/.exec(e.instancePath) : null)).find(Boolean);
+  if (alias) {
+    const i = Number(alias[1]);
+    const text = String((definition.actions[i] as { alias?: unknown }).alias ?? '');
+    return `pas ${i + 1} : ${aliasTooLong([...text].length, text)}`;
+  }
+  return ajv.errorsText(errors as Parameters<typeof ajv.errorsText>[0]);
+}
+
+/** Texte de validation d'une proposition appliquée aussitôt, à la place de l'attente de l'autorité. */
+export const appliedValidation = (reference: number | null | undefined, by: string) => `Validée et appliquée par ${by} : référence ${reference ?? '?'} active.`;
 
 /** Un chemin d'agent désigne un fichier : préfixe depuis la racine, ou à partir d'un dossier. */
 export const matchesPath = (file: string, p: string) => file.startsWith(p) || file.includes('/' + p.replace(/^\/+/, ''));
@@ -859,6 +873,7 @@ export async function applyHurl(
       journey: fullJourney,
       steps: inputEntries.length,
       status: 'validated',
+      validation: appliedValidation(applied.reference, input.agent),
       reference: applied.reference,
       autoApplied: true,
       ...(set ? { concurrency: set.text } : {}),

@@ -49,6 +49,11 @@ export class HurlError extends Error {
 }
 
 export const aliasMax = 40;
+
+/** Refus d'un alias trop long : la limite, et où mettre une explication plus longue. */
+export const aliasTooLong = (length: number, text: string) =>
+  `alias trop long (${length} caractères, ${aliasMax} au plus) : « ${text} » ; l'alias est le commentaire juste au-dessus de la requête, ` +
+  'en deux à quatre mots ; une explication plus longue va sur une ligne de commentaire au-dessus de lui.';
 export const retryMax = 60;
 
 const methodLine = /^([A-Z]+)\s+(\S.*)$/;
@@ -171,7 +176,7 @@ export function parseHurl(text: string, baseUrl: string, anyOrigin = false): Hur
       comments = [];
       if (!alias || !alias.text) throw new HurlError(n, `pas sans alias : écrivez au-dessus de la requête un commentaire de deux à quatre mots, ${aliasMax} caractères au plus.`);
       const length = [...alias.text].length;
-      if (length > aliasMax) throw new HurlError(alias.line, `alias trop long (${length} caractères, ${aliasMax} au plus) : « ${alias.text} ».`);
+      if (length > aliasMax) throw new HurlError(alias.line, aliasTooLong(length, alias.text));
       const url = stripComment(method[2]).trim();
       const own = url.startsWith(origin + '/') || url === origin;
       if (!own && !(anyOrigin && /^https?:\/\/[^/\s]+/.test(url))) throw new HurlError(n, `adresse sur ${origin} attendue : ${url}`);
@@ -186,7 +191,9 @@ export function parseHurl(text: string, baseUrl: string, anyOrigin = false): Hur
     const e: HurlEntry = entry;
     const status = statusLine.exec(line);
     if (status && part === 'request') {
-      if (!/^\d{3}$/.test(status[1])) throw new HurlError(n, `statut à trois chiffres attendu : ${status[1]}`);
+      if (!/^\d{3}$/.test(status[1])) {
+        throw new HurlError(n, `HTTP ${status[1]} : le banc attend le statut précis que la requête rend, à trois chiffres, vérifié à chaque rejeu ; par exemple HTTP 200, HTTP 201 ou HTTP 404.`);
+      }
       e.status = Number(status[1]);
       part = 'response';
       section = null;

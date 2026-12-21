@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { appLogOf, browserScreenWaitMs, initScriptsOf, loadDisplay, restartWaitMs as restartWaitSetting, runTimeoutMs as runTimeoutSetting, stepTimeoutMs as stepTimeoutSetting } from './config.ts';
+import { appLogOf, browserScreenWaitMs, stateDir, initScriptsOf, loadDisplay, restartWaitMs as restartWaitSetting, runTimeoutMs as runTimeoutSetting, stepTimeoutMs as stepTimeoutSetting } from './config.ts';
 import { checkInvariants, compareStep, screenMatches, type Deviation, type Measures, type NetworkEntry, type Variables } from './compare.ts';
 import { undetailedNote, type StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
@@ -27,7 +27,7 @@ import { concurrencyOf, locksOf, parallel, placeText, type Place } from './concu
 import * as states from './states.ts';
 import { replaceSelection } from './selection-capture.ts';
 import { recordDeclaredSources } from './declared-sources.ts';
-import { restoreFrom, stepsToRestore } from './restore.ts';
+import { activeRestore, ownTail, restoreFrom, restorePlan, stepsToRestore, writesOf, type Restored } from './restore.ts';
 import { appDrainFile, draining, waitWhileDraining } from './drain.ts';
 
 import type { DisplayResult } from './display/sweep.ts';
@@ -158,6 +158,39 @@ export function stepDrivers(b: Project, tab: Runner, journeyVars: Record<string,
       await client?.close();
     },
   };
+}
+
+/**
+ * Joue des gestes de remise en état hors d'un rejeu (session fermée, rejeu d'essai, second passage), dans l'ordre, chacun
+ * borné au délai d'un pas ; un geste en échec n'arrête pas les suivants. Les captures d'un geste servent aux suivants.
+ */
+export async function playRestore(
+  b: Project,
+  drivers: ReturnType<typeof stepDrivers>,
+  steps: { step: number; action: Action }[],
+  values: Variables,
+  hidden: Record<string, string>,
+  visited: string[] = [],
+): Promise<Restored[]> {
+  const restored: Restored[] = [];
+  for (const ref of steps) {
+    const step = await drivers
+      .of(ref.action)
+      .then((driver) =>
+        withTimeout(
+          driver.runner.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, rules: b.rules, visited, variables: { ...values, ...driver.vars }, hidden: { ...hidden, ...drivers.hidden() } }),
+          stepTimeoutMs,
+        ),
+      )
+      .catch((e: Error) => e);
+    if (step instanceof Error) {
+      restored.push({ step: ref.step, outcome: 'failed', error: step.message });
+      continue;
+    }
+    if (step.measures.http) Object.assign(values, step.measures.http.captured);
+    restored.push({ step: ref.step, outcome: step.outcome === 'failed' ? 'failed' : 'done', ...(step.error ? { error: hideIn(step.error, hidden) } : {}) });
+  }
+  return restored;
 }
 
 const httpOf = (action: Action) => (kindOf(action) === 'http' ? (action as HttpAction) : null);
@@ -941,6 +974,22 @@ export async function waitForRestart(b: Project, superseded: () => string | null
   }
 }
 
+/** Dossier des images du dernier rejeu d'essai d'un parcours, vidé à chaque rejeu d'essai. */
+export const rehearsalDir = (project: string, journey: string) => path.join(stateDir, 'rehearsals', project.replace(/[^\w@.-]/g, '_'), journey.replace(/[^\w@.-]/g, '_'));
+
+/** Écrit les images des largeurs en défaut d'un pas d'un rejeu d'essai ; rend le chemin de chacune par largeur. */
+function rehearsalImages(project: string, journey: string, ordinal: number, images: { width: number; jpeg: Uint8Array }[]): Map<number, string> {
+  const dir = rehearsalDir(project, journey);
+  fs.mkdirSync(dir, { recursive: true });
+  const files = new Map<number, string>();
+  for (const image of images) {
+    const file = path.join(dir, `pas-${ordinal}-${image.width}.jpg`);
+    fs.writeFileSync(file, image.jpeg);
+    files.set(image.width, file);
+  }
+  return files;
+}
+
 /**
  * Rejeu d'essai d'un enregistrement non validé (session ouverte ou proposition en attente) : ses pas sont rejoués sans
  * navigateur visible, avec des variables neuves, et comparés aux pas de l'enregistrement. Aucune exécution, aucune
@@ -956,6 +1005,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   let spec: Record<string, { kind: 'unique'; prefix: string }>;
   let by: string | null = null;
   let account: string | null = null;
+  let ownRestore: number | undefined;
   if (input.session !== undefined) {
     const s = session(b, input.session);
     by = s.agent;
@@ -964,7 +1014,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
     spec = s.variables;
     account = s.account;
   } else {
-    const p = await one<{ journey_name: string; capture_id: number; status: string; proposed_by: string; definition: { variables: typeof spec; account?: string } }>(
+    const p = await one<{ journey_name: string; capture_id: number; status: string; proposed_by: string; definition: { variables: typeof spec; account?: string; restore?: number } }>(
       b.pool,
       'select journey_name, capture_id, status, proposed_by, definition from proposal where id = $1',
       [input.proposal],
@@ -976,6 +1026,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
     captureId = p.capture_id;
     spec = p.definition?.variables ?? {};
     account = p.definition?.account ?? null;
+    ownRestore = p.definition?.restore;
   }
   const recorded = await all<{ ordinal: number; action: Action; measures: Measures }>(
     b.pool,
@@ -989,6 +1040,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   const accountVars = accountVariables(accountState, b.contract.baseUrl);
   const values = generateValues(spec);
   const t0 = Date.now();
+  fs.rmSync(rehearsalDir(b.name, journey), { recursive: true, force: true });
   const live = b.live.begin({ project: b.name, kind: 'rehearsal', journey, by, total: recorded.length });
   const captured = capturedNames(recorded.map((r) => r.action));
   const sensitive = sensitiveNames(recorded.map((r) => r.action), loadSecrets(b.contract));
@@ -1013,9 +1065,10 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   let outcome: 'clean' | 'deviations' | 'failed' | 'error' = 'clean';
   let error: string | null = null;
   let reached = 0;
-  const restored: { step: number; outcome: 'done' | 'failed'; error?: string }[] = [];
-  const known = await one<{ restore: number | null }>(b.pool, "select (definition->>'restore')::int as restore from journey where project_id = $1 and name = $2", [b.id, journey]);
-  const from = restoreFrom({ actions: recorded.map((r) => r.action), restore: known?.restore ?? undefined });
+  let restored: Restored[] = [];
+  // Remise en état : celle de la référence active du parcours ; une proposition qui en déclare une garde la sienne.
+  const active = ownRestore !== undefined ? ownTail(recorded.map((r) => r.action), ownRestore) : await activeRestore(b.pool, b.id, journey);
+  const writes: string[] = [];
   let handedOver: NetworkEntry[] = [];
   try {
     for (const ref of recorded) {
@@ -1043,6 +1096,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
         return null;
       });
       if (step) screenWait.spend(step.screen);
+      if (step) writes.push(...writesOf({ action: ref.action, measures: step.measures }));
       if (!step) {
         outcome = 'error';
         b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error });
@@ -1076,7 +1130,9 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
       if (measured?.snapshots?.length) {
         for (const sv of measured.snapshots) snapshotViews.push({ view: `pas ${ref.ordinal}`, ...sv });
       }
-      for (const d of defects) displayed.push({ step: ref.ordinal, action: base.action, ...d, changedFunctions: base.changedFunctions });
+      // Image de chaque largeur en défaut, écrite à part : le rejeu d'essai n'écrit rien en base.
+      const files = measured?.images.length ? rehearsalImages(b.name, journey, ref.ordinal, measured.images) : new Map<number, string>();
+      for (const d of defects) displayed.push({ step: ref.ordinal, action: base.action, ...d, ...(files.has(d.width) ? { imageFile: files.get(d.width) } : {}), changedFunctions: base.changedFunctions });
       const stepErrors = defects.filter((d) => d.severity !== 'indicator').length;
       b.live.stepEnd(live, ref.ordinal, {
         ...stepFacts,
@@ -1088,24 +1144,10 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
           : {}),
       });
     }
-    if (outcome !== 'clean') {
-      for (const ref of stepsToRestore(recorded, from, reached)) {
-        const step = await drivers
-          .of(ref.action)
-          .then((driver) =>
-            withTimeout(
-              driver.runner.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, rules: b.rules, visited, variables: { ...values, ...driver.vars }, hidden: { ...hiddenValues(sensitive, values), ...accountVars, ...drivers.hidden() } }),
-              stepTimeoutMs,
-            ),
-          )
-          .catch((e: Error) => e);
-        if (step instanceof Error) restored.push({ step: ref.ordinal, outcome: 'failed', error: step.message });
-        else {
-          if (step.measures.http) Object.assign(values, step.measures.http.captured);
-          restored.push({ step: ref.ordinal, outcome: step.outcome === 'failed' ? 'failed' : 'done', ...(step.error ? { error: step.error } : {}) });
-        }
-      }
-    }
+    // Un rejeu d'essai remet l'état comme un rejeu : ses propres derniers pas de remise en état quand il s'arrête avant eux,
+    // sinon, s'il a écrit, les gestes de remise en état de la référence active.
+    const plan = restorePlan(recorded.map((r) => r.action), outcome === 'clean' ? recorded.length : reached, active);
+    if (plan.own || writes.length) restored = await playRestore(b, drivers, plan.steps, values, { ...hiddenValues(sensitive, values), ...accountVars }, visited);
   } catch (e) {
     outcome = 'error';
     error = (e as Error).message;
@@ -1176,14 +1218,25 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   const other = displayed.filter((d) => !holding(d));
   designation.settleDesignations(b.contract, deviations, changedFiles);
   const groups = zoneGroups(groupDeviations(deviations, b.rules)).map(({ ids, traceIds, ...g }: any) => g);
+  const written = [...new Set(writes)];
+  const notUndone = written.length && !active.actions.length ? written : [];
+  // Exécution d'essai inscrite, reliée à sa session ou sa proposition et à leur capture : ses valeurs retrouvent l'origine d'une donnée.
+  await event(b, 'rehearsal-finished', {
+    journey,
+    actor: by ?? undefined,
+    ...(input.proposal !== undefined ? { proposal: input.proposal } : {}),
+    detail: { ...(input.session !== undefined ? { session: input.session } : {}), capture: captureId, outcome, variables: hideIn(values, { ...hiddenValues(sensitive, values), ...accountVars }), ...(written.length ? { writes: written } : {}), ...(restored.length ? { restored } : {}), ...(notUndone.length ? { notUndone } : {}) },
+  }).catch(() => {});
   return {
     rehearsal: input.session !== undefined ? { session: input.session } : { proposal: input.proposal },
+    variables: hideIn(values, { ...hiddenValues(sensitive, values), ...accountVars }),
     journey,
     ...(account ? { account } : {}),
     steps: recorded.length,
     outcome,
     ...(error ? { error } : {}),
     ...(restored.length ? { restored } : {}),
+    ...(notUndone.length ? { notUndone, notUndoneNote: `Parcours sans remise en état : les écritures de ce rejeu d'essai restent dans l'application (${notUndone.join(', ')}).` } : {}),
     durationMs: Date.now() - t0,
     deviationCount: deviations.length,
     deviations: groups,
@@ -1192,6 +1245,6 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
     ...(other.length ? { displayNotHolding: { count: other.length, groups: groupDefects(other), note: "indicateurs et règles entre vues (pas 0) : ils ne retiennent pas la proposition, qui ne les compte pas" } } : {}),
     ...(Object.keys(volatile).length ? { volatileIgnored: volatile } : {}),
     note: 'Rejeu d\'essai comparé aux pas enregistrés : aucune exécution, référence ni écart écrits en base ; fonctions désignées sur les fichiers changés depuis l\'enregistrement.' +
-      (display ? ' display : défauts d\'affichage à toutes les largeurs, sans image.' : ''),
+      (display ? ` display : défauts d'affichage à toutes les largeurs ; images des largeurs en défaut dans ${rehearsalDir(b.name, journey)} (images des éléments), remplacées au rejeu d'essai suivant.` : ''),
   };
 }

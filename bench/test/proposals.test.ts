@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareSources, stepChanges, writtenIn } from '../src/proposals.ts';
+import { appliedValidation, compareSources, journeyErrorsText, stepChanges, writtenIn } from '../src/proposals.ts';
 
 test('un fichier déplacé sans changement de contenu est dit comme tel', () => {
   const before = new Map([['public/list.js', 'h1'], ['public/form.js', 'h2'], ['features/shelf/routes.js', 'h3'], ['lib/page.js', 'h4']]);
@@ -163,4 +163,11 @@ test('isBrowserIconRequest filtre les icônes navigateur automatiques sans touch
   assert.equal(isBrowserIconRequest({ method: 'GET', path: '/apple-touch-icon-180x180.png' }), true);
   assert.equal(isBrowserIconRequest({ method: 'GET', path: '/api/icons' }), false);
   assert.equal(isBrowserIconRequest({ method: 'POST', path: '/icon.svg' }), false);
+});
+
+test('un alias trop long à la proposition nomme le pas et la limite ; une proposition appliquée ne dit plus attendre l autorité', () => {
+  const alias = 'Compter les livres de chaque étiquette de l étagère';
+  const text = journeyErrorsText({ actions: [{ goto: '/' }, { alias, request: { method: 'GET', path: '/api' } }] as never }, [{ instancePath: '/actions/1/alias', keyword: 'maxLength' }]);
+  assert.match(text, /^pas 2 : alias trop long \(51 caractères, 40 au plus\) : « Compter/);
+  assert.equal(appliedValidation(12, 'agent-carole'), 'Validée et appliquée par agent-carole : référence 12 active.');
 });

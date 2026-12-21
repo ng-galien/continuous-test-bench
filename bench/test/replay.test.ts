@@ -132,7 +132,7 @@ test('pendant l\'attente le banc ne se rejoint pas à l\'ancien processus, qui s
 });
 
 /** Projet simulé pour un rejeu HTTP : base en mémoire qui consigne ses requêtes, application locale, inspecteur réglé. */
-async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string; restore?: boolean; stopAt?: string; atRunInsert?: () => void; brokenAt?: string; brokenPolls?: number; slowMs?: number; journey3?: boolean; browserJourney?: object[] }) {
+async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string; restore?: boolean; stopAt?: string; atRunInsert?: () => void; brokenAt?: string; brokenPolls?: number; slowMs?: number; journey3?: boolean; browserJourney?: object[]; writeThenRestore?: 'active' | 'none' }) {
   const { parseHurl } = await import('../src/hurl.ts');
   const { HttpClient } = await import('../src/http.ts');
   const { Browsers, Tab } = await import('../src/browser.ts');
@@ -198,11 +198,15 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
     ? (options.browserJourney as any[])
     : options.browser
     ? [{ goto: '/' } as any]
+    : options.writeThenRestore
+    ? parseHurl(`# Créer\nPOST ${origin}/creer\nHTTP 200\n`, origin)
     : parseHurl(options.brokenAt || options.journey3 ? `# Créer\nGET ${origin}/creer\nHTTP 200\n\n# Lire\nGET ${origin}/lire\nHTTP 200\n\n# Remettre\nGET ${origin}/remettre\nHTTP 200\n` : options.restore ? `# Casser\nGET ${origin}/casse\nHTTP 200\n[Captures]\njeton: jsonpath "$.jeton"\n\n# Remettre\nGET ${origin}/remettre\nHTTP 200\n` : `# Lire\nGET ${origin}${options.route ?? '/x'}\nHTTP 200\n`, origin);
   const [entry] = entries;
   const queries: { sql: string; params: unknown[] }[] = [];
   let refMeasures: unknown[] = [];
   const rows = (sql: string): unknown[] => {
+    if (/select definition from journey where project_id/.test(sql))
+      return options.writeThenRestore === 'active' ? [{ definition: { actions: [entries[0], ...parseHurl(`# Supprimer\nDELETE ${origin}/supprimer\nHTTP 200\n`, origin)], restore: 1 } }] : [];
     if (/from journey where name/.test(sql)) return [{ id: 1, name: 'lire', definition: { variables: {}, ...(options.restore || options.brokenAt || options.journey3 || options.browserJourney ? { restore: 1 } : {}) }, project_id: 1, nature: options.nature ?? 'other' }];
     if (/from reference where journey_id/.test(sql)) return [{ id: 10, capture_id: 20, selection_capture_id: 20 }];
     if (/select variables from capture/.test(sql)) return [{ variables: {} }];
@@ -318,6 +322,49 @@ test('le rejeu d\'essai d\'un parcours HTTP ne mentionne aucun contrôle d\'affi
     assert.equal(result.outcome, 'clean');
     assert.doesNotMatch(result.note, /display|affichage/);
     assert.equal('display' in result, false);
+  } finally {
+    close();
+  }
+});
+
+test('un rejeu d\'essai qui écrit joue la remise en état de la référence active et s\'inscrit, relié à sa proposition', async () => {
+  const { rehearse } = await import('../src/replay.ts');
+  const { b, hits, queries, close } = await replayBench({ coverage: 'server', writeThenRestore: 'active' });
+  try {
+    const result = await rehearse(b, { proposal: 5 });
+    assert.equal(result.outcome, 'clean');
+    assert.deepEqual(hits, ['/creer', '/supprimer']);
+    assert.deepEqual(result.restored, [{ step: 2, outcome: 'done' }]);
+    const inscribed = queries.find((q) => /insert into loop_event/.test(q.sql) && q.params[0] === 'rehearsal-finished');
+    assert.equal(inscribed?.params[3], 5);
+    assert.deepEqual((inscribed?.params[6] as any).writes, ['POST /creer']);
+    assert.equal((inscribed?.params[6] as any).capture, 20);
+  } finally {
+    close();
+  }
+  const none = await replayBench({ coverage: 'server', writeThenRestore: 'none' });
+  try {
+    const result = await rehearse(none.b, { proposal: 5 });
+    assert.deepEqual(none.hits, ['/creer']);
+    assert.deepEqual(result.notUndone, ['POST /creer']);
+    assert.match(result.notUndoneNote!, /sans remise en état/);
+  } finally {
+    none.close();
+  }
+});
+
+test('le rejeu d\'essai rend, pour un défaut d\'affichage, le chemin de l\'image de la largeur en défaut', async () => {
+  const { rehearse } = await import('../src/replay.ts');
+  const { b, close } = await replayBench({ coverage: 'server', browserJourney: [{ goto: '/note' }] });
+  try {
+    const display = path.join(stateDir, 'display-essai.json');
+    fs.writeFileSync(display, JSON.stringify({ version: 1, widths: [1100], heights: { touch: 800, pointer: 800 }, touchBelow: 600, rules: {}, exceptions: [] }));
+    b.contract.display = display;
+    const result: any = await rehearse(b, { proposal: 5 });
+    const sized = result.display.find((g: any) => g.rule === 'text-size');
+    const image = sized.elements[0].images[0];
+    assert.match(image, /rehearsals\/essai\/lire\/pas-1-1100\.jpg$/);
+    assert.ok(fs.statSync(image).size > 0);
   } finally {
     close();
   }

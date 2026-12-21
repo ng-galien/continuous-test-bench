@@ -988,6 +988,26 @@ export function ariaDifference(left: string[], right: string[], leftLabel: strin
   return parts.join(' · ') || 'mêmes éléments dans un autre ordre';
 }
 
+const namedLine = /^(\s*- )([\w-]+) "((?:[^"\\]|\\.)*)"(.*)$/;
+
+/**
+ * Renommages seuls entre deux arbres : mêmes lignes au même rang, sauf des éléments de même rôle et mêmes attributs dont
+ * seul le nom a changé (« Copié ! » revenu à « Copier »). Rend la liste des renommages, vide quand les arbres diffèrent
+ * autrement (élément apparu, disparu, rôle ou état changé) ou sont égaux.
+ */
+export function renamedOnly(before: string[], after: string[]): string[] {
+  if (before.length !== after.length) return [];
+  const renamed: string[] = [];
+  for (let i = 0; i < before.length; i++) {
+    if (before[i] === after[i]) continue;
+    const a = namedLine.exec(before[i]);
+    const b = namedLine.exec(after[i]);
+    if (!a || !b || a[1] !== b[1] || a[2] !== b[2] || a[4] !== b[4]) return [];
+    renamed.push(`${a[2]} « ${a[3]} » → « ${b[3]} »`);
+  }
+  return renamed;
+}
+
 export class Tab implements Runner {
   readonly kind = 'browser';
   context: BrowserContext;
@@ -1720,8 +1740,26 @@ export class Tab implements Runner {
       }
       this.changedAt = firstChange(start, marks);
     }
-    const changed = ariaDifference(this.sameAria(before), this.sameAria(await this.converge(this.page, before, 1000)), 'disparu', 'apparu');
-    if (changed) {
+    const after = await this.converge(this.page, before, 1000);
+    const changed = ariaDifference(this.sameAria(before), this.sameAria(after), 'disparu', 'apparu');
+    // Seuls des noms ont changé, éléments et états inchangés : un libellé passager revenu seul (« Copié ! ») pendant la
+    // mesure. Les largeurs mesurées restent jugées ; la mesure est dite non concluante, sans défaut ni page de mesure à part.
+    const renamed = changed ? renamedOnly(this.sameAria(before), this.sameAria(after)) : [];
+    if (renamed.length) {
+      const at = this.changedAt;
+      result.findings.push({
+        rule: displayMeasureRule,
+        title: 'Mesure non concluante à cette largeur',
+        width: at?.width ?? width,
+        touch: false,
+        element: 'page',
+        label: 'arbre d’accessibilité',
+        value: `nom changé seul pendant la mesure : ${renamed.join(' ; ')}`,
+        expected: 'la page du parcours inchangée pendant la mesure',
+        detail: at ? at.text : 'largeur du changement non déterminée ; les autres largeurs sont mesurées',
+        severity: 'indicator',
+      });
+    } else if (changed) {
       this.apart = true;
       const at = this.changedAt;
       defect(

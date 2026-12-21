@@ -41,6 +41,8 @@ test('un texte Hurl se lit en pas : alias, requête, captures, options, assertio
 test('un texte fautif est refusé avec la ligne et la raison', () => {
   assert.throws(() => parseHurl(`GET ${base}/api`, base), /ligne 1 : pas sans alias/);
   assert.throws(() => parseHurl(`# Compter les livres de chaque étiquette de l'étagère\nGET ${base}/api`, base), /ligne 1 : alias trop long \(51 caractères, 40 au plus\)/);
+  assert.throws(() => parseHurl(`# Compter les livres de chaque étiquette de l'étagère\nGET ${base}/api`, base), /l'alias est le commentaire juste au-dessus de la requête/);
+  assert.throws(() => parseHurl(`# Lire\nGET ${base}/api\nHTTP *`, base), /ligne 3 : HTTP \* : le banc attend le statut précis que la requête rend, à trois chiffres, vérifié à chaque rejeu ; par exemple HTTP 200/);
   assert.throws(() => parseHurl(`# Lire\nGET http://ailleurs/api`, base), /ligne 2 : adresse sur http:\/\/127.0.0.1:4460 attendue/);
   assert.throws(() => parseHurl(`# Lire\nGET ${base}/api\nHTTP 200\n[Asserts]\njsonpath "$.a" vaut 3`, base), /ligne 5 : prédicat inconnu : vaut/);
   assert.throws(() => parseHurl(`# Lire\nGET ${base}/api\nHTTP 200\n{"a": 1}`, base), /ligne 4 : corps de réponse non pris en charge/);

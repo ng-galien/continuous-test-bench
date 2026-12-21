@@ -57,7 +57,8 @@ export function groupDefects(defects: any[], sample = defectSample) {
     const e = g.elements.find((x: any) => x.element === d.element && x.value === d.value && x.detail === d.detail);
     if (e) {
       if (!e.steps.includes(d.step)) e.steps.push(d.step);
-    } else g.elements.push({ element: d.element, ...(d.label ? { label: d.label } : {}), value: d.value, ...(d.detail ? { detail: d.detail } : {}), steps: [d.step] });
+      if (d.imageFile && !(e.images ??= []).includes(d.imageFile)) e.images.push(d.imageFile);
+    } else g.elements.push({ element: d.element, ...(d.label ? { label: d.label } : {}), value: d.value, ...(d.detail ? { detail: d.detail } : {}), steps: [d.step], ...(d.imageFile ? { images: [d.imageFile] } : {}) });
     for (const f of d.changedFunctions ?? []) if (!g.changedFunctions.some((x: any) => x.file === f.file && x.function === f.function)) g.changedFunctions.push(f);
   }
   return groups.map(({ key, elements, changedFunctions, ...g }) => ({
