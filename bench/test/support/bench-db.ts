@@ -75,7 +75,7 @@ export function seeder(pool: pg.Pool) {
          values ($1, $2, $3, $4, $5, $6, $7, now(), $8, $9)`,
         [
           capture, ordinal, JSON.stringify(o.action ?? { goto: '/' }), o.outcome ?? 'done', JSON.stringify(o.measures ?? { network: [] }),
-          JSON.stringify(o.coverage ?? {}), o.trace ?? null, o.durationMs ?? 5, o.display ? JSON.stringify(o.display) : null,
+          JSON.stringify(o.coverage ?? {}), o.trace ?? `t${capture}-${ordinal}`, o.durationMs ?? 5, o.display ? JSON.stringify(o.display) : null,
         ],
       );
     },

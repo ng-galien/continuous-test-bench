@@ -553,7 +553,7 @@ const initials = (name: string) =>
 
 function renderNav() {
   const r = route();
-  const current = r.view;
+  const current = r.view === 'trace' ? traceOrigin(r) : r.view;
   const s = scoped(state.snap);
   const pending = s?.pending?.length || 0;
   const uncovered = s?.coverage?.uncovered?.length || 0;
@@ -602,7 +602,7 @@ function renderNav() {
   const html = `${projects}<div class="nav-group views"><div class="nav-title">${esc(scopeTitle)}</div>${views.filter((v) => v.group === 'projet').map(link).join('')}</div><div class="nav-group banc"><div class="nav-title">Supervision du banc</div>${views.filter((v) => v.group === 'banc').map(link).join('')}</div>`;
   const nav = byId('nav');
   if (nav.innerHTML !== html) nav.innerHTML = html;
-  const name = views.find((v) => v.id === current)!.name;
+  const name = views.find((v) => v.id === r.view)!.name;
   const title = byId('topbar-title');
   if (title.textContent !== name) title.textContent = name;
   const pb = byId('topbar-project');
@@ -1904,10 +1904,30 @@ function saveSrc() {
 }
 
 /* Trace d'un rejeu : la vue est un élément gardé d'un rendu à l'autre, posé dans sa place. */
-const trace = createTrace({ link: (obj, query = '') => href('trace', obj, null, query), outcome: (o) => outcomeTag(o), time: (t) => time(t) });
-/** Adresse de la trace d'un rejeu, ou du dernier rejeu d'un parcours ; pas et nœud désignés en option. */
+/** Rubrique d'où la trace a été ouverte : elle reste marquée dans le menu ; Parcours de test par défaut. */
+function traceOrigin(r: Route) {
+  const de = r.q.get('de') || '';
+  return viewIds.has(de) && de !== 'trace' ? de : 'parcours';
+}
+/** Réglages d'une adresse de trace, rubrique d'origine comprise. */
+function traceQuery(query: string, origin = currentView() === 'trace' ? traceOrigin(route()) : currentView()) {
+  const q = new URLSearchParams(query);
+  if (!q.has('de')) q.set('de', origin);
+  return q.toString();
+}
+const trace = createTrace({
+  link: (obj, query = '') => href('trace', obj, null, traceQuery(query)),
+  crumbs: (run) => {
+    const p = run.project ?? null;
+    const sep = '<span class="tr-sep" aria-hidden="true">›</span>';
+    return `<nav class="tr-crumbs" aria-label="Fil">${p ? `<a href="${esc(href('parcours', '', p))}" class="mono">${esc(p)}</a>${sep}` : ''}<a href="${esc(href('parcours', run.journey, p))}" class="mono">${esc(baseName(run.journey))}</a>${sep}<a href="${esc(href('boucle', `rejeu-${run.id}`, p))}" class="num">rejeu ${run.id}</a>${sep}<span aria-current="page">Trace</span></nav>`;
+  },
+  outcome: (o) => outcomeTag(o),
+  time: (t) => time(t),
+});
+/** Adresse de la trace d'un rejeu, ou du dernier rejeu d'un parcours ; pas désigné en option ; la rubrique courante est retenue comme origine. */
 function traceHref(obj: string, project: string | null = null, step?: number | null) {
-  return href('trace', obj, project, step ? `pas=${step}` : '');
+  return href('trace', obj, project, traceQuery(step ? `pas=${step}` : ''));
 }
 /** Entrée « Trace » : icône et libellé. */
 function traceLink(obj: string, project: string | null = null, step?: number | null, label = 'Trace') {
@@ -3298,12 +3318,17 @@ function refreshButtons() {
 }
 
 let lastRoute = route();
+/** Position de défilement de chaque adresse quittée : le bouton Retour y ramène. */
+const scrollOf = new Map<string, number>();
+let lastHash = location.hash;
 window.addEventListener('hashchange', () => {
   hideCard();
   canonical();
   const r = route();
   const before = lastRoute;
   lastRoute = r;
+  scrollOf.set(lastHash.split('?')[0], window.scrollY);
+  lastHash = location.hash;
   if (r.project !== before.project) {
     if (!r.banc)
       try {
@@ -3317,7 +3342,7 @@ window.addEventListener('hashchange', () => {
   state.rendered = '';
   render();
   if (r.view !== before.view || r.project !== before.project) {
-    window.scrollTo(0, 0);
+    window.scrollTo(0, scrollOf.get(location.hash.split('?')[0]) ?? 0);
     if (r.q.has('ecart') && !revealObject(r)) state.revealPending = true;
   } else if (r.obj && !revealObject(r)) state.revealPending = true;
 });

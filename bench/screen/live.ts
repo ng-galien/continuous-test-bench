@@ -77,6 +77,8 @@ export function createLive(h: LiveHelpers) {
     wanted: false,
     pending: false,
     drawerOpen: false,
+    /** Signature du dernier dessin de chaque tuile : pas et états, pour marquer celle qui vient d'avancer. */
+    tileSig: new Map<string, string>(),
   };
 
   const changed = () => {
@@ -85,6 +87,7 @@ export function createLive(h: LiveHelpers) {
     setTimeout(() => {
       state.pending = false;
       h.onChange();
+      syncTiles();
     }, 40);
   };
 
@@ -177,6 +180,9 @@ export function createLive(h: LiveHelpers) {
     return tag(t, c);
   };
   const elapsed = (e: Execution) => dur((e.finishedAt ? new Date(e.finishedAt).getTime() : Date.now()) - new Date(e.startedAt).getTime());
+  /** Durée écoulée : figée une fois l'exécution close, sinon tenue à jour chaque seconde sans refaire la rubrique. */
+  const clock = (e: Execution, cls = '') =>
+    e.finishedAt ? `<span class="num ${cls}">${elapsed(e)}</span>` : `<span class="num ${cls}" data-clock="${new Date(e.startedAt).getTime()}"></span>`;
   const trigger = (e: Execution) => `${TRIGGER[e.kind]}${e.kind === 'change' && e.change ? ` ${e.change}` : ''}`;
   const by = (e: Execution) => (e.by ? `<span class="faint" data-tip="${esc(e.by)}">${esc(h.agent(e.by))}</span>` : '');
   const key = (e: Execution) => (e.run ? String(e.run) : e.id);
@@ -261,7 +267,7 @@ export function createLive(h: LiveHelpers) {
     return `<article class="lv-card ${e.finishedAt ? '' : 'running'} ${isHttp ? 'is-http' : 'is-browser'}">
       <header class="lv-head">
         <div class="lv-title">${kindBadge}<strong class="mono">${esc(baseName(e.journey))}</strong>${accountTag(e.journey)}${proj(e)}<span class="faint">${esc(trigger(e))}</span>${by(e)}</div>
-        <div class="lv-side">${outcomeHtml}<span class="num faint">${elapsed(e)}</span>${isHttp && e.run ? h.trace(e.run, null) : ''}</div>
+        <div class="lv-side">${outcomeHtml}${clock(e, 'faint')}${isHttp && e.run ? h.trace(e.run, null) : ''}</div>
         <div class="lv-now">${nowLine}</div>
         ${e.error ? `<div class="lv-error warn">${esc(e.error)}</div>` : ''}
         ${progress(e)}
@@ -293,7 +299,7 @@ export function createLive(h: LiveHelpers) {
       <div class="row-head" role="button" tabindex="0" data-live-pick="${esc(e.id)}" ${isShown ? 'aria-current="true"' : ''}>
         <span class="row-time">${time(e.startedAt)}</span>
         <span class="row-title" data-card="exec|${esc(e.id)}">${named(e)}${proj(e)}<span class="faint">${esc(trigger(e))}</span>${by(e)}</span>
-        <span class="row-side">${outcomeTag(e)}<span class="faint lv-steps-n">${esc(stepText)}</span><span class="num lv-dur">${elapsed(e)}</span></span>
+        <span class="row-side">${outcomeTag(e)}<span class="faint lv-steps-n">${esc(stepText)}</span>${clock(e, 'lv-dur')}</span>
       </div>
     </div>`;
   }
@@ -313,38 +319,194 @@ export function createLive(h: LiveHelpers) {
     </div>`;
   }
 
-  /** Exécution en cours : deux gabarits distincts pour HTTP (API) et Navigateur (Playwright). */
-  function tile(e: Execution, isShown: boolean, href = '') {
+  /** Pas de la tuile : numéro sur le total et action, ou ouverture. */
+  function tileNow(e: Execution) {
     const cur = current(e);
-    const kind = kindOf(e);
-    const isHttp = kind === 'http' || e.steps.some((s) => s.http);
+    return cur
+      ? `<span class="lv-tile-step num">${cur.step}${e.total ? `<span class="faint">/${e.total}</span>` : ''}</span><span class="lv-tile-act">${esc(cur.action)}</span>`
+      : `<span class="faint">${kindOf(e) === 'http' ? 'démarrage' : 'ouverture du navigateur'}</span>`;
+  }
+  const tileHttp = (e: Execution) => kindOf(e) === 'http' || e.steps.some((s) => s.http);
+  const tileLabel = (e: Execution) => {
+    const cur = current(e);
     const statusText = !e.finishedAt ? 'en cours' : e.outcome === 'clean' ? 'propre' : (OUTCOME[e.outcome || '']?.[0] || e.outcome || 'terminé');
-    const stepInfo = cur ? `, pas ${cur.step}${e.total ? ` sur ${e.total}` : ''}` : '';
-    const ariaLabel = `${e.journey} (${isHttp ? 'HTTP' : 'Navigateur'}) — ${statusText}${stepInfo}`;
+    return `${e.journey} (${tileHttp(e) ? 'HTTP' : 'Navigateur'}) — ${statusText}${cur ? `, pas ${cur.step}${e.total ? ` sur ${e.total}` : ''}` : ''}`;
+  };
+
+  /**
+   * Tuile d'une exécution, même en-tête pour les deux sortes : nature (icône et libellé), compte, durée écoulée ;
+   * puis le nom, l'échange HTTP ou la capture du navigateur, le pas courant, la progression des pas.
+   */
+  function tile(e: Execution, isShown: boolean, href = '') {
+    const isHttp = tileHttp(e);
     const attrs = href
-      ? `href="${esc(href)}" aria-label="${esc(ariaLabel)}"`
-      : `role="button" tabindex="0" data-live-pick="${esc(e.id)}" aria-label="${esc(ariaLabel)}" ${isShown ? 'aria-current="true"' : ''}`;
+      ? `href="${esc(href)}" aria-label="${esc(tileLabel(e))}"`
+      : `role="button" tabindex="0" data-live-pick="${esc(e.id)}" data-tile="${esc(e.id)}" aria-label="${esc(tileLabel(e))}" ${isShown ? 'aria-current="true"' : ''}`;
     const tagName = href ? 'a' : 'div';
-    if (isHttp) {
-      return `<${tagName} class="lv-tile is-http" ${attrs}>
-        <div class="lv-tile-meta">${kindTag('http')}${accountTag(e.journey)}<span class="num faint lv-tile-dur">${elapsed(e)}</span></div>
-        <div class="lv-tile-name mono" data-card="exec|${esc(e.id)}" title="${esc(e.journey)}">${esc(baseName(e.journey))}</div>
-        ${httpFrame(e)}
-        <div class="lv-tile-foot">${proj(e)}${cur ? `<span class="num">pas ${cur.step}${e.total ? `/${e.total}` : ''}</span>` : '<span class="faint">démarrage</span>'}<span class="faint">${esc(trigger(e))}</span></div>
-        ${progress(e)}
-      </${tagName}>`;
-    }
-    return `<${tagName} class="lv-tile is-browser" ${attrs}>
-      <div class="lv-tile-frame" aria-hidden="true"><img data-live-frame="${esc(e.id)}" alt="" hidden><span class="lv-tile-kind">${kindGlyph(kind)}</span></div>
-      <div class="lv-tile-text">
-        <div class="lv-tile-meta">${kindTag('browser')}${accountTag(e.journey)}<span class="num faint lv-tile-dur">${elapsed(e)}</span></div>
-        <div class="lv-tile-name mono" data-card="exec|${esc(e.id)}" title="${esc(e.journey)}">${esc(baseName(e.journey))}</div>
-        <span class="lv-tile-now">${proj(e)}${cur ? `<span class="num">${cur.step}${e.total ? `/${e.total}` : ''}</span> ${esc(cur.action)}` : '<span class="faint">ouverture</span>'}</span>
-        ${e.by ? `<span class="lv-tile-by faint" data-tip="${esc(e.by)}">${esc(trigger(e))} · ${esc(h.agent(e.by))}</span>` : `<span class="lv-tile-by faint">${esc(trigger(e))}</span>`}
-      </div>
+    const body = isHttp
+      ? `<div class="lv-tile-body">${httpFrame(e)}</div>`
+      : `<div class="lv-tile-body lv-tile-frame" aria-hidden="true"><img data-live-frame="${esc(e.id)}" alt="" hidden><span class="lv-tile-kind">${kindGlyph(kindOf(e))}</span></div>`;
+    return `<${tagName} class="lv-tile ${isHttp ? 'is-http' : 'is-browser'}${e.finishedAt ? ' closed' : ''}" ${attrs}>
+      <div class="lv-tile-meta">${kindTag(isHttp ? 'http' : 'browser')}${accountTag(e.journey)}<span class="lv-tile-dur">${clock(e, 'faint')}</span></div>
+      <div class="lv-tile-name mono" data-card="exec|${esc(e.id)}" title="${esc(e.journey)}">${proj(e)}${esc(baseName(e.journey))}</div>
+      ${body}
+      <div class="lv-tile-now">${tileNow(e)}</div>
+      <div class="lv-tile-by faint">${esc(trigger(e))}${e.by ? ` · ${esc(h.agent(e.by))}` : ''}</div>
       ${progress(e)}
     </${tagName}>`;
   }
+
+  /* Tuiles des exécutions simultanées : des éléments gardés d'un rendu à l'autre, mis à jour en place, pour que la
+   progression, le pas courant et la mise en avant passent d'un état à l'autre par transition, sans saut ni réordre. */
+
+  const tilesEl = document.createElement('div');
+  tilesEl.className = 'lv-tiles';
+  const spot = document.createElement('div');
+  spot.className = 'lv-spot';
+  spot.setAttribute('aria-hidden', 'true');
+  tilesEl.appendChild(spot);
+  const tileEls = new Map<string, HTMLElement>();
+  /** Une exécution close reste un instant à sa place avant de quitter la rangée. */
+  const lingerMs = 6000;
+
+  function tileList() {
+    const now = Date.now();
+    return visible()
+      .filter((e) => (!e.finishedAt && !isIdleSession(e)) || (e.finishedAt && tileEls.has(e.id) && now - new Date(e.finishedAt).getTime() < lingerMs))
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  }
+
+  const setHtml = (el: Element | null, html: string) => {
+    if (el && el.innerHTML !== html) el.innerHTML = html;
+  };
+  const tileSig = (e: Execution) => `${e.steps.length}|${e.steps.map((s) => s.state).join(',')}|${e.finishedAt ? e.outcome : ''}`;
+
+  function syncBar(el: HTMLElement, e: Execution) {
+    let bar = el.querySelector<HTMLElement>(':scope > .lv-bar');
+    const total = e.total || 0;
+    if (!total) {
+      bar?.remove();
+      return;
+    }
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'lv-bar';
+      bar.setAttribute('aria-hidden', 'true');
+      el.appendChild(bar);
+    }
+    while (bar.children.length < total) bar.appendChild(document.createElement('i'));
+    while (bar.children.length > total) bar.lastElementChild!.remove();
+    const states = new Map(e.steps.map((s) => [s.step, s.state]));
+    for (let i = 0; i < total; i++) {
+      const st = states.get(i + 1);
+      const cls = !st ? '' : st === 'en cours' ? 'now' : st === 'fait' ? 'done' : st === 'non enregistré' ? 'skip' : 'bad';
+      const cell = bar.children[i] as HTMLElement;
+      if (cell.className !== cls) cell.className = cls;
+    }
+  }
+
+  function syncTile(e: Execution, isShown: boolean) {
+    let el = tileEls.get(e.id);
+    const fresh = !el;
+    if (!el) {
+      const box = document.createElement('div');
+      box.innerHTML = tile(e, isShown);
+      el = box.firstElementChild as HTMLElement;
+      el.classList.add('enter');
+      tileEls.set(e.id, el);
+    }
+    const isHttp = tileHttp(e);
+    el.classList.toggle('is-http', isHttp);
+    el.classList.toggle('is-browser', !isHttp);
+    el.classList.toggle('closed', Boolean(e.finishedAt));
+    el.classList.toggle('failed', Boolean(e.finishedAt && e.outcome && e.outcome !== 'clean'));
+    el.setAttribute('aria-label', tileLabel(e));
+    if (isShown) el.setAttribute('aria-current', 'true');
+    else el.removeAttribute('aria-current');
+    if (isHttp) setHtml(el.querySelector('.lv-tile-body'), httpFrame(e));
+    setHtml(el.querySelector('.lv-tile-now'), tileNow(e));
+    const took = el.querySelector('.lv-tile-dur');
+    if (e.finishedAt && took?.querySelector('[data-clock]')) setHtml(took, clock(e, 'faint'));
+    syncBar(el, e);
+    const sig = tileSig(e);
+    const before = state.tileSig.get(e.id);
+    state.tileSig.set(e.id, sig);
+    if (!fresh && before !== undefined && before !== sig) {
+      el.classList.remove('tick');
+      void el.offsetWidth;
+      el.classList.add('tick');
+    }
+    return el;
+  }
+
+  /** Spot de mise en avant posé sur la tuile de l'exécution montrée ; il glisse d'une tuile à l'autre. */
+  function placeSpot(target: HTMLElement | undefined) {
+    if (!target || !target.isConnected) {
+      spot.classList.remove('on');
+      return;
+    }
+    const first = !spot.classList.contains('on');
+    if (first) spot.classList.add('instant');
+    spot.style.width = `${target.offsetWidth}px`;
+    spot.style.height = `${target.offsetHeight}px`;
+    spot.style.transform = `translate(${target.offsetLeft}px, ${target.offsetTop}px)`;
+    spot.classList.add('on');
+    if (first) {
+      void spot.offsetWidth;
+      spot.classList.remove('instant');
+    }
+  }
+
+  /** Tuiles posées dans leur place de la rubrique, mises à jour en place. */
+  function syncTiles() {
+    const slot = document.getElementById('lv-tiles-slot');
+    if (!slot) return;
+    if (tilesEl.parentElement !== slot) slot.appendChild(tilesEl);
+    const list = tileList();
+    const shownId = shown()?.id;
+    const keep = new Set(list.map((e) => e.id));
+    for (const [id, el] of tileEls)
+      if (!keep.has(id)) {
+        el.remove();
+        tileEls.delete(id);
+        state.tileSig.delete(id);
+      }
+    let prev: Element = spot;
+    for (const e of list) {
+      const el = syncTile(e, e.id === shownId);
+      if (prev.nextElementSibling !== el) prev.after(el);
+      prev = el;
+    }
+    requestAnimationFrame(() => {
+      placeSpot(shownId ? tileEls.get(shownId) : undefined);
+      for (const el of tileEls.values()) el.classList.remove('enter');
+    });
+  }
+
+  /** Durées écoulées des exécutions en cours, chaque seconde ; une tuile close qui a fini de rester à sa place s'en va. */
+  function tickClocks() {
+    const now = Date.now();
+    for (const c of document.querySelectorAll<HTMLElement>('[data-clock]')) {
+      const text = dur(now - Number(c.dataset.clock));
+      if (c.textContent !== text) c.textContent = text;
+    }
+    if (tilesEl.isConnected) for (const id of tileEls.keys()) {
+      const e = state.executions.get(id);
+      if (e?.finishedAt && now - new Date(e.finishedAt).getTime() >= lingerMs) {
+        changed();
+        break;
+      }
+    }
+  }
+  setInterval(tickClocks, 1000);
+  window.addEventListener('resize', () => {
+    if (!tilesEl.isConnected) return;
+    const id = shown()?.id;
+    spot.classList.add('instant');
+    placeSpot(id ? tileEls.get(id) : undefined);
+    void spot.offsetWidth;
+    spot.classList.remove('instant');
+  });
 
   function setScope(project: string | null, isNamed: boolean, kind = '') {
     scope.project = project;
@@ -375,7 +537,7 @@ export function createLive(h: LiveHelpers) {
     const head = `<div class="view-head"><h1>Exécutions en direct</h1><div class="lv-head-side">${status}${follow}${histBtn}</div></div>${v.filter}`;
     if (!state.heard) return `${head}<div class="loading">chargement</div>`;
     if (!e) return `${head}<div class="empty"><strong>Aucune exécution</strong></div>`;
-    const together = live.length > 1 ? `<div class="lv-tiles">${[...live].sort((a, b) => a.startedAt.localeCompare(b.startedAt)).map((x) => tile(x, x === e)).join('')}</div>` : '';
+    const together = tileList().length > 1 ? '<div class="lv-tiles-slot" id="lv-tiles-slot"></div>' : '';
     const drawer = state.drawerOpen
       ? `<div class="lv-backdrop" data-live-drawer="close" aria-hidden="true"></div>
          <aside class="lv-drawer" id="lv-drawer" role="dialog" aria-label="Exécutions récentes">
@@ -389,6 +551,8 @@ export function createLive(h: LiveHelpers) {
 
   /** Pose les images des exécutions sans refaire la rubrique. */
   function paint() {
+    syncTiles();
+    tickClocks();
     for (const tileImg of document.querySelectorAll<HTMLImageElement>('img[data-live-frame]')) {
       const jpeg = state.frames.get(tileImg.dataset.liveFrame!);
       if (!jpeg) continue;
@@ -515,7 +679,7 @@ export function createLive(h: LiveHelpers) {
         <strong>Rejeu en cours</strong>
         <span class="num">${esc(stepText)}</span>
         <span class="jr-live-action faint">${esc(actionText)}</span>
-        <span class="jr-live-side"><span class="num faint">${elapsed(e)}</span><a class="jr-live-link" href="${esc(directHref)}">Voir en direct</a></span>
+        <span class="jr-live-side">${clock(e, 'faint')}<a class="jr-live-link" href="${esc(directHref)}">Voir en direct</a></span>
       </div>
       ${progress(e)}
       ${preview}

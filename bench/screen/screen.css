@@ -1733,3 +1733,55 @@ div.blame > .fn-link { max-width: 100%; }
   .tr-dl { grid-template-columns: minmax(0, 1fr); }
   .tr-dl dd { padding-bottom: 4px; }
 }
+.tr-crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0 0 6px; font-size: 12.5px; white-space: nowrap; overflow: hidden; }
+.tr-crumbs a { color: var(--ink-2); text-decoration: none; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.tr-crumbs a:hover { color: var(--blue); text-decoration: underline; }
+.tr-crumbs [aria-current] { color: var(--ink); font-weight: 500; flex: none; }
+.tr-sep { color: var(--ink-3); flex: none; }
+
+/* Exécutions simultanées : tuiles gardées en place, même en-tête pour HTTP et navigateur, progression animée. */
+.lv-tiles-slot { margin-bottom: 12px; }
+.lv-tiles-slot .lv-tiles { position: relative; margin-bottom: 0; align-items: stretch; }
+.lv-tile .lv-tile-meta { padding: 0; }
+.lv-tile.is-browser, .lv-tile.is-http { padding: 10px 12px 12px; gap: 7px; }
+.lv-tile-dur { margin-left: auto; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+.lv-tile-name { display: flex; align-items: baseline; gap: 6px; }
+.lv-tile-name .proj { flex: none; }
+.lv-tile-body { min-height: 58px; }
+.lv-tile.is-browser .lv-tile-frame { margin: 0 -12px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); aspect-ratio: 16 / 9; min-height: 0; }
+.lv-tile-now { display: flex; align-items: baseline; gap: 6px; min-width: 0; height: 18px; color: var(--ink-2); }
+.lv-tile-step { flex: none; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.lv-tile-act { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lv-tile-by { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lv-tile .lv-bar { position: static; height: 5px; gap: 2px; margin-top: auto; }
+.lv-tile .lv-bar i { position: relative; overflow: hidden; border-radius: 1px; background: var(--line); transition: background-color .35s ease; }
+.lv-tile .lv-bar i.done { background: var(--blue); }
+.lv-tile .lv-bar i.bad { background: var(--red); }
+.lv-tile .lv-bar i.skip { background: var(--slate-mark); }
+.lv-bar i.now { opacity: 1; background: color-mix(in srgb, var(--blue) 35%, var(--line)); position: relative; overflow: hidden; }
+.lv-bar i.now::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--blue) 85%, transparent), transparent); transform: translateX(-100%); animation: lv-sweep 1.3s ease-in-out infinite; }
+@keyframes lv-sweep { to { transform: translateX(100%); } }
+.lv-tiles .lv-bar i.done, .lv-tiles .lv-bar i.bad { animation: lv-cell .55s ease-out; transform-origin: left center; }
+@keyframes lv-cell { from { transform: scaleX(.15); filter: brightness(1.5); } 60% { filter: brightness(1.25); } }
+.lv-tile { transition: border-color .3s ease, opacity .4s ease; }
+.lv-tile[aria-current='true'] { border-color: transparent; box-shadow: none; }
+.lv-tile.closed { opacity: .72; }
+.lv-tile.closed.failed .lv-tile-step { color: var(--red); }
+.lv-tile.enter { opacity: 0; }
+.lv-tile::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--blue) 14%, transparent) 50%, transparent 70%); transform: translateX(-100%); opacity: 0; }
+.lv-tile.tick::after { animation: lv-tick .8s ease-out; }
+@keyframes lv-tick { 0% { transform: translateX(-100%); opacity: 1; } 100% { transform: translateX(100%); opacity: 0; } }
+.lv-tile.tick .lv-tile-now { animation: lv-now .45s ease-out; }
+@keyframes lv-now { from { opacity: .2; transform: translateY(4px); } }
+.lv-spot {
+  position: absolute; top: 0; left: 0; width: 0; height: 0; z-index: 2; pointer-events: none; opacity: 0;
+  border: 2px solid var(--blue); border-radius: var(--radius); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 16%, transparent);
+  transition: transform .42s cubic-bezier(.3, .7, .2, 1), width .42s cubic-bezier(.3, .7, .2, 1), height .42s cubic-bezier(.3, .7, .2, 1), opacity .2s ease;
+}
+.lv-spot.on { opacity: 1; }
+.lv-spot.instant { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .lv-spot, .lv-tile, .lv-tile .lv-bar i { transition: none; }
+  .lv-bar i.now::after, .lv-tiles .lv-bar i.done, .lv-tiles .lv-bar i.bad, .lv-tile.tick::after, .lv-tile.tick .lv-tile-now { animation: none; }
+  .lv-bar i.now::after { display: none; }
+}

@@ -19,6 +19,8 @@ const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : 
 export type TraceHost = {
   /** Adresse de la vue Trace pour un objet (numéro de rejeu ou parcours/<nom>) et des réglages. */
   link: (obj: string, query?: string) => string;
+  /** Fil d'en-tête cliquable : projet, parcours, rejeu, Trace. */
+  crumbs: (run: TraceView['run']) => string;
   outcome: (o: string | null) => string;
   time: (t: string) => string;
 };
@@ -591,7 +593,7 @@ export function createTrace(h: TraceHost) {
       .filter((n) => natures.has(n))
       .map((n) => `<span class="tr-leg k-${n}">${svg(n, 'tr-leg-ico')}<span>${NATURE_LABEL[n]}</span></span>`)
       .join('');
-    top.innerHTML = `<div class="view-head tr-vh"><h1>Trace</h1><div class="tr-runnav">${latest ? '<span class="tag blue">dernier rejeu</span>' : ''}${arrow(older, 'prev')}${pick}${arrow(newer, 'next')}</div></div><div class="tr-summary"><strong class="mono tr-journey">${esc(r.journey)}</strong>${r.project ? `<span class="proj">${esc(r.project)}</span>` : ''}${h.outcome(r.finishedAt ? r.outcome : null)}<span class="faint num">${esc(h.time(r.startedAt))}</span><span class="tr-facts num">${plural(t.steps.length, 'pas', 'pas')} · ${plural(t.spans, 'appel', 'appels')} · ${plural(t.services.length, 'service', 'services')}${t.errors ? ` · <span class="tr-bad">${plural(t.errors, 'erreur', 'erreurs')}</span>` : ''}</span><span class="tr-legend">${legend}</span></div>`;
+    top.innerHTML = `${h.crumbs(r)}<div class="view-head tr-vh"><h1>Trace</h1><div class="tr-runnav">${latest ? '<span class="tag blue">dernier rejeu</span>' : ''}${arrow(older, 'prev')}${pick}${arrow(newer, 'next')}</div></div><div class="tr-summary"><strong class="mono tr-journey">${esc(r.journey)}</strong>${r.project ? `<span class="proj">${esc(r.project)}</span>` : ''}${h.outcome(r.finishedAt ? r.outcome : null)}<span class="faint num">${esc(h.time(r.startedAt))}</span><span class="tr-facts num">${plural(t.steps.length, 'pas', 'pas')} · ${plural(t.spans, 'appel', 'appels')} · ${plural(t.services.length, 'service', 'services')}${t.errors ? ` · <span class="tr-bad">${plural(t.errors, 'erreur', 'erreurs')}</span>` : ''}</span><span class="tr-legend">${legend}</span></div>`;
   }
 
   function paintAll() {

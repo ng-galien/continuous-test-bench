@@ -158,6 +158,29 @@ async function drainChanges(b: Project): Promise<void> {
   }
 }
 
+/** Tête de chaque fichier : version en service, ou retrait. */
+async function writeHeads(b: Project, heads: { path: string; hash: string | null }[]): Promise<void> {
+  for (const h of heads) {
+    if (h.hash) {
+      await b.pool.query(
+        'insert into source_head (path, hash) values ($1, $2) on conflict (path) do update set hash = excluded.hash, observed_at = now()',
+        [h.path, h.hash],
+      );
+    } else {
+      await b.pool.query('delete from source_head where path = $1', [h.path]);
+    }
+  }
+}
+
+/** Version de départ de chaque fichier des changements reportés : celle du plus ancien qui le contient. */
+export async function carriedBases(b: Pick<Project, 'pool'>, changes: number[]): Promise<Map<string, string | null>> {
+  const out = new Map<string, string | null>();
+  if (!changes.length) return out;
+  const rows = await all<{ files: { path: string; fromHash: string | null }[] }>(b.pool, 'select files from code_change where id = any($1::int[]) order by id', [changes]);
+  for (const r of rows) for (const f of r.files) if (!out.has(f.path)) out.set(f.path, f.fromHash ?? null);
+  return out;
+}
+
 async function handleChange(
   b: Project,
   paths: string[],
@@ -170,6 +193,7 @@ async function handleChange(
   const files: ChangedFile[] = [];
   const newHeads: { path: string; hash: string | null }[] = [];
   const known = (await all<{ path: string }>(b.pool, `select path from source_head where ${ofProject('path', 1)}`, [b.name])).map((r) => r.path);
+  const carriedFrom = await carriedBases(b, carriedChanges);
   const initScripts = paths.filter((rel) => isInitScript(b.contract, rel));
   for (const rel of [...expandSourcePaths(b.contract, paths, known), ...initScripts]) {
     const dir = sourceDirOf(b.contract, rel) ?? (initScripts.includes(rel) ? { side: 'browser' as const } : undefined);
@@ -187,11 +211,14 @@ async function handleChange(
     const toHash = exists ? await storeBlob(b.pool, rel, content) : null;
     if (toHash) b.blobContent.set(toHash, isBinary ? '' : content);
     if ((head?.hash ?? null) === toHash && !carriedSet.has(rel)) continue;
-    const before = !isBinary && head ? (await one<{ content: string }>(b.pool, 'select content from source_blob where hash = $1', [head.hash]))!.content : '';
+    // Fichier d'un changement interrompu : la tête suit déjà les sources en service ; l'écart se mesure depuis la version
+    // d'avant le premier changement reporté, pour ne perdre aucune ligne changée.
+    const fromHash = carriedSet.has(rel) && carriedFrom.has(rel) ? carriedFrom.get(rel)! : (head?.hash ?? null);
+    const before = !isBinary && fromHash ? ((await one<{ content: string }>(b.pool, 'select content from source_blob where hash = $1', [fromHash]))?.content ?? '') : '';
     const change = isBinary ? { newChanged: [] as number[] } : changedLines(before, content);
     const index = !isBinary && isScript(rel) ? functionIndex(content, rel) : [];
     const functions = !isBinary && isScript(rel) ? [...new Set(change.newChanged.map((l) => designation.functionName(index, l)))] : [];
-    files.push({ path: rel, side: dir.side, fromHash: head?.hash ?? null, toHash, newChanged: change.newChanged, functions });
+    files.push({ path: rel, side: dir.side, fromHash, toHash, newChanged: change.newChanged, functions });
     newHeads.push({ path: rel, hash: toHash });
   }
   if (!files.length) {
@@ -310,21 +337,14 @@ async function handleChange(
   }
   const readyAt = new Date();
   const delayMs = readyAt.getTime() - detectedAt.getTime();
+  // Les têtes suivent les sources en service même quand le changement est interrompu : sous des éditions continues,
+  // un changement peut ne jamais finir, et la couverture comme la sélection lisent ces têtes.
+  await writeHeads(b, newHeads);
   if (interruption) {
     b.carriedPaths.push(...files.map((f) => f.path));
     b.carriedChanges.push(...carriedChanges, changeId);
     await response.recordInterruptedResponse(b, { changeId, detectedAt, origin, carriedChanges, files, journeys, runs, readyAt, delayMs, states: sourceStates }, interruption);
     return;
-  }
-  for (const h of newHeads) {
-    if (h.hash) {
-      await b.pool.query(
-        'insert into source_head (path, hash) values ($1, $2) on conflict (path) do update set hash = excluded.hash, observed_at = now()',
-        [h.path, h.hash],
-      );
-    } else {
-      await b.pool.query('delete from source_head where path = $1', [h.path]);
-    }
   }
   const uncovered = appDown
     ? []

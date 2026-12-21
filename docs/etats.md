@@ -30,6 +30,13 @@ L'état d'un produit est la liste des états de ses projets.
 
 Les empreintes par fichier du banc restent en place : la sélection des parcours et la couverture n'en changent pas.
 
+L'empreinte en service de chaque fichier suit le dernier changement observé, même interrompu (éditions continues, session
+ouverte, relance du banc) ; un changement reporté mesure son écart depuis la version d'avant le premier changement
+interrompu qu'il reprend. La couverture et la sélection d'un parcours se lisent sur sa mesure de sélection : chaque rejeu
+propre la remplace, sans toucher à la capture de référence comparée. Mesuré en partie (couverture serveur absente à un pas,
+script sans détail de blocs), il reprend de la mesure précédente les entrées des seuls fichiers inchangés depuis (champ
+`carriedFrom`) et le dit dans `ctb run` ; un fichier modifié depuis n'est pas repris.
+
 ## Garde dans le dépôt du projet
 
 Chaque état observé est gardé dans le dépôt Git du projet, sous la référence privée `refs/ctb/states/<projet>` : un

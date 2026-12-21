@@ -211,15 +211,15 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
   return { b, queries, hits, close: () => { app.close(); void browsers.close(); } };
 }
 
-test('un rejeu propre dont un pas n\'a pas sa couverture serveur garde la version vue par la référence et le dit', async () => {
+test('un rejeu propre dont un pas n\'a pas sa couverture serveur devient la mesure de sélection et le dit', async () => {
   const { replay } = await import('../src/replay.ts');
   const { b, queries, close } = await replayBench({ coverage: 'missed' });
   try {
     const run = await replay(b, 'lire', 'agent');
     assert.equal(run.outcome, 'clean', JSON.stringify(run.deviations));
     assert.deepEqual(run.coverageMissing, [{ step: 1, action: 'Lire (GET /x)', reason: 'inspecteur non joint (fetch failed)' }]);
-    assert.ok(!queries.some((q) => /update reference set selection_capture_id/.test(q.sql)));
-    assert.equal(run.selectionKept, 'mesure de la référence gardée : couverture serveur absente au pas 1 (inspecteur non joint (fetch failed))');
+    assert.ok(queries.some((q) => /update reference set selection_capture_id/.test(q.sql)));
+    assert.equal(run.selectionKept, 'mesure de sélection remplacée ; couverture serveur absente au pas 1 (inspecteur non joint (fetch failed))');
     assert.match(JSON.stringify(queries.find((q) => /insert into loop_event/.test(q.sql) && q.params.includes('replay-finished'))?.params), /selectionKept/);
   } finally {
     close();

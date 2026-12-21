@@ -25,6 +25,7 @@ import { accountSession, accountVariables, type AccountSession } from './account
 import { hex } from './step-trace.ts';
 import { concurrencyOf, concurrencyText, locksOf, parallel } from './concurrency.ts';
 import * as states from './states.ts';
+import { replaceSelection } from './selection-capture.ts';
 import { restoreFrom, stepsToRestore } from './restore.ts';
 import { appDrainFile, waitWhileDraining } from './drain.ts';
 
@@ -543,15 +544,17 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, hideIn(values, hiddenNow())]);
     if (pendingScreens.length) await Promise.allSettled(pendingScreens);
     if (kind === 'browser') await keepScreens(b.pool, journey.id, capture!.id, outcome === 'clean').catch(() => {});
-    // Une capture sans détail de blocs (banc joint à une application déjà démarrée) ne remplace pas la capture de sélection.
+    // Un rejeu propre devient la mesure de sélection : le lien parcours → sources suit les sources en service. Mesuré en
+    // partie (couverture serveur absente à un pas, script sans détail de blocs), il reprend de la mesure précédente les
+    // entrées des seuls fichiers inchangés depuis, et le dit.
     const undetailed = undetailedNote(executed);
-    // Rejeu propre qui ne remplace pas la mesure de la référence : il le dit, avec la raison.
     const selectionKept =
       outcome !== 'clean' ? null
-      : coverageMissing.length ? `mesure de la référence gardée : couverture serveur absente au pas ${coverageMissing[0].step} (${coverageMissing[0].reason})`
-      : undetailed ? `mesure de la référence gardée : ${undetailed}`
-      : null;
-    if (outcome === 'clean' && !selectionKept) await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
+      : coverageMissing.length || undetailed
+        ? (await replaceSelection(b.pool, reference.id, reference.selection_capture_id ?? null, capture!.id, new Set(coverageMissing.map((m) => m.step))).catch((e: Error) => `mesure de sélection non remplacée : ${e.message}`)) ??
+          `mesure de sélection remplacée ; ${coverageMissing.length ? `couverture serveur absente au pas ${coverageMissing[0].step} (${coverageMissing[0].reason})` : undetailed}`
+        : null;
+    if (outcome === 'clean' && !coverageMissing.length && !undetailed) await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
     await event(b, 'replay-finished', {
       run: run!.id, change: options.change?.id, journey: journeyName,
       detail: { outcome, deviations: deviations.length, error, ...(restored.length ? { restored } : {}), ...(outcome === 'interrupted' && b.server.pid ? { appPid: b.server.pid } : {}), ...(selectionKept ? { selectionKept } : {}), ...(outcome === 'clean' && options.sourceState && !(coverageMissing.length && b.contract.coverage?.server) ? { sourceState: options.sourceState } : {}) },
