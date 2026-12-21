@@ -67,12 +67,36 @@ export function restoreAtProposal(restore: number, steps: readonly Action[], pre
   if (!previous || from === null) return null;
   const before = (previous.actions as Action[]).slice(from - 1);
   const now = steps.slice(n - restore);
-  const same = before.length === now.length && before.every((a, i) => JSON.stringify(a) === JSON.stringify(now[i]));
-  if (same) return null;
-  const list = (actions: readonly Action[], first: number) => actions.map((a, i) => `${first + i}. ${describeAction(a)}`).join(' ; ');
+  if (sameGestures(before, now)) return null;
   return (
-    `Remise en état refusée, rien d'enregistré, session ouverte : restore ${restore} vise les pas ${n - restore + 1} à ${n} (${list(now, n - restore + 1)}), ` +
-    `la référence active remet en état par les pas ${from} à ${previous.actions.length} (${list(before, from)}). ` +
+    `Remise en état refusée, rien d'enregistré, session ouverte : restore ${restore} vise les pas ${n - restore + 1} à ${n} (${listed(now, n - restore + 1)}), ` +
+    `la référence active remet en état par les pas ${from} à ${previous.actions.length} (${listed(before, from)}). ` +
     'Donnez le nombre de derniers pas qui jouent ces mêmes gestes, ou retirez d\'abord l\'ancienne : ctb restore <parcours> --last 0 --by "<nom>".'
+  );
+}
+
+const sameGestures = (a: readonly Action[], b: readonly Action[]) => a.length === b.length && a.every((x, i) => JSON.stringify(x) === JSON.stringify(b[i]));
+const listed = (actions: readonly Action[], first: number) => actions.map((a, i) => `${first + i}. ${describeAction(a)}`).join(' ; ');
+
+/**
+ * Remise en état héritée : une proposition qui ne déclare pas de `restore` garde celle de la référence active, ses
+ * `restore` derniers pas. Même contrôle qu'une remise en état déclarée : ces derniers pas jouent les mêmes gestes que
+ * ceux de la référence active, et au moins un pas les précède ; sinon refus avec les numéros et la demande de la
+ * redéclarer. `state` : ce que le refus laisse (« rien d'enregistré, session ouverte »). Null si elle convient.
+ */
+export function inheritedRestoreRefusal(steps: readonly Action[], previous: Pick<JourneyDefinition, 'actions'> & { restore?: number } | null, state: string): string | null {
+  const from = previous ? restoreFrom(previous) : null;
+  if (!previous || from === null) return null;
+  const before = (previous.actions as Action[]).slice(from - 1);
+  const n = steps.length;
+  const k = before.length;
+  const now = k < n ? steps.slice(n - k) : [];
+  if (k < n && sameGestures(before, now)) return null;
+  const aimed = k < n ? `les pas ${n - k + 1} à ${n} (${listed(now, n - k + 1)})` : `tous ses ${n} pas, sans pas avant elle`;
+  return (
+    `Remise en état héritée refusée, ${state} : la proposition ne déclare pas de remise en état et garderait celle de la référence active, ` +
+    `${k === 1 ? 'son dernier pas' : `ses ${k} derniers pas`} (pas ${from} à ${previous.actions.length} : ${listed(before, from)}) ; sur ses ${n} pas, elle viserait ${aimed}. ` +
+    'Redéclarez-la : restore <n> (session_propose, ctb hurl --apply --restore <n>), le nombre de derniers pas qui jouent ces mêmes gestes, ' +
+    'ou retirez d\'abord l\'ancienne : ctb restore <parcours> --last 0 --by "<nom>".'
   );
 }

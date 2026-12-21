@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import type { Contract, Rules } from './config.ts';
-import type { Measures } from './compare.ts';
+import type { Measures, NetworkEntry } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import { mergeStepCoverage } from './step-trace.ts';
 import type { ServerCoverage } from './inspector.ts';
@@ -51,6 +51,11 @@ export type StepOptions = {
   screenWaitMs?: number;
   /** Règles volatiles du projet : une partie variable du nom d'une cible (compteur) ne la fait pas manquer. */
   rules?: Pick<Rules, 'volatile'>;
+  /**
+   * Pas `wait` rejoué : requêtes mesurées au pas précédent (entrées de ses mesures) que sa référence n'attendait pas et
+   * que ce `wait` attend ; elles lui appartiennent (handOverToWait).
+   */
+  handedOver?: NetworkEntry[];
 };
 
 export interface Runner {

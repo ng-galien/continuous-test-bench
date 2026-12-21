@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 import { pgBin } from '../src/cluster.ts';
-import { applyConcurrency, checkConcurrency, conflicts, JourneyLocks, readConcurrency, type Concurrency } from '../src/concurrency.ts';
+import { applyConcurrency, checkConcurrency, conflicts, JourneyLocks, readConcurrency, type Concurrency, type Place } from '../src/concurrency.ts';
 import { listMigrations } from '../src/db.ts';
 import { runByAccount } from '../src/selection.ts';
 
@@ -68,6 +68,25 @@ test('un parcours exclusif en attente passe avant les parcours arrivés après l
   (await exclusive)();
   (await later)();
   assert.deepEqual(order, ['exclusif', 'suivant']);
+  assert.deepEqual(locks.state, { running: 0, waiting: 0 });
+});
+
+test('un rejeu demandé hors de la boucle de changement attend la fin du rejeu du même compte, pas celui d un autre compte', async () => {
+  const locks = new JourneyLocks();
+  const carole = (account: string | null): Place => ({ ...P, account });
+  const loop = await locks.take(carole('carole'), 'rejeu de api-jetons-agent@carole');
+  assert.equal(locks.blocked(carole('carole')), true);
+  assert.deepEqual(locks.holders(carole('carole')), ['rejeu de api-jetons-agent@carole']);
+  assert.equal(locks.blocked(carole('admin')), false);
+  assert.equal(locks.blocked(carole(null)), false);
+  await assert.rejects(locks.take(carole('carole'), 'rejeu de pages-jeton-agent@carole', 20), /parallèle, compte carole\) non libérée en 1 s, tenue par rejeu de api-jetons-agent@carole/);
+  const cli = locks.take(carole('carole'), 'rejeu de pages-jeton-agent@carole');
+  let started = false;
+  void cli.then(() => (started = true));
+  await sleep(10);
+  assert.equal(started, false);
+  loop();
+  (await cli)();
   assert.deepEqual(locks.state, { running: 0, waiting: 0 });
 });
 

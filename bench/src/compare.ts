@@ -256,7 +256,8 @@ export function lineChanges(measure: string, before: string[], after: string[]):
   return out.deviations;
 }
 
-function signature(e: NetworkEntry, rules: Rules, vars: Variables): { key: string; status: string } {
+/** Requête comparée : méthode et chemin masqués (règles volatiles, variables), et son issue. */
+export function signature(e: NetworkEntry, rules: Rules, vars: Variables): { key: string; status: string } {
   return { key: `${e.method} ${mask(e.path, 'network', rules, vars).masked}`, status: e.failure ? `échec ${e.failure}` : e.departed ? departedStatus : String(e.status) };
 }
 

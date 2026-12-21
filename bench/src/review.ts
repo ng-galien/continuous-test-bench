@@ -5,6 +5,7 @@ import { accountLogin, type AccountLogin } from './account-view.ts';
 import { loadProject, type Rules } from './config.ts';
 import { all, one } from './db.ts';
 import { describeAction } from './driver.ts';
+import { inheritedRestoreRefusal } from './restore.ts';
 import type { HttpAction } from './http.ts';
 import { BenchError, capturedNames, insertEvent, type JourneyDefinition } from './common.ts';
 import { proposalUnit, unitsOf } from './products.ts';
@@ -106,7 +107,19 @@ export function withPending<T extends { validation?: string }>(reply: T, pending
 /** Description déclarée par le validateur à la validation : nature, phrase, libellés ; prime sur celle de la proposition. */
 export type ValidatorDescription = { nature?: unknown; intent?: unknown; labels?: unknown };
 
-export async function decide(pool: pg.Pool, proposalId: number, decision: 'validated' | 'rejected', by: string, reason: string, declared: ValidatorDescription = {}) {
+/**
+ * `restoreDeclared` : l'appelant pose une remise en état redéclarée après l'activation ; sinon la proposition qui n'en
+ * déclare pas hérite de celle du parcours, contrôlée (inheritedRestoreRefusal).
+ */
+export async function decide(
+  pool: pg.Pool,
+  proposalId: number,
+  decision: 'validated' | 'rejected',
+  by: string,
+  reason: string,
+  declared: ValidatorDescription = {},
+  options: { restoreDeclared?: boolean } = {},
+) {
   if (!by?.trim()) throw new BenchError('Le nom de celui qui valide est obligatoire (--by).');
   if (!reason?.trim()) throw new BenchError('Une raison est obligatoire (--reason).');
   const client = await pool.connect();
@@ -142,6 +155,11 @@ export async function decide(pool: pg.Pool, proposalId: number, decision: 'valid
     }
     if (decision === 'validated') {
       const def = proposal.definition as JourneyDefinition;
+      if (def.restore === undefined && !options.restoreDeclared) {
+        const held = (await client.query<{ definition: JourneyDefinition }>('select definition from journey where name = $1 and project_id = $2', [def.name, proposal.project_id])).rows[0];
+        const refused = inheritedRestoreRefusal(def.actions, held?.definition ?? null, `proposition ${proposalId} laissée en attente`);
+        if (refused) throw new BenchError(refused);
+      }
       const units = await unitsOf(client, proposal.project_id);
       const unit = await proposalUnit(client, proposal.project_id, def.name, units.find((u) => u.id === proposal.unit_id)?.name);
       const found = (

@@ -9,13 +9,20 @@ import { one } from './db.ts';
 export type Concurrency = { exclusive: boolean; group: string | null };
 
 export const parallel: Concurrency = { exclusive: false, group: null };
+
+/** Place d'un rejeu : sa déclaration, et le compte de son parcours (« parcours@compte ») ; deux rejeux d'un même compte ne se chevauchent pas. */
+export type Place = Concurrency & { account?: string | null };
 const groupName = /^[a-z0-9][a-z0-9-]*$/;
 
 /** Deux parcours ne peuvent pas tourner en même temps. */
-export const conflicts = (a: Concurrency, b: Concurrency) => a.exclusive || b.exclusive || (a.group !== null && a.group === b.group);
+export const conflicts = (a: Place, b: Place) =>
+  a.exclusive || b.exclusive || (a.group !== null && a.group === b.group) || (Boolean(a.account) && a.account === b.account);
 
 /** Libellé court d'une déclaration : « exclusif », « groupe <nom> » ou « parallèle ». */
 export const concurrencyText = (c: Concurrency) => (c.exclusive ? 'exclusif' : c.group ? `groupe ${c.group}` : 'parallèle');
+
+/** Libellé d'une place : sa déclaration, et son compte quand elle en a un. */
+export const placeText = (p: Place) => `${concurrencyText(p)}${p.account ? `, compte ${p.account}` : ''}`;
 
 /**
  * Verrous des rejeux et des sessions d'enregistrement d'un projet. Un rejeu ou une session démarre quand rien en cours ni
@@ -23,21 +30,21 @@ export const concurrencyText = (c: Concurrency) => (c.exclusive ? 'exclusif' : c
  * n'est jamais affamé. Chaque place porte un libellé (« session … », « rejeu de … ») qu'un refus nomme.
  */
 export class JourneyLocks {
-  private running: { want: Concurrency; label: string }[] = [];
-  private queue: { want: Concurrency; label: string; entry: { want: Concurrency; label: string }; start: () => void }[] = [];
+  private running: { want: Place; label: string }[] = [];
+  private queue: { want: Place; label: string; entry: { want: Place; label: string }; start: () => void }[] = [];
 
   /** Vrai quand un rejeu de cette déclaration attendrait. */
-  blocked(want: Concurrency): boolean {
+  blocked(want: Place): boolean {
     return this.queue.some((q) => conflicts(q.want, want)) || this.running.some((r) => conflicts(r.want, want));
   }
 
   /** Libellés des places en cours ou en attente qui entrent en conflit avec cette déclaration. */
-  holders(want: Concurrency): string[] {
+  holders(want: Place): string[] {
     return [...this.running, ...this.queue].filter((r) => conflicts(r.want, want)).map((r) => r.label);
   }
 
   /** Prend une place ; avec `maxWaitMs`, l'attente bornée finit par un refus qui nomme ce qui la tient. */
-  async take(want: Concurrency, label = 'rejeu', maxWaitMs?: number): Promise<() => void> {
+  async take(want: Place, label = 'rejeu', maxWaitMs?: number): Promise<() => void> {
     const entry = { want, label };
     if (!this.blocked(want)) {
       this.running.push(entry);
@@ -53,7 +60,7 @@ export class JourneyLocks {
             const held = this.holders(want).filter((h) => h !== label);
             this.queue.splice(at, 1);
             this.admit();
-            refuse(new BenchError(`${label} : place de concurrence (${concurrencyText(want)}) non libérée en ${Math.ceil(maxWaitMs / 1000)} s, tenue par ${held.join(', ') || 'un rejeu'}.`));
+            refuse(new BenchError(`${label} : place de concurrence (${placeText(want)}) non libérée en ${Math.ceil(maxWaitMs / 1000)} s, tenue par ${held.join(', ') || 'un rejeu'}.`));
           }, maxWaitMs);
       });
     }
@@ -72,7 +79,7 @@ export class JourneyLocks {
   }
 
   private admit() {
-    const ahead: Concurrency[] = [];
+    const ahead: Place[] = [];
     for (const q of [...this.queue]) {
       if (!ahead.some((a) => conflicts(a, q.want)) && !this.running.some((r) => conflicts(r.want, q.want))) {
         this.queue.splice(this.queue.indexOf(q), 1);

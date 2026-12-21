@@ -1,8 +1,10 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { Browsers, describeBrowserAction, Tab } from '../src/browser.ts';
+import { Browsers, describeBrowserAction, handOverToWait, Tab } from '../src/browser.ts';
 import { validateAction } from '../src/common.ts';
+import { compareStep, type NetworkEntry } from '../src/compare.ts';
+import type { Rules } from '../src/config.ts';
 import { sourceOfAction } from '../src/playwright-projection.ts';
 
 /**
@@ -10,11 +12,13 @@ import { sourceOfAction } from '../src/playwright-projection.ts';
  * retire « Chargement ». Le pas `wait` rend dès que les critères sont remplis, garde la requête attendue, et nomme le
  * critère manquant à son plafond.
  */
-const page = `<!doctype html><html lang="fr"><body><main><h1>2048</h1><button id="go">Jouer</button><p id="busy">Chargement</p><p id="out"></p></main><script>
-document.getElementById('go').onclick = () => setTimeout(() => fetch('/api/apps/2048/state?t=' + Date.now()).then((r) => r.json()).then(() => {
-  document.getElementById('busy').remove();
+const page = `<!doctype html><html lang="fr"><body><main><h1>2048</h1><button id="go">Jouer</button><button id="now">Jouer vite</button><p id="busy">Chargement</p><p id="out"></p></main><script>
+const save = (ms) => () => setTimeout(() => fetch('/api/apps/2048/state?t=' + Date.now()).then((r) => r.json()).then(() => {
+  document.getElementById('busy')?.remove();
   document.getElementById('out').textContent = 'Partie enregistrée';
-}), 600);
+}), ms);
+document.getElementById('go').onclick = save(600);
+document.getElementById('now').onclick = save(0);
 </script></body></html>`;
 
 let saved: () => void = () => {};
@@ -87,4 +91,42 @@ test('un pas wait prend la requête de minuterie finie entre deux pas, pendant q
   assert.deepEqual(waited.measures.network.map((n) => n.path.split('?')[0]), ['/api/apps/2048/state']);
   const again = await act({ wait: { request: { method: 'GET', path: '/api/apps/2048/state' }, maxMs: 300 } });
   assert.equal(again.outcome, 'failed', 'une requête déjà comptée par un pas ne compte pas deux fois');
+});
+
+const rules: Rules = { version: 1, volatile: [{ name: 'horodatage', pattern: 't=\\d+', measures: ['network'] }], budgets: { requests: { ratio: 10, absolute: 100 }, latencyMs: { ratio: 100, absolute: 100000 }, pageHeight: { ratio: 10, absolute: 10000 } } };
+const saveRequest: NetworkEntry = { method: 'GET', path: '/api/apps/2048/state?t=1', status: 200, type: 'fetch', durationMs: 5 };
+
+test('une requête de minuterie que le wait attend lui revient, qu elle arrive au pas précédent, entre les deux ou pendant le wait', async (t) => {
+  const waitAction = { wait: { request: { method: 'GET', path: '/api/apps/2048/state', status: 200 }, maxMs: 3000 } };
+  for (const arrival of ['au pas précédent', 'entre les deux pas', 'pendant le wait'] as const) {
+    const tab = await Tab.open(await browsers.get(false));
+    t.after(() => tab.close());
+    const contract = { name: 'essai', dir: '/tmp', baseUrl: origin, health: '/', sources: [], coverage: {} } as never;
+    const act = (action: object, handedOver: NetworkEntry[] = []) => tab.step({ action: action as never, contract, pool, server: coverage, variables: {}, screenWaitMs: 0, handedOver });
+    await act({ goto: '/' });
+    const answered = new Promise<void>((resolve) => (saved = resolve));
+    const click = await act({ click: { role: 'button', name: arrival === 'au pas précédent' ? 'Jouer vite' : 'Jouer' } });
+    const api = (n: NetworkEntry[]) => n.filter((e) => e.path.startsWith('/api/'));
+    assert.equal(api(click.measures.network).length, arrival === 'au pas précédent' ? 1 : 0, `${arrival} : ${JSON.stringify(click.measures.network)}`);
+    if (arrival === 'entre les deux pas') await answered;
+    // Référence : le clic sans requête, le wait avec la requête de la minuterie.
+    const { kept, handed } = handOverToWait([], click.measures.network, waitAction, rules, {}, {});
+    const clickReference = { ...click.measures, network: [] };
+    click.measures.network = kept;
+    const waited = await act(waitAction, handed);
+    assert.equal(waited.outcome, 'done', `${arrival} : ${waited.error ?? ''}`);
+    assert.deepEqual(api(waited.measures.network).map((n) => n.path.split('?')[0]), ['/api/apps/2048/state'], arrival);
+    const waitReference = { ...waited.measures, network: [saveRequest] };
+    assert.deepEqual(compareStep(clickReference, click.measures, rules, {}, {}).deviations, [], `${arrival} : pas précédent`);
+    assert.deepEqual(compareStep(waitReference, waited.measures, rules, {}, {}).deviations, [], `${arrival} : wait`);
+  }
+});
+
+test('une requête que la référence attend au pas précédent y reste ; seule une requête en plus revient au wait', () => {
+  const waitAction = { wait: { request: { method: 'GET', path: '/api/apps/2048/state' } } };
+  const other: NetworkEntry = { method: 'GET', path: '/api/apps/2048/scores', status: 200, type: 'fetch', durationMs: 5 };
+  assert.deepEqual(handOverToWait([saveRequest], [saveRequest, other], waitAction, rules, {}, {}), { kept: [saveRequest, other], handed: [] });
+  const second = { ...saveRequest, path: '/api/apps/2048/state?t=2' };
+  assert.deepEqual(handOverToWait([saveRequest], [saveRequest, second], waitAction, rules, {}, {}), { kept: [saveRequest], handed: [second] });
+  assert.deepEqual(handOverToWait([], [saveRequest], { click: { role: 'button', name: 'Jouer' } }, rules, {}, {}).handed, [], 'sans wait suivant, rien ne part');
 });

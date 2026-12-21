@@ -2,11 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { appLogOf, browserScreenWaitMs, initScriptsOf, loadDisplay, restartWaitMs as restartWaitSetting, runTimeoutMs as runTimeoutSetting, stepTimeoutMs as stepTimeoutSetting } from './config.ts';
-import { checkInvariants, compareStep, screenMatches, type Deviation, type Measures, type Variables } from './compare.ts';
+import { checkInvariants, compareStep, screenMatches, type Deviation, type Measures, type NetworkEntry, type Variables } from './compare.ts';
 import { undetailedNote, type StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
-import { actionTimeoutAfterCauseMs } from './browser.ts';
-import { asAccountOf, besidePage, describeAction, journeyKind, kindOf, openRunner, type Action, type Runner } from './driver.ts';
+import { actionTimeoutAfterCauseMs, handOverToWait } from './browser.ts';
+import { asAccountOf, besidePage, describeAction, journeyKind, kindOf, openRunner, type Action, type Runner, type StepResult } from './driver.ts';
 import { hiddenValues, hideIn, HttpClient, loadSecrets, sensitiveNames, type HttpAction } from './http.ts';
 export { withTimeout } from './common.ts';
 import { keepScreens, saveScreen } from './journey-description.ts';
@@ -21,9 +21,9 @@ import type { Project } from './project.ts';
 import { event, publishState, publishStateThrottled, setPhase } from './state.ts';
 import { session } from './sessions.ts';
 import { placeOf } from './live.ts';
-import { accountSession, accountVariables, type AccountSession } from './accounts.ts';
+import { accountSession, accountVariables, splitCouple, type AccountSession } from './accounts.ts';
 import { hex } from './step-trace.ts';
-import { concurrencyOf, concurrencyText, locksOf, parallel } from './concurrency.ts';
+import { concurrencyOf, locksOf, parallel, placeText, type Place } from './concurrency.ts';
 import * as states from './states.ts';
 import { replaceSelection } from './selection-capture.ts';
 import { recordDeclaredSources } from './declared-sources.ts';
@@ -31,6 +31,25 @@ import { restoreFrom, stepsToRestore } from './restore.ts';
 import { appDrainFile, draining, waitWhileDraining } from './drain.ts';
 
 import type { DisplayResult } from './display/sweep.ts';
+
+/**
+ * Pas de navigateur suivi d'un `wait` de navigateur : les requêtes que ce `wait` attend et que la référence du pas n'a pas
+ * sortent des mesures du pas et lui sont remises (handOverToWait). Rend les requêtes remises.
+ */
+export function handOverToNextWait(
+  refSteps: readonly { ordinal: number; action: Action; measures: Measures }[],
+  ref: { ordinal: number; action: Action; measures: Measures },
+  step: StepResult,
+  rules: Project['rules'],
+  refVars: Variables,
+  values: Variables,
+): NetworkEntry[] {
+  const next = refSteps.find((r) => r.ordinal === ref.ordinal + 1);
+  if (!next || kindOf(ref.action) !== 'browser' || kindOf(next.action) !== 'browser') return [];
+  const { kept, handed } = handOverToWait(ref.measures.network, step.measures.network, substitute(next.action, values), rules, refVars, values);
+  step.measures.network = kept;
+  return handed;
+}
 
 /** Cache LRU en mémoire des balayages display-check par état exact (sourceState, rulesHash, displayConfig, pathname, ARIA, hauteur). */
 const DISPLAY_CACHE_MAX = 250;
@@ -174,9 +193,10 @@ export async function replay(b: Project, journeyName: string, trigger: 'change' 
   const asked = options.shouldAbort;
   options = { ...options, shouldAbort: () => b.stopping ?? asked?.() ?? null };
   const row = await journeyByName(b.pool, journeyName, b.id);
-  const want = row ? concurrencyOf(row as { exclusive?: boolean; state_group?: string | null }) : parallel;
+  // Les rejeux d'un même compte ne se chevauchent pas, d'où qu'ils viennent (boucle de changement, ligne de commande, API).
+  const want: Place = { ...(row ? concurrencyOf(row as { exclusive?: boolean; state_group?: string | null }) : parallel), account: splitCouple(journeyName).account };
   const locks = locksOf(b);
-  if (locks.blocked(want)) await event(b, 'replay-waiting', { journey: journeyName, actor: options.by, detail: { concurrency: concurrencyText(want), ...locks.state } }).catch(() => {});
+  if (locks.blocked(want)) await event(b, 'replay-waiting', { journey: journeyName, actor: options.by, detail: { concurrency: placeText(want), ...locks.state } }).catch(() => {});
   const release = await locks.take(want, `rejeu de ${journeyName}`);
   let first: Awaited<ReturnType<typeof replayHeld>>;
   try {
@@ -309,6 +329,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     let brokenBuild = false;
     let reached = 0;
     const restored: { step: number; outcome: 'done' | 'failed'; error?: string }[] = [];
+    let handedOver: NetworkEntry[] = [];
     try {
       if (initialAbort) {
         outcome = 'interrupted';
@@ -359,6 +380,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
               visited,
               variables: { ...values, ...driver.vars },
               hidden: { ...hiddenNow(), ...drivers.hidden() },
+              handedOver,
               onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
               ...(kindOf(ref.action) === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, refCapture!.variables, values), screenWaitMs: screenWait.left() } : {}),
               ...(earlierChanged.some((e) => e.function === designation.notExecutedLabel || e.function === designation.deletedRequestedLabel)
@@ -406,6 +428,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
         }
         const stepFacts = { durationMs: step.durationMs, place: placeOf(step.measures.url) };
         step.action = ref.action;
+        handedOver = handOverToNextWait(refSteps, ref, step, b.rules, refCapture!.variables, values);
         const breaches = checkInvariants(step.measures, b.invariants, ref.action);
         const hidden = hiddenNow(step.measures.http?.captured);
         await saveStep(b.pool, capture!.id, ref.ordinal, step, breaches, hidden);
@@ -993,6 +1016,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   const restored: { step: number; outcome: 'done' | 'failed'; error?: string }[] = [];
   const known = await one<{ restore: number | null }>(b.pool, "select (definition->>'restore')::int as restore from journey where project_id = $1 and name = $2", [b.id, journey]);
   const from = restoreFrom({ actions: recorded.map((r) => r.action), restore: known?.restore ?? undefined });
+  let handedOver: NetworkEntry[] = [];
   try {
     for (const ref of recorded) {
       reached = ref.ordinal;
@@ -1009,6 +1033,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
           visited,
           variables: { ...values, ...driver.vars },
           hidden: { ...hiddenValues(sensitive, values), ...accountVars, ...drivers.hidden() },
+          handedOver,
           onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
           ...(kindOf(ref.action) === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, recordedVars, values), screenWaitMs: screenWait.left() } : {}),
         }),
@@ -1024,6 +1049,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
         break;
       }
       visited.push(step.measures.url);
+      handedOver = handOverToNextWait(recorded, ref, step, b.rules, recordedVars, values);
       const stepFacts = { durationMs: step.durationMs, place: placeOf(step.measures.url) };
       const inStep = changedFiles.length ? designation.changedFunctionsIn(b, step.coverage, changedFiles, step.measures.network, step.measures.console) : [];
       const earlier = earlierChanged.filter((e) => !inStep.some((f) => f.file === e.file && f.function === e.function));

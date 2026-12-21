@@ -26,7 +26,7 @@ import { pauseMaxMinutes, pauseState, pauseWatch, resumeWatch } from './watch-pa
 import { hurlCheck } from './hurl-check.ts';
 import { journeyTexts, searchJourneys } from './journey-search.ts';
 import { searchObserved } from './observed-search.ts';
-import { readRestore, restoreAtProposal, setRestore } from './restore.ts';
+import { inheritedRestoreRefusal, readRestore, restoreAtProposal, setRestore } from './restore.ts';
 import { awaitResponse, replayReply } from './response.ts';
 import { rehearse } from './replay.ts';
 import * as review from './review.ts';
@@ -323,10 +323,13 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     guarded(async (a: any) => {
       const declared = proposals.concurrencyAtProposal(a);
       const owner = bench.ofSession(a.session, a.project);
-      if (a.restore) {
+      {
         const s = session(owner, a.session);
         const previous = await one<{ definition: JourneyDefinition }>(owner.pool, 'select definition from journey where project_id = $1 and name = $2', [owner.id, s.journey]);
-        const refused = restoreAtProposal(a.restore, s.steps.map((st) => st.action), previous?.definition ?? null);
+        const steps = s.steps.map((st) => st.action);
+        const refused = a.restore
+          ? restoreAtProposal(a.restore, steps, previous?.definition ?? null)
+          : inheritedRestoreRefusal(steps, previous?.definition ?? null, "rien d'enregistré, session ouverte");
         if (refused) throw new BenchError(refused);
       }
       const journeyName = session(owner, a.session).journey;
@@ -343,7 +346,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
           const actor = m?.agent || a.agent;
           let applied: Awaited<ReturnType<typeof review.decide>>;
           try {
-            applied = await review.decide(owner.pool, created.proposal, 'validated', actor, a.reason || `Référence appliquée par ${actor}`);
+            applied = await review.decide(owner.pool, created.proposal, 'validated', actor, a.reason || `Référence appliquée par ${actor}`, {}, { restoreDeclared: Boolean(a.restore) });
           } catch (error) {
             if (!(error instanceof BenchError)) throw error;
             return held(notApplied(created, error.message));
@@ -386,7 +389,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     },
     guarded(async ({ project: name, restore, ...a }: any) => {
       const owner = bench.pick(name);
-      const r: any = await proposals.applyHurl(owner, { ...a, unit: a.unit ?? m?.unit ?? undefined, mission });
+      const r: any = await proposals.applyHurl(owner, { ...a, unit: a.unit ?? m?.unit ?? undefined, mission, restoreDeclared: Boolean(restore) });
       if (r.autoApplied && restore) return { ...r, restore: (await setRestore(owner.pool, { id: owner.id, name: owner.name }, r.journey, restore, m?.agent || a.agent)).text };
       if (r.autoApplied || typeof r.proposal !== 'number') return r;
       const capture = await one<{ capture_id: number }>(owner.pool, 'select capture_id from proposal where id = $1', [r.proposal]);

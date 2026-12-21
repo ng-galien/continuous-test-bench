@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import type { Browser, BrowserContext, CDPSession, Frame, Locator, Page, Request, Response, WebSocketRoute } from 'playwright';
 import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserRenderingWaitMs, browserScreenWaitMs, headlessSessions, traceLateMs, loadDisplay, stepTimeoutMs, type Contract, type Rules } from './config.ts';
-import { mask, type Measures, type NetworkEntry, type SettleTime } from './compare.ts';
+import { mask, signature, type Measures, type NetworkEntry, type SettleTime, type Variables } from './compare.ts';
 import type { V8Script } from './coverage.ts';
 import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspector.ts';
 import type { Runner, StepOptions, StepResult } from './driver.ts';
@@ -276,6 +276,81 @@ async function waitState(page: Page, w: WaitFor, maxMs: number, rules: Pick<Rule
     if (Date.now() >= deadline) throw new Error(`attente non satisfaite après ${maxMs} ms : ${missing.join(', ')}`);
     await page.waitForTimeout(Math.min(50, Math.max(1, deadline - Date.now())));
   }
+}
+
+/** Requête répondue de même méthode et chemin que celle d'une attente (règles volatiles appliquées), statut compris s'il est écrit. */
+export function waitRequestMatches(entry: NetworkEntry, want: NonNullable<WaitFor['request']>, volatile: Pick<Rules, 'volatile'> | undefined): boolean {
+  if (entry.method !== want.method.toUpperCase() || entry.failure) return false;
+  if (want.status !== undefined && entry.status !== want.status) return false;
+  const rules = { version: 0, volatile: volatile?.volatile ?? [], budgets: {} } as unknown as Rules;
+  const path = want.path.includes('?') ? entry.path : entry.path.split('?')[0]!;
+  return path === want.path || mask(path, 'network', rules, {}).masked === mask(want.path, 'network', rules, {}).masked;
+}
+
+/**
+ * Requêtes d'un pas rejoué qui reviennent au pas `wait` suivant : celles que ce `wait` attend et que la référence du pas
+ * n'a pas, en surnombre de la même requête (la plus récente part la première). Une requête que la référence a à ce pas y
+ * reste. `next` : action suivante, variables substituées.
+ */
+export function handOverToWait(
+  refNetwork: NetworkEntry[],
+  observed: NetworkEntry[],
+  next: unknown,
+  rules: Rules,
+  refVars: Variables,
+  obsVars: Variables,
+): { kept: NetworkEntry[]; handed: NetworkEntry[] } {
+  const want = next && typeof next === 'object' && 'wait' in next ? (next as { wait: WaitFor }).wait.request : undefined;
+  if (!want) return { kept: observed, handed: [] };
+  const key = (s: { key: string; status: string }) => `${s.key} → ${s.status}`;
+  const expected = new Map<string, number>();
+  for (const r of refNetwork) {
+    const k = key(signature(r, rules, refVars));
+    expected.set(k, (expected.get(k) ?? 0) + 1);
+  }
+  const handed = new Set<NetworkEntry>();
+  const seen = new Map<string, number>();
+  for (const o of [...observed].reverse()) {
+    if (!waitRequestMatches(o, want, rules)) continue;
+    const k = key(signature(o, rules, obsVars));
+    const count = observed.filter((x) => waitRequestMatches(x, want, rules) && key(signature(x, rules, obsVars)) === k).length;
+    const already = seen.get(k) ?? 0;
+    if (count - already > (expected.get(k) ?? 0)) {
+      handed.add(o);
+      seen.set(k, already + 1);
+    }
+  }
+  return { kept: observed.filter((o) => !handed.has(o)), handed: observed.filter((o) => handed.has(o)) };
+}
+
+type FullscreenWindow = Window & { __ctbFullscreen?: Element };
+
+/**
+ * Sort la page du plein écran, en gardant l'élément qui l'était (window.__ctbFullscreen), et attend que la fenêtre soit
+ * revenue à l'état normal : une fenêtre en plein écran refuse d'être redimensionnée. Sans plein écran, ne fait rien.
+ */
+async function leaveFullscreen(page: Page, cdp: CDPSession): Promise<void> {
+  const left = await page
+    .evaluate(async () => {
+      const element = document.fullscreenElement;
+      if (!element) return false;
+      (window as FullscreenWindow).__ctbFullscreen = element;
+      await document.exitFullscreen();
+      return true;
+    })
+    .catch(() => false);
+  if (!left) return;
+  const { windowId } = await cdp.send('Browser.getWindowForTarget');
+  const deadline = Date.now() + 2000;
+  while ((await cdp.send('Browser.getWindowBounds', { windowId })).bounds.windowState === 'fullscreen' && Date.now() < deadline) {
+    await page.waitForTimeout(20);
+  }
+}
+
+/** Remet en plein écran l'élément que leaveFullscreen en a sorti, par un geste de l'utilisateur simulé. */
+async function backToFullscreen(cdp: CDPSession): Promise<void> {
+  const expression = `(async () => { const w = window; const e = w.__ctbFullscreen; if (!e) return; delete w.__ctbFullscreen; if (e.isConnected && !document.fullscreenElement) await e.requestFullscreen(); })()`;
+  await cdp.send('Runtime.evaluate', { expression, userGesture: true, awaitPromise: true }).catch(() => null);
 }
 
 /** Plafond d'une attente : `maxMs` (10 s par défaut), au plus le délai d'un pas moins 3 s laissées à la mesure du pas. */
@@ -919,6 +994,8 @@ export class Tab implements Runner {
   page: Page;
   cdp: CDPSession;
   private tracked: Tracked[] = [];
+  /** Requêtes mesurées au dernier pas, par l'entrée rendue dans ses mesures : un pas `wait` reprend celles qu'on lui remet. */
+  private measuredEntries = new Map<NetworkEntry, Tracked>();
   /** Action du pas en cours tant qu'elle n'a pas rendu la main ; null ensuite. */
   private acting: BrowserAction | null = null;
   /** Règles volatiles du projet appliquées aux noms des cibles (StepOptions.rules), reprises par la page de mesure. */
@@ -1616,6 +1693,7 @@ export class Tab implements Runner {
         try {
           result = await measureDisplay(this.surface(mirror.page, mirror.cdp), config);
         } finally {
+          await backToFullscreen(mirror.cdp);
           mirror.state.measuring = false;
           if (masked) await mirror.page.evaluate(unmaskTransientContent).catch(() => {});
         }
@@ -1635,7 +1713,11 @@ export class Tab implements Runner {
       const start = await statePrint(this.page);
       const marks: { at: Parameters<NonNullable<DisplaySurface['checkpoint']>>[0]; print: StatePrint | null }[] = [];
       const surface: DisplaySurface = { ...this.surface(), checkpoint: async (at) => void marks.push({ at, print: await statePrint(this.page) }) };
-      result = await measureDisplay(surface, config);
+      try {
+        result = await measureDisplay(surface, config);
+      } finally {
+        await backToFullscreen(this.cdp);
+      }
       this.changedAt = firstChange(start, marks);
     }
     const changed = ariaDifference(this.sameAria(before), this.sameAria(await this.converge(this.page, before, 1000)), 'disparu', 'apparu');
@@ -1663,7 +1745,11 @@ export class Tab implements Runner {
   surface(page: Page = this.page, cdp: CDPSession = this.cdp): DisplaySurface {
     return {
       viewport: () => page.viewportSize() ?? { width: 1100, height: 800 },
-      resize: (width, height) => page.setViewportSize({ width, height }),
+      resize: async (width, height) => {
+        // Une fenêtre en plein écran ne se redimensionne pas : la page en sort, et y revient après la mesure (backToFullscreen).
+        await leaveFullscreen(page, cdp);
+        await page.setViewportSize({ width, height });
+      },
       /**
        * Chaque fonction du moteur est posée une fois par document (window.__ctbDisplay) puis appelée par son nom : une
        * fonction renvoyée à chaque appel serait un script de plus pour la couverture du pas suivant. Le résultat revient
@@ -1779,15 +1865,7 @@ export class Tab implements Runner {
 
   /** Requête de la page répondue pendant ce pas (ou restée en vol au pas précédent), de même méthode et chemin. */
   private answeredDuringStep(want: NonNullable<WaitFor['request']>): boolean {
-    const rules = { version: 0, volatile: this.nameRules?.volatile ?? [], budgets: {} } as unknown as Rules;
-    const wanted = mask(want.path, 'network', rules, {}).masked;
-    const bare = !want.path.includes('?');
-    return this.tracked.some((t) => {
-      if (!t.answered || t.entry.method !== want.method.toUpperCase() || t.entry.failure) return false;
-      if (want.status !== undefined && t.entry.status !== want.status) return false;
-      const path = bare ? t.entry.path.split('?')[0]! : t.entry.path;
-      return path === want.path || mask(path, 'network', rules, {}).masked === wanted;
-    });
+    return this.tracked.some((t) => t.answered && waitRequestMatches(t.entry, want, this.nameRules));
   }
 
   waitingOn(): string {
@@ -1816,7 +1894,10 @@ export class Tab implements Runner {
     // Une requête restée en vol à la clôture du pas précédent est rangée au pas où elle se termine.
     // Requête finie entre deux pas (minuterie après le pas précédent, pendant que l'agent choisit le suivant) : un pas
     // `wait` la prend, elle lui appartient ; un autre pas ne la compte pas.
-    this.tracked = this.tracked.filter((t) => !t.answered || ('wait' in action && !t.measured));
+    // Requête mesurée au pas précédent que le rejeu remet à ce `wait` (handOverToWait) : elle lui appartient aussi.
+    const handed = new Set((options.handedOver ?? []).map((e) => this.measuredEntries.get(e)).filter((t): t is Tracked => t !== undefined));
+    this.tracked = this.tracked.filter((t) => !t.answered || ('wait' in action && (!t.measured || handed.has(t))));
+    this.measuredEntries = new Map();
     this.consoleErrors = [];
     this.settleTime = { networkMs: 0, renderingMs: 0, capped: false };
     const startedAt = new Date();
@@ -1852,11 +1933,14 @@ export class Tab implements Runner {
     }
     await this.finishRequests(inflightAtCloseMs);
     const finished = this.tracked.filter((t) => t.answered);
+    // Une requête reprise d'un pas précédent a déjà son span et sa trace serveur dans ce pas-là.
+    const fresh = finished.filter((t) => !t.measured);
     for (const t of finished) t.measured = true;
     const network = finished.map((t) => ({ ...t.entry }));
+    this.measuredEntries = new Map(network.map((e, i) => [e, finished[i]!]));
     const appOrigin = new URL(contract.baseUrl).origin;
     const staticOrInternal = /(?:^\/__ctb\/|^\/(?:favicon\.ico|icon\.svg|apple-touch-icon)|\.(?:css|m?js|map|png|jpe?g|webp|svg|woff2?|ttf|ico)(?:[?#]|$))/i;
-    const expectedServer = finished.filter(
+    const expectedServer = fresh.filter(
       (t) =>
         t.request.url().startsWith(appOrigin) &&
         !t.entry.failure &&
@@ -1907,7 +1991,7 @@ export class Tab implements Runner {
         status_code: error ? 2 : 1,
         attributes: { action, error },
       },
-      ...finished.map((t) => {
+      ...fresh.map((t) => {
         const s = t.startedNs;
         // Le span de la requête est celui que son traceparent a porté : le span serveur qui l'a reçu en est l'enfant.
         const sent = this.requests.sent.take(t.request.method(), t.request.url());

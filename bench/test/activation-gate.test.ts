@@ -74,3 +74,27 @@ test('un enregistrement sans violation, ou avec un dépassement de budget seulem
   const applied = await decide(pool, id, 'validated', 'agent', 'essai');
   assert.equal(typeof applied.reference, 'number');
 });
+
+test('une proposition qui hérite d une remise en état visant d autres gestes reste en attente, avec les numéros ; mêmes gestes, elle s active et la garde', async () => {
+  const name = 'langue-remise';
+  const remettre = { alias: 'Remettre', request: { method: 'PUT', path: '/api/langue' }, status: 200 };
+  const lire = { alias: 'Lire', request: { method: 'GET', path: '/api/langue' }, status: 200 };
+  const changer = { alias: 'Changer', request: { method: 'POST', path: '/api/langue' }, status: 200 };
+  await pool.query('insert into journey (name, title, definition, project_id, unit_id) values ($1, $1, $2, $3, $4)', [name, { name, title: name, actions: [changer, remettre], restore: 1 }, project, unit]);
+  const propose = async (actions: object[]) => {
+    const c = (await pool.query("insert into capture (journey_name, origin, project_id) values ($1, 'session', $2) returning id", [name, project])).rows[0].id;
+    for (const [i, action] of actions.entries()) {
+      await pool.query(`insert into capture_step (capture_id, ordinal, action, outcome, measures, breaches, coverage, trace_id, started_at, duration_ms) values ($1, $2, $3, 'done', '{}', '[]', '{}', 't', now(), 3)`, [c, i + 1, action]);
+    }
+    return (await pool.query("insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition, status, project_id, unit_id) values ($1, 'reference', $2, 'agent', 'essai', $3, 'pending', $4, $5) returning id", [name, c, { name, title: name, actions }, project, unit])).rows[0].id as number;
+  };
+  const shifted = await propose([changer, remettre, lire]);
+  await assert.rejects(decide(pool, shifted, 'validated', 'agent', 'essai'), new RegExp(`^BenchError: Remise en état héritée refusée, proposition ${shifted} laissée en attente : .*son dernier pas \\(pas 2 à 2 : 2\\. Remettre \\(PUT /api/langue\\)\\) ; sur ses 3 pas, elle viserait les pas 3 à 3 \\(3\\. Lire \\(GET /api/langue\\)\\)\\. Redéclarez-la`));
+  assert.equal((await pool.query('select status from proposal where id = $1', [shifted])).rows[0].status, 'pending');
+  const same = await propose([changer, lire, remettre]);
+  await decide(pool, same, 'validated', 'agent', 'essai');
+  assert.equal((await pool.query("select definition->>'restore' as restore from journey where name = $1", [name])).rows[0].restore, '1');
+  const redeclared = await propose([changer, remettre, lire]);
+  await decide(pool, redeclared, 'validated', 'agent', 'essai', {}, { restoreDeclared: true });
+  assert.equal((await pool.query('select status from proposal where id = $1', [redeclared])).rows[0].status, 'validated', 'remise en état redéclarée par l appelant : pas d héritage contrôlé');
+});

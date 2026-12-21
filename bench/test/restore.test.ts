@@ -7,9 +7,9 @@ import type pg from 'pg';
 import { loadProject } from '../src/config.ts';
 import { initProject } from '../src/settings/init.ts';
 import { projectBrowser } from '../src/playwright-projection.ts';
-import { restoreAtProposal, restoreFrom, restoreText, setRestore, stepsToRestore } from '../src/restore.ts';
+import { inheritedRestoreRefusal, restoreAtProposal, restoreFrom, restoreText, setRestore, stepsToRestore } from '../src/restore.ts';
 import { restoreLine, restoreState } from '../src/run-reading.ts';
-import { validateJourney } from '../src/common.ts';
+import { validateJourney, type JourneyDefinition } from '../src/common.ts';
 
 const actions = [{ goto: '/a' }, { goto: '/b' }, { goto: '/c' }, { goto: '/d' }] as any[];
 const steps = [1, 2, 3, 4].map((ordinal) => ({ ordinal }));
@@ -83,4 +83,23 @@ test('une remise en état déclarée à la proposition est refusée avec les num
       'la référence active remet en état par les pas 3 à 4 (3. aller à /c ; 4. aller à /d). ' +
       'Donnez le nombre de derniers pas qui jouent ces mêmes gestes, ou retirez d\'abord l\'ancienne : ctb restore <parcours> --last 0 --by "<nom>".',
   );
+});
+
+test('une remise en état héritée est contrôlée comme une déclarée : mêmes gestes, sinon refus avec les numéros et la demande de la redéclarer', () => {
+  const remettre = { click: { role: 'button', name: 'Remettre en français' } };
+  const previous = { actions: [{ goto: '/a' }, { goto: '/b' }, remettre], restore: 1 } as JourneyDefinition;
+  const longer = [{ goto: '/a' }, { goto: '/b' }, { goto: '/c' }, remettre] as JourneyDefinition['actions'];
+  assert.equal(inheritedRestoreRefusal(longer, previous, 'session ouverte'), null, 'mêmes gestes, autres numéros');
+  assert.equal(inheritedRestoreRefusal(longer, { actions: previous.actions }, 'session ouverte'), null, 'référence sans remise en état');
+  assert.equal(inheritedRestoreRefusal(longer, null, 'session ouverte'), null, 'premier enregistrement');
+  const shifted = [{ goto: '/a' }, remettre, { goto: '/c' }] as JourneyDefinition['actions'];
+  assert.equal(
+    inheritedRestoreRefusal(shifted, previous, "rien d'enregistré, session ouverte"),
+    "Remise en état héritée refusée, rien d'enregistré, session ouverte : la proposition ne déclare pas de remise en état et garderait celle de la référence active, " +
+      'son dernier pas (pas 3 à 3 : 3. cliquer sur button « Remettre en français ») ; sur ses 3 pas, elle viserait les pas 3 à 3 (3. aller à /c). ' +
+      'Redéclarez-la : restore <n> (session_propose, ctb hurl --apply --restore <n>), le nombre de derniers pas qui jouent ces mêmes gestes, ' +
+      'ou retirez d\'abord l\'ancienne : ctb restore <parcours> --last 0 --by "<nom>".',
+  );
+  const fourSteps = { actions: [{ goto: '/a' }, { goto: '/b' }, { goto: '/c' }, remettre], restore: 3 } as JourneyDefinition;
+  assert.match(inheritedRestoreRefusal([{ goto: '/b' }, { goto: '/c' }, remettre] as JourneyDefinition['actions'], fourSteps, 'proposition 7 laissée en attente')!, /^Remise en état héritée refusée, proposition 7 laissée en attente : .* sur ses 3 pas, elle viserait tous ses 3 pas, sans pas avant elle\. Redéclarez-la/);
 });

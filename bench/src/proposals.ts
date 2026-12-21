@@ -783,6 +783,8 @@ export async function applyHurl(
     exclusive?: boolean;
     group?: string | null;
     forceLoss?: string;
+    /** Remise en état redéclarée par l'appelant, posée après l'activation : celle de la référence active n'est pas héritée. */
+    restoreDeclared?: boolean;
   },
 ) {
   if (!input.agent?.trim()) throw new BenchError("Le nom de l'acteur (--by / agent) est obligatoire.");
@@ -850,7 +852,7 @@ export async function applyHurl(
     if (input.proposeOnly) {
       return { ...created, journey: fullJourney, steps: inputEntries.length, text: finalText };
     }
-    const applied = await decide(b.pool, created.proposal, 'validated', input.agent, reason);
+    const applied = await decide(b.pool, created.proposal, 'validated', input.agent, reason, {}, { restoreDeclared: Boolean(input.restoreDeclared) });
     const set = declared ? await applyConcurrency(b.pool, { id: b.id, name: b.name }, fullJourney, declared, input.agent, 'proposal') : null;
     return {
       ...created,
