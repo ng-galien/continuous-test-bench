@@ -1,15 +1,20 @@
 import { createExplorer, sharePercent, type Explorer } from './explorer.ts';
 import { applyTheme, coverageDecorations, coverageLenses, diffOptions, editorOptions, flashLine, fontsReady, loadedMonaco, loadMonaco, modelFor, quietLanguages, repaintWhenTokenized, setDecorations, setLenses, themeApplied, themeName, uncoveredBlocks } from './code-editor.ts';
-import { createLive } from './live.ts';
 import { createTrace } from './trace.ts';
-import { createThread, type ThreadStep } from './thread.ts';
-import { defectsHtml, mergeSteps, type Defect } from './display.ts';
+import { type ThreadStep } from './thread.ts';
+import { defectsHtml, mergeSteps } from './display.ts';
 import { accountTag, baseName, kindGlyph, kindName, kindTag, KINDS } from './kind.ts';
 import { choice, initUi, refreshCard, hideCard, type Card } from './ui.ts';
 import { ruleCard } from './display.ts';
 import { createSearch, type SearchItem } from './search.ts';
+import { state, render, readName, refreshButtons, writeName, setRender } from './state.ts';
+import { byId, svg, time, esc, initials, plural, severityTone, PROPOSAL_STATUS, midName, tag, OUTCOME, outcomeTag, runBad, dur, clean, quantile, nf, median, deviant, empty, okMark, MEASURE, KIND, info, KINDP, briefNames, ICON, issueText, icon } from './format.ts';
+import { href, route, traceOrigin, projectHref, views, propHref, boucleOpen, goAttr, traceLink, traceHref, traceQuery, covHref, currentView, covPath, type Route, setQuery, canonical, covLine } from './links.ts';
+import { scoped, liveStatus, probeState, BASE, projectsOf, chosen, FEMININE, projectIssues, journeyKind, journeyAccount, inProject, recovery, short, projTag, agentHtml, watched, fbStatusOf, balance, scopedTree, agentName, projCol, allProjects, changeOfRun, journeyOf, computeAgentPrefix } from './scope.ts';
+import { src, saveSrc } from './source.ts';
+import { simulated, SIMULATED, simulate } from './outage.ts';
+import { live, currentRuns, causeHtml, runDetailHtml, fnLink, loadRun, accountLine, groupHtml, thread, kindFilter } from './components.ts';
 
-const byId = (id: string) => document.getElementById(id) as HTMLElement;
 declare global {
   interface Window {
     monaco: any;
@@ -17,63 +22,6 @@ declare global {
     ctbStarted: boolean;
   }
 }
-
-
-/** Rubriques : le premier groupe suit le projet choisi, le groupe Banc est commun aux projets ; Propositions n'a pas d'entrée de menu. */
-const views = [
-  { id: 'synthese', name: 'Vue d’ensemble', group: 'projet' },
-  { id: 'direct', name: 'Exécutions en direct', group: 'projet' },
-  { id: 'boucle', name: 'Changements & rejeux', group: 'projet' },
-  { id: 'parcours', name: 'Parcours de test', group: 'projet' },
-  { id: 'couverture', name: 'Couverture du code', group: 'projet' },
-  { id: 'agents', name: 'Agents connectés', group: 'banc' },
-  { id: 'retours', name: 'Retours sur le banc', group: 'banc' },
-  { id: 'trace', name: 'Trace', group: 'objet' },
-];
-const LEGACY: Record<string, string> = { validations: 'propositions', delais: 'boucle', propositions: 'propositions' };
-/** Rubriques communes aux projets : leur adresse est #/banc/<rubrique>. */
-const BANC = new Set(['agents', 'retours']);
-
-const state: { [k: string]: any; open: Set<string>; runs: Map<number, any>; runsLoading: Set<number>; drafts: Map<number, { reason: string }>; busy: Set<number>; formErrors: Map<number, string> } = {
-  snap: null,
-  error: null,
-  connected: false,
-  receivedAt: 0,
-  pulse: null,
-  pulseAt: 0,
-  open: new Set(),
-  runs: new Map(),
-  runsLoading: new Set(),
-  drafts: new Map(),
-  busy: new Set(),
-  formErrors: new Map(),
-  replays: new Map(),
-  vsteps: new Map<string, number>(),
-  agentRange: 0,
-  loopLimit: 40,
-  feedbackNature: '',
-  feedbackAgent: '',
-  feedbackStatus: 'ouvert',
-  fbNew: { nature: '', text: '' },
-  fbReasons: new Map<number, string>(),
-  rendered: '',
-  agentsAll: false,
-  revealPending: true,
-};
-
-const OUTCOME: Record<string, any> = {
-  clean: ['Conforme', 'green'],
-  deviations: ['Écart', 'amber'],
-  failed: ['Échec', 'red'],
-  interrupted: ['Interrompu', ''],
-  error: ['Erreur', 'red'],
-  null: ['En cours', 'blue'],
-};
-const MEASURE: Record<string, any> = { status: 'statut', body: 'corps', headers: 'en-têtes', aria: "arbre d'accessibilité", text: 'texte', network: 'réseau', action: 'action', latencyMs: 'durée du pas', requests: 'requêtes', pageHeight: 'hauteur de page', console: 'console' };
-const CLASS: Record<string, any> = { strict: 'invariant strict', budget: 'budget', invariant: 'invariant global' };
-const KIND: Record<string, any> = { added: 'ajouté', removed: 'manquant', changed: 'changé', impossible: 'impossible', exceeded: 'dépassé', budget: 'dépassé' };
-const PROPOSAL_STATUS: Record<string, any> = { pending: ['en attente', 'blue'], validated: ['validée', 'green'], rejected: ['refusée', ''], withdrawn: ['retirée', ''] };
-const KINDP: Record<string, any> = { reference: 'référence', replacement: 'remplacement' };
 const NATURES = ['lent', 'pénible', 'ambigu', 'manquant', 'utile'];
 const EVENT: Record<string, any> = {
   action: ['action', 'var(--slate-mark)'],
@@ -85,239 +33,6 @@ const EVENT: Record<string, any> = {
   'proposal-withdrawn': ['retrait', 'var(--ink-3)'],
   feedback: ['retour', 'var(--ink-3)'],
 };
-
-const esc = (v: any) => String(v ?? '').replace(/[&<>"']/g, (c) => (({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }) as Record<string, string>)[c]);
-const nf = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
-
-function sameDay(a: any, b: any) {
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-}
-function time(t: any) {
-  if (!t) return '';
-  const d = new Date(t);
-  const hm = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  return sameDay(d, new Date()) ? hm : `${d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} ${hm.slice(0, 5)}`;
-}
-function dur(ms: any) {
-  if (ms === null || ms === undefined) return '';
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  if (ms < 60000) return `${nf.format(ms / 1000)} s`;
-  const m = Math.floor(ms / 60000);
-  const s = Math.round((ms % 60000) / 1000);
-  if (m < 60) return `${m} min ${String(s).padStart(2, '0')} s`;
-  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
-}
-const since = (t: any) => dur(Date.now() - new Date(t).getTime());
-const plural = (n: any, one: any, many: any) => `${n} ${n > 1 ? many : one}`;
-const tag = (text: any, color = '') => `<span class="tag ${color}">${esc(text)}</span>`;
-/** Issue saine : point vert et mot gris, sans fond ; le fond reste aux issues rouges et à « en cours ». */
-const okMark = (text: any) => `<span class="oc"><span class="dot ok"></span>${esc(text)}</span>`;
-const outcomeTag = (o: any) => {
-  if (o === 'clean') return okMark('propre');
-  const [t, c] = OUTCOME[o ?? 'null'] || [o, ''];
-  return tag(t, c);
-};
-const info = (text: any) => `<span class="info" tabindex="0" role="note" aria-label="${esc(text)}" data-tip="${esc(text)}">i</span>`;
-/* Adresse : #/<projet|tous>/<rubrique>/<objet>?<filtres> */
-
-type Route = { project: string; view: string; obj: string; q: URLSearchParams; banc: boolean };
-const savedProject = () => {
-  try {
-    return localStorage.getItem('ctb.project') || '';
-  } catch {
-    return '';
-  }
-};
-const viewIds = new Set(views.map((v) => v.id));
-
-function route(): Route {
-  const raw = location.hash.replace(/^#\/?/, '');
-  const [path, query = ''] = raw.split('?');
-  const parts = path.split('/').filter(Boolean).map((x) => {
-    try {
-      return decodeURIComponent(x);
-    } catch {
-      return x;
-    }
-  });
-  const q = new URLSearchParams(query);
-  const known = (v: string) => (viewIds.has(v) ? v : LEGACY[v] || '');
-  let [p = '', v = '', ...rest] = parts;
-  if (parts.length === 1 && known(parts[0])) [p, v, rest] = [savedProject(), parts[0], []];
-  let view = known(v) || 'synthese';
-  let obj = rest.join('/');
-  if (view === 'propositions') {
-    view = 'boucle';
-    q.set('type', 'propositions');
-    obj = obj ? `carte-${obj}` : '';
-  }
-  const banc = BANC.has(view);
-  const project = banc ? '' : p === 'banc' ? savedProject() : p === 'tous' ? '' : p;
-  return { project, view, obj, q, banc };
-}
-
-/** Adresse d'une rubrique, d'un objet ouvert et de filtres ; le projet est celui choisi sauf mention. */
-function href(view: string, obj = '', project: string | null = null, query = '') {
-  const tail = `${view}${obj ? `/${obj.split('/').map(encodeURIComponent).join('/')}` : ''}${query ? `?${query}` : ''}`;
-  if (BANC.has(view)) return `#/banc/${tail}`;
-  const r = route();
-  const p = project === null ? (r.banc ? savedProject() : r.project) : project;
-  return `#/${encodeURIComponent(p || 'tous')}/${tail}`;
-}
-/** Fichier ouvert dans Couverture : chemin sans le nom du projet de l'adresse. */
-function covHref(path: string, project: string | null = null) {
-  const p = project ?? (route().banc ? savedProject() : route().project);
-  return href('couverture', p && path.startsWith(p + '/') ? path.slice(p.length + 1) : path, project);
-}
-/** Chemin complet du fichier désigné par l'adresse de Couverture. */
-function covPath(r: { project: string; obj: string }) {
-  const obj = r.obj.replace(/:\d+$/, '');
-  return r.project && obj && !obj.startsWith(r.project + '/') ? `${r.project}/${obj}` : obj;
-}
-const covLine = (r: { obj: string }) => Number(/:(\d+)$/.exec(r.obj)?.[1] || 0) || null;
-/** Carte d'une proposition, ou la liste des propositions : Boucle filtrée sur « Propositions ». */
-const propHref = (id: any = '', project: string | null = null) => href('boucle', id ? `carte-${id}` : '', project, 'type=propositions');
-
-/** Adresse canonique à l'arrivée sans adresse, ou depuis une ancienne adresse (#boucle). */
-function canonical() {
-  const r = route();
-  const want = href(r.view, r.obj, r.project, r.q.toString());
-  if (location.hash !== want) history.replaceState(null, '', want);
-}
-
-/** Filtres de la rubrique courante, sans nouvelle entrée d'historique. */
-function setQuery(changes: Record<string, string>) {
-  const r = route();
-  for (const [k, v] of Object.entries(changes)) {
-    if (v) r.q.set(k, v);
-    else r.q.delete(k);
-  }
-  history.replaceState(null, '', href(r.view, r.obj, r.project, r.q.toString()));
-  state.rendered = '';
-  render();
-}
-
-/* Projets */
-
-const projectsOf = (s: any): { name: string; url: string; app: any }[] => s?.projects || [];
-/** Projet choisi, s'il est inscrit ; '' : tous. */
-const chosen = () => {
-  const p = route().project;
-  return projectsOf(state.snap).some((x) => x.name === p) ? p : '';
-};
-/** Projet dont les chemins s'écrivent sans son nom : le projet choisi, ou le seul inscrit. */
-const scopeName = () => chosen() || (projectsOf(state.snap).length === 1 ? projectsOf(state.snap)[0].name : '');
-/** Vue de tous les projets, quand il y en a plusieurs : chaque ligne nomme son projet. */
-const allProjects = () => !chosen() && projectsOf(state.snap).length > 1;
-const projTag = (name: any) => (allProjects() && name ? `<span class="proj">${esc(name)}</span>` : '');
-/** Colonne projet des rubriques communes aux projets. */
-const projCol = (name: any) => (projectsOf(state.snap).length > 1 ? `<span class="proj">${esc(name || 'banc')}</span>` : '');
-const short = (p: any) => {
-  const n = scopeName();
-  return n && String(p).startsWith(n + '/') ? String(p).slice(n.length + 1) : String(p);
-};
-/** Chemin sans le nom de son projet, quand la ligne nomme déjà le projet. */
-const inProject = (project: any, p: any) => (project && String(p).startsWith(project + '/') ? String(p).slice(project.length + 1) : short(p));
-
-/** Préfixe le plus partagé des noms d'agents (« continuous-test-bench- »), retiré à l'affichage ; le nom entier reste au survol. */
-let agentPrefix = '';
-function computeAgentPrefix(s: any) {
-  const counts = new Map<string, number>();
-  for (const name of new Set<string>((s?.agents || []).map((a: any) => a.agent)))
-    for (let i = name.indexOf('-'); i > 0 && i < name.length - 1; i = name.indexOf('-', i + 1)) counts.set(name.slice(0, i + 1), (counts.get(name.slice(0, i + 1)) || 0) + 1);
-  const top = Math.max(0, ...counts.values());
-  agentPrefix = top >= 2 ? [...counts].filter(([, n]) => n === top).map(([p]) => p).sort((a, b) => b.length - a.length)[0] : '';
-}
-const agentName = (n: any) => {
-  const name = String(n ?? '');
-  return agentPrefix && name.startsWith(agentPrefix) && name.length > agentPrefix.length ? name.slice(agentPrefix.length) : name;
-};
-const agentHtml = (n: any) => `<span class="agent" data-card="agent|${esc(n)}">${esc(agentName(n))}</span>`;
-
-/** Sorte d'un parcours inscrit ; celle de ses pas pour un parcours inconnu. */
-function journeyKind(project: string | null, name: string, http = false) {
-  return journeyOf(project ?? '', name)?.kind || (http ? 'http' : 'browser');
-}
-/** Étiquette du compte d'un parcours nommé : colonne account du parcours, sinon le nom. */
-const journeyAccount = (project: string | null | undefined, name: string) => accountTag(name, journeyOf(project ?? '', name)?.account);
-const DEVIANT = new Set(['deviations', 'failed', 'error']);
-const deviant = (o: any) => DEVIANT.has(o);
-
-/** Instantané réduit au projet choisi ; tel quel pour tous. */
-function scoped(s: any) {
-  if (!s || (s.error && !Array.isArray(s.loop))) return s;
-  const p = chosen();
-  const lastChanges = Object.values(s.lastChanges || {}) as any[];
-  const latest = (list: any[]) => list.sort((a, b) => b.id - a.id)[0] ?? null;
-  const counts = s.changeCounts || {};
-  if (!p) return { ...s, lastChange: latest(lastChanges), changeCount: Object.values(counts as Record<string, number>).reduce((a, b) => a + b, 0) };
-  const own = (x: any) => x.project === p;
-  return {
-    ...s,
-    loop: (s.loop || []).filter(own),
-    journeys: (s.journeys || []).filter(own),
-    pending: (s.pending || []).filter(own),
-    decisions: (s.decisions || []).filter(own),
-    feedback: (s.feedback || []).filter((f: any) => !f.project || own(f)),
-    delays: (s.delays || []).filter(own),
-    activeRuns: (s.activeRuns || []).filter(own),
-    bench: s.bench ? { ...s.bench, sessions: (s.bench.sessions || []).filter(own) } : s.bench,
-    lastChange: latest(lastChanges.filter(own)),
-    changeCount: counts[p] ?? 0,
-    coverage: s.coverage?.byProject?.[p] ?? s.coverage,
-    projects: projectsOf(s).filter((x) => x.name === p),
-  };
-}
-
-/** Projet choisi dans le menu : même rubrique, aucun objet ouvert. */
-function projectHref(name: string) {
-  const r = route();
-  return href(r.banc ? 'synthese' : r.view, '', name);
-}
-
-/** Arbre de couverture réduit aux fichiers du projet choisi. */
-function scopedTree(tree: any) {
-  const p = chosen();
-  if (!p) return tree;
-  const index = new Map<number, number>();
-  const files = tree.files.filter((f: any, i: number) => {
-    if (!f.p.startsWith(p + '/')) return false;
-    index.set(i, index.size);
-    return true;
-  });
-  /* Les fonctions désignent leur fichier par son rang : rangs renumérotés dans la liste réduite. */
-  const functions = (tree.functions || []).filter((fn: any) => index.has(fn[0])).map((fn: any) => [index.get(fn[0]), ...fn.slice(1)]);
-  return { ...tree, files, functions };
-}
-
-/** État vide : une ligne grise. */
-const empty = (title: any, _sub = '') => `<div class="empty">${esc(title)}</div>`;
-
-/* Icônes */
-
-const ICON: Record<string, any> = {
-  synthese: '<rect x="3" y="3" width="6" height="8" rx="1"/><rect x="11" y="3" width="6" height="5" rx="1"/><rect x="3" y="13" width="6" height="4" rx="1"/><rect x="11" y="10" width="6" height="7" rx="1"/>',
-  change: '<path d="M5 2.5h6.5L15 6v11.5H5z"/><path d="M11.5 2.5V6H15"/><path d="M8 11h4M10 9v4"/>',
-  instance: '<rect x="3" y="3.5" width="14" height="5" rx="1"/><rect x="3" y="11.5" width="14" height="5" rx="1"/><path d="M6 6h.01M6 14h.01"/>',
-  tous: '<path d="m10 3 7 3.5-7 3.5-7-3.5z"/><path d="m3 10 7 3.5 7-3.5"/><path d="m3 13.5 7 3.5 7-3.5"/>',
-  propositions: '<rect x="3" y="3" width="14" height="14" rx="2"/><path d="m6.5 10.2 2.4 2.4 4.6-5"/>',
-  direct: '<rect x="2.5" y="3.5" width="15" height="10.5" rx="1.5"/><path d="M7 17h6M10 14v3"/><path d="m8.6 6.4 3.6 2.35-3.6 2.35z"/>',
-  boucle: '<path d="M4 10a6 6 0 0 1 10.2-4.3L16 7.5"/><path d="M16 3.5v4h-4"/><path d="M16 10a6 6 0 0 1-10.2 4.3L4 12.5"/><path d="M4 16.5v-4h4"/>',
-  parcours: '<circle cx="5" cy="5" r="1.8"/><circle cx="15" cy="15" r="1.8"/><path d="M6.8 5H13a2.5 2.5 0 0 1 0 5H7a2.5 2.5 0 0 0 0 5h6.2"/>',
-  couverture: '<circle cx="10" cy="10" r="7"/><path d="M10 3v7l5 5"/>',
-  agents: '<circle cx="7.5" cy="7" r="2.6"/><path d="M2.8 16.5a4.8 4.8 0 0 1 9.4 0"/><circle cx="14" cy="7.8" r="2.1"/><path d="M13.6 12.1a4 4 0 0 1 3.9 4.4"/>',
-  retours: '<path d="M3.5 4.5h13v9h-7l-3.8 3v-3H3.5z"/><path d="M7 8h6M7 10.6h4"/>',
-  delais: '<circle cx="10" cy="11" r="6"/><path d="M10 7.8V11l2.2 1.6M8 2.8h4"/>',
-  fold: '<path d="M2.5 5.5v10h15V7.5H9.5L8 5.5z"/>',
-  foldOpen: '<path d="M2.5 15.5v-10H8l1.5 2h6v2"/><path d="M2.5 15.5 5 9.5h13l-2.5 6z"/>',
-  menuOpen: '<rect x="2.5" y="3.5" width="15" height="13" rx="1.5"/><path d="M7.5 3.5v13" /><path d="M4.4 6.5h1.3M4.4 9h1.3M4.4 11.5h1.3"/>',
-  menuGutter: '<rect x="2.5" y="3.5" width="15" height="13" rx="1.5"/><path d="M5.5 3.5v13"/>',
-  drawer: '<path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13"/>',
-  close: '<path d="m5 5 10 10M15 5 5 15"/>',
-  rejouer: '<circle cx="10" cy="10" r="7"/><path d="m8.5 7 4.5 3-4.5 3z"/>',
-  trace: '<path d="M3 4.5h6M6 8.5h7M9 12.5h8M5 16.5h5"/><path d="M3 4.5v12"/>',
-};
-const svg = (name: any) => `<svg viewBox="0 0 20 20" aria-hidden="true">${ICON[name]}</svg>`;
 
 /* Menu */
 
@@ -415,33 +130,6 @@ function initMenu() {
   });
 }
 
-/* État du banc */
-
-const BASE: Record<string, any> = { injoignable: 'base injoignable', 'lecture trop lente': 'lecture de la base trop lente', 'lecture en erreur': 'lecture de la base en erreur' };
-const FEMININE: Record<string, any> = { 'en marche': 'en marche', 'ne répond pas': 'ne répond pas', arrêté: 'arrêtée' };
-const probeState = (p: any) => p?.state || p?.process || null;
-
-function liveStatus() {
-  const s = state.snap;
-  const heard = Math.max(state.pulseAt, state.receivedAt);
-  const pulseNewer = state.pulse && state.pulseAt >= state.receivedAt;
-  const stamps = [state.pulse?.dataAt, s?.dataAt || (s && !s.error ? s.now : null)].filter(Boolean).map((t) => new Date(t).getTime());
-  const dataAt = stamps.length ? new Date(Math.max(...stamps)) : null;
-  const ref = pulseNewer ? state.pulse.now : s?.now;
-  const dataAge = dataAt && ref ? new Date(ref).getTime() - dataAt.getTime() : 0;
-  const probes = (pulseNewer ? state.pulse.probes : s?.probes) || state.pulse?.probes || {};
-  const base = probeState(probes.base) || (s?.error ? 'injoignable' : 'en marche');
-  const lost = heard ? Date.now() - heard > 6000 : !state.connected;
-  const refresh = (state.pulse?.refresh || s?.refresh)?.state;
-  let reason = null;
-  if (!heard && !state.connected) reason = 'écran injoignable';
-  else if (lost) reason = 'liaison perdue';
-  else if (base !== 'en marche') reason = BASE[base] || `base ${base}`;
-  else if (refresh && refresh !== 'en marche') reason = refresh;
-  else if (dataAge > 6000) reason = 'base du banc non relue';
-  return { stale: Boolean(reason), reason, dataAt, heard, probes, base };
-}
-
 function renderLive(ls: any) {
   const ok = !ls.stale;
   const text = ok ? 'direct' : ls.reason;
@@ -449,17 +137,6 @@ function renderLive(ls: any) {
   const dot = `<span class="dot ${ok ? 'ok pulse' : 'bad'}" data-tip="${esc(`${text}${sub ? `, ${sub}` : ''}`)}"></span>`;
   byId('live').innerHTML = `${dot}<span class="live-text"><b class="${ok ? '' : 'bad'}">${esc(text)}</b><span>${esc(sub)}</span></span>`;
   byId('topbar-live').innerHTML = `${dot}<span>${esc(ok ? 'direct' : ls.reason)}</span>`;
-}
-
-/** Rejeux en cours, d'une seule source : le fil du direct quand il est ouvert, sinon l'état du banc. */
-function currentRuns(s: any): { project: string; journey: string; step: number; steps: number; key: string }[] {
-  const sum = live.summary();
-  if (sum.linked)
-    return sum.running.map((e) => {
-      const x = live.info(e.id)!;
-      return { project: e.project || '', journey: e.journey, step: x.step, steps: e.total || 0, key: x.key };
-    });
-  return (s?.activeRuns || []).map((r: any) => ({ project: r.project, journey: r.journey, step: r.step, steps: r.steps || 0, key: r.run ? String(r.run) : '' }));
 }
 
 /** Bandeau d'état supérieur : application supervisée, exécution en cours, dernière détection. */
@@ -532,25 +209,6 @@ function renderBand() {
   if (band.innerHTML !== html) band.innerHTML = html;
 }
 
-/** Teinte unique de gravité sur tout l'écran : rouge pour un vrai échec/erreur, ambre pour de simples écarts. */
-const severityTone = (hardFailures: number, deviations: number): 'red' | 'amber' | '' =>
-  hardFailures > 0 ? 'red' : deviations > 0 ? 'amber' : '';
-
-/** Décompte unifié des anomalies d'un projet (ou de tous) : vrais échecs vs écarts à vérifier. */
-function projectIssues(project: string) {
-  const list = (state.snap?.journeys || []).filter((j: any) => !project || j.project === project);
-  const hard = list.filter((j: any) => j.lastRun?.outcome === 'failed' || j.lastRun?.outcome === 'error').length;
-  const devs = list.filter((j: any) => j.lastRun?.outcome === 'deviations').length;
-  return { hard, devs, total: hard + devs, tone: severityTone(hard, devs) };
-}
-const initials = (name: string) =>
-  name
-    .split(/[-_ ]+/)
-    .filter(Boolean)
-    .map((w) => w[0])
-    .join('')
-    .slice(0, 2);
-
 function renderNav() {
   const r = route();
   const current = r.view === 'trace' ? traceOrigin(r) : r.view;
@@ -611,153 +269,6 @@ function renderNav() {
   if (pb.innerHTML !== pt) pb.innerHTML = pt;
 }
 
-const currentView = () => route().view;
-
-/* Écarts regroupés */
-
-function value(v: any) {
-  if (v === null || v === undefined) return '<span class="absent">absent</span>';
-  const text = typeof v === 'string' ? v : JSON.stringify(v, null, 1);
-  return `<pre>${esc(text.replace(/^\s+/, ''))}</pre>`;
-}
-
-const clean = (t: any) => String(t ?? '').replace(/\s*\(https?:\/\/[^)]*\)/g, '').replace(/\s+https?:\/\/\S+/g, '');
-const fnLabel = (name: any) => (/^\(.*\)$/.test(name) ? `<span class="fn-state">${esc(name.slice(1, -1))}</span>` : `<b>${esc(name)}</b>`);
-function causeHtml(cause: any) {
-  if (!cause) return '';
-  const [where, ...rest] = String(cause).split('\n');
-  const msg = rest.filter(Boolean).pop() || '';
-  const located = /:\d+$/.test(where);
-  return `<div class="cause"><span class="cause-label">Cause</span>${located ? `<span class="mono">${esc(short(where))}</span>` : ''}<span>${esc(located ? msg : String(cause).split('\n').filter(Boolean).pop())}</span></div>`;
-}
-
-/** Fonction désignée : lien vers sa source dans Couverture, fiche au survol. */
-const fnLink = (f: any) =>
-  `<a href="${esc(covHref(f.file))}" class="src-link fn-link" data-source="${esc(f.file)}|${f.lines?.[0] || 1}" data-card="fn|${esc(f.file)}|${esc(f.function)}|${f.lines?.[0] || ''}">${(() => {
-    const path = short(f.file);
-    const cut = path.lastIndexOf('/') + 1;
-    return `${cut ? `<span class="fn-dir">&lrm;${esc(path.slice(0, cut))}&lrm;</span>` : ''}<span class="fn-file">${esc(path.slice(cut))}</span>`;
-  })()}<span class="fn-name">${fnLabel(f.function)}</span></a>`;
-
-function blame(fns: any) {
-  if (!fns?.length) return '<span class="faint">aucune fonction modifiée exécutée dans ce pas</span>';
-  return fns
-    .map((f: any) => `<span class="blame">${fnLink(f)}${f.lines?.length ? ` <span class="faint">lignes ${esc(f.lines.join(', '))}</span>` : ''}${f.inEarlierStep ? ` <span class="faint">exécutée au pas ${f.inEarlierStep}</span>` : ''}</span>`)
-    .join('<br>');
-}
-
-/** Écart nommé par l'adresse (?ecart=<id>), donnée par un rapport ; 0 sans écart nommé. */
-const namedDeviation = () => (route().view === 'boucle' ? Number(route().q.get('ecart')) || 0 : 0);
-
-function groupHtml(g: any, explanation: any, runId?: number) {
-  const steps = g.steps.length > 1 ? `pas ${g.steps.join(', ')}` : `pas ${g.steps[0]}`;
-  const named = namedDeviation();
-  const hit = named && (g.ids || []).includes(named);
-  return `<div class="group ${hit ? 'designated' : ''}" ${hit ? `id="ecart-${named}"` : ''}>
-    <div class="group-head"><strong>${esc(MEASURE[g.measure] || g.measure)} ${esc(KIND[g.kind] || g.kind)}</strong>
-      <span>${esc(steps)}</span><span class="faint">${esc(CLASS[g.class] || g.class)}</span>
-      ${g.ids.length > 1 ? `<span class="faint">${g.ids.length} écarts</span>` : ''}
-      ${g.firstAction ? `<span class="muted">${esc(g.firstAction)}</span>` : ''}${runId ? traceLink(String(runId), null, g.steps[0]) : ''}</div>
-    <div class="diff"><div><div class="diff-name">Avant</div>${value(g.reference ?? g.before)}</div><div><div class="diff-name">Après</div>${value(g.observed ?? g.after)}</div></div>
-    <div class="group-foot"><div><span class="explain-name">Fonction désignée</span><br>${blame(g.changedFunctions || g.functions)}</div>
-    ${explanation !== undefined ? `<div><span class="explain-name">Explication de l'agent</span><br><span class="explain">${explanation ? esc(explanation) : '<span class="warn">aucune</span>'}</span></div>` : ''}</div>
-  </div>`;
-}
-
-function decisionHtml(p: any) {
-  const [t, c] = PROPOSAL_STATUS[p.status] || [p.status, ''];
-  return `<div class="decision">
-    <strong>Proposition ${p.proposal}</strong>${tag(KINDP[p.kind] || p.kind)}${tag(t, c)}
-    <span class="muted">par ${esc(p.proposedBy)} à ${time(p.createdAt)}</span>
-    ${p.decision ? `<span class="muted">${p.decision.decision === 'validated' ? 'validée' : 'refusée'} par <b>${esc(p.decision.by)}</b> à ${time(p.decision.at)}</span><span class="why">${esc(p.decision.reason)}</span>` : p.withdrawal ? `<span class="muted">retirée par <b>${esc(p.withdrawal.by)}</b> à ${time(p.withdrawal.at)}</span>` : p.status === 'pending' ? `<a href="${esc(propHref(String(p.proposal)))}">carte de la proposition</a>` : ''}
-  </div>`;
-}
-
-function runDetailHtml(runId: any) {
-  const d = state.runs.get(runId);
-  if (!d) {
-    loadRun(runId);
-    return '<div class="loading">chargement</div>';
-  }
-  if (d.error) return `<div class="warn">${esc(d.error)}</div>`;
-  const explain = new Map();
-  for (const p of d.proposals) for (const e of p.explanations || []) explain.set(Number(e.deviation), e.explanation);
-  const hasExplain = explain.size > 0;
-  let html = '';
-  if (d.run.error) html += `<div class="block-title">Erreur${traceLink(String(runId))}</div><div class="warn">${esc(clean(d.run.error))}</div>`;
-  if (d.groups.length) {
-    html += `<div class="block-title">${plural(d.groups.length, "groupe d'écarts", "groupes d'écarts")}<span>${plural(d.groups.reduce((n: any, g: any) => n + g.ids.length, 0), 'écart', 'écarts')}</span></div>`;
-    html += d.groups.map((g: any) => groupHtml(g, hasExplain ? explain.get(g.ids[0]) ?? null : undefined, Number(runId))).join('');
-  } else if (d.run.outcome === 'clean') html += `<div class="block-title">Aucun écart, ${plural(d.run.steps, 'pas rejoué', 'pas rejoués')}${traceLink(String(runId))}</div>`;
-  if (d.volatileIgnored.length) {
-    html += `<div class="block-title">Valeurs ignorées au rejeu ${info('Valeurs désignées par les règles volatiles : remplacées avant la comparaison, présence de l\'élément vérifiée.')}</div>
-      <ul class="plain-list">${d.volatileIgnored.slice(0, 12).map((v: any) => `<li class="ignored">pas ${v.step}, ${esc(MEASURE[v.measure] || v.measure)} : ${esc(v.reference)} → ${esc(v.observed)} <span class="faint">${esc((v.rules || []).join(', '))}</span></li>`).join('')}${d.volatileIgnored.length > 12 ? `<li class="faint">et ${d.volatileIgnored.length - 12} autres</li>` : ''}</ul>`;
-  }
-  if (d.proposals.length) html += `<div class="block-title">Suite</div>${d.proposals.map(decisionHtml).join('')}`;
-  return html;
-}
-
-async function loadRun(id: any) {
-  if (state.runsLoading.has(id)) return;
-  state.runsLoading.add(id);
-  try {
-    const res = await fetch(`/api/run/${id}`);
-    const body = await res.json();
-    state.runs.set(id, res.ok ? body : { error: res.status >= 500 ? 'Base du banc injoignable' : body.error || 'Exécution illisible' });
-  } catch {
-    state.runs.set(id, { error: 'Écran de suivi injoignable' });
-  } finally {
-    state.runsLoading.delete(id);
-    render();
-    refreshCard();
-  }
-}
-
-/* Boucle */
-
-/** Ligne ouverte de Boucle : celle de l'adresse. */
-const boucleOpen = (key: string) => route().view === 'boucle' && route().obj === key;
-const goAttr = (view: string, key: string) => `data-go="${esc(href(view, route().view === view && route().obj === key ? '' : key))}"`;
-
-const runBad = (o: any) => Boolean(o) && o !== 'clean' && o !== 'interrupted';
-
-/** Écarts d'un changement repris depuis : la dernière exécution de chacun de ses parcours en écart est propre et plus récente.
- « by » nomme le premier changement après lequel tous sont propres, ou un rejeu demandé. */
-function recovery(c: any): { all: boolean; journeys: Set<string>; label: string } {
-  const bad = c.runs.filter((r: any) => runBad(r.outcome));
-  const journeys = new Set<string>();
-  for (const r of bad) {
-    const project = r.project ?? c.project;
-    const j = (state.snap?.journeys || []).find((x: any) => x.name === r.journey && (!project || x.project === project));
-    if (j?.lastRun && j.lastRun.outcome === 'clean' && j.lastRun.id > r.run) journeys.add(r.journey);
-  }
-  const all = bad.length > 0 && journeys.size === bad.length && !(c.appDown && !bad.length);
-  if (!all) return { all: false, journeys, label: '' };
-  const later = (state.snap?.loop || []).filter((x: any) => x.type === 'change' && x.project === c.project && x.id > c.id).sort((a: any, b: any) => a.id - b.id);
-  let by = 0;
-  for (const name of journeys) {
-    const hit = later.find((x: any) => x.runs.some((r: any) => r.journey === name && r.outcome === 'clean'));
-    if (!hit) return { all, journeys, label: 'repris par rejeu' };
-    by = Math.max(by, hit.id);
-  }
-  return { all, journeys, label: `repris au changement ${by}` };
-}
-const reprise = (label: string) => `<span class="tag reprise">${esc(label)}</span>`;
-
-/** Bilan d'un changement : « 13 propres » ou « 3 en écart sur 12 » ; gris quand ses écarts sont repris. */
-function balance(runs: any[], rec?: { all: boolean; label: string }) {
-  const done = runs.filter((r) => r.outcome && r.outcome !== 'interrupted');
-  const devs = done.filter((r) => r.outcome === 'deviations').length;
-  const broken = done.filter((r) => r.outcome === 'failed' || r.outcome === 'error').length;
-  const bad = devs + broken;
-  if (!runs.length) return '';
-  if (!done.length) return tag(runs.some((r) => !r.outcome) ? 'rejeu en cours' : 'interrompu', runs.some((r) => !r.outcome) ? 'blue' : '');
-  if (bad && rec?.all) return reprise(rec.label);
-  if (broken) return tag(`${broken} en échec${devs ? ` · ${devs} écart${devs > 1 ? 's' : ''}` : ''} sur ${done.length}`, 'red');
-  if (devs) return tag(`${devs} en écart sur ${done.length}`, 'amber');
-  return okMark(`${done.length} ${done.length > 1 ? 'conformes' : 'conforme'}`);
-}
-
 /** Parcours propres d'un changement en bande : une cellule par parcours, son nom au survol. */
 function cleanStrip(project: string, runs: any[]) {
   const clean = runs.filter((r) => r.outcome === 'clean' || r.outcome === null || r.outcome === 'interrupted');
@@ -768,22 +279,6 @@ function cleanStrip(project: string, runs: any[]) {
 const propTags = (props: any[]) => props.map((p: any) => `<a class="tag ${(PROPOSAL_STATUS[p.status] || [])[1] || ''}" href="${esc(propHref(String(p.proposal)))}">proposition ${p.proposal} ${(PROPOSAL_STATUS[p.status] || [p.status])[0]}</a>`).join('');
 
 const otherRunProject = (project: string | undefined, changed: string) => project && project !== changed ? `<span class="proj">${esc(project)}</span>` : '';
-
-/** Tronque par le milieu un nom long à préfixe commun (ex. api-communautes-et-isolement -> api-comm…-isolement). */
-function midName(name: string): string {
-  if (name.length <= 16) return esc(name);
-  const tailLen = Math.min(12, Math.max(7, Math.floor(name.length * 0.4)));
-  const dash = name.lastIndexOf('-', name.length - 4);
-  const split = dash > 6 && name.length - dash <= 14 ? dash : name.length - tailLen;
-  return `<span class="mid-name" title="${esc(name)}"><span class="mid-start">${esc(name.slice(0, split))}</span><span class="mid-end">${esc(name.slice(split))}</span></span>`;
-}
-
-/** Résumé concis d'une liste de noms (évite un pavé de slugs illisibles). */
-function briefNames(names: string[], max = 3): string {
-  if (!names.length) return '';
-  if (names.length <= max) return names.join(', ');
-  return `${names.slice(0, max).join(', ')} (+${names.length - max})`;
-}
 
 /** Ligne alignée (1 parcours par ligne) d'un parcours en anomalie dans une carte de changement. */
 function deviantRunLine(project: string, r: any, back = new Set<string>()) {
@@ -902,7 +397,6 @@ function replayRow(r: any) {
     ${open ? `<div class="row-body"><h3 class="run-chip"><span>Exécution ${r.id}</span></h3>${r.outcome === null ? '<div class="loading">rejeu en cours</div>' : runDetailHtml(r.id)}</div>` : ''}
   </div>`;
 }
-
 
 /** Délais de réponse : nuage des réponses par changement, avec la médiane. */
 function delaysChart(all: any[], med: number | null) {
@@ -1124,20 +618,6 @@ function viewPropositions(s: any) {
   return `${flash}${list}<h2>Décisions</h2>${table}`;
 }
 
-function readName() {
-  try {
-    return localStorage.getItem('ctb.decider') || '';
-  } catch {
-    return state.deciderName || '';
-  }
-}
-function writeName(v: any) {
-  state.deciderName = v;
-  try {
-    localStorage.setItem('ctb.decider', v);
-  } catch {}
-}
-
 async function decide(id: any, decision: any) {
   const draft = state.drafts.get(id) || { reason: '' };
   const by = readName().trim();
@@ -1181,20 +661,6 @@ function threadData(j: any): { data?: any; error?: string } {
   return threads.get(j.name)!;
 }
 
-/** Ligne Compte : compte, façon de connexion, adresse réduite, session obtenue ; vide sans compte. */
-function accountLine(a: any, name: string, account?: string | null) {
-  const label = accountTag(name, a?.name ?? account);
-  if (!label) return '';
-  const parts = [label];
-  if (a?.label) parts.push(`<span>${esc(a.label)}</span>`);
-  if (a?.address) parts.push(`<span class="mono">${esc(a.address)}</span>`);
-  else if (a?.masked) parts.push('<span class="faint">adresse masquée</span>');
-  if (a?.address && a.masked) parts.push('<span class="faint">paramètres masqués</span>');
-  const ss = a?.session;
-  if (ss) parts.push(`<span>session ${ss.kept ? `gardée depuis ${time(ss.at)}` : `obtenue à ${time(ss.at)}${ss.renewed ? ', renouvelée' : ''}`}</span>`);
-  return `<div class="block-title">Compte</div><div class="jr-facts acct-line">${parts.join('')}</div>`;
-}
-
 /** Affichage de la dernière exécution d'un parcours de navigateur : défauts sur leur pas, image de la largeur fautive. */
 function displaySection(j: any) {
   const d = threadData(j);
@@ -1233,18 +699,6 @@ async function loadThread(name: string, key: string) {
     render();
   }
 }
-
-/** Filtre de sorte en tête de Parcours et de Direct : toutes, puis chaque sorte présente, avec son nombre. */
-function kindFilter(counts: Record<string, number>) {
-  const cur = route().q.get('sorte') || '';
-  const total = Object.values(counts).reduce((a, b) => a + b, 0);
-  const kinds = [...KINDS.filter((k) => counts[k] !== undefined), ...Object.keys(counts).filter((k) => !KINDS.includes(k))];
-  const btn = (k: string, label: string, n: number) => `<button type="button" data-sorte="${esc(k)}" aria-pressed="${cur === k}">${k ? kindGlyph(k) : ''}<span>${esc(label)}</span><span class="num faint">${n}</span></button>`;
-  return `<span class="seg kinds" role="group" aria-label="Sorte">${btn('', 'Toutes sortes', total)}${kinds.map((k) => btn(k, kindName(k) === 'navigateur' ? 'Navigateur' : kindName(k), counts[k])).join('')}</span>`;
-}
-
-/** Parcours à surveiller : dernière issue en écart, sans référence, proposition en attente. */
-const watched = (j: any) => deviant(j.lastRun?.outcome) || j.state !== 'référence' || j.pending.length > 0;
 const VOIR: Record<string, [string, (j: any) => boolean]> = {
   ecart: ['en écart', (j) => deviant(j.lastRun?.outcome)],
   deviations: ['écarts métier', (j) => j.lastRun?.outcome === 'deviations'],
@@ -1868,53 +1322,6 @@ function viewCouverture(s: any) {
     ${sourcePanel(c)}
     <h2>Code modifié non couvert</h2>${unc}`;
 }
-
-/* Source et couverture dans l'éditeur */
-
-const SRC_STORE = 'ctb.source';
-const srcSaved = (() => {
-  try {
-    return JSON.parse(localStorage.getItem(SRC_STORE) || '{}');
-  } catch {
-    return {};
-  }
-})();
-const src: { [k: string]: any } = {
-  path: (route().view === 'couverture' && covPath(route())) || srcSaved.path || null,
-  mode: 'courante',
-  missOnly: false,
-  missIdx: -1,
-  line: null,
-  data: null,
-  loading: null,
-  key: '',
-  error: null,
-  exWidth: Math.min(560, Math.max(180, Number(srcSaved.exWidth) || 260)),
-  exWide: srcSaved.exWide !== false,
-  exNarrow: false,
-  tree: null,
-  treeKey: '',
-  treeLoading: null,
-  treeError: null,
-};
-function saveSrc() {
-  try {
-    localStorage.setItem(SRC_STORE, JSON.stringify({ path: src.path, exWidth: src.exWidth, exWide: src.exWide }));
-  } catch {}
-}
-
-/* Trace d'un rejeu : la vue est un élément gardé d'un rendu à l'autre, posé dans sa place. */
-/** Rubrique d'où la trace a été ouverte : elle reste marquée dans le menu ; Parcours de test par défaut. */
-function traceOrigin(r: Route) {
-  const de = r.q.get('de') || '';
-  return viewIds.has(de) && de !== 'trace' ? de : 'parcours';
-}
-/** Réglages d'une adresse de trace, rubrique d'origine comprise. */
-function traceQuery(query: string, origin = currentView() === 'trace' ? traceOrigin(route()) : currentView()) {
-  const q = new URLSearchParams(query);
-  if (!q.has('de')) q.set('de', origin);
-  return q.toString();
-}
 const trace = createTrace({
   link: (obj, query = '') => href('trace', obj, null, traceQuery(query)),
   crumbs: (run) => {
@@ -1925,14 +1332,6 @@ const trace = createTrace({
   outcome: (o) => outcomeTag(o),
   time: (t) => time(t),
 });
-/** Adresse de la trace d'un rejeu, ou du dernier rejeu d'un parcours ; pas désigné en option ; la rubrique courante est retenue comme origine. */
-function traceHref(obj: string, project: string | null = null, step?: number | null) {
-  return href('trace', obj, project, traceQuery(step ? `pas=${step}` : ''));
-}
-/** Entrée « Trace » : icône et libellé. */
-function traceLink(obj: string, project: string | null = null, step?: number | null, label = 'Trace') {
-  return `<a class="btn sm tr-entry" href="${esc(traceHref(obj, project, step))}" data-tip="${esc(label === 'Trace' ? 'Trace du rejeu' : label)}">${svg('trace')}<span>${esc(label)}</span></a>`;
-}
 function viewTrace() {
   return '<div id="trace-slot" class="trace-slot"></div>';
 }
@@ -2388,7 +1787,6 @@ function viewAgents(s: any) {
 
 const FB_STATUS: Record<string, [string, string]> = { ouvert: ['ouvert', 'blue'], corrigé: ['corrigé', 'green'], 'non retenu': ['non retenu', ''] };
 const FB_FILTERS: [string, string][] = [['ouvert', 'ouverts'], ['corrigé', 'corrigés'], ['non retenu', 'non retenus'], ['utile', 'utiles'], ['', 'tous']];
-const fbStatusOf = (f: any) => (f.nature === 'utile' ? 'utile' : f.status || 'ouvert');
 
 function feedbackChart(all: any[]) {
   const settled = all.filter((f) => f.nature !== 'utile');
@@ -2612,38 +2010,6 @@ async function settleFeedback(id: number, status: string) {
   }
 }
 
-/* Délais */
-
-function median(xs: any) {
-  const v = xs.filter((x: any) => x !== null && x !== undefined).sort((a: any, b: any) => a - b);
-  if (!v.length) return null;
-  const m = Math.floor(v.length / 2);
-  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
-}
-function quantile(xs: any, q: any) {
-  const v = xs.filter((x: any) => x !== null && x !== undefined).sort((a: any, b: any) => a - b);
-  if (!v.length) return null;
-  return v[Math.min(v.length - 1, Math.ceil(q * v.length) - 1)];
-}
-
-/* Direct */
-
-const thread = createThread({ esc, dur, tag, short, onChange: () => render() });
-const live = createLive({
-  esc,
-  time,
-  dur,
-  tag,
-  plural,
-  thread,
-  defects: (list: Defect[]) => defectsHtml(list, { esc, tag }),
-  kindOf: (project, journey, http) => journeyKind(project, journey, http),
-  agent: agentName,
-  runDetail: (runId: number) => runDetailHtml(runId),
-  trace: (runId: number, step: number | null) => traceLink(String(runId), null, step),
-  onChange: () => render(),
-});
-
 function viewDirect(s: any) {
   const ls = liveStatus();
   const bench = probeState(ls.probes.bench);
@@ -2663,7 +2029,6 @@ function viewDirect(s: any) {
 /* Recherche générale */
 
 const dotOf = (o: any) => `<span class="dot ${o === 'clean' ? 'ok' : deviant(o) ? 'bad' : o === null || o === undefined ? 'busy' : ''}"></span>`;
-const icon = (name: string) => `<svg class="sr-ico" viewBox="0 0 20 20" aria-hidden="true">${ICON[name]}</svg>`;
 const FILE_ICON = '<path d="M5 2.5h6.5L15 6v11.5H5z"/><path d="M11.5 2.5V6H15"/>';
 const FN_ICON = '<path d="M7.2 16.5c1.8 0 2.3-1.6 2.8-6s1-6.5 2.9-6.5"/><path d="M6.8 9h6.4"/>';
 const raw = (paths: string) => `<svg class="sr-ico" viewBox="0 0 20 20" aria-hidden="true">${paths}</svg>`;
@@ -2761,15 +2126,6 @@ createSearch({
 /* Fiches d'information : une seule forme, ancrée à l'objet (ui.ts) ; le contenu vient d'ici. */
 
 const TRIGGER: Record<string, string> = { change: 'changement', agent: 'demandé', session: 'enregistrement', rehearsal: 'essai' };
-const issueText = (o: any) => (o === null || o === undefined ? 'en cours' : OUTCOME[o]?.[0] || o);
-
-function journeyOf(project: string, name: string) {
-  return (state.snap?.journeys || []).find((j: any) => j.name === name && (!project || !j.project || j.project === project));
-}
-
-function changeOfRun(run: number) {
-  return (state.snap?.loop || []).find((x: any) => x.type === 'change' && x.runs.some((r: any) => r.run === run));
-}
 
 /** Couverture d'un fichier lue pour une fiche de fonction, gardée tant que la couverture ne change pas. */
 const coverageFiles = new Map<string, any>();
@@ -2973,7 +2329,7 @@ function cardFor(kind: string, key: string): Card | null {
 
 /* Cycle de rendu */
 
-function render() {
+function renderScreen() {
   computeAgentPrefix(state.snap);
   live.connect();
   live.setScope(chosen() || null, allProjects());
@@ -3038,6 +2394,7 @@ function render() {
   refreshCard();
   if (state.revealPending && state.snap && route().obj && revealObject(route())) state.revealPending = false;
 }
+setRender(renderScreen);
 
 let pageSeen: string | null = null;
 let reloadPending = false;
@@ -3052,33 +2409,6 @@ function checkPageVersion(version: any) {
     [...state.fbReasons.values()].some((r: string) => r.trim()) ||
     document.activeElement?.matches?.('input, textarea');
   if (!typing) location.reload();
-}
-
-/* États de panne simulés pour les contrôles visuels : ?panne=banc|base|instance|liaison|perimee, sans arrêter aucun service. */
-const SIMULATED: Record<string, string> = { banc: 'banc arrêté', base: 'base injoignable', instance: 'instance qui ne répond pas', liaison: 'liaison perdue', perimee: 'donnée périmée' };
-const simulated = (() => {
-  const v = new URLSearchParams(location.search).get('panne') || '';
-  return SIMULATED[v] ? v : '';
-})();
-
-/* Pour la base injoignable et la donnée périmée, la donnée affichée reste celle du premier état reçu, et c'est son heure qui est annoncée. */
-let simFrozenAt: string | null = null;
-
-function simulate(kind: 'pulse' | 'snapshot', data: any) {
-  if (!simulated || !data) return data;
-  const probes = { ...(data.probes || {}) };
-  if (simulated === 'banc') probes.bench = { process: 'arrêté', state: 'arrêté', checkedAt: data.now };
-  if (simulated === 'instance') probes.apps = Object.fromEntries(Object.keys(probes.apps || {}).map((name, i) => [name, i ? probes.apps[name] : { process: 'ne répond pas', state: 'ne répond pas', checkedAt: data.now }]));
-  if (simulated !== 'base' && simulated !== 'perimee') return { ...data, probes };
-  if (kind === 'snapshot' && !simFrozenAt) {
-    simFrozenAt = data.dataAt || data.now;
-    return data;
-  }
-  if (!simFrozenAt) return { ...data, probes };
-  if (simulated === 'base') probes.base = { state: 'injoignable', since: simFrozenAt, checkedAt: data.now };
-  const frozen = { ...data, probes, dataAt: simFrozenAt };
-  if (kind === 'pulse') return frozen;
-  return { error: simulated === 'base' ? 'base injoignable' : 'base du banc non relue', now: data.now, dataAt: simFrozenAt, probes };
 }
 
 let source: any = null;
@@ -3311,11 +2641,6 @@ document.addEventListener('input', (ev) => {
     refreshButtons();
   }
 });
-
-function refreshButtons() {
-  state.rendered = '';
-  render();
-}
 
 let lastRoute = route();
 /** Position de défilement de chaque adresse quittée : le bouton Retour y ramène. */
