@@ -112,8 +112,20 @@ function dedupe(fns: ExecutedFunction[]) {
 /**
  * Scripts serveur chargés par le processus observé, attestés par leur source dans l'inspecteur : chemin → empreinte.
  * startup : lignes exécutées au chargement, par chemin, quand le banc s'est joint avant le premier code du processus.
+ * unmapped : scripts exécutés que le banc ne rattache pas aux lignes de leur fichier, par chemin, avec la raison.
  */
-export type ServerLoaded = { generation: number; pid: number | null; scripts: Record<string, string>; startup?: Record<string, number[]> };
+export type ServerLoaded = {
+  generation: number;
+  pid: number | null;
+  scripts: Record<string, string>;
+  startup?: Record<string, number[]>;
+  unmapped?: Record<string, string>;
+};
+
+/** Raison pour laquelle le script serveur chargé de ce fichier n'est pas rattaché à ses lignes ; null s'il l'est ou n'est pas chargé. */
+export function unmappedReason(loaded: ServerLoaded | null | undefined, path: string): string | null {
+  return loaded?.unmapped?.[path] ?? null;
+}
 
 /**
  * Classes des lignes significatives d'un script : exécutées par un pas (byStep) ; attestées au démarrage seulement

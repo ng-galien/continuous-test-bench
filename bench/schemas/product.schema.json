@@ -66,6 +66,38 @@
         "type": "string",
         "pattern": "^[a-z0-9][a-z0-9-]*$"
       }
+    },
+    "concurrency": {
+      "description": "Concurrence des parcours nommés : \"exclusive\", \"parallel\" ou { \"group\": \"<nom>\" } ; un parcours absent garde celle de la base",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]*(@[a-z0-9][a-z0-9-]*)?$"
+      },
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string",
+            "enum": [
+              "exclusive",
+              "parallel"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "group": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]*$"
+              }
+            },
+            "required": [
+              "group"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
     }
   },
   "required": [

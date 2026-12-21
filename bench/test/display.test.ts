@@ -317,3 +317,25 @@ test('restoreTextsPage est appelé inconditionnellement en finally même si stre
   assert.equal(res.error, 'boom');
   assert.ok(calls.includes('restoreTextsPage'), `restoreTextsPage absent de ${calls.join(', ')}`);
 });
+
+test('le balayage repasse du doigt à la souris dans Chromium, et une mesure interrompue est un défaut du pas', async (t) => {
+  const { Browsers, Tab } = await import('../src/browser.ts');
+  const browsers = new Browsers();
+  const tab = await Tab.open(await browsers.get(false));
+  t.after(async () => {
+    await tab.close();
+    await browsers.close();
+  });
+  await tab.page.setContent('<!doctype html><html lang="fr"><body><main><h1>Titre</h1><p>Texte</p></main></body></html>');
+  // Départ à 1100 px, puis 390 px au doigt, puis 800 px à la souris : l'émulation tactile est coupée en cours de balayage.
+  const config = parseDisplayConfig({ ...base, widths: [390, 800, 1100] });
+  const res = await tab.display(config);
+  assert.equal(res.error, undefined);
+  assert.deepEqual(res.widths.map((w) => `${w.width} ${w.touch}`), ['1100 false', '390 true', '800 false']);
+  assert.ok(!res.findings.some((f) => f.rule === 'display-measure'));
+
+  const broken = { ...tab.surface(), touch: async () => { throw new Error('Touch points must be between 1 and 16'); } };
+  const failed = await measureDisplay(broken, config);
+  assert.equal(failed.error, 'Touch points must be between 1 and 16');
+  assert.deepEqual(failed.findings.map((f) => [f.rule, f.width, f.touch, f.value, f.severity]), [['display-measure', 390, true, 'Touch points must be between 1 and 16', undefined]]);
+});

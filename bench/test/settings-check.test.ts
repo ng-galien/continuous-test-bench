@@ -40,6 +40,7 @@ test('un projet amorcé passe la vérification, $schema compris ; relancé, l’
   const report = checkSettings([dir], { env: noEnv });
   assert.equal(report.ok, true, reportText(report));
   assert.match(fs.readFileSync(path.join(dir, 'bench/contract.json'), 'utf8'), /"\$schema": ".*contract\.schema\.json"/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'bench/contract.json'), 'utf8')).sources[0].exclude, ['bench', 'package.json', 'package-lock.json', '**/*.test.ts', '**/*.test.tsx', '**/*.spec.ts', '**/__tests__/**']);
   fs.writeFileSync(path.join(dir, 'bench/rules.json'), '{"gardé": true}');
   assert.deepEqual(initProject(dir).map((l) => l.state), ['gardé', 'gardé', 'gardé']);
   assert.equal(fs.readFileSync(path.join(dir, 'bench/rules.json'), 'utf8'), '{"gardé": true}');

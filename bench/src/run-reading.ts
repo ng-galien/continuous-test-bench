@@ -1,0 +1,127 @@
+import { describeAction } from './driver.ts';
+import { readRun } from './api/resources/runs.ts';
+import type { ApiDb } from './api/db.ts';
+import { groupDefects, zoneGroups } from './response.ts';
+import { outcomeText, zoneLines } from './manual-replay.ts';
+
+/**
+ * Lecture d'une exécution close ou en cours : la vue de l'API (GET /runs/{id}) complétée de chaque pas (action, issue,
+ * erreur, durée, écarts, défauts d'affichage), de l'arbre d'accessibilité du pas en échec et des défauts d'affichage
+ * regroupés par règle et largeur avec le sélecteur de l'élément.
+ */
+
+type StepRow = { ordinal: number; action: any; outcome: string; error: string | null; duration_ms: number; url: string | null; aria: unknown; display: any };
+
+export type RunStep = {
+  step: number;
+  action: string;
+  outcome: 'done' | 'failed' | 'not-played';
+  error?: string;
+  durationMs?: number;
+  url?: string;
+  deviations: number;
+  displayDefects: number;
+  displayError?: string;
+};
+
+export async function runReading(db: Pick<ApiDb, 'pool' | 'rulesOf'>, id: number) {
+  const run = await readRun(db as ApiDb, id);
+  const { rows: played } = await db.pool.query<StepRow>(
+    `select ordinal, action, outcome, error, duration_ms, measures->>'url' as url, measures->'aria' as aria, display
+       from capture_step where capture_id = $1 and ordinal > 0 order by ordinal`,
+    [(await db.pool.query<{ capture_id: number }>('select capture_id from run where id = $1', [id])).rows[0].capture_id],
+  );
+  const { rows: expected } = await db.pool.query<{ ordinal: number; action: any }>(
+    `select s.ordinal, s.action from reference r join capture_step s on s.capture_id = r.capture_id and s.ordinal > 0 where r.id = $1 order by s.ordinal`,
+    [run.reference],
+  );
+  const { rows: counts } = await db.pool.query<{ ordinal: number; n: number }>('select ordinal, count(*)::int as n from deviation where run_id = $1 group by ordinal', [id]);
+  const deviationsAt = new Map(counts.map((c) => [c.ordinal, c.n]));
+  const defects: any[] = [];
+  const steps: RunStep[] = played.map((s) => {
+    const own = (Array.isArray(s.display?.defects) ? s.display.defects : []).filter((d: any) => (d.severity ?? 'error') !== 'indicator');
+    for (const d of own) defects.push({ ...d, step: s.ordinal });
+    return {
+      step: s.ordinal,
+      action: describeAction(s.action),
+      outcome: s.outcome === 'failed' ? 'failed' : 'done',
+      ...(s.error ? { error: s.error } : {}),
+      durationMs: s.duration_ms,
+      ...(s.url ? { url: s.url } : {}),
+      deviations: deviationsAt.get(s.ordinal) ?? 0,
+      displayDefects: own.length,
+      ...(s.display?.error ? { displayError: String(s.display.error) } : {}),
+    };
+  });
+  for (const r of expected) {
+    if (!played.some((s) => s.ordinal === r.ordinal)) steps.push({ step: r.ordinal, action: describeAction(r.action), outcome: 'not-played', deviations: 0, displayDefects: 0 });
+  }
+  const failedRow = played.find((s) => s.outcome === 'failed');
+  const failure = failedRow
+    ? {
+        step: failedRow.ordinal,
+        action: describeAction(failedRow.action),
+        error: failedRow.error ?? null,
+        ...(failedRow.url ? { url: failedRow.url } : {}),
+        ...(Array.isArray(failedRow.aria) ? { aria: failedRow.aria as string[] } : {}),
+      }
+    : null;
+  const { groups, volatileIgnored, ...head } = run;
+  const durationMs = run.finishedAt ? new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime() : null;
+  return {
+    ...head,
+    durationMs,
+    steps,
+    ...(failure ? { failure } : {}),
+    deviations: zoneGroups(groups),
+    display: groupDefects(defects),
+  };
+}
+
+export type RunReading = Awaited<ReturnType<typeof runReading>>;
+
+/** Texte d'une exécution pour ctb run : en-tête, pas, échec avec son arbre, écarts par pas, défauts d'affichage. */
+export function runText(r: RunReading): string[] {
+  const lines = [
+    `Rejeu ${r.id} · ${r.journey.name} · ${r.project} · ${r.state === 'running' ? 'en cours' : outcomeText(r.state)}${r.durationMs !== null ? ` · ${r.durationMs} ms` : ''} · demandé par ${r.requestedBy ?? r.trigger}`,
+  ];
+  if (r.error) lines.push(`  ${r.error}`);
+  lines.push(`Pas (${r.steps.filter((s) => s.outcome !== 'not-played').length} joués sur ${r.steps.length}) :`);
+  const label = { done: 'fait', failed: 'ÉCHEC', 'not-played': 'non joué' } as const;
+  for (const s of r.steps) {
+    const extra = [
+      s.durationMs !== undefined ? `${s.durationMs} ms` : '',
+      s.deviations ? `${s.deviations} écart${s.deviations > 1 ? 's' : ''}` : '',
+      s.displayDefects ? `${s.displayDefects} défaut${s.displayDefects > 1 ? 's' : ''} d'affichage` : '',
+    ].filter(Boolean);
+    lines.push(`  ${String(s.step).padStart(2)}. ${label[s.outcome].padEnd(8)} ${s.action}${extra.length ? ` · ${extra.join(' · ')}` : ''}`);
+    if (s.error) lines.push(`        ${s.error}`);
+    if (s.displayError) lines.push(`        mesure d'affichage incomplète : ${s.displayError}`);
+  }
+  if (r.failure) {
+    lines.push(`Échec au pas ${r.failure.step} (${r.failure.action})${r.failure.url ? ` sur ${r.failure.url}` : ''} : ${r.failure.error ?? 'sans message'}`);
+    if (r.failure.aria) {
+      lines.push('  Arbre d\'accessibilité au moment de l\'échec :');
+      for (const l of r.failure.aria) lines.push(`    ${l}`);
+    }
+  }
+  if (r.deviations.length) {
+    lines.push(`Écarts (${r.deviationCount}), par pas :`);
+    const byStep = new Map<number, any[]>();
+    for (const d of r.deviations) byStep.set(d.steps[0], [...(byStep.get(d.steps[0]) ?? []), d]);
+    for (const [step, zones] of [...byStep].sort((a, b) => a[0] - b[0])) {
+      lines.push(`  pas ${step}`);
+      for (const z of zones) lines.push(...zoneLines(z, '    '));
+    }
+  }
+  if (r.display.length) {
+    lines.push(`Défauts d'affichage (${r.displayDefectCount}), par règle et largeur :`);
+    for (const g of r.display) {
+      lines.push(`  ${g.rule} · ${g.width} px${g.input ? ` · ${g.input}` : ''} · ${g.count} élément${g.count > 1 ? 's' : ''}${g.expected !== undefined ? ` · attendu ${g.expected}` : ''}`);
+      for (const e of g.elements) lines.push(`    ${e.element}${e.label ? ` « ${e.label} »` : ''} : ${e.value}${e.detail ? ` (${e.detail})` : ''} · pas ${e.steps.join(', ')}`);
+      if (g.more) lines.push(`    … ${g.more} autre${g.more > 1 ? 's' : ''}`);
+    }
+  }
+  if (r.proposals.length) lines.push(`Propositions : ${r.proposals.map((p: any) => `${p.id} (${p.state})`).join(', ')}`);
+  return lines;
+}

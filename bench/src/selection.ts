@@ -13,7 +13,7 @@ import type { Project } from './project.ts';
 import { event, ofProject, setPhase } from './state.ts';
 import { loadAccounts, splitCouple } from './accounts.ts';
 import { relatedJourneys, type RelatedJourney } from './cross-project.ts';
-import { reserveAgentReplay } from './limits.ts';
+import { reserveAgentReplay, type PlaceWait } from './limits.ts';
 import * as states from './states.ts';
 
 /** Rejeux simultanés après un changement (réglage replay.parallel). */
@@ -523,16 +523,18 @@ export async function standingFiles(b: Project, files: ChangedFile[]): Promise<C
  * Rejeu demandé par un agent : mêmes fichiers désignés qu'un rejeu après changement (fichiers changés depuis la version
  * vue par la référence, fichiers servis supprimés ou scripts changés encore en vigueur), mêmes désignations achevées.
  */
-export async function agentReplay(b: Project, journey: string, by?: string, verification?: replays.ReplayVerification) {
+export async function agentReplay(b: Project, journey: string, by?: string, verification?: replays.ReplayVerification, wait?: PlaceWait) {
   // Un rejeu de baseline (attestation des sources demandée) n'est pas compté dans les plafonds des agents.
-  const release = verification?.sourceState ? () => {} : await reserveAgentReplay(b.pool, by);
+  const t0 = Date.now();
+  const release = verification?.sourceState ? () => {} : await reserveAgentReplay(b.pool, by, wait);
+  const waitedMs = Date.now() - t0;
   try {
     const since = await designation.sinceReference(b, journey, []);
     const standing = await standingFiles(b, since);
     const files = [...since, ...standing];
     const run = await replays.replay(b, journey, 'agent', { ...verification, files, by });
     await designation.settleRunDesignations(b, [{ deviations: run.deviations, files }]);
-    return { run, files };
+    return { run, files, waitedMs };
   } finally {
     release();
   }

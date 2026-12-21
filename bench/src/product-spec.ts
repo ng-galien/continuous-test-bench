@@ -18,6 +18,10 @@ export const productSpecSchema = z.strictObject({
   })).min(1),
   projection,
   assignments: z.record(journeyName, slug).optional(),
+  concurrency: z
+    .record(journeyName, z.union([z.enum(['exclusive', 'parallel']), z.strictObject({ group: slug })]))
+    .optional()
+    .describe('Concurrence des parcours nommés : "exclusive", "parallel" ou { "group": "<nom>" } ; un parcours absent garde celle de la base'),
 });
 
 export type ProductSpec = z.infer<typeof productSpecSchema>;

@@ -3,7 +3,7 @@ import { checkInvariants, lineChanges, type Deviation, type Variables } from './
 import type pg from 'pg';
 import { all, one } from './db.ts';
 import { describeAction, kindOf, openRunner, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
-import { hiddenValues, hideIn, HttpClient, hurlVocabulary, loadSecrets, sensitiveNames, type HttpAction } from './http.ts';
+import { hiddenValues, hideIn, HttpClient, hurlVocabulary, loadSecrets, receivedText, sensitiveNames, type HttpAction } from './http.ts';
 import { checkedPath, HurlError, inferAsserts, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, rereadText, sameShape, type HurlEntry } from './hurl.ts';
 import { ajv, BenchError, generateValues, journeyByName, placeholders, saveDisplay, saveStep, substitute, validateAction, validateVariables, type JourneyDefinition } from './common.ts';
 import type { HttpExchange } from './compare.ts';
@@ -60,6 +60,7 @@ export const actionVocabulary =
   'fill {"fill": {"label": "Titre", "value": "Dune"}} (champ désigné par son étiquette) ; select {"select": {"label": "Étagère", "option": "Romans"}} ; ' +
   'press {"press": {"key": "Enter", "label": "Recherche"}} (label facultatif : touche sur la page sans champ) ; reload {"reload": true} (recharge la page) ; ' +
   'revisit {"revisit": 3} (revient à l\'adresse du pas 3 de l\'exécution, page créée pendant le parcours comprise) ; ' +
+  'cible dans un iframe : cherchée dans la page et tous ses cadres ; présente dans plusieurs, précisez le cadre par "frame" (titre, nom ou rang, 0 pour la page) : {"click": {"role": "button", "name": "Dicter", "frame": "Jeu"}} ; ' +
   hurlVocabulary;
 
 const actionKind = (action: unknown) => (action && typeof action === 'object' ? Object.keys(action as object)[0] ?? '' : '');
@@ -303,7 +304,7 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
   const unmet = step.measures.http?.failed;
   if (step.outcome === 'done' && unmet?.length) {
     step.outcome = 'failed';
-    step.error = `assertion non tenue : ${unmet.map((f) => `${f.expected}, observé ${f.actual}`).join(' ; ')}`;
+    step.error = `assertion non tenue : ${unmet.map((f) => `${f.expected}, observé ${f.actual}`).join(' ; ')} ; ${receivedText(step.measures.http!.status, step.measures.http!.body)}`;
   }
   const unreachable = unreachableIn(step.measures, step.error) || (b.lastDownAt >= stepStart ? 'application signalée injoignable pendant le pas' : null);
   if (unreachable) {

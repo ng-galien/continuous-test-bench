@@ -1,4 +1,7 @@
 import http from 'node:http';
+import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import * as z from 'zod';
@@ -11,10 +14,13 @@ import type { Bench } from './engine.ts';
 import { feedback, settleFeedback } from './feedback.ts';
 import * as proposals from './proposals.ts';
 import * as concurrency from './concurrency.ts';
+import { fileView } from './concurrency-file.ts';
 import { products } from './products.ts';
 import { coverage, deviationDetail, listJourneys, query } from './readings.ts';
 import { natures } from './journey-description.ts';
 import { coverageLines } from './coverage-lines.ts';
+import { runReading } from './run-reading.ts';
+import { hurlCheck } from './hurl-check.ts';
 import { journeyTexts, searchJourneys } from './journey-search.ts';
 import { awaitResponse, replayReply } from './response.ts';
 import { rehearse } from './replay.ts';
@@ -264,9 +270,12 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         intent: z.string().optional().describe('Action de l\'utilisateur en une phrase : « Pour …, l\'utilisateur … »'),
         steps: z.array(z.string()).optional().describe('Libellé lisible de chaque pas, dans l\'ordre'),
         proposeOnly: z.boolean().optional().describe('Laisse la proposition en attente au lieu de l\'activer directement'),
+        exclusive: z.boolean().optional().describe('Le parcours tourne seul dans son projet'),
+        group: z.string().optional().describe("Groupe d'état : ses parcours ne se chevauchent pas entre eux"),
       },
     },
     guarded(async (a: any) => {
+      const declared = proposals.concurrencyAtProposal(a);
       const owner = bench.ofSession(a.session, a.project);
       const created = await proposals.proposeReference(owner, a.session, a.agent, a.reason, a.hurl, a.unit ?? m?.unit ?? undefined, mission, { nature: a.nature, intent: a.intent, labels: a.steps });
       if (!a.proposeOnly && typeof created?.proposal === 'number') {
@@ -283,7 +292,8 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
             actor,
             a.reason || `Référence appliquée par ${actor}`,
           );
-          return { ...created, status: 'validated', reference: applied.reference, autoApplied: true };
+          const set = declared && propRow ? await concurrency.applyConcurrency(owner.pool, { id: owner.id, name: owner.name }, propRow.journey_name, declared, actor, 'proposal') : null;
+          return { ...created, status: 'validated', reference: applied.reference, autoApplied: true, ...(set ? { concurrency: set.text } : {}) };
         }
       }
       return created;
@@ -309,9 +319,28 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         intent: z.string().optional(),
         steps: z.array(z.string()).optional(),
         proposeOnly: z.boolean().optional(),
+        exclusive: z.boolean().optional().describe('Le parcours tourne seul dans son projet'),
+        group: z.string().optional().describe("Groupe d'état : ses parcours ne se chevauchent pas entre eux"),
       },
     },
     guarded(({ project: name, ...a }: any) => proposals.applyHurl(bench.pick(name), { ...a, unit: a.unit ?? m?.unit ?? undefined, mission })),
+  );
+
+  register(
+    'hurl_check',
+    {
+      title: 'Vérifier un texte Hurl',
+      description:
+        'Rend d\'un coup tous les refus que hurl_apply opposerait à la lecture du texte (alias, sections, assertions, captures, compte, variables inconnues), sans jouer de requête ni écrire en base. ' +
+        'declare : déclaration des variables complétée, si des variables inconnues sont des valeurs uniques. Arguments : hurl, journey (facultatif, pour les variables d\'un parcours existant), account, variables.',
+      inputSchema: {
+        hurl: z.string().describe('Texte Hurl du parcours'),
+        journey: z.string().optional().describe('Nom du parcours (ou parcours@compte)'),
+        account: z.string().optional().describe('Compte déclaré par le projet'),
+        variables: z.record(z.string(), z.object({ kind: z.literal('unique'), prefix: z.string() })).optional(),
+      },
+    },
+    guarded(({ project: name, ...a }: any) => hurlCheck(bench.pick(name), a)),
   );
 
   register(
@@ -343,10 +372,11 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       description:
         'Rejoue les références sur les versions attestées du produit puis remplace sa projection de tests CI si tous les rejeux sont propres. ' +
         'states : l\'état des sources de chaque projet attesté par la baseline ; untracked et note nomment les sources que Git ne suit pas, qu\'aucun commit ne livre. ' +
-        `Arguments : product, by (demandeur enregistré, facultatif ; sans by : « ${declaredRequester} »).`,
-      inputSchema: { product: z.string(), by: z.string().optional() },
+        'Une baseline du même produit en cours : refus, ou avec waitMs, attente de sa fin. ' +
+        `Arguments : product, by (demandeur enregistré, facultatif ; sans by : « ${declaredRequester} »), waitMs.`,
+      inputSchema: { product: z.string(), by: z.string().optional(), waitMs: z.number().int().optional().describe('Attente maximale de la baseline en cours') },
     },
-    guarded(async (a: { product: string; by?: string }, signal) => baseline(bench.shared.pool, a.product, bench.projects, signal, a.by?.trim() || declaredRequester)),
+    guarded(async (a: { product: string; by?: string; waitMs?: number }, signal) => baseline(bench.shared.pool, a.product, bench.projects, signal, a.by?.trim() || declaredRequester, a.waitMs ?? 0)),
   );
 
   register(
@@ -384,16 +414,23 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         'Rejoue un parcours sur l\'instance vivante et le compare pas à pas à sa référence active. Réponse de la forme de change_response : écarts groupés par zone, ' +
         'fonctions modifiées désignées sur les fichiers changés depuis la version vue par la référence, causes ; detail: true rend tout. ' +
         "Affichage mesuré à chaque pas et à toutes les largeurs du projet. state : état des sources du projet au départ du rejeu. " +
-        'Arguments : journey (parcours ou parcours@compte), account, agent, detail, facultatifs sauf journey.',
-      inputSchema: { journey: z.string(), account: z.string().optional(), agent: z.string().optional(), detail: z.boolean().optional() },
+        'Au plafond de rejeux : refus immédiat, ou avec waitMs, attente d\'une place dans l\'ordre d\'arrivée, refus au bout de waitMs. ' +
+        'Arguments : journey (parcours ou parcours@compte), account, agent, detail, waitMs, facultatifs sauf journey.',
+      inputSchema: {
+        journey: z.string(),
+        account: z.string().optional(),
+        agent: z.string().optional(),
+        detail: z.boolean().optional(),
+        waitMs: z.number().int().optional().describe('Attente maximale d\'une place au plafond'),
+      },
     },
-    guarded(async (a: any) => {
+    guarded(async (a: any, signal) => {
       const p = bench.pick(a.project);
       if (a.account && a.journey.includes('@')) throw new BenchError('replay : le compte se donne par account ou par parcours@compte, pas les deux.');
       const journey = a.account ? coupleName(a.journey, a.account) : await resolveJourneyName(p.pool, a.journey, p.id);
-      const { run, files } = await agentReplay(p, journey, a.agent);
+      const { run, files, waitedMs } = await agentReplay(p, journey, a.agent, undefined, { ms: a.waitMs ?? 0, signal });
       if (mission !== null && typeof run.run === 'number') await markRow(p.pool, 'run', run.run, mission);
-      return Object.assign(replayReply(run, files, a.detail === true, p.rules), { [denseReply]: a.detail !== true });
+      return Object.assign(replayReply(run, files, a.detail === true, p.rules), a.waitMs ? { placeWaitedMs: waitedMs } : {}, { [denseReply]: a.detail !== true });
     }),
   );
 
@@ -482,6 +519,33 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
   );
 
   register(
+    'app_restart',
+    {
+      title: 'Relancer une application',
+      description:
+        'Relit le contrat du projet, arrête l\'application lancée par le banc et ses processus enfants, la relance et attend sa route de santé, comme ctb app restart. ' +
+        'Refuse une cible externe. Arguments : project.',
+      inputSchema: {},
+    },
+    guarded((a: any) => appRestart(bench.pick(a.project).name)),
+  );
+
+  register(
+    'run_read',
+    {
+      title: 'Lire un rejeu',
+      description:
+        'Détail d\'une exécution : parcours, issue, durée ; chaque pas avec action, issue, erreur, écarts et défauts d\'affichage ; pour le pas en échec, arbre d\'accessibilité au moment de l\'échec (failure.aria) ; ' +
+        'écarts groupés par zone ; défauts d\'affichage par règle et largeur, avec le sélecteur de l\'élément (display[].elements[].element). Arguments : run.',
+      inputSchema: { run: z.number().int() },
+    },
+    guarded(async (a: any) => {
+      const p = await bench.owner('run', a.run, a.project);
+      return runReading({ pool: p.pool, rulesOf: async () => p.rules }, a.run);
+    }),
+  );
+
+  register(
     'proposal_read',
     {
       title: 'Lire une proposition',
@@ -549,9 +613,13 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     guarded(async (a: any) => {
       const p = bench.pick(a.project);
       const journey = await resolveJourneyName(p.pool, a.journey, p.id);
-      if (a.exclusive === undefined && a.group === undefined) return concurrency.readConcurrency(p.pool, { id: p.id, name: p.name }, journey);
+      if (a.exclusive === undefined && a.group === undefined) {
+        const read = await concurrency.readConcurrency(p.pool, { id: p.id, name: p.name }, journey);
+        return { ...read, ...(await fileView(p.pool, p.id, journey, read)) };
+      }
       if (!a.agent) throw new BenchError('agent : votre nom, pour poser la concurrence d\'un parcours.');
-      return concurrency.applyConcurrency(p.pool, { id: p.id, name: p.name }, journey, { exclusive: a.exclusive, group: a.group }, a.agent, 'mcp');
+      const set = await concurrency.applyConcurrency(p.pool, { id: p.id, name: p.name }, journey, { exclusive: a.exclusive, group: a.group }, a.agent, 'mcp');
+      return { ...set, ...(await fileView(p.pool, p.id, journey, set)) };
     }),
   );
 
@@ -842,6 +910,17 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
   }
 
   return server;
+}
+
+/** Relance d'une application par la commande ctb app restart, qui tient les processus des applications ; sa sortie, ou son refus. */
+function appRestart(project: string): Promise<{ project: string; restarted: string }> {
+  const ctb = fileURLToPath(new URL(`../bin/ctb${path.extname(fileURLToPath(import.meta.url))}`, import.meta.url));
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, [ctb, 'app', 'restart', project], { timeout: 180000 }, (error, stdout, stderr) => {
+      if (error) reject(new BenchError(`Relance de ${project} refusée ou en échec : ${(stderr || error.message).trim()}`));
+      else resolve({ project, restarted: stdout.trim() });
+    });
+  });
 }
 
 /** Projet d'un parcours nommé dans un texte ; null sans parcours nommé. */

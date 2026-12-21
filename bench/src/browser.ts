@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import type { Browser, BrowserContext, CDPSession, Page, Request } from 'playwright';
+import type { Browser, BrowserContext, CDPSession, Frame, Page, Request } from 'playwright';
 import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserScreenWaitMs, headlessSessions, type Contract } from './config.ts';
 import type { Measures, NetworkEntry } from './compare.ts';
 import type { V8Script } from './coverage.ts';
@@ -20,6 +20,7 @@ import {
   waitForRemoteCoverage,
   waitForServerSpans,
 } from './step-trace.ts';
+import { frameAria, locate, type FrameDesignation } from './frames.ts';
 import { measureDisplay, type DisplayResult, type DisplaySurface } from './display/sweep.ts';
 import type { DisplayConfig } from './display/config.ts';
 
@@ -30,12 +31,15 @@ const chromiumOf = async () => (await import('playwright')).chromium;
 
 export type BrowserAction =
   | { goto: string }
-  | { click: { role: string; name: string } }
-  | { fill: { label: string; value: string } }
-  | { select: { label: string; option: string } }
-  | { press: { key: string; label?: string } }
+  | { click: { role: string; name: string; frame?: FrameDesignation } }
+  | { fill: { label: string; value: string; frame?: FrameDesignation } }
+  | { select: { label: string; option: string; frame?: FrameDesignation } }
+  | { press: { key: string; label?: string; frame?: FrameDesignation } }
   | { reload: true }
   | { revisit: number };
+
+/** Cadre d'une action : titre ou nom de l'iframe, ou rang (0 : la page). */
+const frameSchema = { oneOf: [{ type: 'string', minLength: 1 }, { type: 'integer', minimum: 0 }] } as const;
 
 export const browserActionSchema = {
   type: 'object',
@@ -47,7 +51,7 @@ export const browserActionSchema = {
         click: {
           type: 'object',
           required: ['role', 'name'],
-          properties: { role: { type: 'string', minLength: 1 }, name: { type: 'string', minLength: 1 } },
+          properties: { role: { type: 'string', minLength: 1 }, name: { type: 'string', minLength: 1 }, frame: frameSchema },
           additionalProperties: false,
         },
       },
@@ -59,7 +63,7 @@ export const browserActionSchema = {
         fill: {
           type: 'object',
           required: ['label', 'value'],
-          properties: { label: { type: 'string', minLength: 1 }, value: { type: 'string' } },
+          properties: { label: { type: 'string', minLength: 1 }, value: { type: 'string' }, frame: frameSchema },
           additionalProperties: false,
         },
       },
@@ -71,7 +75,7 @@ export const browserActionSchema = {
         select: {
           type: 'object',
           required: ['label', 'option'],
-          properties: { label: { type: 'string', minLength: 1 }, option: { type: 'string' } },
+          properties: { label: { type: 'string', minLength: 1 }, option: { type: 'string' }, frame: frameSchema },
           additionalProperties: false,
         },
       },
@@ -83,7 +87,7 @@ export const browserActionSchema = {
         press: {
           type: 'object',
           required: ['key'],
-          properties: { key: { type: 'string', minLength: 1 }, label: { type: 'string' } },
+          properties: { key: { type: 'string', minLength: 1 }, label: { type: 'string' }, frame: frameSchema },
           additionalProperties: false,
         },
       },
@@ -94,14 +98,16 @@ export const browserActionSchema = {
   ],
 } as const;
 
+const inFrame = (frame: FrameDesignation | undefined) => (frame === undefined ? '' : typeof frame === 'number' ? ` (cadre de rang ${frame})` : ` (cadre « ${frame} »)`);
+
 export function describeBrowserAction(action: BrowserAction): string {
   if ('goto' in action) return `aller à ${action.goto}`;
-  if ('click' in action) return `cliquer sur ${action.click.role} « ${action.click.name} »`;
-  if ('fill' in action) return `remplir « ${action.fill.label} » avec « ${action.fill.value} »`;
-  if ('select' in action) return `choisir « ${action.select.option} » dans « ${action.select.label} »`;
+  if ('click' in action) return `cliquer sur ${action.click.role} « ${action.click.name} »${inFrame(action.click.frame)}`;
+  if ('fill' in action) return `remplir « ${action.fill.label} » avec « ${action.fill.value} »${inFrame(action.fill.frame)}`;
+  if ('select' in action) return `choisir « ${action.select.option} » dans « ${action.select.label} »${inFrame(action.select.frame)}`;
   if ('reload' in action) return 'recharger la page';
   if ('revisit' in action) return `revenir à l'adresse du pas ${action.revisit}`;
-  return `appuyer sur ${action.press.key}${action.press.label ? ` dans « ${action.press.label} »` : ''}`;
+  return `appuyer sur ${action.press.key}${action.press.label ? ` dans « ${action.press.label} »` : ''}${inFrame(action.press.frame)}`;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -277,11 +283,23 @@ async function perform(page: Page, action: BrowserAction, baseUrl: string, timeo
     if (!url) throw new Error(`aucun pas ${action.revisit} avant ce pas : revisit nomme un pas précédent de l'exécution (1 à ${visited.length})`);
     await page.goto(url, { timeout });
   }
-  else if ('click' in action) await page.getByRole(action.click.role as any, { name: action.click.name, exact: true }).click({ timeout });
-  else if ('fill' in action) await page.getByLabel(action.fill.label, { exact: true }).fill(action.fill.value, { timeout });
-  else if ('select' in action) await page.getByLabel(action.select.label, { exact: true }).selectOption({ label: action.select.option }, { timeout });
-  else if (action.press.label) await page.getByLabel(action.press.label, { exact: true }).press(action.press.key, { timeout });
-  else await page.keyboard.press(action.press.key);
+  else if ('click' in action) {
+    const { role, name, frame } = action.click;
+    const found = await locate(page, (root) => root.getByRole(role as any, { name, exact: true }), frame, timeout);
+    await found.locator.click({ timeout: found.timeout });
+  } else if ('fill' in action) {
+    const { label, value, frame } = action.fill;
+    const found = await locate(page, (root) => root.getByLabel(label, { exact: true }), frame, timeout);
+    await found.locator.fill(value, { timeout: found.timeout });
+  } else if ('select' in action) {
+    const { label, option, frame } = action.select;
+    const found = await locate(page, (root) => root.getByLabel(label, { exact: true }), frame, timeout);
+    await found.locator.selectOption({ label: option }, { timeout: found.timeout });
+  } else if (action.press.label) {
+    const { label, key, frame } = action.press;
+    const found = await locate(page, (root) => root.getByLabel(label, { exact: true }), frame, timeout);
+    await found.locator.press(key, { timeout: found.timeout });
+  } else await page.keyboard.press(action.press.key);
 }
 
 /** Cookie d'une session de compte, sous la forme que Playwright pose dans un contexte. */
@@ -376,12 +394,14 @@ export class Tab implements Runner {
       ],
     });
     const tab = new Tab(context, page, cdp);
-    cdp.on('Debugger.scriptParsed', (e: { scriptId?: string; sourceMapURL?: string }) => {
-      if (e.scriptId && e.sourceMapURL) tab.sourceMapUrls.set(e.scriptId, e.sourceMapURL);
+    await tab.collect(cdp, '');
+    const pageTarget = ((await cdp.send('Target.getTargetInfo')) as { targetInfo: { targetId: string } }).targetInfo.targetId;
+    page.on('framenavigated', (frame) => void tab.attachFrame(frame, pageTarget));
+    page.on('framedetached', (frame) => {
+      const known = tab.frameSessions.get(frame);
+      tab.frameSessions.delete(frame);
+      void known?.cdp.detach().catch(() => {});
     });
-    await cdp.send('Debugger.enable');
-    await cdp.send('Profiler.enable');
-    await cdp.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
     page.on('websocket', (ws) => {
       ws.on('framesent', () => {
         tab.wsSentAt = tab.lastActivity = Date.now();
@@ -426,6 +446,42 @@ export class Tab implements Runner {
     });
     page.on('pageerror', (error) => tab.consoleErrors.push(`pageerror: ${error.message}`));
     return tab;
+  }
+
+  /** Collecte V8 d'une session : scripts analysés (cartes de sources) et couverture précise. */
+  private async collect(cdp: CDPSession, key: string): Promise<void> {
+    cdp.on('Debugger.scriptParsed', (e: { scriptId?: string; sourceMapURL?: string }) => {
+      if (e.scriptId && e.sourceMapURL) this.sourceMapUrls.set(key + e.scriptId, e.sourceMapURL);
+    });
+    await cdp.send('Debugger.enable');
+    await cdp.send('Profiler.enable');
+    await cdp.send('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+  }
+
+  /** Iframes que Chromium exécute dans un autre processus : leur propre session V8, rattachée à chaque navigation. */
+  frameSessions = new Map<Frame, { cdp: CDPSession; targetId: string; key: string }>();
+  private frameKeys = 0;
+
+  private async attachFrame(frame: Frame, pageTarget: string): Promise<void> {
+    if (frame === this.page.mainFrame()) return;
+    const session = await this.context.newCDPSession(frame).catch(() => null);
+    if (!session) return;
+    const info = (await session.send('Target.getTargetInfo').catch(() => null)) as { targetInfo: { targetId: string } } | null;
+    const targetId = info?.targetInfo.targetId;
+    const known = this.frameSessions.get(frame);
+    if (!targetId || targetId === pageTarget || known?.targetId === targetId) {
+      await session.detach().catch(() => {});
+      return;
+    }
+    if (known) await known.cdp.detach().catch(() => {});
+    const key = `${++this.frameKeys}:`;
+    this.frameSessions.set(frame, { cdp: session, targetId, key });
+    await this.collect(session, key).catch(() => {});
+  }
+
+  /** Sessions V8 de la page et de ses iframes hors processus. */
+  private v8Sessions(): { cdp: CDPSession; key: string }[] {
+    return [{ cdp: this.cdp, key: '' }, ...this.frameSessions.values()];
   }
 
   async close(): Promise<void> {
@@ -529,7 +585,13 @@ export class Tab implements Runner {
   }
 
   async takeBrowserCoverage(contract: Contract): Promise<(V8Script & { source?: string; sourceMap?: string })[]> {
-    const taken = (await this.cdp.send('Profiler.takePreciseCoverage').catch(() => ({ result: [] }))) as any;
+    const all: (V8Script & { source?: string; sourceMap?: string })[] = [];
+    for (const { cdp, key } of this.v8Sessions()) all.push(...(await this.takeSessionCoverage(contract, cdp, key)));
+    return all;
+  }
+
+  private async takeSessionCoverage(contract: Contract, cdp: CDPSession, key: string): Promise<(V8Script & { source?: string; sourceMap?: string })[]> {
+    const taken = (await cdp.send('Profiler.takePreciseCoverage').catch(() => ({ result: [] }))) as any;
     const scripts = taken.result as (V8Script & { source?: string; sourceMap?: string })[];
     const appOrigin = new URL(contract.baseUrl).origin;
     const hasBrowserSources = contract.sources.some((src) => src.side === 'browser');
@@ -545,13 +607,13 @@ export class Tab implements Runner {
         }
       }
       if (!direct && !sameOriginBundle) continue;
-      if (!this.sources.has(s.scriptId)) {
-        const r = (await this.cdp.send('Debugger.getScriptSource', { scriptId: s.scriptId }).catch(() => null)) as any;
-        if (r) this.sources.set(s.scriptId, r.scriptSource);
+      if (!this.sources.has(key + s.scriptId)) {
+        const r = (await cdp.send('Debugger.getScriptSource', { scriptId: s.scriptId }).catch(() => null)) as any;
+        if (r) this.sources.set(key + s.scriptId, r.scriptSource);
       }
-      s.source = this.sources.get(s.scriptId);
+      s.source = this.sources.get(key + s.scriptId);
       if (!direct && sameOriginBundle && s.source) {
-        const smUrl = this.sourceMapUrls.get(s.scriptId) || extractSourceMapUrl(s.source);
+        const smUrl = this.sourceMapUrls.get(key + s.scriptId) || extractSourceMapUrl(s.source);
         if (smUrl) {
           const body = await this.fetchSourceMap(s.url, smUrl);
           if (body) s.sourceMap = body;
@@ -599,7 +661,8 @@ export class Tab implements Runner {
         return { jpeg, width: size.width, height };
       },
       touch: async (on) => {
-        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: on, maxTouchPoints: on ? 5 : 0 });
+        // Chromium refuse 0 point de contact, même pour couper l'émulation : 1 hors tactile.
+        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: on, maxTouchPoints: on ? 5 : 1 });
         if (on) {
           const features = [
             { name: 'pointer', value: 'coarse' },
@@ -675,7 +738,7 @@ export class Tab implements Runner {
 
   async measure(): Promise<Omit<Measures, 'network' | 'console' | 'durationMs'>> {
     const page = this.page;
-    const aria = (await page.locator('body').ariaSnapshot({ timeout: 3000 }).catch(() => '')).split('\n').filter((l) => l.trim());
+    const aria = await frameAria(page.mainFrame(), 3000).catch(() => []);
     const text = (await page.locator('body').innerText({ timeout: 3000 }).catch(() => ''))
       .split('\n')
       .map((l) => l.trim())
@@ -691,7 +754,7 @@ export class Tab implements Runner {
     const traceId = trackTrace(hex(16));
     onTrace?.(traceId);
     const actionSpanId = hex(8);
-    await this.cdp.send('Profiler.takePreciseCoverage').catch(() => null);
+    for (const { cdp } of this.v8Sessions()) await cdp.send('Profiler.takePreciseCoverage').catch(() => null);
     const holder = this.requests.begin(traceId, actionSpanId);
     this.lastActivity = Date.now();
     // Une requête restée en vol à la clôture du pas précédent est rangée au pas où elle se termine.

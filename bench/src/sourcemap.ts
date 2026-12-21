@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileOf, relOf, type Contract } from './config.ts';
@@ -107,7 +108,7 @@ function decodeMappingsInto(
 }
 
 export function decodeSourceMap(rawJson: string): DecodedMap | null {
-  const key = `${rawJson.length}:${rawJson.slice(0, 128)}:${rawJson.slice(-128)}`;
+  const key = crypto.createHash('sha256').update(rawJson).digest('hex');
   if (decodedCache.has(key)) return decodedCache.get(key)!;
   let parsed: RawSourceMap;
   try {
@@ -220,11 +221,22 @@ export function resolveSourceMapPath(
   return null;
 }
 
-/** Extrait la directive `//# sourceMappingURL=...` en fin de script JS si CDP ne l'a pas déjà fournie. */
+/**
+ * Dernière directive `//# sourceMappingURL=...` d'un script JS, cherchée sur tout le texte : une carte en ligne
+ * (tsx, esbuild) embarque le source d'origine et dépasse vite la fin du script.
+ */
 export function extractSourceMapUrl(scriptSource: string): string | null {
-  const tail = scriptSource.length > 4096 ? scriptSource.slice(-4096) : scriptSource;
-  const matches = [...tail.matchAll(/^\s*\/\/[#@]\s*sourceMappingURL=(\S+)\s*$/gm)];
-  return matches.length ? matches[matches.length - 1]![1]! : null;
+  let at = scriptSource.length;
+  while (at > 0) {
+    const i = scriptSource.lastIndexOf('sourceMappingURL=', at - 1);
+    if (i < 0) return null;
+    const lineStart = scriptSource.lastIndexOf('\n', i) + 1;
+    const nl = scriptSource.indexOf('\n', i);
+    const m = /^\s*\/\/[#@]\s*sourceMappingURL=(\S+)\s*$/.exec(scriptSource.slice(lineStart, nl < 0 ? scriptSource.length : nl));
+    if (m) return m[1]!;
+    at = i;
+  }
+  return null;
 }
 
 /** Carte de sources d'un module serveur : en ligne (data:) ou fichier voisin de son adresse file:// ; null sans carte lisible. */
@@ -245,6 +257,28 @@ export function serverSourceMap(scriptSource: string, scriptUrl: string): string
   } catch {
     return null;
   }
+}
+
+/**
+ * Raison pour laquelle un module serveur exécuté, dont le texte diffère du fichier sur disque, ne se rattache pas aux
+ * lignes de `relPath` ; null quand sa carte de sources l'y rattache.
+ */
+export function unmappedServerReason(
+  contract: Contract,
+  relPath: string,
+  scriptSource: string,
+  scriptUrl: string,
+  serverFiles?: readonly string[],
+): string | null {
+  const url = extractSourceMapUrl(scriptSource);
+  if (!url) return 'texte exécuté différent du fichier, sans carte de sources';
+  const raw = serverSourceMap(scriptSource, scriptUrl);
+  if (raw === null) return `carte de sources illisible (${url.startsWith('data:') ? 'en ligne' : url})`;
+  const decoded = decodeSourceMap(raw);
+  if (!decoded) return 'carte de sources non conforme à la version 3';
+  const known = serverFiles ?? listSources(contract).filter((p) => sourceDirOf(contract, p)?.side === 'server');
+  if (decoded.sources.some((s) => resolveSourceMapPath(contract, s, decoded.sourceRoot, known, 'server', scriptUrl) === relPath)) return null;
+  return `carte de sources sans ce fichier (sources : ${decoded.sources.filter(Boolean).slice(0, 3).join(', ') || 'aucune'})`;
 }
 
 /**

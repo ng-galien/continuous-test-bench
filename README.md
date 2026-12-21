@@ -64,6 +64,7 @@ ctb doctor                        # vérifie prérequis, configuration et ports
 ctb up                            # démarre PostgreSQL, banc MCP/OTLP, API, applications et écran de suivi
 ctb status                        # état réel du banc, de l'API, de l'écran et de chaque application
 ctb restart-bench                 # relance le banc et l'écran sans arrêter PostgreSQL ni les applications
+ctb app restart <projet>          # relance une application après un changement de contrat
 ctb down                          # arrête tout proprement
 ```
 
@@ -95,6 +96,14 @@ Injecter ou mettre à jour un parcours HTTP **en une seule commande** :
 ctb hurl <parcours[@compte]> --apply <fichier.hurl | -> \
   --project <projet> --unit <unité> --by "<acteur>" --reason "<raison>"
 ```
+
+Vérifier le fichier d'abord, sans jouer de requête ni écrire en base (outil MCP **`hurl_check`**) :
+
+```sh
+ctb hurl [<parcours[@compte]>] --check <fichier.hurl | -> --project <projet> [--vars '<json>']
+```
+
+La vérification rend d'un coup tous les refus que `--apply` opposerait à la lecture : alias, sections, assertions, captures, compte, variables inconnues ; `--apply` rend lui aussi tous ces refus en une fois, avant de jouer un pas. Une variable écrite dans une requête doit être déclarée (`--vars`, sinon les variables du parcours existant), capturée par un pas précédent, ou être un secret du projet : le banc ne la déclare pas d'office, car une faute de frappe dans le nom d'une capture deviendrait une valeur aléatoire. Le refus donne la ligne `--vars '…'` complète à ajouter.
 
 Le même chemin direct existe en MCP via l'outil **`hurl_apply`**. Le banc :
 1. retire automatiquement le bloc de connexion éventuellement exporté par `ctb hurl` ;
@@ -223,7 +232,7 @@ Un projet observé ne dépend d'aucun package CTB ; il expose simplement ses fic
 | `bench/invariants.json` | Budgets globaux (requêtes, latence, hauteur) et invariants |
 | `bench/accounts.json` | Comptes d'authentification (`oauth`, `hurl`, `token`, `browser`) — facultatif |
 | `bench/secrets.json` | Valeurs secrètes locales (hors Git, surchargées par `CTB_SECRET_*`) — facultatif |
-| `product.json` | Regroupement de projets en produit, unités fonctionnelles (`ci: true|false`) et dossier de projection `bench/ci/` |
+| `product.json` | Regroupement de projets en produit, unités fonctionnelles (`ci: true|false`), affectations des parcours (`assignments`), concurrence des parcours (`concurrency`) et dossier de projection `bench/ci/` |
 
 Détails et schémas : [docs/configuration.md](docs/configuration.md).
 

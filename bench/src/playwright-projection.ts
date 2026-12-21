@@ -22,14 +22,17 @@ export const secretPattern = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
 /** Source d'un geste ; `resolver` est `value` pour un pas du parcours, `secret` pour la connexion. */
 function sourceOfAction(action: BrowserAction, baseUrl: string, resolver: 'value' | 'secret') {
   const value = (input: string) => 'runner.' + resolver + '(' + JSON.stringify(input) + ')';
-  const field = (label: string) => 'page.getByLabel(' + value(label) + ', { exact: true })';
+  // Comme au banc : la cible est cherchée dans la page et ses cadres, ou dans le cadre désigné.
+  const found = (locator: string, frame: string | number | undefined) =>
+    'runner.inFrames(page, (root) => root.' + locator + (frame === undefined ? '' : ', ' + JSON.stringify(frame)) + ')';
+  const field = (label: string, frame: string | number | undefined) => found('getByLabel(' + value(label) + ', { exact: true })', frame);
   if ('goto' in action) return 'page.goto(' + JSON.stringify(baseUrl) + ' + ' + value(action.goto) + ')';
-  if ('click' in action) return 'page.getByRole(' + JSON.stringify(action.click.role) + ', { name: ' + value(action.click.name) + ', exact: true }).click()';
-  if ('fill' in action) return field(action.fill.label) + '.fill(' + value(action.fill.value) + ')';
-  if ('select' in action) return field(action.select.label) + '.selectOption({ label: ' + value(action.select.option) + ' })';
+  if ('click' in action) return found('getByRole(' + JSON.stringify(action.click.role) + ', { name: ' + value(action.click.name) + ', exact: true })', action.click.frame) + '.then((target) => target.click())';
+  if ('fill' in action) return field(action.fill.label, action.fill.frame) + '.then((target) => target.fill(' + value(action.fill.value) + '))';
+  if ('select' in action) return field(action.select.label, action.select.frame) + '.then((target) => target.selectOption({ label: ' + value(action.select.option) + ' }))';
   if ('reload' in action) return 'page.reload()';
   if ('revisit' in action) return 'page.goto(runner.visited(' + action.revisit + '))';
-  return action.press.label ? field(action.press.label) + '.press(' + value(action.press.key) + ')' : 'page.keyboard.press(' + value(action.press.key) + ')';
+  return action.press.label ? field(action.press.label, action.press.frame) + '.then((target) => target.press(' + value(action.press.key) + '))' : 'page.keyboard.press(' + value(action.press.key) + ')';
 }
 
 export async function projectBrowser(

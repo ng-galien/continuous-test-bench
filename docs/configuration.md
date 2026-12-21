@@ -34,6 +34,7 @@ segment, `**` couvre zéro ou plusieurs dossiers, et un motif qui désigne un do
 Un fichier écarté n'est pas une source : ni lignes significatives, ni couverture, ni sélection des parcours, ni rapport.
 `ctb config check` refuse un chemin absolu, un segment vide, `.` ou `..`, des crochets déséquilibrés et un `**` collé à
 un autre texte (`**.test.ts`).
+`ctb project init` écrit par défaut `"exclude": ["bench", "package.json", "package-lock.json", "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/__tests__/**"]` : les fichiers de test usuels ne sont pas des sources.
 
 ### Scripts initiaux du navigateur
 
@@ -46,7 +47,9 @@ un autre texte (`**.test.ts`).
 Le banc installe chacun, dans l'ordre, par `addInitScript` dans chaque contexte de navigateur qu'il ouvre pour le
 projet : session d'enregistrement, rejeu, `display-check`, baseline et connexion de navigateur d'un compte. Le script
 s'exécute dans chaque page avant les scripts de la page ; il est relu à chaque ouverture. La projection Playwright de
-`ctb baseline` embarque le texte des scripts dans le test projeté, qui les installe de la même façon.
+`ctb baseline` embarque le texte des scripts dans le test projeté, qui les installe de la même façon. Playwright exécute
+aussi un script initial dans chaque iframe de la page, iframe sandboxée comprise : c'est au script de choisir sa fenêtre
+(par exemple `if (window !== window.top) return;` pour ne poser la doublure que dans la page, ou l'inverse).
 
 Un script initial n'est pas une source mesurée, même placé dans un dossier de `sources` : ni lignes significatives, ni
 « sans exécution attestée ». Son changement fait rejouer tous les parcours de navigateur du projet. Le banc ne connaît

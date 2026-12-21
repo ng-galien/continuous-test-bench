@@ -38,7 +38,7 @@ export function initProject(dir: string, options: InitOptions = {}): InitLine[] 
       start: { cwd: '.', command: ['node', 'server.js'], env: { APP_PORT: String(port), OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: '${OTLP_TRACES_ENDPOINT}' } },
       traces: { protocol: 'otlp-http-json', propagation: 'w3c-traceparent' },
       coverage: {},
-      sources: [{ dir: '.', side: 'server', exclude: ['bench', 'package.json', 'package-lock.json'] }],
+      sources: [{ dir: '.', side: 'server', exclude: ['bench', 'package.json', 'package-lock.json', '**/*.test.ts', '**/*.test.tsx', '**/*.spec.ts', '**/__tests__/**'] }],
       rules: 'bench/rules.json',
       invariants: 'bench/invariants.json',
     },

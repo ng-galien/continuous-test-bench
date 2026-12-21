@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 // Plafonds du banc réglés par la configuration, lue au chargement du module.
 process.env.CTB_MAX_AGENT_SESSIONS = '2';
 process.env.CTB_MAX_AGENT_REPLAYS = '2';
-const { agentCaps, checkSessionOpen, LimitError, replayHolders, reserveAgentReplay, sessionHolders } = await import('../src/limits.ts');
+const { agentCaps, checkSessionOpen, LimitError, replayHolders, replayWaiting, reserveAgentReplay, sessionHolders } = await import('../src/limits.ts');
 const { capsOf } = await import('../src/missions.ts');
 const { defaultBenchConfig } = await import('../src/settings/bench-config.ts');
 
@@ -86,4 +86,46 @@ test('les rejeux d\'agents sont plafonnés par mission et pour le banc ; la plac
     assert.deepEqual(replayHolders(), []);
     (await reserveAgentReplay(pool, 'val-1'))();
   }
+});
+
+test('au plafond, une demande qui accepte d\'attendre prend la première place libérée, dans l\'ordre d\'arrivée', async () => {
+  const pool = fakePool([]);
+  const a = await reserveAgentReplay(pool, 'a');
+  const b = await reserveAgentReplay(pool, 'b');
+  const order: string[] = [];
+  const c = reserveAgentReplay(pool, 'c', { ms: 5000 }).then((release) => (order.push('c'), release));
+  const d = reserveAgentReplay(pool, 'd', { ms: 5000 }).then((release) => (order.push('d'), release));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(replayWaiting().map((w) => w.agent), ['c', 'd']);
+  const now = await reserveAgentReplay(pool, 'e').catch((e) => e);
+  assert.ok(now instanceof LimitError);
+  assert.match(now.message, /2 demandes déjà en attente d'une place\.$/);
+  a();
+  (await c)();
+  b();
+  (await d)();
+  assert.deepEqual(order, ['c', 'd']);
+  assert.deepEqual(replayHolders(), []);
+  assert.deepEqual(replayWaiting(), []);
+});
+
+test('une attente de place échoue au bout de son délai en disant le plafond', async () => {
+  const pool = fakePool([]);
+  const a = await reserveAgentReplay(pool, 'a');
+  const b = await reserveAgentReplay(pool, 'b');
+  const late = await reserveAgentReplay(pool, 'c', { ms: 50 }).catch((e) => e);
+  assert.match(late.message, /^Pas de place de rejeu en 0 s : Plafond du banc atteint : 2 rejeux en cours/);
+  assert.deepEqual(replayWaiting(), []);
+  a();
+  b();
+});
+
+test('une baseline attend la fin de celle en cours du même produit, puis refuse au-delà du délai', async () => {
+  const { awaitBaselineFree } = await import('../src/baseline.ts');
+  let busy = 2;
+  const pool = { connect: async () => ({ query: async (sql: string) => ({ rows: [{ locked: sql.includes('try') ? busy-- <= 0 : true }] }), release() {} }) } as any;
+  await awaitBaselineFree(pool, 'livres', 2000, undefined, 5);
+  assert.equal(busy, -1);
+  busy = 1000;
+  await assert.rejects(awaitBaselineFree(pool, 'livres', 30, undefined, 5), /Baseline en cours : livres, toujours en cours après 0 s d'attente/);
 });

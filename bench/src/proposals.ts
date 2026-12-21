@@ -14,12 +14,13 @@ import { accountSession, coupleName, operatorHurl, splitCouple, withAccount } fr
 import { journeyText, textCheck } from './thread.ts';
 import { accountLogin } from './account-view.ts';
 import { activationRefusal, decide, noRules, proposalDescription, writtenIn } from './review.ts';
-import { hiddenValues, hideIn, loadSecrets, sensitiveNames } from './http.ts';
+import { hiddenValues, hideIn, loadSecrets, receivedText, sensitiveNames } from './http.ts';
 export { awaitDecision, awaitProposal, capNote, decisionOf, maxWaitMs, writtenIn } from './review.ts';
 import { urlToSource } from './sources.ts';
 import { recordingVersions } from './sessions.ts';
 import { proposalUnit } from './products.ts';
 import { checkRefusal, hurlCheck } from './hurl-check.ts';
+import { applyConcurrency, checkConcurrency, type Concurrency } from './concurrency.ts';
 import { currentDescription, declaredDescription, type Description, type Nature } from './journey-description.ts';
 
 /** Nombre de défauts d'affichage bloquants (hors indicateurs) sur les pas d'une capture. */
@@ -104,7 +105,7 @@ async function applyText(b: Project, s: ReturnType<typeof session>, text: string
   const pass = await secondPass(b, s, actions);
   for (const [i, x] of pass.exchanges.entries()) {
     const unmet = [...(x.failed ?? []), ...(actions[i].status !== undefined && actions[i].status !== x.status ? [{ expected: `HTTP ${actions[i].status}`, actual: String(x.status) }] : [])];
-    if (unmet.length) throw refused(hideIn(unmet.map((f) => `ligne ${lineOf(i, f.expected)} (pas ${i + 1}) : attendu ${f.expected}, observé ${f.actual}`).join(' ; ') + '.', { ...hiddenValues(sensitiveNames(actions, loadSecrets(b.contract)), pass.vars), ...pass.hidden }));
+    if (unmet.length) throw refused(hideIn(unmet.map((f) => `ligne ${lineOf(i, f.expected)} (pas ${i + 1}) : attendu ${f.expected}, observé ${f.actual}`).join(' ; ') + ` ; ${receivedText(x.status, x.body)}.`, { ...hiddenValues(sensitiveNames(actions, loadSecrets(b.contract)), pass.vars), ...pass.hidden }));
   }
   if (pass.stopped) throw refused(`passage de vérification arrêté, ${pass.stopped}.`);
   for (const [i, a] of actions.entries()) {
@@ -651,6 +652,17 @@ export async function acceptRuns(
 }
 
 /**
+ * Concurrence demandée au dépôt d'une proposition, vérifiée avant de jouer un pas ; null sans demande. Elle se pose à
+ * l'activation de la référence : une proposition laissée en attente la refuse.
+ */
+export function concurrencyAtProposal(input: { exclusive?: boolean; group?: string | null; proposeOnly?: boolean }): Concurrency | null {
+  if (input.exclusive === undefined && (input.group === undefined || input.group === null)) return null;
+  const declared = checkConcurrency({ exclusive: input.exclusive, group: input.group });
+  if (input.proposeOnly) throw new BenchError("La concurrence se pose à l'activation de la référence : sans proposition en attente, ou après validation par ctb concurrency.");
+  return declared;
+}
+
+/**
  * Injection Hurl directe en une étape : retire le bloc de login exporté si présent, exécute le Hurl contre l'instance
  * vivante, conserve strictement les [Asserts] et # ignorée écrits dans le Hurl injecté, déduit les libellés depuis les
  * alias `# ...`, et active directement la nouvelle référence en base (sauf si proposeOnly vaut true).
@@ -671,10 +683,13 @@ export async function applyHurl(
     steps?: string[];
     proposeOnly?: boolean;
     mission?: number | null;
+    exclusive?: boolean;
+    group?: string | null;
   },
 ) {
   if (!input.agent?.trim()) throw new BenchError("Le nom de l'acteur (--by / agent) est obligatoire.");
   if (!input.hurl?.trim()) throw new BenchError('Le texte Hurl est vide.');
+  const declared = concurrencyAtProposal(input);
   const cleanedHurl = stripExportedLogin(input.hurl);
   const named = splitCouple(input.journey);
   const account = input.account ?? named.account ?? accountOfText(cleanedHurl) ?? undefined;
@@ -737,6 +752,7 @@ export async function applyHurl(
       return { ...created, journey: fullJourney, steps: inputEntries.length, text: finalText };
     }
     const applied = await decide(b.pool, created.proposal, 'validated', input.agent, reason);
+    const set = declared ? await applyConcurrency(b.pool, { id: b.id, name: b.name }, fullJourney, declared, input.agent, 'proposal') : null;
     return {
       ...created,
       journey: fullJourney,
@@ -744,6 +760,7 @@ export async function applyHurl(
       status: 'validated',
       reference: applied.reference,
       autoApplied: true,
+      ...(set ? { concurrency: set.text } : {}),
       text: finalText,
     };
   } catch (err) {

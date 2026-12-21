@@ -110,24 +110,75 @@ export async function checkSessionOpen(shared: { pool: pg.Pool; projects: Sessio
   };
 }
 
-/**
- * Réserve la place d'un rejeu demandé par un agent, sa mission retrouvée par son nom d'agent ; refuse par LimitError
- * au-delà du plafond de la mission ou du banc. Rend la libération, à appeler à la fin du rejeu.
- */
-export async function reserveAgentReplay(pool: pg.Pool, agent: string | null | undefined): Promise<() => void> {
-  const name = agent?.trim() || 'agent sans nom';
-  const mission = agent?.trim() ? ((await missionOfAgent(pool, agent).catch(() => undefined))?.id ?? null) : null;
-  const caps = await capsOfMission(pool, mission);
+/** Demande de rejeu en attente d'une place, dans l'ordre d'arrivée, avec les plafonds de sa mission. */
+type Waiter = { place: Place; caps: MissionCaps | null; admit: () => void };
+const waiting: Waiter[] = [];
+
+/** Refus d'une place de rejeu, ou null quand la place se prend : plafond de la mission, puis plafond du banc. */
+function replayRefusal(place: Place, caps: MissionCaps | null): LimitError | null {
   if (caps?.replays !== null && caps?.replays !== undefined) {
-    const holders = replayHolders(mission);
-    if (countOf(holders) >= caps.replays) throw new LimitError('replay', 'mission', caps.replays, holders, mission);
+    const holders = replayHolders(place.mission);
+    if (countOf(holders) >= caps.replays) return new LimitError('replay', 'mission', caps.replays, holders, place.mission);
   }
   const cap = agentCaps().replays;
   const holders = replayHolders();
-  if (countOf(holders) >= cap) throw new LimitError('replay', 'bench', cap, holders);
+  return countOf(holders) >= cap ? new LimitError('replay', 'bench', cap, holders) : null;
+}
+
+/** Donne les places libérées aux demandes en attente, dans leur ordre d'arrivée. */
+function admitWaiting() {
+  for (const w of [...waiting]) {
+    if (replayRefusal(w.place, w.caps)) continue;
+    waiting.splice(waiting.indexOf(w), 1);
+    replays.add(w.place);
+    w.admit();
+  }
+}
+
+/** Demandes de rejeu en attente d'une place, pour lecture. */
+export const replayWaiting = () => waiting.map((w) => ({ agent: w.place.agent, mission: w.place.mission }));
+
+/** Attente d'une place : délai maximal (0 : refus immédiat) et abandon par l'appelant. */
+export type PlaceWait = { ms: number; signal?: AbortSignal };
+
+/**
+ * Réserve la place d'un rejeu demandé par un agent, sa mission retrouvée par son nom d'agent. Au-delà du plafond de la
+ * mission ou du banc : refus par LimitError sans attente, sinon attente dans une file dans l'ordre d'arrivée, refus
+ * par BenchError au bout du délai. Rend la libération, à appeler à la fin du rejeu.
+ */
+export async function reserveAgentReplay(pool: pg.Pool, agent: string | null | undefined, wait: PlaceWait = { ms: 0 }): Promise<() => void> {
+  const name = agent?.trim() || 'agent sans nom';
+  const mission = agent?.trim() ? ((await missionOfAgent(pool, agent).catch(() => undefined))?.id ?? null) : null;
+  const caps = await capsOfMission(pool, mission);
   const place: Place = { agent: name, mission };
-  replays.add(place);
-  return () => {
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
     replays.delete(place);
+    admitWaiting();
   };
+  const refused = replayRefusal(place, caps);
+  if (!refused) {
+    replays.add(place);
+    return release;
+  }
+  if (waiting.length) refused.message += ` ${waiting.length} demande${waiting.length > 1 ? 's' : ''} déjà en attente d'une place.`;
+  const cap = refused.scope === 'mission' ? caps?.replays : agentCaps().replays;
+  if (!(wait.ms > 0) || !cap) throw refused;
+  await new Promise<void>((resolve, reject) => {
+    const w: Waiter = { place, caps, admit: () => done(resolve) };
+    const timer = setTimeout(() => done(() => reject(new BenchError(`Pas de place de rejeu en ${Math.round(wait.ms / 1000)} s : ${refused.message}`))), wait.ms);
+    const onAbort = () => done(() => reject(new BenchError('Attente d\'une place de rejeu abandonnée par l\'appelant.')));
+    function done(then: () => void) {
+      clearTimeout(timer);
+      wait.signal?.removeEventListener('abort', onAbort);
+      const i = waiting.indexOf(w);
+      if (i >= 0) waiting.splice(i, 1);
+      then();
+    }
+    wait.signal?.addEventListener('abort', onAbort);
+    waiting.push(w);
+  });
+  return release;
 }

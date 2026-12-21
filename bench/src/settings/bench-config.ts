@@ -16,6 +16,7 @@ export type BenchConfig = {
     sessionCloseIdleMs: number;
     maxAgentSessions: number;
     maxAgentReplays: number;
+    placeWaitMs: number;
   };
   missions: { required: boolean };
   replay: { parallel: number; runTimeoutMs: number; stepTimeoutMs: number; restartWaitMs: number };
@@ -104,6 +105,7 @@ const keys: KeySpec[] = [
   { key: 'limits.sessionCloseIdleMs', env: 'CTB_SESSION_CLOSE_IDLE_MS', kind: 'ms0', def: 90000 },
   { key: 'limits.maxAgentSessions', env: 'CTB_MAX_AGENT_SESSIONS', kind: 'count0', def: 8 },
   { key: 'limits.maxAgentReplays', env: 'CTB_MAX_AGENT_REPLAYS', kind: 'count0', def: 4 },
+  { key: 'limits.placeWaitMs', env: 'CTB_PLACE_WAIT_MS', kind: 'ms0', def: 600000 },
   { key: 'missions.required', env: 'CTB_MISSION_REQUIRED', kind: 'bool', def: false },
   { key: 'replay.parallel', env: 'CTB_PARALLEL_REPLAYS', kind: 'count', def: 4 },
   { key: 'replay.runTimeoutMs', env: 'CTB_RUN_TIMEOUT_MS', kind: 'ms', def: 60000 },

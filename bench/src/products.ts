@@ -1,5 +1,6 @@
 import type pg from 'pg';
-import { BenchError } from './common.ts';
+import { BenchError, insertEvent } from './common.ts';
+import { fromFile } from './concurrency-file.ts';
 import { overlappingProjections, type ProductSpec, type Unit } from './product-spec.ts';
 import path from 'node:path';
 
@@ -112,6 +113,18 @@ export async function registerProduct(pool: pg.Pool, spec: ProductSpec, reposito
       }
     };
     await assign('journey', 'name', '');
+    // Concurrence déclarée par le fichier : posée sur les parcours nommés ; un parcours absent du fichier garde la sienne.
+    for (const [journey, declared] of Object.entries(spec.concurrency ?? {})) {
+      const next = fromFile(declared);
+      const { rows } = await db.query<{ id: number; project_id: number; exclusive: boolean; state_group: string | null }>(
+        'select id, project_id, exclusive, state_group from journey where project_id = any($1::int[]) and name = $2', [ids, journey],
+      );
+      for (const row of rows) {
+        if (row.exclusive === next.exclusive && row.state_group === next.group) continue;
+        await db.query('update journey set exclusive = $2, state_group = $3 where id = $1', [row.id, next.exclusive, next.group]);
+        await insertEvent(db, row.project_id, 'journey-concurrency', { journey, actor: 'ctb product add', detail: { ...next, previous: { exclusive: row.exclusive, group: row.state_group }, via: 'product' } });
+      }
+    }
     await assign('proposal', 'journey_name', "and status = 'pending'");
     await db.query(`
       delete from product_unit u where u.product_id = $1 and not (u.name = any($2::text[]))

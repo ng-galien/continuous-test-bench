@@ -206,6 +206,7 @@ export async function measureDisplay(
   const result: DisplayResult = { widths: [], findings: [], images: [], durationMs: 0 };
   let resized = false;
   let touching = false;
+  let current = { width: start.width, touch: false };
   try {
     const resolved = resolveRules(config);
     const options = collectOptionsOf(config);
@@ -235,6 +236,7 @@ export async function measureDisplay(
       const w0 = performance.now();
       const touch = width < config.touchBelow;
       const phone = width < phoneBelow;
+      current = { width, touch };
       if (touch !== touching) {
         await surface.touch(touch);
         touching = touch;
@@ -382,6 +384,17 @@ export async function measureDisplay(
     }
   } catch (e) {
     result.error = String((e as Error).message || e).split('\n')[0];
+    // Une mesure interrompue n'est jamais un contrôle propre : elle compte comme un défaut du pas.
+    result.findings.push({
+      rule: displayMeasureRule,
+      title: 'Mesure d’affichage incomplète',
+      width: current.width,
+      touch: current.touch,
+      element: 'page',
+      label: 'mesure',
+      value: result.error,
+      expected: `les ${config.widths.length} largeurs du projet mesurées`,
+    });
   } finally {
     if (touching) await surface.touch(false).catch(() => {});
     if (resized) await surface.resize(start.width, start.height).catch(() => {});
@@ -390,5 +403,8 @@ export async function measureDisplay(
   }
   return result;
 }
+
+/** Constat d'une mesure d'affichage interrompue par une erreur. */
+export const displayMeasureRule = 'display-measure';
 
 export { designRuleId };

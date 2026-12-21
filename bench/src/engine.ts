@@ -1,9 +1,11 @@
+import fs from 'node:fs';
 import type pg from 'pg';
-import { createRulesLoader, loadInvariants, loadProject, type Contract } from './config.ts';
+import { createRulesLoader, fileOf, loadInvariants, loadProject, type Contract } from './config.ts';
 import { originalSourceOf } from './baseline-sources.ts';
-import { hashOf, urlToSource } from './sources.ts';
+import { hashOf, listSources, sourceDirOf, urlToSource } from './sources.ts';
 import type { ServerLoaded, V8Function } from './coverage.ts';
-import { executedLinesViaSourceMap, serverSourceMap } from './sourcemap.ts';
+import { executedLinesViaSourceMap, serverSourceMap, unmappedServerReason } from './sourcemap.ts';
+import { unmappedBrowserScripts } from './step-trace.ts';
 import { Browsers } from './browser.ts';
 import { ServerCoverage } from './inspector.ts';
 import { BenchSourceProvider } from './source-provider.ts';
@@ -78,22 +80,30 @@ export async function readServerLoaded(server: LoadedSource, contract: Contract)
   const wanted = (url: string) => urlToSource(contract, url)?.side === 'server';
   const { generation, pid, scripts } = await server.inspectSources(wanted);
   const out: Record<string, string> = {};
+  const unmapped: Record<string, string> = {};
+  const serverFiles = listSources(contract).filter((p) => sourceDirOf(contract, p)?.side === 'server');
   for (const s of scripts) {
     const source = urlToSource(contract, s.url);
-    if (source?.side === 'server') out[source.path] = hashOf(originalSourceOf(contract, source.path, s.source));
+    if (source?.side !== 'server') continue;
+    out[source.path] = hashOf(originalSourceOf(contract, source.path, s.source));
+    const file = fileOf(contract, source.path);
+    if (fs.existsSync(file) && s.source === fs.readFileSync(file, 'utf8')) continue;
+    const reason = unmappedServerReason(contract, source.path, s.source, s.url, serverFiles);
+    if (reason) unmapped[source.path] = reason;
   }
-  if (!server.startup || server.generation !== generation) return { generation, pid, scripts: out };
+  const withUnmapped = Object.keys(unmapped).length ? { unmapped } : {};
+  if (!server.startup || server.generation !== generation) return { generation, pid, scripts: out, ...withUnmapped };
   const startup: Record<string, number[]> = {};
   for (const [url, measured] of server.startup) {
     const source = urlToSource(contract, url);
-    if (source?.side === 'server' && out[source.path] === hashOf(originalSourceOf(contract, source.path, measured.source))) {
+    if (source?.side === 'server' && !unmapped[source.path] && out[source.path] === hashOf(originalSourceOf(contract, source.path, measured.source))) {
       // Module transpilé : les lignes du chargement se lisent par sa carte de sources, sur le fichier d'origine.
       const map = measured.functions ? serverSourceMap(measured.source, url) : null;
       const mapped = map ? executedLinesViaSourceMap(measured.source, measured.functions!, map, contract, 'server', url).get(source.path) : undefined;
       startup[source.path] = map ? (mapped?.lines ?? []) : measured.lines;
     }
   }
-  return { generation, pid, scripts: out, startup };
+  return { generation, pid, scripts: out, startup, ...withUnmapped };
 }
 
 /** Banc : les ressources communes et un moteur par projet inscrit. */
@@ -250,7 +260,7 @@ export class Bench {
           JSON.stringify(s.sessions),
           this.startedAt,
           JSON.stringify(
-            s.projects.map(({ activeRuns, sessions, ...p }) => ({ ...p, activeRuns: activeRuns.length, sessions: sessions.length, serverLoaded: this.serverLoaded.get(p.project)?.value ?? null })),
+            s.projects.map(({ activeRuns, sessions, ...p }) => ({ ...p, activeRuns: activeRuns.length, sessions: sessions.length, serverLoaded: this.serverLoaded.get(p.project)?.value ?? null, unmappedBrowser: unmappedBrowserScripts(p.project) })),
           ),
         ],
       )

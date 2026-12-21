@@ -169,6 +169,23 @@ Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s
 - Le Chromium sans fenêtre du banc n'a ni micro, ni reconnaissance vocale, ni certaines autres interfaces d'un navigateur réel. Quand le produit en lit une, le projet fournit une doublure dans un script initial (`browser.initScripts` du contrat, voir [configuration](configuration.md)), installée dans chaque page avant ses scripts, au banc comme en CI.
 - Le script initial pose seulement l'interface absente du navigateur de test. Il ne modifie jamais le code ni les données du produit, et ne sert pas à contourner un défaut.
 - Le parcours choisit le comportement de la doublure par ce que le script lit (paramètre d'adresse, valeur de la page), par pas, jamais par un état global partagé entre parcours.
+- Le script initial s'exécute aussi dans chaque iframe de la page (page publiée dans un lecteur, iframe sandboxée comprise). Il teste lui-même sa fenêtre (`window === window.top`) quand la doublure ne vaut que pour la page ou que pour le cadre.
+
+---
+
+## Rappel — Agir dans un iframe
+
+- L'arbre d'accessibilité d'un pas, `session_observe` et la référence comprennent le contenu des iframes de la page, à leur place : la ligne `- iframe:` porte, indenté dessous, l'arbre du cadre. Iframe sandboxée d'origine opaque et iframe d'une autre origine comprises, jusqu'à 3 niveaux d'imbrication ; un cadre plus profond reste une ligne `- iframe`. Le texte affiché (`text`) reste celui de la page principale.
+- `click`, `fill`, `select` et `press` (avec `label`) cherchent leur cible dans la page et dans tous ses cadres. Une cible présente dans un seul cadre y est prise : rien à ajouter au pas.
+- Une cible présente dans plusieurs cadres est refusée avec la liste des cadres. Précisez alors le cadre par `frame` : le titre de l'iframe (`title`), son nom (`name`), ou son rang (0 : la page ; puis les iframes dans l'ordre du document, en profondeur d'abord). Préférez le titre, stable quand la page change.
+
+```json
+{"click": {"role": "button", "name": "Dicter Invité"}}
+{"fill": {"label": "Invité", "value": "Alice", "frame": "Jeu"}}
+{"click": {"role": "button", "name": "Fermer", "frame": 0}}
+```
+
+- Les requêtes, trames WebSocket, erreurs de console et scripts d'un cadre comptent dans le pas comme ceux de la page : stabilisation, réseau, couverture du navigateur. Les règles d'affichage (`display-check`) mesurent la page principale ; un iframe y est une boîte comme une image, son contenu n'est pas contrôlé.
 
 ---
 
@@ -178,12 +195,15 @@ Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s
 - Déclarez alors la concurrence du parcours, sans le réenregistrer : `ctb concurrency <parcours> --exclusive --by "<nom>"` (le parcours tourne seul dans son projet), ou `--group <nom>` (les parcours du groupe ne se chevauchent pas entre eux et tournent avec le reste). `--parallel` retire la déclaration ; sans option, la commande la lit. L'outil MCP `journey_concurrency` fait de même ; `ctb journeys` l'affiche.
 - Le banc la respecte pour tout rejeu du projet : après un changement de source, `ctb replay`, `ctb replay --product`, `display-check`, `baseline` et les rejeux de l'API. Un rejeu qui doit attendre est consigné (`replay-waiting`). La projection CI rejoue ses tests un par un.
 - Préférez un groupe d'état à l'exclusivité quand seuls quelques parcours touchent le même réglage.
+- La déclaration vit dans le fichier du produit, à côté des affectations : `"concurrency": { "<parcours>": "exclusive" | "parallel" | { "group": "<nom>" } }`, posée par `ctb product add` (un parcours absent du fichier garde celle de la base). `ctb concurrency` dit quand la base et le fichier divergent et donne la ligne à écrire ; `ctb hurl --apply --exclusive | --group <nom>` et `session_propose` (`exclusive`, `group`) la posent à l'activation de la référence. La projection CI et la baseline n'en dépendent pas.
 - Le parcours remet quand même l'état de départ en dernier pas (Gotcha 1) : la déclaration évite le chevauchement, pas la dérive.
 
 ---
 
-## Rappel — Choisir quoi couvrir
+## Rappel — Avant d'écrire un parcours
 
+- Un corps entre accents graves suit hurl 8 : `\"` y devient `"`, `\\` devient `\`, `\n` un saut de ligne ; un JSON qui contient `\"` s'écrit entre ``` sur ses propres lignes (envoyé tel quel, chaque ligne suivie de son saut de ligne). Un échec de capture ou d'assertion cite le statut reçu et le début du corps.
+- `ctb hurl --check <fichier.hurl> --project <projet>` rend tous les refus d'un fichier Hurl d'un coup (alias de plus de 40 caractères, variables à déclarer avec la ligne `--vars` à ajouter) avant `--apply`.
 - `ctb coverage <fichier> --project <projet>` donne les plages de lignes sans exécution attestée, avec leur fonction : c'est la liste des comportements à couvrir. `--lines <a-b>` dit quels parcours exécutent déjà ces lignes.
 - Avant d'écrire un parcours, `ctb search "<chemin ou libellé>" --project <projet>` dit si un parcours actif fait déjà cette requête ou cette action ; `ctb texts --project <projet>` affiche tous les parcours d'un coup.
 

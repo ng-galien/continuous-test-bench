@@ -58,6 +58,7 @@ test('le texte d\'un rejeu en écart nomme ses écarts regroupés', () => {
     '     avant : Dune',
     '     après : Dune II',
     '     fonctions modifiées exécutées : server/books.ts : search',
+    '  détail : ctb run 42',
   ]);
 });
 

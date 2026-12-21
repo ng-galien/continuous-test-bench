@@ -179,7 +179,8 @@ export function parseHurl(text: string, baseUrl: string, anyOrigin = false): Hur
       if (line.startsWith('```')) {
         const end = lines.findIndex((l, k) => k > i && l.trim() === '```');
         if (end < 0) throw new HurlError(n, 'corps ``` sans fin.');
-        const content = lines.slice(i + 1, end).join('\n');
+        // Comme hurl 8 : chaque ligne du corps multiligne part suivie de son saut de ligne.
+        const content = lines.slice(i + 1, end).map((l) => l + '\n').join('');
         e.request.body = toInternal(content);
         e.request.bodyType = line.slice(3).trim() === 'json' ? 'json' : 'text';
         checkVariables(content, n);
@@ -1248,6 +1249,16 @@ function renderJson(text: string): string {
   }
 }
 
+/**
+ * Corps texte écrit pour que hurl 8 envoie ses octets exacts : multiligne entre ``` quand il finit par un saut de ligne
+ * (hurl ajoute celui de chaque ligne), sinon sur une ligne entre accents graves, \\, \`, \n, \r et \t échappés.
+ */
+export function bodyText(body: string): string {
+  if (body.endsWith('\n') && !/^```/m.test(body) && !body.includes('\r')) return ['```', toHurl(body.slice(0, -1)), '```'].join('\n');
+  const escaped = body.replace(/[\\`\n\r\t]/g, (c) => ({ '\\': '\\\\', '`': '\\`', '\n': '\\n', '\r': '\\r', '\t': '\\t' })[c]!);
+  return `\`${toHurl(escaped)}\``;
+}
+
 /** Texte Hurl d'un parcours enregistré ; adresse absolue sur l'origine du projet. */
 export function renderHurl(entries: HurlEntry[], baseUrl: string, account?: string | null): string {
   const origin = baseUrl.replace(/\/+$/, '');
@@ -1259,7 +1270,7 @@ export function renderHurl(entries: HurlEntry[], baseUrl: string, account?: stri
     if (r.cookies) lines.push('[Cookies]', ...Object.entries(r.cookies).map(([k, v]) => `${k}: ${toHurl(v)}`));
     if (r.form) lines.push('[Form]', ...Object.entries(r.form).map(([k, v]) => `${k}: ${toHurl(v)}`));
     if (r.json !== undefined) lines.push(renderJson(JSON.stringify(r.json)));
-    else if (r.body !== undefined && r.body !== '') lines.push(r.bodyType === 'json' ? renderJson(r.body) : /[\n\r`\\]/.test(r.body) ? ['```', toHurl(r.body), '```'].join('\n') : `\`${toHurl(r.body)}\``);
+    else if (r.body !== undefined && r.body !== '') lines.push(r.bodyType === 'json' ? renderJson(r.body) : bodyText(r.body));
     if (e.status !== undefined) {
       lines.push(`HTTP ${e.status}`);
       if (e.capture && Object.keys(e.capture).length) lines.push('[Captures]', ...Object.entries(e.capture).map(([k, c]) => `${k}: ${captureText(c)}`));

@@ -256,7 +256,7 @@ export class HttpClient implements Runner {
         for (const [name, from] of Object.entries(action.capture ?? {})) {
           const value = captureValue(from, response, vars);
           if (value === undefined || value === null) {
-            error = `capture ${name} : ${captureText(from)} absent de la réponse`;
+            error = `capture ${name} : ${captureText(from)} absent de la réponse ; ${receivedText(status, parsed)}`;
             break;
           }
           captured[name] = hideSecrets(typeof value === 'object' ? JSON.stringify(value) : String(value), secrets);
@@ -344,6 +344,17 @@ export class HttpClient implements Runner {
     const measures: Measures = { url: contract.baseUrl + shownPath, aria: [], text: [], network, console: [], pageHeight: 0, durationMs, http: exchange };
     return { action, outcome: error ? 'failed' : 'done', error, measures, coverage, traceId, startedAt, durationMs, warnings };
   }
+}
+
+/** Taille du début de corps reçu cité dans un échec de capture ou d'assertion. */
+export const receivedBodyMax = 300;
+
+/** Réponse reçue en clair pour un échec de pas : statut et début du corps, borné. */
+export function receivedText(status: number, body: unknown): string {
+  const text = typeof body === 'string' ? body : JSON.stringify(body) ?? '';
+  const flat = text.replace(/\s+/g, ' ').trim();
+  const shown = [...flat].length > receivedBodyMax ? `${[...flat].slice(0, receivedBodyMax).join('')}…` : flat;
+  return `reçu HTTP ${status}, corps ${shown ? `« ${shown} »` : 'vide'}`;
 }
 
 /** Noms d'accréditation entiers, comparés sans casse ni séparateur (access_token, X-Api-Key, connect.sid). */

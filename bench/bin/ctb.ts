@@ -19,6 +19,7 @@ import {
   loadProject,
   parallelReplays,
   pgEnv,
+  placeWaitMs,
   ports,
   root,
   runDir,
@@ -45,7 +46,9 @@ import * as feedbackRecords from '../src/feedback.ts';
 import * as review from '../src/review.ts';
 import * as description from '../src/journey-description.ts';
 import * as concurrency from '../src/concurrency.ts';
+import { fileView } from '../src/concurrency-file.ts';
 import * as manual from '../src/manual-replay.ts';
+import { runText } from '../src/run-reading.ts';
 
 class UsageError extends Error {}
 
@@ -230,6 +233,36 @@ export async function startApp(contract: Contract, deps: StartAppDeps = {}) {
     (deps.launch ?? launch)(name, cmd === 'node' ? process.execPath : cmd, args, contract.start.cwd, appEnv);
   }
   if (!(await wait(contract.baseUrl + contract.health, undefined, timeoutMs))) throw new Error(`${contract.name} ne répond pas : voir ${logOf(name)}`);
+}
+
+export type RestartAppDeps = { alive?: typeof alive; stopProcess?: typeof stopProcess; startApp?: (contract: Contract) => Promise<void> };
+
+/**
+ * Relance l'application d'un projet lancée par le banc, contrat relu : arrêt de son groupe de processus (enfants compris),
+ * lancement, attente de sa route de santé. Refuse une cible externe, que le banc ne lance pas.
+ */
+export async function restartApp(contract: Contract, deps: RestartAppDeps = {}): Promise<string> {
+  const url = contract.baseUrl + contract.health;
+  if (!contract.start) throw new UsageError(`${contract.name} : cible externe, le banc ne la lance pas ; relancez-la de votre côté, puis ctb status (${url}).`);
+  const isAlive = deps.alive ?? alive;
+  const name = appRunName(contract.name);
+  const t0 = Date.now();
+  const before = isAlive(name);
+  await (deps.stopProcess ?? stopProcess)(name);
+  await (deps.startApp ?? startApp)(contract);
+  return `${contract.name} relancée (processus ${before ?? 'absent'} → ${isAlive(name) ?? 'absent'}), répond sur ${url} en ${Date.now() - t0} ms`;
+}
+
+/** ctb app restart <projet> : contrat relu, application relancée et attendue. */
+async function appCommand() {
+  const [verb, name, ...extra] = rest;
+  if (verb !== 'restart' || !name || extra.length) throw new UsageError('Usage : ctb app restart <projet>');
+  if (!clusterRunning()) throw new UsageError('la base est arrêtée : ctb up démarre tout');
+  const list = await registered();
+  const p = list.find((x) => x.name === name);
+  if (!p) throw new UsageError(`Projet inconnu : ${name}. Projets inscrits : ${list.map((x) => x.name).join(', ') || 'aucun'}.`);
+  if (!p.contract) throw new UsageError(`${name} : contrat illisible, application laissée en l'état : ${p.error}`);
+  console.log(await restartApp(p.contract));
 }
 
 /** Formate la ligne d'état d'un projet pour `ctb status` et indique s'il est en défaut. */
@@ -683,13 +716,15 @@ async function concurrencyCommand() {
   const name = await withPool((pool) => resolveJourneyName(pool, positionals[0], p0?.id ?? null));
   const p = p0 ?? (await withPool((pool) => one<{ id: number; name: string }>(pool, 'select x.id, x.name from journey j join project x on x.id = j.project_id where j.name = $1', [name])));
   if (!p) throw new UsageError(`Parcours inconnu : ${name}.`);
-  const result = await withPool((pool) =>
-    chosen
-      ? concurrency.applyConcurrency(pool, p, name, { exclusive: Boolean(values.exclusive), group: values.group ?? null }, values.by!, 'cli')
-      : concurrency.readConcurrency(pool, p, name),
-  );
+  const result = await withPool(async (pool) => {
+    const set = chosen
+      ? await concurrency.applyConcurrency(pool, p, name, { exclusive: Boolean(values.exclusive), group: values.group ?? null }, values.by!, 'cli')
+      : await concurrency.readConcurrency(pool, p, name);
+    return { ...set, ...(await fileView(pool, p.id, name, set)) };
+  });
   if (values.json) return print(result);
   console.log(`${name} · ${p.name} · ${result.text}`);
+  if (result.diverges) console.log(`Fichier du produit ${result.file} : ${result.inFile ? JSON.stringify(result.inFile) : 'aucune déclaration'} ; pour qu'il porte celle de la base : ${result.fileLine}`);
 }
 
 /** Change la description d'un parcours : nature, phrase, libellés ; un --step absent garde le libellé courant. */
@@ -840,10 +875,19 @@ const baselineOutcomes: Record<string, string> = { accepted: 'acceptée', refuse
 async function baselineCommand() {
   if (rest.length !== 1) throw new UsageError('Usage : ctb baseline <produit>');
   const product = rest[0];
+  const waitMs = placeWaitMs();
+  const running = await withReader((pool) =>
+    one<{ id: number; requested_by: string | null; started_at: Date }>(
+      pool,
+      'select b.id, b.requested_by, b.started_at from baseline b join product p on p.id = b.product_id where p.name = $1 and b.finished_at is null order by b.id desc limit 1',
+      [product],
+    ),
+  ).catch(() => undefined);
+  if (running && waitMs) console.error(`Baseline ${running.id} de ${product} en cours depuis ${at(running.started_at)}, demandée par ${running.requested_by ?? 'inconnu'} : en attente de sa fin, au plus ${Math.round(waitMs / 1000)} s (CTB_PLACE_WAIT_MS)`);
   const since = new Date();
   let result: any;
   try {
-    result = await callTool('product_baseline', { product, by: baselineRequester }, 1_800_000);
+    result = await callTool('product_baseline', { product, by: baselineRequester, ...(waitMs ? { waitMs } : {}) }, 1_800_000 + waitMs);
   } catch (error) {
     // La baseline refusée ou en erreur garde sa ligne : son numéro et son issue précèdent la raison.
     const row = await withPool((pool) =>
@@ -1159,17 +1203,38 @@ async function screen() {
   console.log(`écran de suivi : ${url}`);
 }
 
-/** Rejeu par l'outil replay au nom de la commande : réponse de l'outil, ou refus du banc. */
-async function replayOnce(journey: string, project: string): Promise<{ reply?: any; refused?: string; ms: number }> {
+/**
+ * Rejeu par l'outil replay au nom de la commande : réponse de l'outil, ou refus du banc. Au plafond de rejeux, la demande
+ * attend sa place dans la file du banc, au plus limits.placeWaitMs ; onWait dit l'attente et ce qui la cause.
+ */
+async function replayOnce(journey: string, project: string, options: { agent?: string; onWait?: (refusal: string, waitMs: number) => void } = {}): Promise<{ reply?: any; refused?: string; ms: number; waitedMs: number }> {
   const t0 = Date.now();
-  try {
-    const reply = await callTool('replay', { journey, project, agent: manual.manualRequester }, 600000);
-    return { reply, ms: Date.now() - t0 };
-  } catch (error) {
+  const call = (waitMs = 0) => callTool('replay', { journey, project, agent: options.agent ?? manual.manualRequester, ...(waitMs ? { waitMs } : {}) }, 600000 + waitMs);
+  const refusal = (error: unknown) => {
     if (!(error instanceof UsageError)) throw error;
-    return { refused: error.message, ms: Date.now() - t0 };
+    return error.message;
+  };
+  let first: string;
+  try {
+    return { reply: await call(), ms: Date.now() - t0, waitedMs: 0 };
+  } catch (error) {
+    first = refusal(error);
+  }
+  const waitMs = placeWaitMs();
+  if (!manual.waitsForPlace(first) || !waitMs) return { refused: first, ms: Date.now() - t0, waitedMs: 0 };
+  options.onWait?.(first, waitMs);
+  try {
+    const reply = await call(waitMs);
+    const waitedMs: number = reply.placeWaitedMs ?? 0;
+    return { reply, ms: Date.now() - t0 - waitedMs, waitedMs };
+  } catch (error) {
+    return { refused: refusal(error), ms: Date.now() - t0, waitedMs: Date.now() - t0 };
   }
 }
+
+/** Ligne d'attente d'une place de rejeu, sur la sortie d'erreur. */
+const sayWaiting = (journey: string) => (refusal: string, waitMs: number) =>
+  console.error(`${journey} : en attente d'une place de rejeu, au plus ${Math.round(waitMs / 1000)} s (CTB_PLACE_WAIT_MS) ; ${refusal}`);
 
 /** ctb replay <parcours | parcours@compte> [--project <nom>] | --product <produit> ; rejoue par l'outil replay du banc. */
 async function replayCommand() {
@@ -1190,7 +1255,7 @@ async function replayCommand() {
   if (names.length > 1) throw new UsageError(`Parcours ambigu : ${positionals[0]}. Précisez le compte : ${names.join(', ')}.`);
   if (found.length > 1) throw new UsageError(`Parcours ${names[0]} présent dans plusieurs projets : --project parmi ${found.map((j) => j.project).join(', ')}.`);
   const { project, name } = found[0];
-  const r = await replayOnce(name, project);
+  const r = await replayOnce(name, project, { onWait: values.json ? undefined : sayWaiting(name) });
   if (r.refused) throw new UsageError(`Rejeu refusé · ${name} · ${project} : ${r.refused}`);
   if (values.json) print(r.reply);
   else for (const line of manual.replayText(r.reply, project, r.ms)) console.log(line);
@@ -1211,16 +1276,8 @@ async function replayProduct(name: string, json: boolean) {
     concurrency,
     (j) => splitCouple(j.name).account,
     async (j) => {
-      const t0 = Date.now();
-      let r = await replayOnce(j.name, j.project);
-      let said = false;
-      while (r.refused && manual.waitsForPlace(r.refused)) {
-        if (!said && !json) console.error(`${j.name} : ${r.refused} Attente d'une place.`);
-        said = true;
-        await sleep(1000);
-        r = await replayOnce(j.name, j.project);
-      }
-      const result = { journey: j.name, project: j.project, ms: r.ms, waitedMs: said ? Date.now() - t0 - r.ms : 0, reply: r.reply, refused: r.refused };
+      const r = await replayOnce(j.name, j.project, { onWait: json ? undefined : sayWaiting(j.name) });
+      const result = { journey: j.name, project: j.project, ms: r.ms, waitedMs: r.waitedMs, reply: r.reply, refused: r.refused };
       results[j.idx] = result;
       if (!json) console.log(manual.productLine(result));
     },
@@ -1266,10 +1323,12 @@ async function displayCheck() {
   if (positionals.length) names = names.filter((n) => named.some((x) => x.found[0] === n));
   for (const journey of names) {
     const t0 = Date.now();
-    const body = await callTool('replay', { journey, agent: 'ctb display-check', project: p.name }, 300000).catch((e: Error) => ({ error: e.message }));
+    const r = await replayOnce(journey, p.name, { agent: 'ctb display-check', onWait: sayWaiting(journey) });
+    const body = r.reply ?? { error: r.refused };
     const run = body.runs?.[0] ?? {};
     const groups = (run.display ?? []).map((g: any) => `${g.rule} ${g.width} px × ${g.count}`).join(', ');
-    console.log(`${journey.padEnd(22)} ${String(body.outcome ?? body.error).padEnd(11)} ${String(run.displayCount ?? 0).padStart(3)} défaut(s)  ${Date.now() - t0} ms${groups ? `  ${groups}` : ''}`);
+    const detail = body.outcome && body.outcome !== 'clean' && typeof body.run === 'number' ? `  détail : ctb run ${body.run}` : '';
+    console.log(`${journey.padEnd(22)} ${String(body.outcome ?? body.error).padEnd(11)} ${String(run.displayCount ?? 0).padStart(3)} défaut(s)  ${Date.now() - t0} ms${groups ? `  ${groups}` : ''}${detail}`);
   }
 }
 
@@ -1295,8 +1354,12 @@ async function hurlText() {
       reason: { type: 'string' },
       'propose-only': { type: 'boolean' },
       json: { type: 'boolean' },
+      check: { type: 'string' },
+      exclusive: { type: 'boolean' },
+      group: { type: 'string' },
     },
   });
+  if (values.check !== undefined) return hurlCheckCommand(values, positionals[0]);
   const target = positionals[0];
   if (!target) {
     throw new UsageError(
@@ -1327,9 +1390,11 @@ async function hurlText() {
       ...(values.nature ? { nature: values.nature } : {}),
       ...(values.intent ? { intent: values.intent } : {}),
       ...(values['propose-only'] ? { proposeOnly: true } : {}),
+      ...(values.exclusive ? { exclusive: true } : {}),
+      ...(values.group ? { group: values.group } : {}),
     });
     if (values.json) return console.log(JSON.stringify(res, null, 2));
-    if (res.autoApplied) console.log(`${res.journey} : référence ${res.reference} activée (proposition ${res.proposal}, ${res.steps} pas).`);
+    if (res.autoApplied) console.log(`${res.journey} : référence ${res.reference} activée (proposition ${res.proposal}, ${res.steps} pas)${res.concurrency ? `, ${res.concurrency}` : ''}.`);
     else console.log(`${res.journey} : proposition ${res.proposal} en attente (${res.steps} pas).`);
     return;
   }
@@ -1413,6 +1478,34 @@ async function acceptCommand() {
   }
 }
 
+/** Tous les refus de lecture d'un fichier Hurl, sans jouer de requête ni écrire en base. */
+async function hurlCheckCommand(values: { check?: string; project?: string; vars?: string; json?: boolean }, journey: string | undefined) {
+  const hurl = !values.check || values.check === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(values.check, 'utf8');
+  let variables: Record<string, { kind: 'unique'; prefix: string }> | undefined;
+  if (values.vars) {
+    try {
+      variables = JSON.parse(values.vars);
+    } catch (e) {
+      throw new UsageError(`--vars : JSON invalide (${(e as Error).message}).`);
+    }
+  }
+  const r = await callTool('hurl_check', { hurl, ...(journey ? { journey } : {}), ...(values.project ? { project: values.project } : {}), ...(variables ? { variables } : {}) });
+  if (values.json) return print(r);
+  if (r.ok) return console.log(`${values.check} : lisible, ${r.steps} pas.`);
+  for (const f of r.faults) console.log(f);
+  if (r.declare) console.log(`Variables uniques à déclarer : ${r.declare.vars}`);
+  process.exitCode = 1;
+}
+
+/** Détail d'une exécution : pas, échec et son arbre d'accessibilité, écarts par pas, défauts d'affichage par règle et largeur. */
+async function runCommand() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' } } });
+  if (positionals.length !== 1 || !/^\d+$/.test(positionals[0])) throw new UsageError('Usage : ctb run <rejeu> [--json]');
+  const r = await callTool('run_read', { run: Number(positionals[0]) });
+  if (values.json) return print(r);
+  for (const line of runText(r)) console.log(line);
+}
+
 /** Plages de lignes d'un fichier sans exécution attestée ou au démarrage seulement ; avec --lines, parcours qui les exécutent. */
 async function coverageCommand() {
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' }, lines: { type: 'string' }, json: { type: 'boolean' } } });
@@ -1493,10 +1586,11 @@ ctb journeys [--product <nom>] [--project <nom>] [--json]   parcours par unité 
 ctb describe <parcours[@compte]> [--project <nom>] --nature nominal|other [--intent "Pour …, l'utilisateur …"] [--step "<n>=<libellé>"]… --by "<nom>"   change la description d'un parcours
 ctb concurrency <parcours> [--project <nom>] [--exclusive | --group <nom> | --parallel] [--by "<nom>"]   lit ou pose la concurrence d'un parcours : exclusif, groupe d'état, parallèle
 ctb baseline <produit>
-ctb replay <parcours | parcours@compte> [--project <nom>] [--json]   rejoue le parcours contre sa référence active ; code 0 si propre
-ctb replay --product <produit> [--json]   rejoue chaque parcours à référence active du produit, un à la fois, en attendant une place au plafond ; aucune baseline
+ctb replay <parcours | parcours@compte> [--project <nom>] [--json]   rejoue le parcours contre sa référence active ; code 0 si propre ; au plafond, attend sa place (CTB_PLACE_WAIT_MS)
+ctb replay --product <produit> [--json]   rejoue chaque parcours à référence active du produit ; aucune baseline
 ctb commit <projet | produit> <commit> [--json]   ce que le banc sait de l'état que livre ce commit ; lecture seule
 ctb state <projet> [état [autre état]] [--json]   état courant, fichiers d'un état, ou fichiers qui diffèrent entre deux états
+ctb app restart <projet>    relit le contrat, relance l'application lancée par le banc et attend qu'elle réponde
 ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend la fin des sessions d'enregistrement actives (action depuis moins de 5 min), sauf --force
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
 ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>]
@@ -1511,8 +1605,10 @@ ctb mcp [--list | <outil> '<arguments JSON>' [--time]]   sortie : le JSON seul ;
 ctb mcp <outil> - <<'JSON' … JSON   arguments lus sur l'entrée standard (libellés avec apostrophe)
 ctb display-check [--project <nom>] [parcours…]   rejoue les parcours de navigateur nommés, ou tous, et résume leurs défauts d'affichage
 ctb hurl <parcours[@compte] | proposition> [--project <nom>] [--run]   texte Hurl rejouable seul ; --run le rejoue par hurl --test
-ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--title <titre>] [--vars '<json>'] [--nature nominal|other] [--intent "…"] [--by <acteur>] [--reason "..."] [--propose-only]   injecte et active un parcours Hurl en 1 étape ; --unit : unité d'un nouveau parcours
+ctb hurl [<parcours[@compte]>] --check <fichier.hurl | -> [--project <nom>] [--vars '<json>']   tous les refus de lecture, sans jouer ni écrire
+ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--title <titre>] [--vars '<json>'] [--nature nominal|other] [--intent "…"] [--exclusive | --group <nom>] [--by <acteur>] [--reason "..."] [--propose-only]   injecte et active un parcours Hurl en 1 étape ; --unit : unité d'un nouveau parcours
 ctb accept <run_id...> [--journey <parcours...>] [--project <nom>] --by "<acteur>" --reason "<raison>"   accepte en lot les runs en écart sans défaut d'affichage
+ctb run <rejeu> [--json]   détail d'un rejeu : pas, échec et son arbre, écarts par pas, défauts d'affichage
 ctb coverage <fichier> [--project <nom>] [--lines <n | a-b>] [--json]   lignes non couvertes d'un fichier, par fonction ; --lines : parcours qui les exécutent
 ctb search "<texte>" [--project <nom>] [--json]   lignes des pas des parcours actifs qui contiennent le texte
 ctb texts [--project <nom>] [--out <dossier>] [--json]   texte de tous les parcours actifs ; --out : un fichier par parcours
@@ -1520,6 +1616,19 @@ ctb display-rules [--project <nom>] [--json]  règles d'affichage en vigueur pou
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
 ctb sql "<requête en lecture seule>"
 Un parcours se nomme sans son @compte quand un seul parcours porte ce nom ; sinon le banc liste les candidats.`;
+
+/** Commandes de ctb, celles que l'aiguillage ci-dessous reconnaît. */
+export const commandNames = [
+  'accept', 'api', 'app', 'baseline', 'commit', 'concurrency', 'config', 'coverage', 'describe', 'display-check', 'display-rules', 'doctor', 'down', 'feedback-withdraw', 'feedbacks',
+  'follow-up', 'hurl', 'journeys', 'mcp', 'mission', 'product', 'project', 'proposal', 'proposals', 'query', 'reject', 'replay', 'report', 'restart-bench', 'retire', 'run', 'screen',
+  'search', 'sql', 'state', 'status', 'texts', 'up', 'validate', 'version', 'withdraw', 'ws',
+] as const;
+
+/** Refus d'une commande inconnue : son nom et les commandes proches. */
+export function unknownCommandText(name: string): string {
+  const near = manual.nearNames(name, commandNames);
+  return `Commande inconnue : ${name}.${near.length ? ` Commandes proches : ${near.join(', ')}.` : ''} ctb sans argument donne l'aide.`;
+}
 
 const withoutConfig = new Set(['--version', 'version', 'config', 'doctor', undefined, 'help', '--help']);
 if (import.meta.main) {
@@ -1536,6 +1645,7 @@ if (import.meta.main) {
     else if (command === 'down') await down();
     else if (command === 'status') await status();
     else if (command === 'restart-bench') await restartBench();
+    else if (command === 'app') await appCommand();
     else if (command === 'validate') await decide('validated');
     else if (command === 'reject') await decide('rejected');
     else if (command === 'withdraw') await withdrawProposal();
@@ -1550,6 +1660,7 @@ if (import.meta.main) {
     else if (command === 'screen') await screen();
     else if (command === 'display-rules') await displayRules();
     else if (command === 'coverage') await coverageCommand();
+    else if (command === 'run') await runCommand();
     else if (command === 'search') await searchCommand();
     else if (command === 'texts') await textsCommand();
     else if (command === 'project') await project();
@@ -1565,7 +1676,8 @@ if (import.meta.main) {
     else if (command === 'hurl') await hurlText();
     else if (command === 'accept') await acceptCommand();
     else if (command === 'retire') await retireCommand();
-    else console.log(usage);
+    else if (command === undefined || command === 'help' || command === '--help') console.log(usage);
+    else throw new UsageError(unknownCommandText(command));
   } catch (error) {
     console.error((error as Error).message);
     process.exitCode = 1;

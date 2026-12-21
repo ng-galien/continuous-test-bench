@@ -47,6 +47,26 @@ function projectJourney(ref: Reference, unit: Product['units'][number], operator
   return { journey: ref.name, project: ref.project, file, sha256: sha256(text), secrets: [...operator.secrets].sort(), variables: operator.variables };
 }
 
+/** Attend la fin de la baseline en cours du produit, au plus waitMs ; refus au-delà ou à l'abandon de l'appelant. */
+export async function awaitBaselineFree(pool: pg.Pool, name: string, waitMs: number, signal?: AbortSignal, pollMs = 1000) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const db = await pool.connect();
+    try {
+      const { rows: [{ locked }] } = await db.query<{ locked: boolean }>("select pg_try_advisory_lock(hashtext('ctb-baseline'), hashtext($1)) as locked", [name]);
+      if (locked) {
+        await db.query("select pg_advisory_unlock(hashtext('ctb-baseline'), hashtext($1))", [name]);
+        return;
+      }
+    } finally {
+      db.release();
+    }
+    if (signal?.aborted) throw new BenchError(`Attente de la baseline en cours de ${name} abandonnée par l'appelant.`);
+    if (Date.now() >= deadline) throw new BenchError(`Baseline en cours : ${name}, toujours en cours après ${Math.round(waitMs / 1000)} s d'attente.`);
+    await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(0, deadline - Date.now()))));
+  }
+}
+
 type Trace = { id: number; versions(versions: unknown): Promise<void>; run(entry: { project: string; journey: string; run: number }): Promise<void> };
 
 async function startTrace(pool: pg.Pool, product: number, requestedBy: string | null): Promise<Trace> {
@@ -69,10 +89,11 @@ async function finishTrace(pool: pg.Pool, id: number, outcome: 'accepted' | 'ref
 }
 
 /** Baseline d'un produit, enregistrée avec son demandeur, son issue, ses versions et ses rejeux. */
-export async function baseline(pool: pg.Pool, name: string, activeProjects: ReadonlyMap<string, Project>, signal?: AbortSignal, requestedBy: string | null = null) {
+export async function baseline(pool: pg.Pool, name: string, activeProjects: ReadonlyMap<string, Project>, signal?: AbortSignal, requestedBy: string | null = null, waitMs = 0) {
   const registered = await products(pool);
   const known = registered.find((p) => p.name === name);
   if (!known) throw new BenchError(`Produit inconnu : ${name} · Produits : ${registered.map((p) => p.name).join(', ')}`);
+  if (waitMs > 0) await awaitBaselineFree(pool, name, waitMs, signal);
   const trace = await startTrace(pool, known.id, requestedBy);
   try {
     const result = await traced(pool, name, activeProjects, trace, signal);

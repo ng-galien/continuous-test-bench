@@ -5,7 +5,7 @@ import type pg from 'pg';
 import { fileOf, type Contract } from './config.ts';
 import { executedLines, type ExecutedFunction, type FileCoverage, type StepCoverage, type V8Script } from './coverage.ts';
 import { functionIndex, hashOf, innermostFunction, listSources, sourceDirOf, urlToSource } from './sources.ts';
-import { executedLinesViaSourceMap, serverSourceMap } from './sourcemap.ts';
+import { executedLinesViaSourceMap, extractSourceMapUrl, serverSourceMap } from './sourcemap.ts';
 
 /** Mesures communes aux pilotes : identifiants de trace, traces reçues du serveur, couverture rapportée aux fichiers. */
 
@@ -373,6 +373,40 @@ export async function storeBlob(pool: pg.Pool, relPath: string, content: string)
   return hash;
 }
 
+/** Script du navigateur servi par l'application sans carte de sources : ses lignes ne se rattachent à aucun fichier. */
+export type UnmappedBrowserScript = { url: string; reason: string; at: string };
+
+export const unmappedBrowserReason = 'sans carte de sources, lignes non rattachables';
+
+/** Scripts du navigateur non rattachables vus par les pas, par projet et par adresse sans requête ; un script rattaché plus tard en sort. */
+const unmappedBrowser = new Map<string, Map<string, UnmappedBrowserScript>>();
+
+/** Scripts du navigateur non rattachables d'un projet, vus depuis le démarrage du banc. */
+export function unmappedBrowserScripts(project: string): UnmappedBrowserScript[] {
+  return [...(unmappedBrowser.get(project)?.values() ?? [])].sort((a, b) => a.url.localeCompare(b.url));
+}
+
+/** Note ou retire un script du navigateur non rattachable. */
+export function noteBrowserScript(project: string, url: string, reason: string | null) {
+  const key = url.split('?')[0];
+  let known = unmappedBrowser.get(project);
+  if (!reason) {
+    known?.delete(key);
+    return;
+  }
+  if (!known) unmappedBrowser.set(project, (known = new Map()));
+  known.set(key, { url: key, reason, at: new Date().toISOString() });
+}
+
+/** Script du navigateur servi par l'application elle-même, hors dépendances. */
+export function ownBrowserScript(contract: Pick<Contract, 'baseUrl'>, url: string): boolean {
+  try {
+    return new URL(url).origin === new URL(contract.baseUrl).origin && !url.includes('/node_modules/');
+  } catch {
+    return false;
+  }
+}
+
 export async function mapCoverage(pool: pg.Pool, contract: Contract, scripts: (V8Script & { source?: string; sourceMap?: string })[]): Promise<StepCoverage> {
   const coverage: StepCoverage = {};
   /** Fichier dont la version retenue est celle du disque : un module rechargé (adresse ?v=N) l'emporte sur l'ancien. */
@@ -400,7 +434,8 @@ export async function mapCoverage(pool: pg.Pool, contract: Contract, scripts: (V
       if (map) {
         const mapped = executedLinesViaSourceMap(script.source!, script.functions, map, contract, source.side, script.url);
         for (const [relPath, entry] of mapped) await recordFile(relPath, source.side, entry.content, entry.lines, entry.functions, true);
-        if (mapped.size) continue;
+        // Le texte transpilé n'est jamais la couverture du fichier : sans rattachement, readServerLoaded en dit la raison.
+        continue;
       }
       const content = script.source ?? disk!;
       const { lines, functions } = executedLines(content, script.functions);
@@ -412,6 +447,10 @@ export async function mapCoverage(pool: pg.Pool, contract: Contract, scripts: (V
       for (const [relPath, entry] of mapped) {
         await recordFile(relPath, 'browser', entry.content, entry.lines, entry.functions);
       }
+      noteBrowserScript(contract.name, script.url, null);
+    } else if (contract.sources.some((d) => d.side === 'browser') && ownBrowserScript(contract, script.url)) {
+      const declared = script.source ? extractSourceMapUrl(script.source) : null;
+      noteBrowserScript(contract.name, script.url, declared ? `carte de sources illisible (${declared.startsWith('data:') ? 'en ligne' : declared}), lignes non rattachables` : unmappedBrowserReason);
     }
   }
   return coverage;

@@ -139,6 +139,18 @@
                         "name": {
                           "type": "string",
                           "minLength": 1
+                        },
+                        "frame": {
+                          "oneOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          ]
                         }
                       },
                       "additionalProperties": false
@@ -164,6 +176,18 @@
                         },
                         "value": {
                           "type": "string"
+                        },
+                        "frame": {
+                          "oneOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          ]
                         }
                       },
                       "additionalProperties": false
@@ -189,6 +213,18 @@
                         },
                         "option": {
                           "type": "string"
+                        },
+                        "frame": {
+                          "oneOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          ]
                         }
                       },
                       "additionalProperties": false
@@ -213,6 +249,18 @@
                         },
                         "label": {
                           "type": "string"
+                        },
+                        "frame": {
+                          "oneOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          ]
                         }
                       },
                       "additionalProperties": false

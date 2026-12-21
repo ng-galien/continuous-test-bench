@@ -100,6 +100,7 @@ export function replayText(reply: any, project: string, ms: number): string[] {
   if (reply.error) lines.push(`  ${reply.error}`);
   for (const d of run.deviations ?? []) lines.push(...zoneLines(d, '  '));
   if (run.displayCount) lines.push(`  ${run.displayCount} défaut${run.displayCount > 1 ? 's' : ''} d'affichage : ${(run.display ?? []).map((g: any) => `${g.rule} ${g.width} px × ${g.count}`).join(', ')}`);
+  if (reply.outcome !== 'clean' && typeof reply.run === 'number') lines.push(`  détail : ctb run ${reply.run}`);
   return lines;
 }
 

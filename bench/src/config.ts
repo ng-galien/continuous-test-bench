@@ -63,6 +63,8 @@ export const browserScreenWaitMs = () => c.browser.screenWaitMs;
 export const sessionCloseIdleMs = () => c.limits.sessionCloseIdleMs;
 export const maxAgentSessions = () => c.limits.maxAgentSessions;
 export const maxAgentReplays = () => c.limits.maxAgentReplays;
+/** Attente maximale d'une place par ctb replay, display-check et baseline ; 0 : refus immédiat. */
+export const placeWaitMs = () => c.limits.placeWaitMs;
 export const missionRequired = () => c.missions.required;
 export const otlpListen = () => c.otlp.listen;
 export const apiListen = () => c.api.listen;
