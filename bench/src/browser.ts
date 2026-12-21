@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import type { Browser, BrowserContext, CDPSession, Frame, Page, Request, Response, WebSocketRoute } from 'playwright';
-import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserScreenWaitMs, headlessSessions, type Contract } from './config.ts';
+import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserScreenWaitMs, headlessSessions, traceLateMs, type Contract } from './config.ts';
 import type { Measures, NetworkEntry, SettleTime } from './compare.ts';
 import type { V8Script } from './coverage.ts';
 import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspector.ts';
@@ -15,6 +15,7 @@ import {
   mapCoverage,
   mergeStepCoverage,
   resolveRemoteCoverage,
+  settleTrace,
   takeRemoteCoverage,
   trackTrace,
   waitForRemoteCoverage,
@@ -184,6 +185,8 @@ export class SentSpans {
   draw(method: string, url: string, holder: Pick<Holder, 'traceId' | 'spanId'>): string {
     const spanId = hex(8);
     if (!holder.traceId) return spanId;
+    // Une requête partie sous la trace d'un pas clos garde cette trace ouverte pour ses spans tardifs.
+    trackTrace(holder.traceId, traceLateMs());
     const key = `${method} ${url}`;
     const list = this.byRequest.get(key) ?? [];
     list.push({ traceId: holder.traceId, spanId, parentSpanId: holder.spanId });
@@ -889,7 +892,7 @@ export class Tab implements Runner {
 
   private async fetchSourceMap(scriptUrl: string, rawMapUrl: string): Promise<string | null> {
     if (rawMapUrl.startsWith('data:')) {
-      const match = /^data:[^;]*;base64,(.+)$/i.exec(rawMapUrl);
+      const match = /^data:[^,]*;base64,(.+)$/i.exec(rawMapUrl);
       if (!match) return null;
       try {
         return Buffer.from(match[1]!, 'base64').toString('utf8');
@@ -1232,6 +1235,7 @@ export class Tab implements Runner {
       }),
     ];
     await insertSpans(pool, spans);
+    settleTrace(traceId);
     const serverCoverageExpected = contract.coverage === undefined || Boolean(contract.coverage.server) || hasRemoteCoverageCollector();
     if (serverCoverageExpected && !Object.values(coverage).some((c) => c.side === 'server') && expectedServer) {
       warnings.push(

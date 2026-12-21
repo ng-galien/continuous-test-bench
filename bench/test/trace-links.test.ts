@@ -12,6 +12,7 @@ import { listMigrations } from '../src/db.ts';
 import { startOtlpReceiver, type SpanRow } from '../src/otlp.ts';
 import { retentionPlan } from '../src/perf.ts';
 import { acceptTrackedSpans, isTrackedTrace, trackTrace } from '../src/step-trace.ts';
+import { readRunTrace } from '../src/run-trace.ts';
 import { readStepTraces } from '../src/trace-read.ts';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-trace-links-'));
@@ -166,7 +167,7 @@ async function post(body: Buffer, contentType: string) {
   assert.equal(res.status, 200);
 }
 
-async function openCaptureWithStep(name: string, stepTrace: string): Promise<void> {
+async function openCaptureWithStep(name: string, stepTrace: string): Promise<number> {
   const project = (await q("insert into project (name, dir, registered_at) values ($1, '/srv/p', now()) returning id", [name])).id;
   await q("insert into ruleset (hash, kind, content) values ('r1', 'rules', '{}') on conflict do nothing");
   const product = (await q("insert into product (name, label, repository, projection) values ($1, $1, '/srv/' || $1, 'bench') returning id", [name])).id;
@@ -179,6 +180,10 @@ async function openCaptureWithStep(name: string, stepTrace: string): Promise<voi
      values ($1, 1, '{"click": "Recalculer"}', 'done', '{}', '{}', $2, now(), 5)`,
     [capture, stepTrace],
   );
+  const proposal = (await q("insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition, status, project_id, unit_id) values ($1, 'reference', $2, 'a', 'r', '{}', 'validated', $3, $4) returning id", [name, capture, project, unit])).id;
+  const validation = (await q("insert into validation (proposal_id, decision, validated_by, reason) values ($1, 'validated', 'b', 'ok') returning id", [proposal])).id;
+  const reference = (await q('insert into reference (journey_id, capture_id, proposal_id, validation_id, selection_capture_id, project_id) values ($1, $2, $3, $4, $2, $5) returning id', [journey, capture, proposal, validation, project])).id;
+  return (await q("insert into run (journey_id, reference_id, capture_id, trigger, project_id) values ($1, $2, $3, 'agent', $4) returning id", [journey, reference, capture, project])).id as number;
 }
 
 for (const [format, contentType, encode] of [
@@ -195,7 +200,7 @@ for (const [format, contentType, encode] of [
       childId: `${seed}5`.repeat(8),
     };
     const stranger = `${seed}6`.repeat(16);
-    await openCaptureWithStep(`trace-${format}`, a.stepTrace);
+    const runId = await openCaptureWithStep(`trace-${format}`, a.stepTrace);
     assert.equal(isTrackedTrace(a.traceId), false);
 
     await post(encode({ ...a, traceId: stranger, stepTrace: `${seed}7`.repeat(16) }), contentType);
@@ -229,6 +234,13 @@ for (const [format, contentType, encode] of [
     assert.equal(linked?.stepTraceId, a.stepTrace);
     assert.equal(linked?.traceId, a.traceId);
     assert.equal(linked?.events[0]?.attributes['exception.message'], 'relation "lab.budget" does not exist');
+
+    const runTrace = await readRunTrace(pool, runId);
+    const head = runTrace?.steps[0]?.after[0];
+    assert.equal(head?.spanId, a.spanId, 'la lecture du rejeu range le span lié dans la branche après la réponse');
+    assert.equal(head?.linked, true);
+    assert.equal(head?.error?.message, 'relation "lab.budget" does not exist');
+    assert.deepEqual(head?.children.map((c) => c.spanId), [a.childId]);
 
     const plan = await retentionPlan(pool, 0);
     assert.equal(plan.spans.purged, 0, 'les spans liés à la trace d\'un pas gardé ne sont pas purgés');

@@ -8,7 +8,7 @@ import { roleNames, type Mission } from '../src/missions.ts';
 
 const allTools = [
   'journeys', 'session_open', 'session_act', 'session_undo', 'session_observe', 'session_propose', 'session_close', 'hurl_check', 'hurl_apply', 'accept_runs', 'product_baseline', 'replay', 'rehearse',
-  'propose_replacement', 'change_response', 'deviation_read', 'run_read', 'project_status', 'proposal_read', 'proposal_withdraw', 'proposal_wait', 'coverage_read', 'coverage_lines', 'journey_search', 'journey_texts', 'display_rules', 'query',
+  'propose_replacement', 'change_response', 'deviation_read', 'run_read', 'run_trace', 'project_status', 'proposal_read', 'proposal_withdraw', 'proposal_wait', 'coverage_read', 'coverage_lines', 'journey_search', 'journey_texts', 'display_rules', 'query',
   'feedback', 'feedback_follow_up', 'report', 'perf',
   'tx_open', 'tx_status', 'tx_finish', 'tx_scope', 'tx_sync', 'tx_review', 'tx_commit', 'tx_rollback', 'tx_promote',
 ];

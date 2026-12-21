@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { traceRunDays } from './config.ts';
 import { all, one } from './db.ts';
 import { settleDurations, settleLine } from './settle-stats.ts';
 import { counterLines, exposition, gauge, gaugeLines, histogramDelta, histogramState, ingestMetric, poolCounts, type HistogramDelta, type HistogramState } from './perf-metrics.ts';
@@ -353,29 +354,38 @@ const keptImagesSql = `
    where d->'image'->>'id' is not null`;
 
 /**
- * Traces gardées : celles des pas des captures gardées et des ouvertures de session des comptes, et les traces qui s'y
- * rattachent par un lien, de proche en proche (traitement asynchrone lancé par un pas).
+ * Traces gardées : celles des pas des captures gardées, des ouvertures de session des comptes et, `runDays` jours durant,
+ * celles de tous les rejeux ; avec elles, les traces qui s'y rattachent par un lien, de proche en proche (traitement
+ * asynchrone lancé par un pas).
  */
-const keptTracesSql = `
+function keptTracesSql(runDays: number): string {
+  const days = Math.max(0, Math.floor(runDays));
+  const recentRuns = days
+    ? `union select s.trace_id from run r join capture_step s on s.capture_id = r.capture_id where r.started_at >= now() - interval '${days} days'`
+    : '';
+  return `
   select trace_id from (
     with recursive linked(trace_id) as (
       select s.trace_id from capture_step s join (${keptCapturesSql}) k on k.id = s.capture_id
       union select e.detail->>'traceId' from loop_event e where e.kind = 'account-session' and e.detail ? 'traceId'
+      ${recentRuns}
       union select l.trace_id from linked x join span l on l.link_trace_ids @> array[x.trace_id]
     )
     select trace_id from linked
   ) kept_traces`;
+}
 
 /** Délai de garde : une image ou une trace plus récente n'est jamais purgée, sa capture peut être en cours d'écriture. */
 export const retentionGraceMinutes = 60;
 
 export type RetentionPlan = {
   images: { kept: number; purged: number; purgedBytes: number };
-  spans: { kept: number; purged: number; purgedBytes: number; orphans: number };
+  /** keptByRunDays : spans que la règle seule purgerait, gardés parce que leur rejeu a moins de runDays jours. */
+  spans: { kept: number; purged: number; purgedBytes: number; orphans: number; runDays: number; keptByRunDays: number };
 };
 
 /** Passage à blanc : ce que la rétention garderait et purgerait, en lignes et en octets stockés. */
-export async function retentionPlan(pool: pg.Pool, graceMinutes = retentionGraceMinutes): Promise<RetentionPlan> {
+export async function retentionPlan(pool: pg.Pool, graceMinutes = retentionGraceMinutes, runDays = traceRunDays()): Promise<RetentionPlan> {
   const grace = `${graceMinutes} minutes`;
   const [images, spans] = await Promise.all([
     one<{ kept: number; purged: number; bytes: number }>(
@@ -387,27 +397,31 @@ export async function retentionPlan(pool: pg.Pool, graceMinutes = retentionGrace
          from display_image i`,
       [grace],
     ),
-    one<{ kept: number; purged: number; bytes: number; orphans: number }>(
+    one<{ kept: number; purged: number; bytes: number; orphans: number; by_days: number }>(
       pool,
-      `with kept as (select distinct trace_id from (${keptTracesSql}) t where trace_id is not null),
+      `with kept as (select distinct trace_id from (${keptTracesSql(runDays)}) t where trace_id is not null),
+            ruled as (select distinct trace_id from (${keptTracesSql(0)}) t where trace_id is not null),
             stepped as (select distinct trace_id from capture_step)
        select count(*) filter (where not purge)::int as kept, count(*) filter (where purge)::int as purged,
-              coalesce(sum(size) filter (where purge), 0)::float8 as bytes, count(*) filter (where purge and orphan)::int as orphans
-         from (select s.received_at < now() - $1::interval and k.trace_id is null as purge, c.trace_id is null as orphan, pg_column_size(s.*) as size
-                 from span s left join kept k on k.trace_id = s.trace_id left join stepped c on c.trace_id = s.trace_id) x`,
+              coalesce(sum(size) filter (where purge), 0)::float8 as bytes, count(*) filter (where purge and orphan)::int as orphans,
+              count(*) filter (where not purge and old and not ruled)::int as by_days
+         from (select s.received_at < now() - $1::interval as old, s.received_at < now() - $1::interval and k.trace_id is null as purge,
+                      r.trace_id is not null as ruled, c.trace_id is null as orphan, pg_column_size(s.*) as size
+                 from span s left join kept k on k.trace_id = s.trace_id left join ruled r on r.trace_id = s.trace_id
+                 left join stepped c on c.trace_id = s.trace_id) x`,
       [grace],
     ),
   ]);
   return {
     images: { kept: images!.kept, purged: images!.purged, purgedBytes: images!.bytes },
-    spans: { kept: spans!.kept, purged: spans!.purged, purgedBytes: spans!.bytes, orphans: spans!.orphans },
+    spans: { kept: spans!.kept, purged: spans!.purged, purgedBytes: spans!.bytes, orphans: spans!.orphans, runDays, keptByRunDays: spans!.by_days },
   };
 }
 
 /** Purge par lots courts, chacun dans sa propre transaction : aucun verrou long, la base sert pendant la purge. */
 export async function purgeRetention(
   pool: pg.Pool,
-  opts: { batch?: number; pauseMs?: number; graceMinutes?: number; maxBatches?: number; onBatch?: (what: 'images' | 'spans', n: number) => void } = {},
+  opts: { batch?: number; pauseMs?: number; graceMinutes?: number; runDays?: number; maxBatches?: number; onBatch?: (what: 'images' | 'spans', n: number) => void } = {},
 ): Promise<{ images: number; spans: number }> {
   const batch = opts.batch ?? 500;
   const grace = `${opts.graceMinutes ?? retentionGraceMinutes} minutes`;
@@ -423,7 +437,7 @@ export async function purgeRetention(
     ],
     [
       'spans',
-      `with kept as (${keptTracesSql})
+      `with kept as (${keptTracesSql(opts.runDays ?? traceRunDays())})
        delete from span where ctid = any(array(
          select s.ctid from span s where s.received_at < now() - $1::interval and not exists (select 1 from kept k where k.trace_id = s.trace_id)
           order by s.received_at limit $2))`,

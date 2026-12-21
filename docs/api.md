@@ -80,6 +80,7 @@ La lecture des missions exige aussi `missions:manage`. Une mission dit quel agen
 | `POST /projects/{project}/journeys/{name}/description` `{nature, intent?, steps?, by}` | change la description d'un parcours (`journeys:write`) |
 | `GET /runs?project=&journey=&state=&change=` | exécutions |
 | `GET /runs/{id}` | une exécution, ses écarts groupés, ses propositions |
+| `GET /runs/{id}/trace` | trace d'une exécution : par pas, arbre des spans (bench, navigateur, services), requête et réponse du pas sur leur span, branche après la réponse (spans tardifs ou liés), fichiers exécutés ; sans valeur de paramètre SQL |
 | `GET /deviations?run=`, `/deviations/{id}` | écarts ; détail avec pas de référence, pas observé et trace |
 | `GET /changes?project=`, `/changes/{id}` | changements de code ; détail avec la réponse du banc |
 | `GET /proposals?project=&journey=&state=`, `/proposals/{id}` | propositions et leur décision |

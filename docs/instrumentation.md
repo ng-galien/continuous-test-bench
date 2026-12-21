@@ -48,7 +48,8 @@ garde son code sans dépendance OpenTelemetry : le serveur du banc porte le SDK 
 | `http.request.method`, `url.path`, `http.response.status_code` | libellé et issue de la requête |
 | `db.system.name`, `db.operation.name`, `db.collection.name`, `db.query.text` | requête SQL ; `db.query.text` est le texte paramétré (`WHERE id = ?`), jamais les valeurs des paramètres |
 | `code.function.name`, `code.file.path`, `code.line.number` | relie un span au code source (gestionnaire, outil appelé) ; les anciens `code.function` et `code.namespace` restent lus |
-| événement `exception` (`exception.type`, `exception.message`, `exception.stacktrace`) et statut `ERROR` | erreur attachée au span où elle s'est produite (`span.recordException(err)` puis `span.setStatus({ code: ERROR })`) |
+| événement `exception` (`exception.type`, `exception.message`, `exception.stacktrace`) et statut `ERROR` | erreur attachée au span où elle s'est produite (`span.recordException(err)` puis `span.setStatus({ code: ERROR })`) ; le message du statut est gardé aussi |
+| attributs de ressource (`service.version`, hôte…) | gardés avec le span |
 
 Les valeurs des paramètres SQL, les en-têtes d'authentification, les jetons et les corps de requête ne vont pas dans les
 attributs.
@@ -63,6 +64,9 @@ attributs.
   est créée (`context.active()`) et se restaure à son exécution (`context.with(ctx, fn)`), ou passe par le message de la
   file (propagateur `inject` / `extract`). Une tâche qui s'exécute après la fin de la requête ouvre un span relié
   (lien ou enfant) au span de la requête ; elle s'exporte quand elle se termine.
+- Lien OTLP (`links` du span) : un span dont un lien vise la trace d'un pas est gardé même dans une trace neuve, et sa
+  trace devient suivie à son tour. `ctb run <rejeu> --trace` le range sous ce pas, dans la branche « après la réponse »,
+  avec ses enfants et son délai.
 
 ## Export vers le banc
 

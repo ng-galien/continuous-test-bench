@@ -120,21 +120,21 @@ export function onSourcesChanged(b: Project, paths: string[], detectedAt: Date, 
   b.queuedPaths.push(...paths);
   b.queuedAt ||= detectedAt;
   b.queuedOrigin = origin === 'startup' || b.queuedOrigin === 'startup' ? 'startup' : 'watch';
-  if (b.changeRunning || b.sessions.size > 0) return;
+  if (b.changeRunning || b.sessions.size > 0 || b.watchPause) return;
   b.changeChain = b.changeChain.then(() => drainChanges(b));
 }
 
 /** Relance les changements différés pendant une session d'enregistrement une fois la dernière session fermée. */
 export function resumePendingChanges(b: Project): void {
-  if (b.changeRunning || b.sessions.size > 0 || (!b.queuedPaths.length && !b.carriedPaths.length)) return;
+  if (b.changeRunning || b.sessions.size > 0 || b.watchPause || (!b.queuedPaths.length && !b.carriedPaths.length)) return;
   b.changeChain = b.changeChain.then(() => drainChanges(b));
 }
 
 async function drainChanges(b: Project): Promise<void> {
-  if (b.changeRunning || b.sessions.size > 0) return;
+  if (b.changeRunning || b.sessions.size > 0 || b.watchPause) return;
   b.changeRunning = true;
   try {
-    while ((b.queuedPaths.length || b.carriedPaths.length) && b.sessions.size === 0) {
+    while ((b.queuedPaths.length || b.carriedPaths.length) && b.sessions.size === 0 && !b.watchPause) {
       const carriedSet = new Set(b.carriedPaths);
       const paths = [...new Set([...b.carriedPaths, ...b.queuedPaths])];
       const detectedAt = b.queuedAt ?? new Date();

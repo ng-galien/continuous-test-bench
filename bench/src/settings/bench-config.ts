@@ -31,6 +31,7 @@ export type BenchConfig = {
   };
   jobs: { pollMs: number; concurrency: number };
   perf: { sampleMs: number };
+  traces: { runDays: number; lateMs: number };
   reports: { publicUrl: string };
 };
 
@@ -134,6 +135,8 @@ const keys: KeySpec[] = [
   { key: 'jobs.pollMs', env: 'CTB_JOB_POLL_MS', kind: 'ms50', def: 1000 },
   { key: 'jobs.concurrency', env: 'CTB_JOB_CONCURRENCY', kind: 'count', def: 2 },
   { key: 'perf.sampleMs', env: 'CTB_PERF_SAMPLE_MS', kind: 'ms0', def: 60000 },
+  { key: 'traces.runDays', env: 'CTB_TRACE_RUN_DAYS', kind: 'count0', def: 7 },
+  { key: 'traces.lateMs', env: 'CTB_TRACE_LATE_MS', kind: 'ms0', def: 30000 },
   { key: 'reports.publicUrl', env: 'CTB_PUBLIC_URL', kind: 'text', def: null },
 ];
 

@@ -17,6 +17,7 @@ import { coverageFormats, coverageSummarySchema, ctrfSchema, reportFormats, repo
 import type { Scope } from './auth.ts';
 import { jsonRpcContractSchema } from './jsonrpc.ts';
 import { listDeviations, listRuns, readDeviation, readRun } from './resources/runs.ts';
+import { readRunTrace } from '../run-trace.ts';
 import { productCommit, projectCommit, projectState } from './resources/states.ts';
 import { apiTxById, apiTxList, apiTxStatus } from './resources/transactions.ts';
 import { apiWsApply, apiWsExec, apiWsScope, apiWsSnapshot, apiWsSync, maxApplyBodyBytes } from './resources/workspace.ts';
@@ -244,6 +245,15 @@ export function routes(options: RouteOptions): Route<ApiDb>[] {
     {
       method: 'GET', path: '/runs/{id}', scope: 'bench:read', tag: 'runs', summary: 'Une exécution, ses écarts groupés et ses propositions.', response: s.RunDetail,
       handle: (ctx) => readRun(ctx.db, intParam('id', ctx.params.id)),
+    },
+    {
+      method: 'GET', path: '/runs/{id}/trace', scope: 'bench:read', tag: 'runs', summary: 'Trace d\'une exécution : arbre des spans par pas, branche après la réponse, fichiers exécutés.', response: s.RunTrace,
+      async handle(ctx) {
+        const runId = intParam('id', ctx.params.id);
+        const trace = await readRunTrace(ctx.db.pool, runId);
+        if (!trace) throw notFound(`Exécution inconnue : ${runId}.`);
+        return trace;
+      },
     },
     {
       method: 'GET', path: '/deviations', scope: 'bench:read', tag: 'runs', summary: 'Écarts ; ceux d\'une exécution dans l\'ordre, sinon les plus récents d\'abord.', response: s.Deviation, list: true,

@@ -52,8 +52,11 @@ import * as concurrency from '../src/concurrency.ts';
 import { fileView } from '../src/concurrency-file.ts';
 import * as manual from '../src/manual-replay.ts';
 import { runText } from '../src/run-reading.ts';
+import { runTraceText } from '../src/run-trace.ts';
 import { statusText } from '../src/project-status.ts';
-import { defectRows, lastBrowserRuns, summarizeDefects, summaryText } from '../src/display-summary.ts';
+import { pauseText } from '../src/watch-pause.ts';
+import { displayLines } from '../src/display-defects.ts';
+import { defectRows, lastBrowserRuns, runPeriod, summarizeDefects, summaryText } from '../src/display-summary.ts';
 import { observedLine } from '../src/observed-search.ts';
 import { readRestore, setRestore } from '../src/restore.ts';
 import * as relaunch from '../src/relaunch.ts';
@@ -914,6 +917,21 @@ async function concurrencyCommand() {
   if (result.diverges) console.log(`Fichier du produit ${result.file} : ${result.inFile ? JSON.stringify(result.inFile) : 'aucune déclaration'} ; pour qu'il porte celle de la base : ${result.fileLine}`);
 }
 
+/** Suspend, reprend ou lit les rejeux sur changement d'un projet. */
+async function watchCommand() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { minutes: { type: 'string' }, by: { type: 'string' }, json: { type: 'boolean' } } });
+  const [action, project] = positionals.length === 1 && !['pause', 'resume'].includes(positionals[0]) ? ['read', positionals[0]] : [positionals[0] ?? 'read', positionals[1]];
+  const minutes = values.minutes === undefined ? undefined : Number(values.minutes);
+  if (!['pause', 'resume', 'read'].includes(action) || positionals.length > 2 || (minutes !== undefined && !(minutes > 0)) || (minutes !== undefined && action !== 'pause')) {
+    throw new UsageError('Usage : ctb watch [pause | resume] [<projet>] [--minutes <n>] [--by "<nom>"] [--json]');
+  }
+  const r = await callTool('watch_pause', { action, ...(project ? { project } : {}), ...(minutes ? { minutes } : {}), ...(values.by ? { by: values.by } : {}) });
+  if (values.json) return print(r);
+  if (action === 'resume') console.log(r.resumed ? `${r.project} : rejeux sur changement repris${r.queued ? ` ; ${r.queued} fichier${r.queued > 1 ? 's' : ''} changé${r.queued > 1 ? 's' : ''} rejoué${r.queued > 1 ? 's' : ''} maintenant` : ''}` : `${r.project} : rejeux sur changement déjà actifs`);
+  else console.log(pauseText(r.project, r));
+  if (action === 'pause' && r.running) console.log(`${r.project} : un changement en cours de traitement finit ses rejeux`);
+}
+
 /** Lit ou pose la remise en état d'un parcours : ses derniers pas toujours joués. */
 async function restoreCommand() {
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' }, last: { type: 'string' }, by: { type: 'string' }, json: { type: 'boolean' } } });
@@ -1184,7 +1202,7 @@ async function proposal() {
     return;
   }
   if (!values.full) {
-    const view: any = await callTool('proposal_read', { proposal: id });
+    const view: any = await callTool('proposal_read', { proposal: id, ...(values.json ? { allElements: true } : {}) });
     if (values.json) return print(view);
     return printProposalView(view);
   }
@@ -1215,6 +1233,7 @@ async function proposal() {
       console.log(`     explication : ${d.explanation ?? '(aucune)'}`);
     }
   }
+  for (const line of displayLines(detail.display, detail.displayDefectCount)) console.log(line);
   console.log(`\nPas ${p.kind === 'reference' ? 'enregistrés' : 'observés, futurs pas de référence'} :`);
   for (const s of detail.steps) {
     if (s.status !== undefined) {
@@ -1278,6 +1297,7 @@ function printProposalView(v: any) {
     console.log(`Console sur les ${c.steps} pas : ${typeof c.console === 'string' ? c.console : c.console.map((x: any) => `pas ${x.step} : ${x.messages.join(' | ')}`).join(' ; ')}`);
   }
   if (v.deviationCount !== undefined) console.log(`Écarts : ${v.deviationCount}, ${v.allExplained ? 'tous expliqués' : 'pas tous expliqués'}`);
+  for (const line of displayLines(v.display, v.displayDefectCount, '--full')) console.log(line);
   if (v.siblings?.length) {
     console.log(`Remplacements mesurés sur la même version du code (${v.siblings[0].codeVersion === null ? 'initiale' : `changement ${v.siblings[0].codeVersion}`}) :`);
     for (const x of v.siblings) console.log(`  ${x.proposal}  ${x.journey}  ${x.status}  ${x.deviationCount} écarts  ${x.sameExplanations ? 'mêmes explications' : 'explications différentes'}`);
@@ -1516,7 +1536,8 @@ async function displayCheck() {
   const summarize = async (runs: number[] | null, journeys: string[] = []) => {
     const reader = connect('bench_reader', 1);
     try {
-      const s = summarizeDefects(await defectRows(reader, runs ?? (await lastBrowserRuns(reader, Number(p.id), journeys))));
+      const scope = runs ? await runPeriod(reader, runs) : await lastBrowserRuns(reader, Number(p.id), journeys);
+      const s = summarizeDefects(await defectRows(reader, scope.runs), scope);
       console.log(values.json ? JSON.stringify(s, null, 2) : summaryText(s).join('\n'));
     } finally {
       await reader.end();
@@ -1752,8 +1773,14 @@ async function hurlCheckCommand(values: { check?: string; project?: string; vars
 
 /** Détail d'une exécution : pas, échec et son arbre d'accessibilité, écarts par pas, défauts d'affichage par règle et largeur. */
 async function runCommand() {
-  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' }, all: { type: 'boolean' } } });
-  if (positionals.length !== 1 || !/^\d+$/.test(positionals[0])) throw new UsageError('Usage : ctb run <rejeu> [--json] [--all]');
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' }, all: { type: 'boolean' }, trace: { type: 'boolean' } } });
+  if (positionals.length !== 1 || !/^\d+$/.test(positionals[0])) throw new UsageError('Usage : ctb run <rejeu> [--json] [--all] [--trace]');
+  if (values.trace) {
+    const t = await callTool('run_trace', { run: Number(positionals[0]) });
+    if (values.json) return print(t);
+    for (const line of runTraceText(t)) console.log(line);
+    return;
+  }
   // Le JSON rend tous les éléments de chaque groupe d'affichage ; le texte en montre trois, tous avec --all.
   const r = await callTool('run_read', { run: Number(positionals[0]), ...(values.json || values.all ? { allElements: true } : {}) });
   if (values.json) return print(r);
@@ -1925,6 +1952,7 @@ ctb product add <fichier> | remove <nom>
 ctb journeys [--product <nom>] [--project <nom>] [--json]   parcours par unité : nominaux (action de l'utilisateur, pas lisibles), puis autres
 ctb restore <parcours[@compte]> [--project <nom>] [--last <n> --by "<nom>"]   lit ou pose la remise en état : les n derniers pas, toujours joués même après un échec ; --last 0 la retire
 ctb describe <parcours[@compte]> [--project <nom>] --nature nominal|other [--intent "Pour …, l'utilisateur …"] [--step "<n>=<libellé>"]… --by "<nom>"   change la description d'un parcours
+ctb watch [pause | resume] [<projet>] [--minutes <n>] [--by "<nom>"]   suspend les rejeux sur changement le temps d'un diagnostic (reprise automatique, 30 min par défaut, 240 au plus), les reprend, ou dit leur état
 ctb concurrency <parcours> [--project <nom>] [--exclusive | --group <nom> | --parallel] [--by "<nom>"]   lit ou pose la concurrence d'un parcours : exclusif, groupe d'état, parallèle
 ctb baseline <produit>
 ctb replay <parcours | parcours@compte> [--project <nom>] [--json]   rejoue le parcours contre sa référence active ; code 0 si propre ; au plafond, attend sa place (CTB_PLACE_WAIT_MS)
@@ -1964,7 +1992,7 @@ Un parcours se nomme sans son @compte quand un seul parcours porte ce nom ; sino
 export const commandNames = [
   'accept', 'api', 'app', 'baseline', 'commit', 'concurrency', 'config', 'coverage', 'describe', 'display-check', 'display-rules', 'doctor', 'down', 'feedback-withdraw', 'feedbacks',
   'follow-up', 'hurl', 'journeys', 'mcp', 'mission', 'perf', 'product', 'project', 'proposal', 'proposals', 'query', 'query-compare', 'reject', 'replay', 'report', 'restart-bench', 'restore', 'retire', 'run', 'screen',
-  'search', 'sql', 'state', 'status', 'texts', 'up', 'validate', 'version', 'withdraw', 'ws',
+  'search', 'sql', 'state', 'status', 'texts', 'up', 'validate', 'version', 'watch', 'withdraw', 'ws',
 ] as const;
 
 /** Refus d'une commande inconnue : son nom et les commandes proches. */
@@ -2014,6 +2042,7 @@ if (import.meta.main) {
     else if (command === 'describe') await describeCommand();
     else if (command === 'concurrency') await concurrencyCommand();
     else if (command === 'restore') await restoreCommand();
+    else if (command === 'watch') await watchCommand();
     else if (command === 'baseline') await baselineCommand();
     else if (command === 'replay') await replayCommand();
     else if (command === 'commit') await commitCommand();

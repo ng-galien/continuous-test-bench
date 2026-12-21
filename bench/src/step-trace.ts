@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type pg from 'pg';
-import { fileOf, type Contract } from './config.ts';
+import { fileOf, traceLateMs, type Contract } from './config.ts';
 import { executedLines, type ExecutedFunction, type FileCoverage, type StepCoverage, type V8Script } from './coverage.ts';
 import { functionIndex, hashOf, innermostFunction, listSources, sourceDirOf, urlToSource } from './sources.ts';
 import { executedLinesViaSourceMap, extractSourceMapUrl, serverSourceMap } from './sourcemap.ts';
@@ -16,14 +16,25 @@ const TRACE_TTL_MS = 10 * 60 * 1000;
 const COLLECTOR_TTL_MS = 5 * 60 * 1000;
 const trackedTraces = new Map<string, number>();
 
-/** Enregistre un identifiant de trace ouvert par le banc : le récepteur OTLP ne garde que ces traces. */
-export function trackTrace(traceId: string): string {
+/**
+ * Enregistre un identifiant de trace ouvert par le banc : le récepteur OTLP ne garde que ces traces. La trace reste
+ * suivie `ttlMs` au moins ; une trace déjà suivie plus longtemps le reste.
+ */
+export function trackTrace(traceId: string, ttlMs = TRACE_TTL_MS): string {
   const now = Date.now();
-  trackedTraces.set(traceId, now + TRACE_TTL_MS);
+  trackedTraces.set(traceId, Math.max(trackedTraces.get(traceId) ?? 0, now + ttlMs));
   if (trackedTraces.size > 512) {
     for (const [id, exp] of trackedTraces) if (exp <= now) trackedTraces.delete(id);
   }
   return traceId;
+}
+
+/**
+ * Fin d'un pas : sa trace reste suivie `lateMs` (traces.lateMs, 30 s par défaut) pour les spans tardifs, puis le
+ * récepteur la refuse. Rien n'attend ces spans : ni le pas suivant ni la clôture du rejeu.
+ */
+export function settleTrace(traceId: string, lateMs = traceLateMs()): void {
+  trackedTraces.set(traceId, Date.now() + lateMs);
 }
 
 /** Vrai si cet identifiant de trace a été ouvert récemment par un pas ou une connexion du banc. */
@@ -39,12 +50,12 @@ export function isTrackedTrace(traceId: string): boolean {
 
 /**
  * Spans d'un envoi OTLP gardés par le récepteur : ceux d'une trace suivie, et ceux dont un lien vise une trace suivie
- * (traitement asynchrone lancé par un pas). La trace d'un span lié devient suivie pour la même durée : ses autres spans,
- * dans ce même envoi ou plus tard, sont gardés aussi.
+ * (traitement asynchrone lancé par un pas). La trace d'un span lié devient suivie traces.lateMs : ses autres spans,
+ * dans ce même envoi ou dans ce délai, sont gardés aussi.
  */
 export function acceptTrackedSpans<T extends { trace_id: string; links?: { traceId: string }[] }>(rows: T[]): T[] {
   for (const row of rows) {
-    if (!isTrackedTrace(row.trace_id) && (row.links ?? []).some((l) => isTrackedTrace(l.traceId))) trackTrace(row.trace_id);
+    if (!isTrackedTrace(row.trace_id) && (row.links ?? []).some((l) => isTrackedTrace(l.traceId))) trackTrace(row.trace_id, traceLateMs());
   }
   return rows.filter((row) => isTrackedTrace(row.trace_id));
 }

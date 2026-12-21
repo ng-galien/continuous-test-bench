@@ -59,6 +59,8 @@ export interface Project {
   queuedAt: Date | undefined;
   queuedOrigin: 'watch' | 'startup';
   changeRunning: boolean;
+  /** Rejeux sur changement suspendus (ctb watch pause) jusqu'à until. */
+  watchPause?: import('./watch-pause.ts').WatchPause;
   carriedPaths: string[];
   carriedChanges: number[];
   blobContent: Map<string, string>;

@@ -69,6 +69,7 @@ function planText(plan: Awaited<ReturnType<typeof retentionPlan>>) {
   return [
     `images d'affichage : ${plan.images.kept} gardées, ${plan.images.purged} purgées (${mb(plan.images.purgedBytes)})`,
     `traces (spans)     : ${plan.spans.kept} gardées, ${plan.spans.purged} purgées (${mb(plan.spans.purgedBytes)}), dont ${plan.spans.orphans} sans pas enregistré`,
+    `                     traces de tous les rejeux gardées ${plan.spans.runDays} jours (traces.runDays) : ${plan.spans.keptByRunDays} spans gardés à ce seul titre`,
   ].join('\n');
 }
 

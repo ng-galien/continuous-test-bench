@@ -45,6 +45,13 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "state": {
+          "description": "process : l'état de l'application vit dans son processus ; un rejeu coupé sans remise en état complète la fait relancer à la relance du banc",
+          "type": "string",
+          "enum": [
+            "process"
+          ]
         }
       },
       "required": [

@@ -73,6 +73,10 @@ export const apiAdminUser = () => c.api.database.adminUser;
 export const jobPollMs = () => c.jobs.pollMs;
 export const jobConcurrency = () => c.jobs.concurrency;
 export const perfSampleMs = () => c.perf.sampleMs;
+/** Jours pendant lesquels les traces de tous les rejeux sont gardées. */
+export const traceRunDays = () => c.traces.runDays;
+/** Attente des spans tardifs d'une trace après la fin de son pas. */
+export const traceLateMs = () => c.traces.lateMs;
 export const reportPublicUrl = () => c.reports.publicUrl;
 
 export type SourceDir = {

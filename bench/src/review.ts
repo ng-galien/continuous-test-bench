@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { mask, bodyEntries, variablesIn, type Measures, type Variables } from './compare.ts';
+import { captureDisplay } from './display-defects.ts';
 import { accountLogin, type AccountLogin } from './account-view.ts';
 import { loadProject, type Rules } from './config.ts';
 import { all, one } from './db.ts';
@@ -232,7 +233,7 @@ export function proposalLogin(dir: string | null | undefined, account: string | 
   }
 }
 
-export async function proposalDetail(pool: pg.Pool, rules: Rules, id: number) {
+export async function proposalDetail(pool: pg.Pool, rules: Rules, id: number, allElements = true) {
   const proposal = await one<any>(pool, 'select p.*, x.name as project, x.dir as project_dir from proposal p left join project x on x.id = p.project_id where p.id = $1', [id]);
   if (!proposal) throw new BenchError(`Proposition inconnue : ${id}.`);
   const account: string | null = proposal.definition?.account ?? null;
@@ -298,6 +299,7 @@ export async function proposalDetail(pool: pg.Pool, rules: Rules, id: number) {
     },
     variables,
     deviations,
+    ...(await captureDisplay(pool, proposal.capture_id, allElements)),
     steps,
     validation,
   };

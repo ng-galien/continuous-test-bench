@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { pauseState, pauseText, type PauseState, type WatchPause } from './watch-pause.ts';
 import type { Contract } from './config.ts';
 import { all } from './db.ts';
 import { describeAction } from './driver.ts';
@@ -102,6 +103,8 @@ export type ProjectStatus = {
   measuredElsewhere: string[];
   /** Rejeux coupés après au moins un pas, sans remise en état complète, depuis le démarrage de l'application en service. */
   interrupted?: { run: number; journey: string; error: string }[];
+  /** Rejeux sur changement suspendus (ctb watch pause). */
+  watch?: PauseState;
   /** Causes communes à plusieurs parcours ; `alike` : autres causes communes aux mêmes parcours. */
   shared: { cause: string; journeys: string[]; alike: number }[];
 };
@@ -186,7 +189,10 @@ export async function interruptedRuns(pool: pg.Pool, projectId: number, appPid: 
   );
 }
 
-export async function projectStatus(pool: pg.Pool, project: { id: number; name: string; contract: Contract }, appPid: number | null = null): Promise<ProjectStatus> {
+export async function projectStatus(
+  pool: pg.Pool,
+  project: { id: number; name: string; contract: Contract; watchPause?: WatchPause; queuedPaths?: string[]; carriedPaths?: string[] },
+  appPid: number | null = null): Promise<ProjectStatus> {
   const last = await all<LastRun>(
     pool,
     `select j.name as journey, r.id as run, r.outcome, r.error, r.state, r.trigger, r.requested_by as "requestedBy", r.finished_at as "finishedAt",
@@ -220,7 +226,8 @@ export async function projectStatus(pool: pg.Pool, project: { id: number; name: 
     : [];
   const status = buildStatus(project.name, last, deviations, failedSteps, await codeStates(project.contract).catch(() => ({ head: null, working: null })), display);
   const interrupted = await interruptedRuns(pool, project.id, appPid);
-  return interrupted.length ? { ...status, interrupted } : status;
+  const watch = pauseState(project);
+  return { ...status, ...(interrupted.length ? { interrupted } : {}), ...(watch.paused ? { watch } : {}) };
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
@@ -232,6 +239,7 @@ export function statusText(s: ProjectStatus): string[] {
     `${s.project} · ${plural(c.active, 'parcours actif', 'parcours actifs')} : ${c.clean} propre${c.clean > 1 ? 's' : ''}, ${c.deviations} en écart, ${c.failed} en échec, ${c.error} en erreur, ${c.never} jamais rejoué${c.never > 1 ? 's' : ''}` +
       (s.uncommitted ? ` ; ${s.uncommitted} non propre${s.uncommitted > 1 ? 's' : ''} sur l'arbre non commité` : ''),
   ];
+  if (s.watch?.paused) lines.push(pauseText(s.project, s.watch));
   if (s.failing.length) lines.push('', 'Non propres (dernier rejeu contre la référence active) :');
   const label: Record<string, string> = { deviations: 'écart', failed: 'échec', error: 'erreur' };
   for (const f of s.failing) {

@@ -96,7 +96,7 @@ test("une image d'affichage identique n'est stockée qu'une fois ; les nouvelles
   assert.equal(n, 3);
 });
 
-test('rétention : garde références actives, dernier rejeu, propositions en attente et captures ouvertes ; purge le reste par lots', async () => {
+test('rétention : garde références actives, dernier rejeu, propositions en attente, captures ouvertes et traces des rejeux de moins de 7 jours ; purge le reste par lots', async () => {
   await pool.query('delete from display_image');
   const j = await journey('retention');
   const oldRef = await capture(j, 'retention', 'session');
@@ -122,7 +122,15 @@ test('rétention : garde références actives, dernier rejeu, propositions en at
   await span('t-orphan', '2 hours');
   await span('t-fresh', '1 minute');
 
+  // Traces de tous les rejeux gardées traces.runDays jours : la trace de l'ancien rejeu reste ; les images ne sont pas concernées.
+  const week = await retentionPlan(pool, undefined, 7);
+  assert.deepEqual({ kept: week.images.kept, purged: week.images.purged }, { kept: 4, purged: 1 });
+  assert.deepEqual({ purged: week.spans.purged, runDays: week.spans.runDays, keptByRunDays: week.spans.keptByRunDays }, { purged: 2, runDays: 7, keptByRunDays: 1 });
+  assert.equal((await retentionPlan(pool, undefined, 0)).spans.purged, 3);
+  await pool.query("update run set started_at = now() - interval '8 days' where capture_id = $1", [oldRun]);
+
   const plan = await retentionPlan(pool);
+  assert.equal(plan.spans.keptByRunDays, 0);
   assert.deepEqual({ kept: plan.images.kept, purged: plan.images.purged }, { kept: 4, purged: 1 });
   assert.deepEqual({ purged: plan.spans.purged, orphans: plan.spans.orphans }, { purged: 3, orphans: 1 });
 

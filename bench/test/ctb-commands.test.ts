@@ -33,3 +33,11 @@ test('restart-bench nomme ce qu il attend et dit, après la relance, l état lai
   assert.match(interruptedLine({ ...run, restored: [{ outcome: 'failed' }] }, false), /reprise : ctb app restart token-hub$/);
   assert.match(interruptedLine({ ...run, restored: null }, true), /application relancée avec le banc$/);
 });
+
+test('une application gardée en marche dont l état vit dans le processus est relancée après un rejeu coupé sans remise en état', async () => {
+  const { runningApps } = await import('../bin/ctb.ts');
+  const app = (name: string, state?: 'process') => ({ name, start: { cwd: '.', command: ['node'], env: {}, ...(state ? { state } : {}) } }) as any;
+  const kept = [app('token-hub', 'process'), app('maket'), app('autre', 'process')];
+  const cut = [{ project: 'token-hub', dirty: true }, { project: 'maket', dirty: true }, { project: 'autre', dirty: false }];
+  assert.deepEqual(runningApps(kept, cut).map((c) => c.name), ['token-hub']);
+});

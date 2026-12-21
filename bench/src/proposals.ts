@@ -1,5 +1,6 @@
 import { diffArrays } from 'diff';
 import { bodyEntries, compareStep, deviationKey, mask, variablesIn, type Measures, type Variables } from './compare.ts';
+import { captureDisplay } from './display-defects.ts';
 import type { Rules } from './config.ts';
 import { zoneGroups } from './response.ts';
 import { all, one } from './db.ts';
@@ -414,7 +415,7 @@ export function stepChanges(previous: Measures | undefined, current: Measures) {
 }
 
 /** Vue courte d'une proposition pour le validateur ; `detail` rend la vue complète (proposalDetail). */
-export async function proposalView(b: Project, id: number) {
+export async function proposalView(b: Project, id: number, allElements = false) {
   const proposal = await one<any>(b.pool, 'select p.*, x.name as project from proposal p left join project x on x.id = p.project_id where p.id = $1', [id]);
   if (!proposal) throw new BenchError(`Proposition inconnue : ${id}.`);
   const capture = await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [proposal.capture_id]);
@@ -514,6 +515,7 @@ export async function proposalView(b: Project, id: number) {
     proposal: { id: proposal.id, project: proposal.project, journey: proposal.journey_name, ...(proposal.definition?.account ? { account: proposal.definition.account, login: accountLogin(b.contract, proposal.definition.account) } : {}), kind: proposal.kind, status: proposal.status, run: proposal.run_id, proposedBy: proposal.proposed_by, reason: proposal.reason, createdAt: proposal.created_at, ...(proposal.kind === 'reference' ? { description: proposalDescription(proposal) } : {}) },
     ...(proposal.run_id ? { deviationCount: deviationIds.length, allExplained: explainedCount === deviationIds.length } : {}),
     checks,
+    ...(await captureDisplay(b.pool, proposal.capture_id, allElements)),
     comparedTo: base,
     ...(versions.mixed ? { codeVersions: versions.groups, codeVersionsNote: versions.note } : { codeVersion: versions.steps[0]?.codeVersion ?? null }),
     ...(proposal.run_id ? await (async () => { const sib = await siblings(b, proposal); return sib.length ? { siblings: sib } : {}; })() : {}),

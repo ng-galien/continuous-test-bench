@@ -107,6 +107,7 @@ dist/src/cross-project.js
 dist/src/daemon.js
 dist/src/db.js
 dist/src/designation.js
+dist/src/display-defects.js
 dist/src/display-summary.js
 dist/src/display/balance.js
 dist/src/display/config.js
@@ -175,6 +176,7 @@ dist/src/restore.js
 dist/src/review.js
 dist/src/roles.js
 dist/src/run-reading.js
+dist/src/run-trace.js
 dist/src/screen.js
 dist/src/selection.js
 dist/src/sessions.js
@@ -197,6 +199,7 @@ dist/src/states.js
 dist/src/step-trace.js
 dist/src/thread.js
 dist/src/trace-read.js
+dist/src/watch-pause.js
 dist/src/workspace-ignore.js
 dist/src/workspace-proxy.js
 dist/src/workspace-shell.js

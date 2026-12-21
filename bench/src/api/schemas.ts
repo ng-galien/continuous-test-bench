@@ -216,6 +216,58 @@ export const DeviationDetail = named('deviation-detail', 'Écart avec le pas de 
   trace: z.array(z.record(z.string(), z.unknown())),
 }));
 
+const TraceError = named('trace-error', 'Erreur d\'un span : message, et type pour une exception.', z.object({ message: z.string(), type: z.string().optional() }));
+
+const TraceNode: z.ZodType<unknown> = named('trace-node', 'Span d\'une trace de rejeu et ses enfants.', z.object({
+  traceId: z.string(),
+  spanId: z.string(),
+  service: z.string(),
+  source: z.enum(['bench', 'browser', 'server']),
+  name: z.string(),
+  kind: z.number().int().nullable(),
+  offsetMs: z.number(),
+  durationMs: z.number(),
+  status: z.enum(['ok', 'error', 'unset']),
+  error: TraceError.optional(),
+  exceptions: z.array(TraceError),
+  attributes: z.record(z.string(), z.unknown()),
+  http: z
+    .object({
+      request: z.object({ method: z.string(), path: z.string() }),
+      response: z.object({ status: z.number().int(), headers: z.record(z.string(), z.string()).optional(), body: z.unknown().optional(), failure: z.string().optional(), durationMs: z.number().optional() }),
+    })
+    .optional(),
+  afterMs: z.number().optional(),
+  linked: z.literal(true).optional(),
+  get children() {
+    return z.array(TraceNode);
+  },
+}));
+
+export const RunTrace = named('run-trace', 'Trace d\'une exécution : par pas, arbre des spans de toutes les sources et de tous les services, branche après la réponse, fichiers exécutés.', z.object({
+  run: id,
+  journey: z.string(),
+  project: z.string().nullable(),
+  spans: z.number().int(),
+  services: z.array(z.string()),
+  errors: z.number().int(),
+  steps: z.array(z.object({
+    step: z.number().int(),
+    action: z.string(),
+    outcome: z.enum(['done', 'failed']),
+    error: z.string().optional(),
+    durationMs: z.number().int(),
+    traceId: z.string().nullable(),
+    services: z.array(z.string()),
+    spans: z.number().int(),
+    omittedSpans: z.number().int().optional(),
+    tree: z.array(TraceNode),
+    after: z.array(TraceNode),
+    network: z.array(z.record(z.string(), z.unknown())),
+    files: z.array(z.object({ path: z.string(), version: z.string(), side: z.enum(['server', 'browser']), lines: z.array(z.number().int()), ranges: z.string() })),
+  })),
+}));
+
 const ChangeFields = {
   id,
   project: z.string().nullable(),
@@ -674,7 +726,7 @@ export function schemaNames(): string[] {
 
 export function registeredSchemas(): z.ZodType[] {
   return [
-    ErrorBody, JourneyRef, Health, Product, Project, WalkthroughStep, Journey, DescriptionRequest, Reference, JourneyDetail, Run, RunDetail, Deviation, DeviationDetail, Change, ChangeDetail, Proposal,
+    ErrorBody, JourneyRef, Health, Product, Project, WalkthroughStep, Journey, DescriptionRequest, Reference, JourneyDetail, Run, RunDetail, RunTrace, TraceNode, TraceError, Deviation, DeviationDetail, Change, ChangeDetail, Proposal,
     ProposalDetail, Event, Baseline, BaselineDetail, Coverage, Report, Job, ReplayRequest, BaselineRequest, Mission, MissionDetail, LaunchKit, MissionRequest, StopRequest,
     SourceList, SourceRead, SourceDiff, WorkspaceTransaction, WorkspaceTransactionStatus, WorkspaceTransactionList,
     WorkspaceSnapshot, WorkspaceApplyRequest, WorkspaceApplyResult, WorkspaceExecRequest, WorkspaceExecResult,

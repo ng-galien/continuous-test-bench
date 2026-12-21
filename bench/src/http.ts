@@ -13,6 +13,7 @@ import {
   mapCoverage,
   mergeStepCoverage,
   resolveRemoteCoverage,
+  settleTrace,
   takeRemoteCoverage,
   trackTrace,
   waitForRemoteCoverage,
@@ -343,6 +344,7 @@ export class HttpClient implements Runner {
         attributes: { 'http.request.method': r.method, 'url.path': r.path, 'http.response.status_code': status },
       },
     ]);
+    settleTrace(traceId);
     const serverCoverageExpected = contract.coverage === undefined || Boolean(contract.coverage.server) || hasRemoteCoverageCollector();
     // Une route du banc (/__ctb/…) n'est pas du code du produit : sans couverture serveur, rien ne manque.
     if (!failure && !internal && serverCoverageExpected && !Object.values(coverage).some((c) => c.side === 'server')) {

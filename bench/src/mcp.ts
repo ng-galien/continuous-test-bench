@@ -20,7 +20,9 @@ import { coverage, coverageDigest, deviationDetail, listJourneys, query } from '
 import { natures } from './journey-description.ts';
 import { coverageLines } from './coverage-lines.ts';
 import { runReading } from './run-reading.ts';
+import { readRunTrace } from './run-trace.ts';
 import { projectStatus } from './project-status.ts';
+import { pauseMaxMinutes, pauseState, pauseWatch, resumeWatch } from './watch-pause.ts';
 import { hurlCheck } from './hurl-check.ts';
 import { journeyTexts, searchJourneys } from './journey-search.ts';
 import { searchObserved } from './observed-search.ts';
@@ -564,6 +566,24 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
   );
 
   register(
+    'run_trace',
+    {
+      title: 'Lire la trace d\'un rejeu',
+      description:
+        'Trace d\'une exécution, pas par pas : arbre des spans de toutes les sources et de tous les services (service, nom, décalage, durée, erreur avec le message de son exception), ' +
+        'requête et réponse du pas rattachées à leur span, branche « après la réponse » (span tardif ou lié), fichiers exécutés avec version et lignes. ' +
+        'Les valeurs des paramètres SQL ne sont jamais rendues. Arguments : run.',
+      inputSchema: { run: z.number().int() },
+    },
+    guarded(async (a: any) => {
+      const p = await bench.owner('run', a.run, a.project);
+      const trace = await readRunTrace(p.pool, a.run);
+      if (!trace) throw new BenchError(`Exécution inconnue : ${a.run}.`);
+      return trace;
+    }),
+  );
+
+  register(
     'project_status',
     {
       title: 'Bilan du projet',
@@ -580,6 +600,29 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
   );
 
   register(
+    'watch_pause',
+    {
+      title: 'Suspendre les rejeux sur changement',
+      description:
+        'Suspend, reprend ou lit les rejeux déclenchés par un changement de fichier du projet, le temps d\'un diagnostic. Les fichiers changés pendant la pause ' +
+        `s'accumulent et partent ensemble à la reprise ; la reprise est automatique au bout de minutes (30 par défaut, ${pauseMaxMinutes} au plus). ` +
+        'Les rejeux demandés (ctb run, replay) restent permis. Arguments : project, action (pause, resume, read), minutes, by.',
+      inputSchema: {
+        project: z.string().optional(),
+        action: z.enum(['pause', 'resume', 'read']).optional(),
+        minutes: z.number().positive().optional(),
+        by: z.string().optional(),
+      },
+    },
+    guarded(async (a: any) => {
+      const p = bench.pick(a.project);
+      const state =
+        a.action === 'pause' ? await pauseWatch(p, a.minutes, a.by ?? null) : a.action === 'resume' ? await resumeWatch(p) : pauseState(p);
+      return { project: p.name, running: p.changeRunning, ...state };
+    }),
+  );
+
+  register(
     'proposal_read',
     {
       title: 'Lire une proposition',
@@ -592,13 +635,14 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         proposal: z.number().int(),
         waitMs: z.number().int().optional().describe('Attente maximale de la décision'),
         detail: z.boolean().optional().describe('true : chaque pas en entier'),
+        allElements: z.boolean().optional().describe('true : tous les éléments de chaque groupe de défauts d\'affichage (detail les donne tous)'),
       },
     },
     guarded(async (a: any, signal) => {
       const p = await bench.owner('proposal', a.proposal, a.project);
       if (a.waitMs && !a.detail) return review.decisionOf(p.pool, a.proposal, a.waitMs, review.maxWaitMs, signal);
       const wait = a.waitMs ? await review.awaitDecision(p.pool, a.proposal, a.waitMs, review.maxWaitMs, signal) : undefined;
-      return { ...(wait ? { wait } : {}), ...(a.detail ? await review.proposalDetail(p.pool, p.rules, a.proposal) : await proposals.proposalView(p, a.proposal)) };
+      return { ...(wait ? { wait } : {}), ...(a.detail ? await review.proposalDetail(p.pool, p.rules, a.proposal) : await proposals.proposalView(p, a.proposal, Boolean(a.allElements))) };
     }),
   );
 
