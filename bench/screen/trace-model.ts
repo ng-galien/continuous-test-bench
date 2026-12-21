@@ -1,0 +1,156 @@
+/* Modèle de la vue Trace : nature de chaque span, lignes visibles de l'arbre du rejeu (pas → requête → service → SQL,
+ branche après la réponse), place sur la chronologie du pas, texte SQL mis en forme. Fonctions pures, sans page. */
+
+import type { TraceNode } from '../src/run-trace.ts';
+import type { ShownStep, ShownTrace } from '../src/trace-view.ts';
+
+export type Nature = 'bench' | 'browser' | 'server' | 'sql';
+export const NATURE_LABEL: Record<Nature, string> = { bench: 'banc', browser: 'navigateur', server: 'serveur', sql: 'SQL' };
+
+/** Texte SQL paramétré d'un span, espaces réduits ; undefined hors SQL. Les valeurs des paramètres ne sont jamais lues. */
+export function statementOf(node: Pick<TraceNode, 'attributes'>): string | undefined {
+  const text = node.attributes['db.query.text'] ?? node.attributes['db.statement'];
+  return typeof text === 'string' && text.trim() ? text.replace(/\s+/g, ' ').trim() : undefined;
+}
+
+export function natureOf(node: Pick<TraceNode, 'attributes' | 'source'>): Nature {
+  if (statementOf(node)) return 'sql';
+  if (node.source === 'browser') return 'browser';
+  if (node.source === 'bench') return 'bench';
+  return 'server';
+}
+
+/** Statut HTTP lu sur le span : l'échange rattaché d'abord, sinon l'attribut. */
+export function httpStatusOf(node: Pick<TraceNode, 'attributes' | 'http'>): number | null {
+  const s = node.http?.response.status ?? node.attributes['http.response.status_code'];
+  return typeof s === 'number' && s > 0 ? s : null;
+}
+
+/** Un nœud en erreur : statut d'erreur, exception, ou statut HTTP 5xx. */
+export const nodeFailed = (n: TraceNode) => n.status === 'error' || n.exceptions.length > 0 || (httpStatusOf(n) ?? 0) >= 500 || Boolean(n.http?.response.failure);
+
+export type TraceRow =
+  | { t: 'step'; key: string; step: ShownStep; depth: 0; open: boolean; expandable: boolean; parent: -1 }
+  | { t: 'node'; key: string; step: ShownStep; node: TraceNode; depth: number; open: boolean; expandable: boolean; parent: number; after: boolean }
+  | { t: 'after'; key: string; step: ShownStep; depth: 1; open: boolean; expandable: true; parent: number }
+  | { t: 'net'; key: string; step: ShownStep; method: string; path: string; status: number; failure?: string; durationMs: number; depth: 1; open: false; expandable: false; parent: number };
+
+export const stepKey = (s: ShownStep) => `pas:${s.step}`;
+export const nodeKey = (n: Pick<TraceNode, 'traceId' | 'spanId'>) => `${n.traceId}/${n.spanId}`;
+const afterKey = (s: ShownStep) => `apres:${s.step}`;
+
+/** Clés fermées par défaut : rien, sauf au-delà de `big` lignes, où seuls les pas en échec restent ouverts. */
+export function defaultClosed(trace: ShownTrace, big = 2000): Set<string> {
+  const total = trace.steps.reduce((n, s) => n + s.spans + s.network.length + 2, 0);
+  return total > big ? new Set(trace.steps.filter((s) => s.outcome !== 'failed').map(stepKey)) : new Set();
+}
+
+/** Lignes visibles de l'arbre du rejeu ; une clé fermée cache les enfants de sa ligne. */
+export function traceRows(trace: ShownTrace, closed: Set<string>): TraceRow[] {
+  const rows: TraceRow[] = [];
+  const walk = (step: ShownStep, n: TraceNode, depth: number, parent: number, after: boolean) => {
+    const key = nodeKey(n);
+    const open = !closed.has(key);
+    const at = rows.push({ t: 'node', key, step, node: n, depth, open, expandable: n.children.length > 0, parent, after }) - 1;
+    if (open) for (const c of n.children) walk(step, c, depth + 1, at, after);
+  };
+  for (const step of trace.steps) {
+    const open = !closed.has(stepKey(step));
+    const at = rows.push({ t: 'step', key: stepKey(step), step, depth: 0, open, expandable: step.tree.length + step.after.length + step.network.length > 0, parent: -1 }) - 1;
+    if (!open) continue;
+    for (const n of step.tree) walk(step, n, 1, at, false);
+    for (const x of step.network) rows.push({ t: 'net', key: `net:${step.step}:${x.method} ${x.path}`, step, method: x.method, path: x.path, status: x.status, ...(x.failure ? { failure: x.failure } : {}), durationMs: x.durationMs ?? 0, depth: 1, open: false, expandable: false, parent: at });
+    if (step.after.length) {
+      const aOpen = !closed.has(afterKey(step));
+      const a = rows.push({ t: 'after', key: afterKey(step), step, depth: 1, open: aOpen, expandable: true, parent: at }) - 1;
+      if (aOpen) for (const n of step.after) walk(step, n, 2, a, true);
+    }
+  }
+  return rows;
+}
+
+/** Fin de chronologie d'un pas : sa durée, ou la fin du dernier span s'il finit plus tard (branche après la réponse). */
+export function stepRange(step: ShownStep): number {
+  let end = step.durationMs;
+  const visit = (n: TraceNode) => {
+    end = Math.max(end, n.offsetMs + n.durationMs);
+    n.children.forEach(visit);
+  };
+  step.tree.forEach(visit);
+  step.after.forEach(visit);
+  return Math.max(1, end);
+}
+
+/** Place d'une barre sur la chronologie du pas, en pour cent : début et largeur, largeur minimale visible. */
+export function barOf(offsetMs: number, durationMs: number, range: number): { left: number; width: number } {
+  const left = Math.min(99.4, Math.max(0, (offsetMs / range) * 100));
+  const width = Math.max(0.6, Math.min(100 - left, (durationMs / range) * 100));
+  return { left: Math.round(left * 100) / 100, width: Math.round(width * 100) / 100 };
+}
+
+/** Durée lisible : deux décimales sous 1 ms, une sous 100 ms, entière au-delà, secondes à partir de 10 s. */
+export function msText(ms: number): string {
+  const f = (n: number, d: number) => n.toFixed(d).replace('.', ',');
+  if (ms >= 10000) return `${f(ms / 1000, 1)} s`;
+  if (ms >= 100) return `${Math.round(ms)} ms`;
+  if (ms >= 1) return `${f(ms, 1)} ms`;
+  return `${f(ms, 2)} ms`;
+}
+
+const CLAUSES = ['SELECT', 'FROM', 'WHERE', 'GROUP BY', 'HAVING', 'ORDER BY', 'LIMIT', 'OFFSET', 'VALUES', 'SET', 'RETURNING', 'ON CONFLICT', 'UNION ALL', 'UNION', 'INSERT INTO', 'UPDATE', 'DELETE FROM', 'WITH'];
+const JOINS = ['LEFT OUTER JOIN', 'LEFT JOIN', 'RIGHT JOIN', 'INNER JOIN', 'FULL JOIN', 'CROSS JOIN', 'JOIN'];
+
+/**
+ * Texte SQL mis en forme pour la lecture : une clause par ligne, jointures et conditions AND/OR en retrait.
+ * Les chaînes entre apostrophes et les identifiants entre guillemets ne sont pas touchés.
+ */
+export function formatSql(text: string): string {
+  const parts: { code: boolean; s: string }[] = [];
+  const re = /'(?:[^']|'')*'|"(?:[^"]|"")*"/g;
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index > last) parts.push({ code: true, s: text.slice(last, m.index) });
+    parts.push({ code: false, s: m[0] });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) parts.push({ code: true, s: text.slice(last) });
+  const word = (w: string) => w.replace(/ /g, '\\s+');
+  const clause = new RegExp(`(?<!\\b(?:DELETE|DO))\\s+(?=\\b(?:${CLAUSES.map(word).join('|')})\\b)`, 'gi');
+  const join = new RegExp(`(?<!\\b(?:LEFT|RIGHT|INNER|FULL|CROSS|OUTER))\\s+(?=\\b(?:${JOINS.map(word).join('|')})\\b)`, 'gi');
+  const cond = /\s+(?=\b(?:AND|OR)\b)/gi;
+  let depth = 0;
+  const out = parts
+    .map((p) => {
+      if (!p.code) return p.s;
+      let s = p.s.replace(/\s+/g, ' ');
+      // Les sous-requêtes entre parenthèses restent sur leur ligne : seules les clauses de premier niveau passent à la ligne.
+      let res = '';
+      let buf = '';
+      const flush = () => {
+        if (!buf) return;
+        res += depth === 0 ? buf.replace(clause, '\n').replace(join, '\n  ').replace(cond, '\n  ') : buf;
+        buf = '';
+      };
+      for (const ch of s) {
+        if (ch === '(') {
+          flush();
+          depth++;
+          res += ch;
+        } else if (ch === ')') {
+          flush();
+          depth = Math.max(0, depth - 1);
+          res += ch;
+        } else buf += ch;
+      }
+      flush();
+      s = res;
+      return s;
+    })
+    .join('');
+  return out
+    .split('\n')
+    .map((l) => l.replace(/\s+$/, ''))
+    .filter((l, i) => i > 0 || l.trim())
+    .join('\n')
+    .trim();
+}

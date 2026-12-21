@@ -101,7 +101,10 @@ Les largeurs se mesurent sur la page du parcours, puis le banc vérifie que son 
 la mesure ; sinon le pas porte un défaut `display-measure` et les mesures suivantes se font à part. Une application qui
 change d'état selon la largeur déclare `"measure": "apart"` : chaque mesure se fait dans un contexte isolé amené à l'état
 du parcours en rejouant ses pas, avec les réponses HTTP et les trames WebSocket reçues par la page du parcours ; aucune
-écriture n'est envoyée deux fois au serveur. La comparaison de l'arbre d'avant et d'après la mesure applique les règles
+écriture n'est envoyée deux fois au serveur. Une trame reçue après une écriture WebSocket est rendue quand la page de mesure
+a fait la même écriture, avec les identifiants que celle-ci a tirés (un `requestId` aléatoire, par exemple) : chaîne JSON
+du même chemin entre les deux écritures de même rang, ou jeton de même rang hors JSON, six caractères au moins. Un
+formulaire fermé à l'accusé du serveur l'est donc aussi sur la page de mesure. La comparaison de l'arbre d'avant et d'après la mesure applique les règles
 volatiles de `bench/rules.json`, comme la comparaison des rejeux : un chronomètre déclaré volatil ne fait pas de défaut.
 
 Une notification qui se retire seule (toast) se déclare comme zone passagère :

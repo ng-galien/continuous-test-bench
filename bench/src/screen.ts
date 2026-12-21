@@ -22,6 +22,8 @@ import { ownName } from './sources.ts';
 import { coverageTree, fileCoverage, type CoverageMapView } from './source-coverage.ts';
 import { BenchSourceProvider, type SourceFile, type SourceProvider } from './source-provider.ts';
 import { cachedCodeStates, standingOf } from './project-status.ts';
+import { readRunTrace } from './run-trace.ts';
+import { shownTrace, type TraceView } from './trace-view.ts';
 
 /** Projet inscrit tel que l'écran le lit : son contrat, ses règles, ses sources. */
 type ScreenProject = { id: number; name: string; dir: string; contract: Contract; rules: Rules; sources: BenchSourceProvider };
@@ -759,6 +761,40 @@ export class Screen {
   }
 
   /** Fil d'un parcours HTTP : sa dernière exécution close, sinon sa référence, sinon sa proposition en attente. */
+  /** Trace d'un rejeu telle que l'écran la montre : l'arbre par pas, le rejeu et les rejeux du même parcours. */
+  async traceView(runId: number): Promise<TraceView> {
+    const run = await one<{ id: number; journey_id: number; journey: string; project: string | null; outcome: string | null; started_at: Date; finished_at: Date | null; trigger: string | null; change_id: number | null }>(
+      this.reader,
+      `select r.id, r.journey_id, j.name as journey, coalesce(jp.name, x.name) as project, r.outcome, r.started_at, r.finished_at, r.trigger, r.change_id
+         from run r join journey j on j.id = r.journey_id left join project jp on jp.id = j.project_id left join project x on x.id = r.project_id where r.id = $1`,
+      [runId],
+    );
+    const trace = run ? await readRunTrace(this.reader, runId) : undefined;
+    if (!run || !trace) throw new BenchError(`Rejeu inconnu : ${runId}.`);
+    const history = await all<{ id: number; at: Date; outcome: string | null }>(
+      this.reader,
+      'select id, started_at as at, outcome from run where journey_id = $1 order by id desc limit 40',
+      [run.journey_id],
+    );
+    return {
+      trace: shownTrace(trace),
+      run: { id: run.id, journey: run.journey, project: run.project, outcome: run.outcome, startedAt: run.started_at.toISOString(), finishedAt: run.finished_at?.toISOString() ?? null, trigger: run.trigger, change: run.change_id },
+      history: history.map((h) => ({ id: h.id, at: h.at.toISOString(), outcome: h.outcome })),
+    };
+  }
+
+  /** Trace du dernier rejeu d'un parcours : l'adresse du parcours suit son dernier rejeu. */
+  async journeyTrace(name: string, project: string | null): Promise<TraceView> {
+    const last = await one<{ id: number }>(
+      this.reader,
+      `select r.id from run r join journey j on j.id = r.journey_id left join project p on p.id = j.project_id
+        where j.name = $1 and ($2::text is null or p.name = $2) order by r.id desc limit 1`,
+      [name, project],
+    );
+    if (!last) throw new BenchError(`Parcours sans rejeu : ${name}.`);
+    return this.traceView(last.id);
+  }
+
   async journeyThread(name: string) {
     const run = await one<any>(
       this.reader,
@@ -1020,7 +1056,11 @@ export class Screen {
       }
       const thread = url.pathname.match(/^\/api\/journey\/([a-z0-9-]+(?:(?:@|%40)[a-z0-9-]+)?)\/thread$/);
       if (req.method === 'GET' && thread) return json(res, 200, await this.journeyThread(decodeURIComponent(thread[1])));
-      let m = url.pathname.match(/^\/api\/run\/(\d+)$/);
+      const journeyTrace = url.pathname.match(/^\/api\/journey\/([a-z0-9-]+(?:(?:@|%40)[a-z0-9-]+)?)\/trace$/);
+      if (req.method === 'GET' && journeyTrace) return json(res, 200, await this.journeyTrace(decodeURIComponent(journeyTrace[1]), url.searchParams.get('project') || null));
+      let m = url.pathname.match(/^\/api\/run\/(\d+)\/trace$/);
+      if (req.method === 'GET' && m) return json(res, 200, await this.traceView(Number(m[1])));
+      m = url.pathname.match(/^\/api\/run\/(\d+)$/);
       if (req.method === 'GET' && m) return json(res, 200, await this.runDetail(Number(m[1])));
       if (req.method === 'POST' && url.pathname.startsWith('/api/')) {
         const host = req.headers.host || '';

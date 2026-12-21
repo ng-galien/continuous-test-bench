@@ -26,7 +26,7 @@ import { hex } from './step-trace.ts';
 import { concurrencyOf, concurrencyText, locksOf, parallel } from './concurrency.ts';
 import * as states from './states.ts';
 import { restoreFrom, stepsToRestore } from './restore.ts';
-import { waitWhileDraining } from './drain.ts';
+import { appDrainFile, waitWhileDraining } from './drain.ts';
 
 import type { DisplayResult } from './display/sweep.ts';
 
@@ -133,6 +133,7 @@ type ReplayOptions = ReplayVerification & { change?: { id: number; files: Change
 export async function replay(b: Project, journeyName: string, trigger: 'change' | 'agent', options: ReplayOptions = {}) {
   // Relance du banc annoncée : aucun nouveau rejeu ne démarre, il attend le banc relancé ou s'arrête avec celui-ci.
   await waitWhileDraining(() => b.stopping);
+  await waitWhileDraining(() => b.stopping, appDrainFile(b.name));
   if (b.stopping) throw new BenchError(`${b.stopping} : rejeu de ${journeyName} non lancé`);
   const asked = options.shouldAbort;
   options = { ...options, shouldAbort: () => b.stopping ?? asked?.() ?? null };

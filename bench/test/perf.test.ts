@@ -1,22 +1,15 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import pg from 'pg';
-import { pgBin, tuning, tuningText } from '../src/cluster.ts';
+import type pg from 'pg';
+import { tuning, tuningText } from '../src/cluster.ts';
 import { storeImages } from '../src/common.ts';
-import { listMigrations } from '../src/db.ts';
 import { historySummary, historyText, ingestFromExposition, purgeRetention, retentionFromExposition, retentionLine, retentionPlan, startCollector, startRetention, type PerfSample } from '../src/perf.ts';
 import { exposition, observe, observeStepGap, poolGauges, resetMetrics } from '../src/perf-metrics.ts';
 import { projectSelections } from '../src/readings.ts';
 import { OutcomeCounts, responseRuns } from '../src/screen.ts';
+import { startBenchDb, type BenchDb } from './support/bench-db.ts';
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-perf-'));
-const data = path.join(dir, 'pg');
-const port = 58000 + Math.floor(Math.random() * 1500);
-const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
+let db: BenchDb;
 let pool: pg.Pool;
 let project: number;
 let other: number;
@@ -25,61 +18,27 @@ let unit: number;
 const q = (sql: string, params: unknown[] = []) => pool.query(sql, params).then((r) => r.rows[0]);
 
 before(async () => {
-  const bin = pgBin();
-  execFileSync(path.join(bin, 'initdb'), ['-D', data, '-U', 'bench', '--auth=trust', '-E', 'UTF8', '--no-locale'], { stdio: 'ignore', env });
-  execFileSync(path.join(bin, 'pg_ctl'), ['start', '-D', data, '-l', path.join(dir, 'log'), '-w', '-s', '-o', `-p ${port} -k ${dir} -c listen_addresses=''`], { stdio: 'ignore', env });
-  execFileSync(path.join(bin, 'createdb'), ['-h', dir, '-p', String(port), '-U', 'bench', 'bench'], { stdio: 'ignore', env });
-  pool = new pg.Pool({ host: dir, port, user: 'bench', database: 'bench', max: 4 });
-  for (const m of listMigrations()) await pool.query(fs.readFileSync(m.file, 'utf8'));
-  await q("insert into ruleset (hash, kind, content) values ('r1', 'rules', '{}')");
-  project = (await q("insert into project (name, dir, registered_at) values ('hub', '/srv/hub', now()) returning id")).id;
-  other = (await q("insert into project (name, dir, registered_at) values ('idp', '/srv/idp', now()) returning id")).id;
-  const product = (await q("insert into product (name, label, repository, projection) values ('hub', 'Hub', '/srv/hub', 'bench') returning id")).id;
-  await q('insert into product_project (product_id, project_id) values ($1, $2), ($1, $3)', [product, project, other]);
-  unit = (await q("insert into product_unit (product_id, name, label, ci, position) values ($1, 'hub', 'Hub', true, 0) returning id", [product])).id;
+  db = await startBenchDb('ctb-perf-');
+  pool = db.pool;
+  project = await db.seed.project('hub');
+  other = await db.seed.project('idp');
+  unit = (await db.seed.product('hub', [project, other], { unit: 'hub' })).unit;
 });
 
 after(async () => {
-  await pool?.end();
-  try {
-    execFileSync(path.join(pgBin(), 'pg_ctl'), ['stop', '-D', data, '-m', 'immediate', '-s'], { stdio: 'ignore', env });
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  await db?.close();
 });
 
-async function journey(name: string, projectId = project) {
-  return (await q(`insert into journey (name, title, definition, project_id, unit_id) values ($1, $1, '{"actions": []}', $2, $3) returning id`, [name, projectId, unit])).id as number;
-}
+const journey = (name: string, projectId = project) => db.seed.journey(name, projectId, { unit });
 
-async function capture(journeyId: number, name: string, origin: 'session' | 'run', finished = true, projectId = project) {
-  return (await q(
-    `insert into capture (journey_id, journey_name, origin, rules_hash, project_id, finished_at) values ($1, $2, $3, 'r1', $4, ${finished ? 'now()' : 'null'}) returning id`,
-    [journeyId, name, origin, projectId],
-  )).id as number;
-}
+const capture = (journeyId: number, name: string, origin: 'session' | 'run', finished = true, projectId = project) => db.seed.capture(journeyId, name, projectId, { origin, finished });
 
-async function step(captureId: number, ordinal: number, coverage: object, trace: string, display: object | null = null) {
-  await q(
-    `insert into capture_step (capture_id, ordinal, action, outcome, measures, coverage, trace_id, started_at, duration_ms, display)
-     values ($1, $2, '{"goto": "/"}', 'done', '{"network": [{"path": "/app.js"}]}', $3, $4, now(), 5, $5)`,
-    [captureId, ordinal, JSON.stringify(coverage), trace, display && JSON.stringify(display)],
-  );
-}
+const step = (captureId: number, ordinal: number, coverage: object, trace: string, display: object | null = null) =>
+  db.seed.step(captureId, ordinal, { measures: { network: [{ path: '/app.js' }] }, coverage, trace, display });
 
-async function reference(journeyId: number, captureId: number, name: string, projectId = project) {
-  const p = (await q("insert into proposal (journey_name, kind, capture_id, proposed_by, reason, definition, status, project_id, unit_id) values ($1, 'reference', $2, 'a', 'r', '{}', 'validated', $3, $4) returning id", [name, captureId, projectId, unit])).id;
-  const v = (await q("insert into validation (proposal_id, decision, validated_by, reason) values ($1, 'validated', 'b', 'ok') returning id", [p])).id;
-  await q('update reference set replaced_at = now() where journey_id = $1 and replaced_at is null', [journeyId]);
-  return (await q('insert into reference (journey_id, capture_id, proposal_id, validation_id, selection_capture_id, project_id) values ($1, $2, $3, $4, $2, $5) returning id', [journeyId, captureId, p, v, projectId])).id as number;
-}
+const reference = async (journeyId: number, captureId: number, name: string, projectId = project) => (await db.seed.reference(journeyId, captureId, name, projectId, { unit })).reference;
 
-async function run(journeyId: number, referenceId: number, captureId: number, outcome: string | null) {
-  return (await q(
-    `insert into run (journey_id, reference_id, capture_id, trigger, project_id, outcome, finished_at) values ($1, $2, $3, 'agent', $4, $5, ${outcome ? 'now()' : 'null'}) returning id`,
-    [journeyId, referenceId, captureId, project, outcome],
-  )).id as number;
-}
+const run = (journeyId: number, referenceId: number, captureId: number, outcome: string | null) => db.seed.run(journeyId, referenceId, captureId, project, outcome);
 
 const jpeg = (n: number) => new Uint8Array([0xff, 0xd8, n, n + 1, 0xff, 0xd9]);
 const defects = (ids: number[]) => ({ widths: [], defects: ids.map((id) => ({ rule: 'off-screen', width: 390, image: { id, width: 390, height: 844 } })) });

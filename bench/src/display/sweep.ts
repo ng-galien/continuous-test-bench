@@ -26,6 +26,8 @@ export type DisplaySurface = {
   screenshot(maxHeight: number): Promise<{ jpeg: Uint8Array; width: number; height: number }>;
   /** Écran tactile (pointer: coarse, hover: none) ou retour à l'état d'origine. */
   touch(on: boolean): Promise<void>;
+  /** Appelé après chaque largeur mesurée (step sur of), puis après le retour à la largeur de départ (restored). */
+  checkpoint?(at: { width: number; touch: boolean; step: number; of: number; restored?: true }): Promise<void>;
 };
 
 export type DisplayFinding = {
@@ -249,6 +251,7 @@ export async function measureDisplay(
       const snapshot = await surface.evaluate(collectSnapshot, options);
       if (sizeRule) snapshots.push({ width, touch, snapshot });
       const found = findingsOf(snapshot, config, width, touch);
+      await surface.checkpoint?.({ width, touch, step: order.indexOf(width) + 1, of: order.length });
 
       if (pageRules.length && evaluators.conformance) {
         const activeRules: Record<string, Record<string, unknown>> = {};
@@ -399,6 +402,7 @@ export async function measureDisplay(
     if (touching) await surface.touch(false).catch(() => {});
     if (resized) await surface.resize(start.width, start.height).catch(() => {});
     if (resized || touching) await surface.evaluate(settleLayout, undefined).catch(() => {});
+    if (resized || touching) await surface.checkpoint?.({ width: start.width, touch: false, step: 0, of: 0, restored: true }).catch(() => {});
     result.durationMs = Math.round(performance.now() - t0);
   }
   return result;

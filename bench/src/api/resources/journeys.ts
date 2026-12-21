@@ -138,13 +138,19 @@ const PRIORITY_ATTRIBUTE_KEYS = [
   'http.response.status_code',
   'http.status_code',
   'db.system',
+  'db.system.name',
   'db.name',
+  'db.collection.name',
   'db.operation',
   'db.operation.name',
   'db.statement',
   'db.query.text',
   'code.namespace',
   'code.function',
+  'code.function.name',
+  'code.file.path',
+  'code.line.number',
+  'gen_ai.tool.name',
   'error.type',
   'exception.type',
   'exception.message',
@@ -188,7 +194,7 @@ function parseNs(value: string | number | bigint | null | undefined): bigint {
 
 const SENSITIVE_ATTR_RE = /(?:secret|token|password|passwd|apikey|api_key|authorization|cookie|credential)/i;
 
-function compactSpanAttributes(raw: unknown): Record<string, string | number | boolean> | undefined {
+export function compactSpanAttributes(raw: unknown): Record<string, string | number | boolean> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const source = raw as Record<string, unknown>;
   const out: Record<string, string | number | boolean> = {};
@@ -221,12 +227,11 @@ function compactSpanAttributes(raw: unknown): Record<string, string | number | b
 /** Formate les spans serveur OTLP d'un pas en charge utile compacte, ordonnée par horodatage de début. */
 export function formatStepSpans(rows: RawStepSpanRow[]): StepSpan[] {
   if (!rows.length) return [];
-  const sliced = rows.slice(0, MAX_SPANS_PER_STEP);
-  const parsed = sliced.map((row) => ({
-    row,
-    startNs: parseNs(row.start_ns),
-    endNs: parseNs(row.end_ns),
-  }));
+  // Tri sur la précision reçue (nanosecondes) : deux spans frères de la même milliseconde gardent leur ordre réel.
+  const parsed = rows
+    .map((row) => ({ row, startNs: parseNs(row.start_ns), endNs: parseNs(row.end_ns) }))
+    .sort((a, b) => (a.startNs < b.startNs ? -1 : a.startNs > b.startNs ? 1 : 0))
+    .slice(0, MAX_SPANS_PER_STEP);
   let minStartNs = parsed[0].startNs;
   for (const entry of parsed) {
     if (entry.startNs < minStartNs) minStartNs = entry.startNs;

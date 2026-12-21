@@ -32,6 +32,7 @@ dist/schemas/display.schema.json
 dist/schemas/invariants.schema.json
 dist/schemas/product.schema.json
 dist/schemas/rules.schema.json
+dist/screen/code-editor.ts
 dist/screen/display.ts
 dist/screen/explorer.ts
 dist/screen/index.html
@@ -40,7 +41,10 @@ dist/screen/live.ts
 dist/screen/screen.css
 dist/screen/screen.ts
 dist/screen/search.ts
+dist/screen/source-tree.ts
 dist/screen/thread.ts
+dist/screen/trace-model.ts
+dist/screen/tree-view.ts
 dist/screen/ui.ts
 dist/sql/migrations/0001-initial.sql
 dist/sql/migrations/0010-baseline.sql
@@ -94,6 +98,7 @@ dist/src/api/ws.js
 dist/src/baseline-sources.js
 dist/src/baseline.js
 dist/src/browser.js
+dist/src/clock.js
 dist/src/cluster.js
 dist/src/common.js
 dist/src/compare.js
@@ -199,6 +204,7 @@ dist/src/states.js
 dist/src/step-trace.js
 dist/src/thread.js
 dist/src/trace-read.js
+dist/src/trace-view.js
 dist/src/watch-pause.js
 dist/src/workspace-ignore.js
 dist/src/workspace-proxy.js
@@ -206,6 +212,7 @@ dist/src/workspace-shell.js
 dist/src/workspace-sync.js
 dist/src/workspace-tx.js
 dist/src/workspace-views.js
+dist/src/ws-correlation.js
 docs/api.md
 docs/comment-ecrire-les-tests.md
 docs/configuration.md

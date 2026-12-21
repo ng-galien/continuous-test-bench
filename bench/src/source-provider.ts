@@ -60,6 +60,21 @@ export function languageOf(path: string): string {
   return (dot >= 0 && languages[path.slice(dot).toLowerCase()]) || 'plaintext';
 }
 
+/** Type de fichier montré à l'écran : son icône dans l'arbre des sources. */
+export type FileKind = 'ts' | 'js' | 'sql' | 'html' | 'css' | 'json' | 'md' | 'test' | 'config' | 'other';
+
+const kindOfLanguage: Record<string, FileKind> = { typescript: 'ts', javascript: 'js', sql: 'sql', html: 'html', css: 'css', json: 'json', markdown: 'md' };
+const configFile = /(^|\/)(package\.json|tsconfig[^/]*\.json|jsconfig\.json|\.[^/]*rc(\.[a-z]+)?|[^/]+\.config\.[a-z]+|dockerfile|makefile|[^/]+\.(ya?ml|toml|ini|env))$/i;
+const testFile = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[a-z]+$/i;
+
+/** Type d'un fichier tiré de son chemin : fichier de test et configuration d'abord, puis le langage de son extension. */
+export function fileKindOf(path: string): FileKind {
+  const lang = languageOf(path);
+  if (testFile.test(path) && lang !== 'plaintext') return 'test';
+  if (configFile.test(path)) return 'config';
+  return kindOfLanguage[lang] ?? 'other';
+}
+
 /** Implémentation simple : les versions que le banc garde en base (source_head pour la courante, source_blob pour toutes). */
 export class BenchSourceProvider implements SourceProvider {
   private pool: pg.Pool;

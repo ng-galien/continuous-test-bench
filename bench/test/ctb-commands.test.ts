@@ -41,3 +41,11 @@ test('une application gardée en marche dont l état vit dans le processus est r
   const cut = [{ project: 'token-hub', dirty: true }, { project: 'maket', dirty: true }, { project: 'autre', dirty: false }];
   assert.deepEqual(runningApps(kept, cut).map((c) => c.name), ['token-hub']);
 });
+
+test('ctb app restart --force dit les rejeux et sessions qu il coupe, avec leur reprise', async () => {
+  const { appCutLines } = await import('../bin/ctb.ts');
+  assert.deepEqual(appCutLines([{ id: 12, journey: 'store-communaute@dora', project: 'token-hub' }], [{ session: 's1', journey: 'nouveau', agent: 'agent-a' }]), [
+    'rejeu coupé par la relance : store-communaute@dora (token-hub, rejeu 12) ; son issue ne compte pas ; reprise : ctb replay store-communaute@dora',
+    "session coupée par la relance : s1 (nouveau, agent-a) ; l'application a repris son état de départ",
+  ]);
+});

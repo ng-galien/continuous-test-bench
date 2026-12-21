@@ -8,6 +8,9 @@ import { runDir } from './config.ts';
  */
 const drainFile = () => path.join(runDir, 'bench-drain.json');
 
+/** Relance d'une application annoncée par `ctb app restart` : seuls les rejeux de ce projet attendent. */
+export const appDrainFile = (project: string) => path.join(runDir, `app-drain-${project}.json`);
+
 export function startDrain(pid = process.pid, file = drainFile()): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify({ pid, at: new Date().toISOString() }));

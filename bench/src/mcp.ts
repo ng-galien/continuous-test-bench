@@ -544,10 +544,11 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       title: 'Relancer une application',
       description:
         'Relit le contrat du projet, arrête l\'application lancée par le banc et ses processus enfants, la relance et attend sa route de santé, comme ctb app restart. ' +
-        'Refuse une cible externe. Arguments : project.',
-      inputSchema: {},
+        'Annonce la relance (aucun nouveau rejeu du projet ne démarre) et attend la fin de ses rejeux en cours et de ses sessions actives ; force: true relance sans attendre et nomme ce qu\'elle coupe. ' +
+        'Refuse une cible externe. Arguments : project, force.',
+      inputSchema: { force: z.boolean().optional() },
     },
-    guarded((a: any) => appRestart(bench.pick(a.project).name)),
+    guarded((a: any) => appRestart(bench.pick(a.project).name, Boolean(a.force))),
   );
 
   register(
@@ -1038,10 +1039,10 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
 }
 
 /** Relance d'une application par la commande ctb app restart, qui tient les processus des applications ; sa sortie, ou son refus. */
-function appRestart(project: string): Promise<{ project: string; restarted: string }> {
+function appRestart(project: string, force = false): Promise<{ project: string; restarted: string }> {
   const ctb = fileURLToPath(new URL(`../bin/ctb${path.extname(fileURLToPath(import.meta.url))}`, import.meta.url));
   return new Promise((resolve, reject) => {
-    execFile(process.execPath, [ctb, 'app', 'restart', project], { timeout: 180000 }, (error, stdout, stderr) => {
+    execFile(process.execPath, [ctb, 'app', 'restart', project, ...(force ? ['--force'] : [])], { timeout: 180000 }, (error, stdout, stderr) => {
       if (error) reject(new BenchError(`Relance de ${project} refusée ou en échec : ${(stderr || error.message).trim()}`));
       else resolve({ project, restarted: stdout.trim() });
     });

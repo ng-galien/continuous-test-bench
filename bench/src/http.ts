@@ -6,6 +6,7 @@ import type { TakenCoverage } from './inspector.ts';
 import { insertSpans } from './otlp.ts';
 import { readSecrets } from './settings/secrets.ts';
 import { urlToSource } from './sources.ts';
+import { hrNs } from './clock.ts';
 import {
   defaultSpanWaitMs,
   hasRemoteCoverageCollector,
@@ -284,7 +285,8 @@ export class HttpClient implements Runner {
       error = null;
       await sleep(action.retry!.intervalMs);
     }
-    const durationMs = Math.round(performance.now() - t0);
+    const t1 = performance.now();
+    const durationMs = Math.round(t1 - t0);
     const hidden = options.hidden ?? {};
     const shownPath = hideSecrets(hideSecrets(path, secrets), hidden);
     if (error) error = withoutNul(error);
@@ -314,8 +316,8 @@ export class HttpClient implements Runner {
     const localCoverage = await mapCoverage(pool, contract, serverScripts);
     const remoteCoverage = await resolveRemoteCoverage(pool, contract, takeRemoteCoverage(traceId));
     const coverage = mergeStepCoverage(localCoverage, remoteCoverage);
-    const startNs = BigInt(startedAt.getTime()) * 1000000n;
-    const endNs = startNs + BigInt(durationMs) * 1000000n;
+    const startNs = hrNs(t0);
+    const endNs = hrNs(t1);
     await insertSpans(pool, [
       {
         trace_id: traceId,

@@ -1,4 +1,5 @@
 import { createExplorer, sharePercent, type Explorer } from './explorer.ts';
+import { applyTheme, coverageDecorations, coverageLenses, diffOptions, editorOptions, flashLine, fontsReady, loadedMonaco, loadMonaco, modelFor, quietLanguages, repaintWhenTokenized, setDecorations, setLenses, themeApplied, themeName, uncoveredBlocks } from './code-editor.ts';
 import { createLive } from './live.ts';
 import { createThread, type ThreadStep } from './thread.ts';
 import { defectsHtml, mergeSteps, type Defect } from './display.ts';
@@ -12,7 +13,6 @@ declare global {
   interface Window {
     monaco: any;
     require: any;
-    MonacoEnvironment: any;
     ctbStarted: boolean;
   }
 }
@@ -2067,31 +2067,7 @@ function initExplorerSplit() {
   });
 }
 
-let monacoReady: Promise<any> | null = null;
-function loadMonaco() {
-  if (monacoReady) return monacoReady;
-  monacoReady = new Promise((resolve, reject) => {
-    window.MonacoEnvironment = {
-      getWorkerUrl: () =>
-        URL.createObjectURL(
-          new Blob([`self.MonacoEnvironment={baseUrl:'${location.origin}/monaco/'};importScripts('${location.origin}/monaco/vs/base/worker/workerMain.js');`], { type: 'text/javascript' }),
-        ),
-    };
-    const script = document.createElement('script');
-    script.src = '/monaco/vs/loader.js';
-    script.onload = () => {
-      window.require.config({ paths: { vs: '/monaco/vs' } });
-      const main = () => window.require(['vs/editor/editor.main'], () => resolve(window.monaco), reject);
-      window.require(['vs/nls.messages.fr'], main, main);
-    };
-    script.onerror = reject;
-    document.head.appendChild(script);
-  });
-  monacoReady.catch(() => (monacoReady = null));
-  return monacoReady;
-}
-
-const ed: { [k: string]: any } = { host: null, single: null, diff: null, models: new Map(), decos: new Map(), lens: null, theme: '', changes: [], diffIdx: -1, jump: false, fonts: false };
+const ed: { [k: string]: any } = { host: null, single: null, diff: null, changes: [], diffIdx: -1, jump: false };
 
 function diffPosText() {
   if (!ed.changes.length) return ed.diff ? 'aucune différence' : '';
@@ -2109,186 +2085,7 @@ function showDiff(i: any) {
   const pos = byId('diff-pos');
   if (pos) pos.textContent = diffPosText();
 }
-const cssVar = (name: any) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-
-/* Coloration du code : ardoise et bleu seulement ; le vert et le rouge restent à la couverture. */
-const SYNTAX: Record<string, any> = {
-  light: { text: '17212c', keyword: '2560c4', type: '1d3f78', string: '4f6687', number: '1b4fa3', regexp: '3a68b0', comment: '8794a3', punct: '6b7888', attr: '2f4a74', tag: '2560c4' },
-  dark: { text: 'e3e9ef', keyword: '6699ee', type: 'b9cbe6', string: '9db2cf', number: '8fb4f5', regexp: '7fa6ea', comment: '6f7d8c', punct: '8a97a6', attr: 'c4d3e8', tag: '6699ee' },
-};
-
-function syntaxRules(c: any) {
-  return [
-    { token: '', foreground: c.text },
-    { token: 'identifier', foreground: c.text },
-    { token: 'variable', foreground: c.text },
-    { token: 'variable.predefined', foreground: c.type },
-    { token: 'keyword', foreground: c.keyword },
-    { token: 'keyword.flow', foreground: c.keyword },
-    { token: 'storage', foreground: c.keyword },
-    { token: 'predefined', foreground: c.type },
-    { token: 'type', foreground: c.type },
-    { token: 'type.identifier', foreground: c.type },
-    { token: 'string', foreground: c.string },
-    { token: 'string.escape', foreground: c.regexp },
-    { token: 'string.invalid', foreground: c.string, fontStyle: 'underline' },
-    { token: 'string.sql', foreground: c.string },
-    { token: 'regexp', foreground: c.regexp },
-    { token: 'number', foreground: c.number },
-    { token: 'number.hex', foreground: c.number },
-    { token: 'number.float', foreground: c.number },
-    { token: 'comment', foreground: c.comment, fontStyle: 'italic' },
-    { token: 'comment.doc', foreground: c.comment, fontStyle: 'italic' },
-    { token: 'delimiter', foreground: c.punct },
-    { token: 'delimiter.bracket', foreground: c.punct },
-    { token: 'delimiter.parenthesis', foreground: c.punct },
-    { token: 'delimiter.square', foreground: c.punct },
-    { token: 'delimiter.angle', foreground: c.punct },
-    { token: 'delimiter.curly', foreground: c.punct },
-    { token: 'operator', foreground: c.punct },
-    { token: 'operator.sql', foreground: c.keyword },
-    { token: 'tag', foreground: c.tag },
-    { token: 'metatag', foreground: c.tag },
-    { token: 'attribute.name', foreground: c.attr },
-    { token: 'attribute.value', foreground: c.string },
-    { token: 'attribute.value.number', foreground: c.number },
-    { token: 'attribute.value.unit', foreground: c.number },
-    { token: 'attribute.value.hex', foreground: c.number },
-    { token: 'invalid', foreground: c.text },
-  ];
-}
-
-const darkScheme = () => (matchMedia('(prefers-color-scheme: dark)').matches && document.documentElement.dataset.theme !== 'light') || document.documentElement.dataset.theme === 'dark';
-const themeName = () => (darkScheme() ? 'ctb-dark' : 'ctb-light');
-
-function applyTheme(monaco: any) {
-  const dark = darkScheme();
-  const name = themeName();
-  if (ed.theme === name) return;
-  const c = SYNTAX[dark ? 'dark' : 'light'];
-  const bracket = `#${c.punct}`;
-  monaco.editor.defineTheme(name, {
-    base: dark ? 'vs-dark' : 'vs',
-    inherit: false,
-    rules: syntaxRules(c),
-    colors: {
-      'editor.foreground': `#${c.text}`,
-      'editor.background': cssVar('--surface'),
-      'editorGutter.background': cssVar('--surface'),
-      'editorLineNumber.foreground': cssVar('--ink-3'),
-      'editorLineNumber.activeForeground': cssVar('--ink'),
-      'editor.lineHighlightBackground': dark ? '#ffffff08' : '#0f172a07',
-      'editor.lineHighlightBorder': '#00000000',
-      'editor.selectionBackground': dark ? '#6699ee40' : '#2560c430',
-      'editor.inactiveSelectionBackground': dark ? '#6699ee26' : '#2560c41c',
-      'editorCursor.foreground': cssVar('--blue'),
-      'editorIndentGuide.background1': cssVar('--line'),
-      'editorIndentGuide.activeBackground1': cssVar('--line-strong'),
-      'editorWhitespace.foreground': cssVar('--line'),
-      'editorCodeLens.foreground': cssVar('--ink-3'),
-      'editorBracketMatch.background': dark ? '#6699ee26' : '#2560c41a',
-      'editorBracketMatch.border': '#00000000',
-      'editorBracketHighlight.foreground1': bracket,
-      'editorBracketHighlight.foreground2': bracket,
-      'editorBracketHighlight.foreground3': bracket,
-      'editorBracketHighlight.foreground4': bracket,
-      'editorBracketHighlight.foreground5': bracket,
-      'editorBracketHighlight.foreground6': bracket,
-      'editorBracketHighlight.unexpectedBracket.foreground': bracket,
-      'minimap.background': cssVar('--surface-2'),
-      'minimapSlider.background': dark ? '#ffffff14' : '#0f172a12',
-      'editorOverviewRuler.border': '#00000000',
-      'diffEditor.insertedTextBackground': dark ? '#6699ee38' : '#2560c426',
-      'diffEditor.removedTextBackground': dark ? '#8a97a640' : '#6b788830',
-      'diffEditor.insertedLineBackground': dark ? '#6699ee18' : '#2560c410',
-      'diffEditor.removedLineBackground': dark ? '#8a97a61c' : '#6b788814',
-      'diffEditorGutter.insertedLineBackground': dark ? '#6699ee30' : '#2560c420',
-      'diffEditorGutter.removedLineBackground': dark ? '#8a97a630' : '#6b788826',
-      'diffEditorOverview.insertedForeground': cssVar('--blue'),
-      'diffEditorOverview.removedForeground': cssVar('--slate-mark'),
-      'diffEditor.diagonalFill': cssVar('--line'),
-      'editorHoverWidget.background': cssVar('--surface'),
-      'editorHoverWidget.border': cssVar('--line-strong'),
-      'editorHoverWidget.foreground': cssVar('--ink'),
-      'editorStickyScroll.background': cssVar('--surface-2'),
-      'editorStickyScrollHover.background': cssVar('--surface-2'),
-      'editorWidget.background': cssVar('--surface'),
-      'scrollbarSlider.background': dark ? '#ffffff1f' : '#0f172a1c',
-      'scrollbarSlider.hoverBackground': dark ? '#ffffff2e' : '#0f172a2a',
-      'textLink.foreground': cssVar('--blue'),
-      'textCodeBlock.background': cssVar('--surface-2'),
-    },
-  });
-  monaco.editor.setTheme(name);
-  ed.theme = name;
-}
-
 const slotWidth = () => byId('editor-slot')?.clientWidth || 800;
-const narrowEditor = () => slotWidth() < 620;
-
-function editorOptions() {
-  const n = narrowEditor();
-  return {
-    readOnly: true,
-    domReadOnly: true,
-    automaticLayout: true,
-    fontFamily: "'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace",
-    fontSize: n ? 12 : 12.5,
-    lineHeight: n ? 18 : 20,
-    glyphMargin: !n,
-    folding: !n,
-    lineNumbersMinChars: 3,
-    lineDecorationsWidth: 8,
-    minimap: { enabled: slotWidth() >= 820, renderCharacters: false, showSlider: 'mouseover', scale: 1, maxColumn: 48 },
-    bracketPairColorization: { enabled: false },
-    guides: { bracketPairs: false, indentation: true },
-    matchBrackets: 'near',
-    'semanticHighlighting.enabled': false,
-    occurrencesHighlight: 'off',
-    selectionHighlight: false,
-    scrollBeyondLastLine: false,
-    renderLineHighlight: 'line',
-    codeLens: !n,
-    stickyScroll: { enabled: !n },
-    hover: { delay: 150 },
-    contextmenu: false,
-    overviewRulerLanes: 2,
-    padding: { top: 8, bottom: 8 },
-    scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10, alwaysConsumeMouseWheel: false },
-    wordWrap: n ? 'on' : 'off',
-  };
-}
-
-/* En ligne, les numéros de la référence et de la version courante sont côte à côte : une colonne de quatre chiffres les sépare. */
-function diffOptions() {
-  const inline = narrowEditor();
-  return { renderSideBySide: !inline, lineNumbersMinChars: inline ? 4 : 3 };
-}
-
-function modelFor(monaco: any, path: any, version: any, content: any, language: any) {
-  const key = `${version}/${path}`;
-  if (!ed.models.has(key)) ed.models.set(key, monaco.editor.createModel(content, language, monaco.Uri.parse(`file:///${version}/${path}`)));
-  return ed.models.get(key);
-}
-
-const md = (t: any) => String(t).replace(/([\\`*_{}\[\]()#+\-.!|<>])/g, '\\$1');
-
-function hitsHover(hits: any) {
-  const byJourney = new Map();
-  for (const h of hits) byJourney.set(h.journey, [...(byJourney.get(h.journey) || []), h]);
-  return [...byJourney].map(([j, hs]) => `**${md(j)}**\n\n${hs.map((h: any) => `- pas ${h.step} : ${md(h.action)}`).join('\n')}`).join('\n\n');
-}
-
-function uncoveredBlocks(analysis: any): { start: number; end: number }[] {
-  const lines = [...new Set<number>((analysis?.missed || []).map(Number))].filter((n) => n > 0).sort((a, b) => a - b);
-  const blocks: { start: number; end: number }[] = [];
-  for (const l of lines) {
-    const last = blocks[blocks.length - 1];
-    if (last && l <= last.end + 1) last.end = l;
-    else blocks.push({ start: l, end: l });
-  }
-  return blocks;
-}
 
 function jumpMiss(delta: number) {
   const d = src.data && src.data.path === src.path ? src.data : null;
@@ -2305,7 +2102,7 @@ function jumpMiss(delta: number) {
   ed.single.revealLineInCenter(b.start);
   ed.single.setPosition({ lineNumber: b.start, column: 1 });
   ed.single.focus();
-  const monaco = (window as any).monaco;
+  const monaco = loadedMonaco();
   if (monaco) {
     const flash = ed.single.deltaDecorations([], [{ range: new monaco.Range(b.start, 1, b.end, 1), options: { isWholeLine: true, className: 'cov-target-line' } }]);
     setTimeout(() => ed.single?.deltaDecorations(flash, []), 1600);
@@ -2340,71 +2137,6 @@ function applyMissOnly(monaco: any, editor: any, analysis: any) {
   } catch {}
 }
 
-function decorationsFor(monaco: any, analysis: any, changed: any) {
-  if (!analysis) return [];
-  const R = monaco.editor.OverviewRulerLane;
-  const M = monaco.editor.MinimapPosition;
-  const green = cssVar('--green');
-  const red = cssVar('--red');
-  const slate = cssVar('--slate-mark');
-  const list = [];
-  const changedLines = new Map();
-  for (const u of changed || []) for (const l of u.lines) changedLines.set(l, u);
-  const changedHover = (u: any) => ({ value: `**Modifiée, exercée par aucun parcours**${u.change ? `\n\nchangement ${u.change}` : ''}` });
-  for (const [line, hits] of Object.entries(analysis.hits as Record<string, any[]>)) {
-    const l = Number(line);
-    const journeys = [...new Set(hits.map((h) => h.journey))];
-    list.push({
-      range: new monaco.Range(l, 1, l, 1),
-      options: {
-        isWholeLine: true,
-        className: 'cov-hit-line',
-        linesDecorationsClassName: 'cov-gutter cov-gutter-hit',
-        overviewRuler: { color: green, position: R.Left },
-        minimap: { color: green, position: M.Gutter },
-        hoverMessage: { value: `**Testé par les parcours** : ${plural(journeys.length, 'parcours', 'parcours')}, ${plural(hits.length, 'pas', 'pas')}\n\n${hitsHover(hits)}` },
-      },
-    });
-  }
-  for (const l of analysis.startup) {
-    list.push({
-      range: new monaco.Range(l, 1, l, 1),
-      options: { isWholeLine: true, linesDecorationsClassName: 'cov-gutter cov-gutter-boot', overviewRuler: { color: slate, position: R.Left }, hoverMessage: { value: "**Chargé au démarrage** : niveau module exécuté au lancement de l'application" } },
-    });
-  }
-  for (const l of analysis.missed) {
-    const u = changedLines.get(l);
-    list.push({
-      range: new monaco.Range(l, 1, l, 1),
-      options: {
-        isWholeLine: true,
-        className: u ? 'cov-changed-line' : 'cov-miss-line',
-        linesDecorationsClassName: `cov-gutter ${u ? 'cov-gutter-changed' : 'cov-gutter-miss'}`,
-        glyphMarginClassName: u ? 'cov-glyph-changed' : undefined,
-        overviewRuler: { color: red, position: u ? R.Full : R.Left },
-        minimap: { color: red, position: M.Gutter },
-        hoverMessage: u ? changedHover(u) : { value: '**Non couvert** (jamais exécuté)' },
-      },
-    });
-  }
-  for (const [l, u] of changedLines) {
-    if (analysis.missed.includes(l)) continue;
-    list.push({ range: new monaco.Range(l, 1, l, 1), options: { isWholeLine: true, className: 'cov-changed-line', glyphMarginClassName: 'cov-glyph-changed', hoverMessage: changedHover(u) } });
-  }
-  return list;
-}
-
-function lensesFor(analysis: any) {
-  return (analysis?.functions || [])
-    .filter((f: any) => f.lines)
-    .map((f: any) => ({ line: f.start, title: f.exercised ? `${f.exercised} / ${f.lines} lignes exécutées, ${f.journeys.join(', ')}` : `non exécutée, ${f.lines} lignes` }));
-}
-
-function setDecorations(editor: any, list: any) {
-  const old = ed.decos.get(editor) || [];
-  ed.decos.set(editor, editor.deltaDecorations(old, list));
-}
-
 async function mountEditor() {
   const slot = byId('editor-slot');
   if (!slot || src.error) return;
@@ -2428,49 +2160,27 @@ async function mountEditor() {
     render();
     return;
   }
-  if (!ed.fonts) {
-    ed.fonts = true;
-    await Promise.all(["12.5px 'IBM Plex Mono'", "500 12.5px 'IBM Plex Mono'"].map((f) => document.fonts?.load(f).catch(() => {})));
-    monaco.editor.remeasureFonts();
-  }
+  await fontsReady(monaco);
   if (!ed.host.isConnected) return;
   applyTheme(monaco);
-  if (!ed.lens) {
-    ed.lens = {};
-    for (const defaults of [monaco.languages.typescript?.javascriptDefaults, monaco.languages.typescript?.typescriptDefaults].filter(Boolean)) {
-      defaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: true });
-      defaults.setModeConfiguration({ ...defaults.modeConfiguration, hovers: false, completionItems: false, signatureHelp: false, codeActions: false, diagnostics: false, inlayHints: false, rename: false });
-    }
-    const emitter = new monaco.Emitter();
-    ed.lensChanged = emitter;
-    for (const lang of ['javascript', 'typescript']) {
-      monaco.languages.registerCodeLensProvider(lang, {
-        onDidChange: emitter.event,
-        provideCodeLenses: (model: any) => ({
-          lenses: (ed.lens[model.uri.toString()] || []).map((l: any, i: any) => ({ range: new monaco.Range(l.line, 1, l.line, 1), id: String(i), command: { id: '', title: l.title } })),
-          dispose() {},
-        }),
-      });
-    }
-  }
+  quietLanguages(monaco);
   const singleEl = ed.host.querySelector('.ed-single');
   const diffEl = ed.host.querySelector('.ed-diff');
   if (!ed.single) {
-    ed.single = monaco.editor.create(singleEl, editorOptions());
+    ed.single = monaco.editor.create(singleEl, editorOptions(slotWidth()));
     ed.single.onDidChangeCursorPosition((e: any) => explorer?.setLine(e.position.lineNumber));
   }
   const head = modelFor(monaco, d.path, d.head.version, d.head.content, d.language);
-  ed.lens[head.uri.toString()] = lensesFor(d.current);
+  setLenses(head, coverageLenses(d.current));
   const seen = d.seen ? modelFor(monaco, d.path, d.seen.version, d.seen.content, d.language) : null;
-  if (seen) ed.lens[seen.uri.toString()] = lensesFor(d.previous);
-  ed.lensChanged.fire();
+  if (seen) setLenses(seen, coverageLenses(d.previous));
   const diffMode = src.mode === 'différence' && seen;
   singleEl.style.display = diffMode ? 'none' : 'block';
   diffEl.style.display = diffMode ? 'block' : 'none';
-  ed.single.updateOptions(editorOptions());
+  ed.single.updateOptions(editorOptions(slotWidth()));
   if (diffMode) {
     if (!ed.diff) {
-      ed.diff = monaco.editor.createDiffEditor(diffEl, { ...editorOptions(), ...diffOptions(), originalEditable: false, ignoreTrimWhitespace: false, renderIndicators: true });
+      ed.diff = monaco.editor.createDiffEditor(diffEl, { ...editorOptions(slotWidth()), ...diffOptions(slotWidth()), originalEditable: false, ignoreTrimWhitespace: false, renderIndicators: true });
       ed.diff.onDidUpdateDiff(() => {
         ed.changes = ed.diff.getLineChanges() || [];
         if (ed.jump && ed.changes.length) {
@@ -2483,7 +2193,7 @@ async function mountEditor() {
         }
       });
     }
-    ed.diff.updateOptions({ ...editorOptions(), ...diffOptions() });
+    ed.diff.updateOptions({ ...editorOptions(slotWidth()), ...diffOptions(slotWidth()) });
     const cur = ed.diff.getModel();
     if (!cur || cur.original !== seen || cur.modified !== head) {
       ed.changes = [];
@@ -2494,8 +2204,8 @@ async function mountEditor() {
       ed.jump = false;
       showDiff(0);
     }
-    setDecorations(ed.diff.getOriginalEditor(), decorationsFor(monaco, d.previous, []));
-    setDecorations(ed.diff.getModifiedEditor(), decorationsFor(monaco, d.current, d.unexercisedChanges));
+    setDecorations(ed.diff.getOriginalEditor(), coverageDecorations(monaco, d.previous, []));
+    setDecorations(ed.diff.getModifiedEditor(), coverageDecorations(monaco, d.current, d.unexercisedChanges));
     ed.diff.layout();
   } else {
     const model = src.mode === 'référence' && seen ? seen : head;
@@ -2504,7 +2214,7 @@ async function mountEditor() {
       ed.single.setModel(model);
       src.missIdx = -1;
     }
-    setDecorations(ed.single, decorationsFor(monaco, activeAnalysis, model === head ? d.unexercisedChanges : []));
+    setDecorations(ed.single, coverageDecorations(monaco, activeAnalysis, model === head ? d.unexercisedChanges : []));
     applyMissOnly(monaco, ed.single, activeAnalysis);
     ed.single.layout();
   }
@@ -2513,25 +2223,8 @@ async function mountEditor() {
     const target = diffMode ? ed.diff.getModifiedEditor() : ed.single;
     const line = src.line;
     src.line = null;
-    target.revealLineInCenter(line);
-    target.setPosition({ lineNumber: line, column: 1 });
-    const flash = target.deltaDecorations([], [{ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className: 'cov-target-line' } }]);
-    setTimeout(() => target.deltaDecorations(flash, []), 1800);
+    flashLine(monaco, target, line);
   }
-}
-
-/* Le fichier rouvert au chargement peut s'afficher avant que le découpage de son langage soit prêt : il est redessiné une fois ce découpage chargé. */
-function repaintWhenTokenized(monaco: any, editors: any[], language: string) {
-  Promise.resolve(monaco.editor.colorize('', language, {}))
-    .catch(() => {})
-    .then(() => {
-      for (const editor of editors) {
-        const model = editor.getModel();
-        if (!model || model.isDisposed()) continue;
-        model.tokenization?.forceTokenization?.(model.getLineCount());
-        editor.render(true);
-      }
-    });
 }
 
 async function loadSource(force = false) {
@@ -3634,8 +3327,9 @@ setInterval(() => {
 }, 1000);
 
 function followTheme() {
-  if (!window.monaco || !ed.theme || ed.theme === themeName()) return;
-  applyTheme(window.monaco);
+  const monaco = loadedMonaco();
+  if (!monaco || !themeApplied() || themeApplied() === themeName()) return;
+  applyTheme(monaco);
   state.rendered = '';
   render();
 }

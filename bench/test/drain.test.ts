@@ -28,3 +28,9 @@ test('une relance annoncée retient les nouveaux rejeux tant que sa commande vit
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('la relance d une application n annonce que pour son projet', async () => {
+  const { appDrainFile } = await import('../src/drain.ts');
+  assert.notEqual(appDrainFile('token-hub'), appDrainFile('maket'));
+  assert.match(path.basename(appDrainFile('token-hub')), /^app-drain-token-hub\.json$/);
+});

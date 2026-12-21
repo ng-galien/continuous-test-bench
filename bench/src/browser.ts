@@ -24,6 +24,8 @@ import {
 import { frameAria, hold, locate, settleRendering, type FrameDesignation } from './frames.ts';
 import { displayMeasureRule, measureDisplay, type DisplayResult, type DisplaySurface } from './display/sweep.ts';
 import type { DisplayConfig } from './display/config.ts';
+import { correlate, rewrite, type IdPairs } from './ws-correlation.ts';
+import { hrNs } from './clock.ts';
 
 /** Playwright, chargé au premier lancement d'un navigateur : un module qui importe ce pilote se charge sans lui. */
 const chromiumOf = async () => (await import('playwright')).chromium;
@@ -143,7 +145,7 @@ const stableScreenMs = 400;
 export const actionTimeoutAfterCauseMs = actionTimeoutAfterCauseSetting();
 
 /** Requête de la page ; `answered` : réponse reçue (en-têtes au moins), terminée ou flux encore ouvert. */
-type Tracked = { entry: NetworkEntry; started: number; request: Request; answered?: true };
+type Tracked = { entry: NetworkEntry; started: number; startedNs: bigint; endedNs?: bigint; request: Request; answered?: true };
 
 /** Attente bornée des tâches en file et des animations de la page, à chaque calme du réseau. */
 const renderingWaitMs = 2000;
@@ -518,6 +520,37 @@ export async function browserLogin(browser: Browser, baseUrl: string, actions: B
 /** Ni cache de compilation de V8 ni cache de code de Chromium : un script chargé depuis l'un d'eux perd le détail de ses blocs. */
 export const measuredChromiumArgs = ['--js-flags=--no-compilation-cache', '--v8-cache-options=none'];
 
+/** Empreinte de l'état d'une page indépendante de la mise en page : adresse, titre, focus, états ARIA, valeurs des champs. */
+type StatePrint = [string, string, string, string, string];
+const stateParts = ['adresse', 'titre', 'focus', 'états ARIA', 'valeurs des champs'];
+
+async function statePrint(page: Page): Promise<StatePrint | null> {
+  return page
+    .evaluate((): [string, string, string, string, string] => {
+      const name = (e: Element) => e.tagName.toLowerCase() + (e.id ? `#${e.id}` : '');
+      const attrs = ['aria-expanded', 'aria-checked', 'aria-selected', 'aria-pressed', 'aria-current', 'aria-label', 'open'];
+      const states = [...document.querySelectorAll(attrs.map((a) => `[${a}]`).join(','))].map((e) => `${name(e)}:${attrs.map((a) => e.getAttribute(a) ?? '').join(',')}`);
+      const fields = [...document.querySelectorAll('input, textarea, select')].map((e) => (e as HTMLInputElement).value);
+      return [location.href, document.title, document.activeElement ? name(document.activeElement) : '', states.join('|'), fields.join('|')];
+    })
+    .catch(() => null);
+}
+
+/** Premier pas de la mesure dont l'empreinte diffère de celle d'avant la mesure : largeur, rang, parties changées. */
+export function firstChange(start: StatePrint | null, marks: { at: { width: number; touch: boolean; step: number; of: number; restored?: true }; print: StatePrint | null }[]) {
+  if (!start) return null;
+  for (const m of marks) {
+    if (!m.print) continue;
+    const parts = stateParts.filter((_, i) => m.print![i] !== start[i]);
+    if (!parts.length) continue;
+    const where = m.at.restored
+      ? `au retour à la largeur de départ ${m.at.width} px`
+      : `à la largeur ${m.at.width} px${m.at.touch ? ' tactile' : ''} (pas ${m.at.step} sur ${m.at.of} de la mesure)`;
+    return { width: m.at.width, step: m.at.restored ? null : m.at.step, text: `état changé ${where} : ${parts.join(', ')}` };
+  }
+  return null;
+}
+
 /** Navigateurs du banc : un sans fenêtre pour les rejeux, un visible pour les sessions ; lancés au premier usage. */
 export class Browsers {
   private headless: Browser | undefined;
@@ -544,8 +577,8 @@ type JourneyEntry = { action: BrowserAction; baseUrl: string; visited: string[];
 /** Réponse reçue par la page du parcours, rendue à la page de mesure à la même requête. */
 type Observed = { status: number; headers: Record<string, string>; body: Buffer };
 
-/** WebSocket de la page du parcours : trames reçues, avec le nombre de gestes joués à leur réception. */
-type ObservedSocket = { url: string; frames: { after: number; payload: string | Buffer }[] };
+/** WebSocket de la page du parcours : trames envoyées ; trames reçues, avec le nombre de gestes joués et de trames envoyées à leur réception. */
+type ObservedSocket = { url: string; sent: (string | Buffer)[]; frames: { after: number; sentBefore: number; payload: string | Buffer }[] };
 
 /** Types de ressources dont la réponse est rendue telle qu'observée ; toute méthode autre que GET et HEAD l'est aussi. */
 const observedTypes = new Set(['document', 'fetch', 'xhr']);
@@ -562,7 +595,7 @@ type Mirror = {
   /** Pendant la mesure, les lectures vont au serveur et aucune réponse observée n'est consommée. */
   state: { measuring: boolean };
   /** WebSocket de la page de mesure, chacune liée à celle de même adresse et de même rang sur la page du parcours. */
-  sockets: { route: WebSocketRoute; observed: ObservedSocket | undefined; sent: number }[];
+  sockets: { route: WebSocketRoute; observed: ObservedSocket | undefined; sent: number; written: number; ids: IdPairs }[];
   inflight: number;
   lastActivity: number;
 };
@@ -653,10 +686,11 @@ export class Tab implements Runner {
       void known?.cdp.detach().catch(() => {});
     });
     page.on('websocket', (ws) => {
-      const observed: ObservedSocket = { url: ws.url(), frames: [] };
+      const observed: ObservedSocket = { url: ws.url(), sent: [], frames: [] };
       tab.sockets.push(observed);
-      ws.on('framereceived', (frame) => observed.frames.push({ after: tab.journey.length, payload: frame.payload }));
-      ws.on('framesent', () => {
+      ws.on('framereceived', (frame) => observed.frames.push({ after: tab.journey.length, sentBefore: observed.sent.length, payload: frame.payload }));
+      ws.on('framesent', (frame) => {
+        observed.sent.push(frame.payload);
         tab.wsSentAt = tab.lastActivity = Date.now();
       });
       ws.on('framereceived', () => {
@@ -670,6 +704,7 @@ export class Tab implements Runner {
       tab.tracked.push({
         entry: { method: request.method(), origin: url.origin, path: url.pathname + url.search, status: 0, type: request.resourceType(), durationMs: 0 },
         started: Date.now(),
+        startedNs: hrNs(),
         request,
       });
     });
@@ -678,6 +713,7 @@ export class Tab implements Runner {
       if (t) {
         t.answered = true;
         t.entry.durationMs = Date.now() - t.started;
+        t.endedNs = hrNs();
         if (failure) t.entry.failure = failure;
         else t.entry.status = (await request.response().catch(() => null))?.status() ?? 0;
       }
@@ -690,6 +726,7 @@ export class Tab implements Runner {
         t.answered = true;
         t.entry.status = response.status();
         t.entry.durationMs = Date.now() - t.started;
+        t.endedNs = hrNs();
       }
     });
     page.on('requestfinished', (r) => void done(r));
@@ -830,12 +867,19 @@ export class Tab implements Runner {
       });
       const sockets: Mirror['sockets'] = [];
       const opened = new Map<string, number>();
-      // Aucune trame ne part vers le serveur ; la page de mesure reçoit celles de la page du parcours, dans leur ordre.
+      // Aucune trame ne part vers le serveur ; la page de mesure reçoit celles de la page du parcours, dans leur ordre,
+      // chacune après les écritures qui la précédaient, et aux identifiants que la page de mesure a tirés pour ces écritures.
       await context.routeWebSocket(/.*/, (route) => {
         const rank = opened.get(route.url()) ?? 0;
         opened.set(route.url(), rank + 1);
-        route.onMessage(() => {});
-        sockets.push({ route, observed: this.sockets.filter((s) => s.url === route.url())[rank], sent: 0 });
+        const socket: Mirror['sockets'][number] = { route, observed: this.sockets.filter((s) => s.url === route.url())[rank], sent: 0, written: 0, ids: new Map() };
+        route.onMessage((payload) => {
+          const seen = socket.observed?.sent[socket.written];
+          if (seen !== undefined) correlate(socket.ids, seen, payload);
+          socket.written++;
+          if (this.mirror) this.pushFrames(this.mirror);
+        });
+        sockets.push(socket);
         if (this.mirror) this.pushFrames(this.mirror);
       });
       const page = await context.newPage();
@@ -869,14 +913,26 @@ export class Tab implements Runner {
     }
   }
 
-  /** Envoie à la page de mesure les trames reçues par la page du parcours jusqu'au geste qu'elle a rejoué. */
-  private pushFrames(mirror: Mirror): void {
+  /**
+   * Envoie à la page de mesure les trames reçues par la page du parcours jusqu'au geste qu'elle a rejoué. Une trame reçue
+   * après une écriture attend que la page de mesure ait fait la même (sauf `force`) : son accusé porte alors ses identifiants.
+   * Rend vrai quand une trame reste retenue.
+   */
+  private pushFrames(mirror: Mirror, force = false): boolean {
+    let held = false;
     for (const socket of mirror.sockets) {
       const frames = socket.observed?.frames ?? [];
       while (socket.sent < frames.length && frames[socket.sent]!.after <= mirror.done) {
-        socket.route.send(frames[socket.sent++]!.payload);
+        const frame = frames[socket.sent]!;
+        if (!force && socket.written < frame.sentBefore) {
+          held = true;
+          break;
+        }
+        socket.route.send(rewrite(socket.ids, frame.payload));
+        socket.sent++;
       }
     }
+    return held;
   }
 
   private async closeMirror(): Promise<void> {
@@ -986,6 +1042,8 @@ export class Tab implements Runner {
         mirror.done++;
         this.pushFrames(mirror);
         await this.settleMirror(mirror);
+        // Écriture que la page de mesure n'a pas refaite : les trames qui la suivaient partent quand même.
+        if (this.pushFrames(mirror, true)) await this.settleMirror(mirror);
       }
       const difference =
         failure || ariaDifference(this.sameAria(target), this.sameAria(await this.converge(mirror.page, target, 3000)), 'page du parcours seulement', 'page de mesure seulement');
@@ -1191,20 +1249,33 @@ export class Tab implements Runner {
         result.durationMs = Math.round(performance.now() - t0);
       }
     } else {
-      result = await measureDisplay(this.surface(), config);
+      // Empreinte d'état prise après chaque largeur : dit à quel pas de la mesure la page a changé, si elle change.
+      const start = await statePrint(this.page);
+      const marks: { at: Parameters<NonNullable<DisplaySurface['checkpoint']>>[0]; print: StatePrint | null }[] = [];
+      const surface: DisplaySurface = { ...this.surface(), checkpoint: async (at) => void marks.push({ at, print: await statePrint(this.page) }) };
+      result = await measureDisplay(surface, config);
+      this.changedAt = firstChange(start, marks);
     }
     const changed = ariaDifference(this.sameAria(before), this.sameAria(await this.converge(this.page, before, 1000)), 'disparu', 'apparu');
     if (changed) {
       this.apart = true;
+      const at = this.changedAt;
       defect(
         result,
         'Mesure d’affichage qui change la page du parcours',
         changed,
         config.measure === 'apart' ? 'la page du parcours inchangée par la mesure' : 'la page du parcours inchangée par la mesure ; déclarez "measure": "apart" dans display.json',
       );
+      const finding = result.findings[result.findings.length - 1];
+      finding.detail = at ? at.text : 'pas de la mesure où l’état a changé non déterminé (adresse, titre, focus, états ARIA et champs inchangés à chaque largeur)';
+      if (at) finding.width = at.width;
     }
+    this.changedAt = null;
     return result;
   }
+
+  /** Premier pas de la mesure d'affichage en cours où l'empreinte d'état a changé. */
+  private changedAt: ReturnType<typeof firstChange> = null;
 
   /** Page vue par le moteur d'affichage ; par défaut la page du parcours. */
   surface(page: Page = this.page, cdp: CDPSession = this.cdp): DisplaySurface {
@@ -1344,7 +1415,7 @@ export class Tab implements Runner {
     this.settleTime = { networkMs: 0, renderingMs: 0, capped: false };
     const startedAt = new Date();
     const t0 = performance.now();
-    const startNs = BigInt(startedAt.getTime()) * 1000000n;
+    const startNs = hrNs(t0);
     let error: string | null = null;
     // Inscrit avant le geste : une trame WebSocket reçue pendant le pas est rendue à la page de mesure après ce geste.
     const entry = { action, baseUrl: contract.baseUrl, visited: [...visited], failed: false };
@@ -1356,7 +1427,8 @@ export class Tab implements Runner {
       entry.failed = true;
     }
     await this.settle();
-    const durationMs = Math.round(performance.now() - t0);
+    const t1 = performance.now();
+    const durationMs = Math.round(t1 - t0);
     let screen: StepResult['screen'];
     let lastMeasure: Omit<Measures, 'network' | 'console' | 'durationMs'> | null = null;
     if (!error && expectScreen && screenWaitMs > 0) {
@@ -1406,7 +1478,7 @@ export class Tab implements Runner {
     const localCoverage = await mapCoverage(pool, contract, [...browserScripts, ...serverScripts]);
     const remoteCoverage = await resolveRemoteCoverage(pool, contract, takeRemoteCoverage(traceId));
     const coverage = mergeStepCoverage(localCoverage, remoteCoverage);
-    const endNs = startNs + BigInt(durationMs) * 1000000n;
+    const endNs = hrNs(t1);
     const spans: SpanRow[] = [
       {
         trace_id: traceId,
@@ -1422,7 +1494,7 @@ export class Tab implements Runner {
         attributes: { action, error },
       },
       ...finished.map((t) => {
-        const s = BigInt(Math.round(t.started)) * 1000000n;
+        const s = t.startedNs;
         // Le span de la requête est celui que son traceparent a porté : le span serveur qui l'a reçu en est l'enfant.
         const sent = this.requests.sent.take(t.request.method(), t.request.url());
         return {
@@ -1434,7 +1506,7 @@ export class Tab implements Runner {
           name: `${t.entry.method} ${t.entry.path}`,
           kind: 3,
           start_ns: String(s),
-          end_ns: String(s + BigInt(t.entry.durationMs) * 1000000n),
+          end_ns: String(t.endedNs ?? s + BigInt(t.entry.durationMs) * 1000000n),
           status_code: t.entry.failure || t.entry.status >= 500 ? 2 : 1,
           attributes: { 'http.request.method': t.entry.method, 'url.path': t.entry.path, 'http.response.status_code': t.entry.status, type: t.entry.type },
         };

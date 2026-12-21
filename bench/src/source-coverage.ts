@@ -2,7 +2,7 @@ import type pg from 'pg';
 import { describeAction, type Action } from './driver.ts';
 import type { Contract } from './config.ts';
 import { all } from './db.ts';
-import { languageOf, type SourceProvider } from './source-provider.ts';
+import { fileKindOf, languageOf, type FileKind, type SourceProvider } from './source-provider.ts';
 import { functionIndex, innermostFunction, sourceDirOf } from './sources.ts';
 import { isScript } from './common.ts';
 import { classifyContent, loadedAt, type Loaded } from './coverage.ts';
@@ -50,8 +50,8 @@ export type CoverageMapView = {
   otherFiles: { file: string; side: string; kind: string; journeys: string[] }[];
 };
 
-/** Fichier de l'arbre : chemin, côté, lignes significatives (null sans code), lignes exercées, fonctions exercées et totales, version modifiée depuis la référence, lignes modifiées non exercées, parcours (indices). */
-export type TreeFile = { p: string; s: 'server' | 'browser'; l: number | null; e: number; fh: number; fn: number; m: 0 | 1; u: number; j: number[] };
+/** Fichier de l'arbre : chemin, type, côté, lignes significatives (null sans code), lignes exercées, fonctions exercées et totales, version modifiée depuis la référence, lignes modifiées non exercées, parcours (indices). */
+export type TreeFile = { p: string; k: FileKind; s: 'server' | 'browser'; l: number | null; e: number; fh: number; fn: number; m: 0 | 1; u: number; j: number[] };
 
 /**
  * Arbre de couverture du dépôt : tous les fichiers du fournisseur, avec la couverture des références actives quand elle existe.
@@ -92,9 +92,9 @@ export function coverageTree(
         for (const j of fn.journeys) js.add(ji(j));
         functions.push([idx, fn.name, fn.start, fn.lines, fn.exercised]);
       }
-      files.push({ p, s: side, l: f.lines, e: f.exercised, fh: f.functions.filter((x) => x.exercised > 0).length, fn: f.functions.length, m: modified.has(p) ? 1 : 0, u: changed.get(p) || 0, j: [...js].sort((a, b) => a - b) });
+      files.push({ p, k: fileKindOf(p), s: side, l: f.lines, e: f.exercised, fh: f.functions.filter((x) => x.exercised > 0).length, fn: f.functions.length, m: modified.has(p) ? 1 : 0, u: changed.get(p) || 0, j: [...js].sort((a, b) => a - b) });
     } else {
-      files.push({ p, s: side, l: null, e: 0, fh: 0, fn: 0, m: modified.has(p) ? 1 : 0, u: changed.get(p) || 0, j: (o?.journeys || []).map(ji) });
+      files.push({ p, k: fileKindOf(p), s: side, l: null, e: 0, fh: 0, fn: 0, m: modified.has(p) ? 1 : 0, u: changed.get(p) || 0, j: (o?.journeys || []).map(ji) });
     }
   }
   return { files, functions, journeys };

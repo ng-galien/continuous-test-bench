@@ -103,6 +103,9 @@ test('par défaut, une mesure qui fait perdre son état à la page du parcours e
   assert.equal(measure.length, 1, JSON.stringify(res.findings));
   assert.match(measure[0]!.value, /disparu : .*complementary "Exchanges"/);
   assert.match(measure[0]!.expected, /"measure": "apart"/);
+  // Le pas de la mesure où l'état a changé : la première largeur mesurée, 390 px sous 960 px, que le défaut porte.
+  assert.match(measure[0]!.detail ?? '', /^état changé à la largeur 390 px tactile \(pas 1 sur 3 de la mesure\) : .*états ARIA/);
+  assert.equal(measure[0]!.width, 390);
   assert.ok(res.error);
 });
 
@@ -135,4 +138,13 @@ test('l écart de deux arbres d accessibilité nomme les lignes propres à chacu
   assert.equal(ariaDifference(['- a', '- b'], ['- a', '- b'], 'avant', 'après'), '');
   assert.equal(ariaDifference(['- a', '- complementary "Exchanges"'], ['- a', '- complementary "Documents"'], 'disparu', 'apparu'), 'disparu : - complementary "Exchanges" · apparu : - complementary "Documents"');
   assert.equal(ariaDifference(['- a', '- b'], ['- b', '- a'], 'disparu', 'apparu'), 'mêmes éléments dans un autre ordre');
+});
+
+test('le pas où l état change : une largeur, le retour à la largeur de départ, ou aucun', async () => {
+  const { firstChange } = await import('../src/browser.ts');
+  const start: [string, string, string, string, string] = ['/a', 'T', 'body', 'button#m:false', ''];
+  const at = (width: number, step: number, restored?: true) => ({ width, touch: false, step, of: 2, ...(restored ? { restored } : {}) });
+  assert.equal(firstChange(start, [{ at: at(768, 1), print: start }, { at: at(1100, 0, true), print: ['/a', 'T', 'body', 'button#m:true', ''] }])?.text, 'état changé au retour à la largeur de départ 1100 px : états ARIA');
+  assert.equal(firstChange(start, [{ at: at(768, 1), print: ['/b', 'T', 'body', 'button#m:false', ''] }])?.text, 'état changé à la largeur 768 px (pas 1 sur 2 de la mesure) : adresse');
+  assert.equal(firstChange(start, [{ at: at(768, 1), print: start }]), null);
 });
