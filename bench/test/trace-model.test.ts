@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TraceNode } from '../src/run-trace.ts';
 import { shownTrace, type ShownStep, type ShownTrace } from '../src/trace-view.ts';
-import { barOf, defaultClosed, formatSql, msText, natureOf, nodeFailed, statementOf, stepRange, traceRows } from '../screen/trace-model.ts';
+import { arrivalOf, arrivalOrigin, barOf, defaultClosed, formatSql, msText, natureOf, nodeFailed, statementOf, stepRange, traceRows } from '../screen/trace-model.ts';
 
 function node(p: Partial<TraceNode> & Pick<TraceNode, 'spanId' | 'name'>): TraceNode {
   return { traceId: 't', service: 'api', source: 'server', kind: 2, offsetMs: 0, durationMs: 1, status: 'unset', exceptions: [], attributes: {}, children: [], ...p };
@@ -119,4 +119,22 @@ test('l endroit déclaré par le span prime, même hors des fichiers exécutés 
   const a = arrivalOf({ tree: [route], after: [], files }, 't/c', made);
   assert.deepEqual(a, { file: { path: 'token-hub/store/lib/mcp/tools-artifacts.ts', side: 'server', lines: [] }, line: 309, fn: 'publishArtifactTool', source: 'span', executed: false });
   assert.equal(arrivalOf({ tree: [route], after: [], files }, 't/r', made)?.executed, true);
+});
+
+test('un fichier déclaré par le span s ouvre à la version relevée au rejeu et le bandeau le dit', () => {
+  const span = node({ spanId: 'p', name: 'tools/call publish_artifact', attributes: { 'code.file.path': 'store/lib/mcp/tools-artifacts.ts', 'code.line.number': 309 } });
+  const declared = [{ path: 'token-hub/store/lib/mcp/tools-artifacts.ts', version: 'c12165ad3a40a36f', side: 'server' as const, lines: [], ranges: '' }];
+  const s = step(5, { tree: [span], declared });
+  // Même recherche que l'écran : la version relevée, retrouvée par la fin du chemin.
+  const declaredFile = (p: string) => {
+    const kept = s.declared?.find((d) => d.path.endsWith(`/${p.replace(/^\.?\//, '')}`));
+    return { path: kept?.path ?? p, version: kept?.version ?? '', side: 'server' as const, lines: [] as number[], ranges: '', kind: 'other' as const, language: 'typescript' };
+  };
+  const a = arrivalOf(s, 't/p', declaredFile)!;
+  assert.equal(a.executed, false);
+  assert.equal(a.line, 309);
+  assert.equal(a.file.version, 'c12165ad3a40a36f');
+  assert.equal(arrivalOrigin(a), 'déclaré par le span, non exécuté dans ce pas · version du rejeu c12165ad3a');
+  assert.equal(arrivalOrigin({ ...a, file: { ...a.file, version: '' } }), 'déclaré par le span, non exécuté dans ce pas · version actuelle');
+  assert.equal(arrivalOrigin({ ...a, executed: true, source: 'ancestor' }, 'GET /x'), `arrivée de l'appel parent <span class="mono">GET /x</span>`);
 });

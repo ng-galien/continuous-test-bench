@@ -6,7 +6,7 @@ import type { TraceNode } from '../src/run-trace.ts';
 import type { ShownFile, ShownStep, TraceView } from '../src/trace-view.ts';
 import { applyTheme, cssVar, editorOptions, executedDecorations, flashLine, fontsReady, loadMonaco, modelFor, quietLanguages, repaintWhenTokenized, setDecorations, setLenses, type CodeEditor, type Monaco } from './code-editor.ts';
 import { buildModel, parentRow, visibleRows, type Model, type Row, type TreeFile, type TreeSettings } from './source-tree.ts';
-import { arrivalOf, barOf, declaredPath, defaultClosed, languageOfPath, formatSql, httpStatusOf, msText, NATURE_LABEL, natureOf, nodeFailed, statementOf, stepKey, stepRange, traceRows, type Nature, type Arrival, type TraceRow } from './trace-model.ts';
+import { arrivalOf, arrivalOrigin, barOf, declaredPath, defaultClosed, languageOfPath, formatSql, httpStatusOf, msText, NATURE_LABEL, natureOf, nodeFailed, statementOf, stepKey, stepRange, traceRows, type Nature, type Arrival, type TraceRow } from './trace-model.ts';
 import { createTreeView, ICON, svg } from './tree-view.ts';
 import { themedFileIcon, themedFolderIcon } from './file-icons.ts';
 import { choice } from './ui.ts';
@@ -510,7 +510,7 @@ export function createTrace(h: TraceHost) {
   function arrivalHtml(a: Arrival<ShownFile>) {
     const where = `<span class="mono">${esc(shortPath(a.file.path))}:${a.line}</span>`;
     const fn = a.fn ? `<b class="mono">${esc(a.fn)}</b>` : '';
-    const from = !a.executed ? 'déclaré par le span, non exécuté dans ce pas · version actuelle' : a.source === 'span' ? 'arrivée du span' : a.source === 'ancestor' ? `arrivée de l'appel parent <span class="mono">${esc(a.via ?? '')}</span>` : 'estimée : première ligne exécutée';
+    const from = arrivalOrigin(a, esc(a.via ?? ''));
     return `<div class="tr-arrive ${a.source}${a.executed ? '' : ' unexecuted'}">${svg('target')}${fn}${where}<span class="faint">${from}</span></div>`;
   }
 

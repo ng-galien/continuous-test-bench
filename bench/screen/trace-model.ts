@@ -186,6 +186,17 @@ export function fileForPath<F extends { path: string }>(files: F[], path: string
 export type Arrival<F> = { file: F; line: number; fn?: string; source: 'span' | 'ancestor' | 'estimate'; via?: string; executed: boolean };
 
 /**
+ * Origine d'une arrivée, en texte : un fichier déclaré par le span hors des fichiers exécutés se dit à sa version du rejeu
+ * quand le banc l'a relevée, à sa version actuelle sinon. `via` arrive déjà échappé.
+ */
+export function arrivalOrigin(a: Pick<Arrival<{ version: string }>, 'source' | 'executed' | 'file'>, via = ''): string {
+  if (!a.executed) return `déclaré par le span, non exécuté dans ce pas · ${a.file.version ? `version du rejeu ${a.file.version.slice(0, 10)}` : 'version actuelle'}`;
+  if (a.source === 'span') return 'arrivée du span';
+  if (a.source === 'ancestor') return `arrivée de l'appel parent <span class="mono">${via}</span>`;
+  return 'estimée : première ligne exécutée';
+}
+
+/**
  * Chemin complet, au sens des fichiers du pas, d'un fichier déclaré par un span mais absent de ces fichiers : le préfixe
  * est celui d'un fichier du pas qui partage le plus long dossier commun ; à défaut, `fallback` (le projet).
  */
