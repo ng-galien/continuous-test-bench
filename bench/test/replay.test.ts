@@ -130,7 +130,7 @@ test('pendant l\'attente le banc ne se rejoint pas à l\'ancien processus, qui s
 });
 
 /** Projet simulé pour un rejeu HTTP : base en mémoire qui consigne ses requêtes, application locale, inspecteur réglé. */
-async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string; restore?: boolean; stopAt?: string }) {
+async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string; restore?: boolean; stopAt?: string; atRunInsert?: () => void }) {
   const { parseHurl } = await import('../src/hurl.ts');
   const { HttpClient } = await import('../src/http.ts');
   const { Browsers, Tab } = await import('../src/browser.ts');
@@ -185,6 +185,7 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
     query: async (sql: string, params: unknown[] = []) => {
       queries.push({ sql, params });
       if (options.failOn?.test(sql)) throw new Error('base indisponible pendant le pas');
+      if (/insert into run \(/.test(sql)) options.atRunInsert?.();
       return { rows: rows(sql) };
     },
   } as any;
@@ -426,4 +427,41 @@ test('à l arrêt, le banc attend ses rejeux en cours, puis close ceux qui reste
   await shutdownProject(p, 300);
   assert.equal(p.stopping, 'banc arrêté pendant le rejeu');
   assert.deepEqual(queries, [[8]]);
+});
+
+test('une relance annoncée entre le contrôle d entrée et l inscription du rejeu le retire avant tout pas et l attend', async () => {
+  const { replay } = await import('../src/replay.ts');
+  const { startDrain, endDrain } = await import('../src/drain.ts');
+  let b: any;
+  let inserted = 0;
+  const bench = await replayBench({
+    coverage: 'server',
+    atRunInsert: () => {
+      if (inserted++) return;
+      // La relance s'annonce juste après l'inscription : la relance n'a pas encore vu ce rejeu.
+      startDrain();
+      setTimeout(() => {
+        b.stopping = 'banc arrêté pendant le rejeu';
+        endDrain();
+      }, 400);
+    },
+  });
+  b = bench.b;
+  try {
+    await assert.rejects(replay(b, 'lire', 'agent'), /banc arrêté pendant le rejeu : rejeu de lire non lancé/);
+    const sqls = bench.queries.map((q) => q.sql);
+    assert.ok(sqls.some((q) => /delete from run where id/.test(q)) && sqls.some((q) => /delete from capture where id/.test(q)));
+    assert.equal(bench.hits.length, 0, 'aucun pas joué');
+    assert.ok(!sqls.some((q) => /replay-started/.test(q)) && !bench.queries.some((q) => q.params.includes('replay-started')));
+  } finally {
+    endDrain();
+    bench.close();
+  }
+});
+
+test('une connexion refusée vaut application injoignable', async () => {
+  const { connectionRefused } = await import('../src/replay.ts');
+  assert.equal(connectionRefused('Connexion compte carole : fournisseur injoignable (http://127.0.0.1:4466/__ctb/login) : ECONNREFUSED'), true);
+  assert.equal(connectionRefused('Connexion compte carole : mot de passe refusé (401)'), false);
+  assert.equal(connectionRefused(null), false);
 });

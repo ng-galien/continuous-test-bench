@@ -4,10 +4,11 @@
 
 import type { TraceNode } from '../src/run-trace.ts';
 import type { ShownFile, ShownStep, TraceView } from '../src/trace-view.ts';
-import { applyTheme, editorOptions, executedDecorations, flashLine, fontsReady, loadMonaco, modelFor, quietLanguages, repaintWhenTokenized, setDecorations, setLenses, type CodeEditor, type Monaco } from './code-editor.ts';
+import { applyTheme, cssVar, editorOptions, executedDecorations, flashLine, fontsReady, loadMonaco, modelFor, quietLanguages, repaintWhenTokenized, setDecorations, setLenses, type CodeEditor, type Monaco } from './code-editor.ts';
 import { buildModel, parentRow, visibleRows, type Model, type Row, type TreeFile, type TreeSettings } from './source-tree.ts';
-import { barOf, defaultClosed, formatSql, httpStatusOf, msText, NATURE_LABEL, natureOf, nodeFailed, statementOf, stepKey, stepRange, traceRows, type Nature, type TraceRow } from './trace-model.ts';
-import { createTreeView, fileIcon, ICON, svg } from './tree-view.ts';
+import { arrivalOf, barOf, defaultClosed, formatSql, httpStatusOf, msText, NATURE_LABEL, natureOf, nodeFailed, statementOf, stepKey, stepRange, traceRows, type Nature, type Arrival, type TraceRow } from './trace-model.ts';
+import { createTreeView, ICON, svg } from './tree-view.ts';
+import { themedFileIcon, themedFolderIcon } from './file-icons.ts';
 import { choice } from './ui.ts';
 
 const ROW = 28;
@@ -37,6 +38,7 @@ const SECTIONS: Record<Section, { icon: string; label: string }> = {
 };
 const isSection = (s: string | null | undefined): s is Section => s === 'sql' || s === 'http' || s === 'attrs' || s === 'code';
 
+const shortPath = (p: string) => p.split('/').slice(-2).join('/');
 const statusClass = (s: number | null) => (s === null ? '' : s >= 500 ? 's5xx' : s >= 400 ? 's4xx' : s >= 300 ? 's3xx' : 's2xx');
 
 /** Icône d'une ligne dépliable : une pile quand elle est fermée, l'icône seule quand elle est ouverte ; elle porte le clic. */
@@ -64,6 +66,9 @@ export function createTrace(h: TraceHost) {
     project: '',
     timer: 0 as ReturnType<typeof setTimeout> | 0,
     file: null as ShownFile | null,
+    /** Endroit où arrive le code de la ligne choisie, et la clé de cette ligne. */
+    arrival: null as Arrival<ShownFile> | null,
+    arrivalFor: '',
     fileText: new Map<string, string>(),
     filesFor: '',
     fileModel: null as Model | null,
@@ -290,6 +295,8 @@ export function createTrace(h: TraceHost) {
       icon = natureOf(r.node);
       title = r.node.name;
       meta.push(r.node.service, msText(r.node.durationMs), `pas ${r.step.step}`);
+      const a = arrivalOf(r.step, r.key);
+      if (a && a.source !== 'estimate') meta.push(`${a.fn ? `${a.fn} · ` : ''}${shortPath(a.file.path)}:${a.line}${a.source === 'ancestor' ? ' (appel parent)' : ''}`);
     } else if (r.t === 'after') {
       icon = 'after';
       title = 'Après la réponse';
@@ -345,7 +352,7 @@ export function createTrace(h: TraceHost) {
       return;
     }
     if (sec === 'code') {
-      paintCode(r.step);
+      paintCode(r);
       return;
     }
     if (r.t === 'step') {
@@ -466,9 +473,9 @@ export function createTrace(h: TraceHost) {
     const cls = `ex-row${n.dir ? ' dir' : ''}${cur ? ' on' : ''}${active ? ' active' : ''}`;
     const aria = `role="treeitem" aria-level="${r.depth + 1}" aria-selected="${cur}"${n.dir ? ` aria-expanded="${r.open}"` : ''}`;
     const indent = `<span class="ex-indent" style="width:${r.depth * 12}px"></span>`;
-    if (n.dir) return `<div class="${cls}" ${aria} ${at} data-tip="${esc(n.path)}">${indent}${svg(r.open ? 'foldOpen' : 'fold', 'ex-ico')}<span class="ex-name">${esc(n.name)}</span><span class="tr-fl num">${n.files}</span></div>`;
+    if (n.dir) return `<div class="${cls}" ${aria} ${at} data-tip="${esc(n.path)}">${indent}${themedFolderIcon(n.path, r.open, 'ex-fi')}<span class="ex-name">${esc(n.name)}</span><span class="tr-fl num">${n.files}</span></div>`;
     const f = stepFiles.get(n.path);
-    return `<div class="${cls}" ${aria} ${at} data-tip="${esc(`${n.path} · lignes ${f?.ranges ?? ''}`)}">${indent}${fileIcon(n.f.k, 'ex-ico')}<span class="ex-name">${esc(n.name)}</span><span class="tr-side">${f?.side === 'browser' ? 'navigateur' : 'serveur'}</span><span class="tr-fl num">${plural(n.f.e, 'ligne', 'lignes')}</span></div>`;
+    return `<div class="${cls}" ${aria} ${at} data-tip="${esc(`${n.path} · lignes ${f?.ranges ?? ''}`)}">${indent}${themedFileIcon(n.path, 'ex-fi')}<span class="ex-name">${esc(n.name)}</span><span class="tr-side">${f?.side === 'browser' ? 'navigateur' : 'serveur'}</span><span class="tr-fl num">${plural(n.f.e, 'ligne', 'lignes')}</span></div>`;
   }
 
   function fileRefresh() {
@@ -485,9 +492,18 @@ export function createTrace(h: TraceHost) {
     fileRefresh();
   }
 
-  const fileBar = (f: ShownFile) => `${fileIcon(f.kind, 'ex-ico')}<span class="mono tr-fpath" title="${esc(f.path)}">${esc(f.path)}</span><span class="faint mono">${esc(f.version.slice(0, 10))}</span>`;
+  const fileBar = (f: ShownFile) => `${themedFileIcon(f.path, 'ex-fi')}<span class="mono tr-fpath" title="${esc(f.path)}">${esc(f.path)}</span><span class="faint mono">${esc(f.version.slice(0, 10))}</span>`;
 
-  function paintCode(step: ShownStep) {
+  /** Arrivée nommée : fonction, fichier et ligne, et d'où vient l'endroit. */
+  function arrivalHtml(a: Arrival<ShownFile>) {
+    const where = `<span class="mono">${esc(shortPath(a.file.path))}:${a.line}</span>`;
+    const fn = a.fn ? `<b class="mono">${esc(a.fn)}</b>` : '';
+    const from = a.source === 'span' ? 'arrivée du span' : a.source === 'ancestor' ? `arrivée de l'appel parent <span class="mono">${esc(a.via ?? '')}</span>` : 'estimée : première ligne exécutée';
+    return `<div class="tr-arrive ${a.source}">${svg('target')}${fn}${where}<span class="faint">${from}</span></div>`;
+  }
+
+  function paintCode(r: TraceRow) {
+    const step = r.step;
     const files = step.files;
     if (!files.length) {
       pmain.innerHTML = '<div class="empty">Aucun fichier exécuté</div>';
@@ -504,8 +520,14 @@ export function createTrace(h: TraceHost) {
       st.file = (st.file && stepFiles.get(st.file.path)) || files.find((f) => f.side === 'server') || files[0];
       fileView.top();
     }
+    if (st.arrivalFor !== r.key) {
+      st.arrivalFor = r.key;
+      st.arrival = arrivalOf(step, r.t === 'node' ? r.key : null);
+      if (st.arrival) st.file = st.arrival.file;
+    }
     const f = st.file;
-    pmain.innerHTML = `<div class="tr-code"><div class="tr-fslot"></div><div class="tr-fbar">${f ? fileBar(f) : ''}</div><div class="tr-edit" data-editor></div></div>`;
+    const a = st.arrival;
+    pmain.innerHTML = `<div class="tr-code"><div class="tr-fslot"></div><div class="tr-fbar">${f ? fileBar(f) : ''}</div>${a ? arrivalHtml(a) : ''}<div class="tr-edit" data-editor></div></div>`;
     pmain.querySelector('.tr-fslot')!.appendChild(filesEl);
     fileRefresh();
     fileView.restore();
@@ -546,10 +568,30 @@ export function createTrace(h: TraceHost) {
     if (ready.editor.getModel() !== model) ready.editor.setModel(model);
     setLenses(model, []);
     ready.editor.updateOptions({ wordWrap: 'off' });
-    setDecorations(ready.editor, executedDecorations(ready.monaco, f.lines));
+    const a = st.arrival && st.arrival.file.path === f.path ? st.arrival : null;
+    const monaco = ready.monaco;
+    const arrive = a
+      ? [
+          {
+            range: new monaco.Range(a.line, 1, a.line, 1),
+            options: {
+              isWholeLine: true,
+              className: `tr-arrive-line ${a.source}`,
+              glyphMarginClassName: 'tr-arrive-glyph',
+              overviewRuler: { color: cssVar('--blue'), position: monaco.editor.OverviewRulerLane.Full },
+              after: { content: `  ◂ ${a.fn ? `${a.fn} · ` : ''}${a.source === 'estimate' ? 'arrivée estimée' : 'arrivée'}`, inlineClassName: 'tr-arrive-after' },
+            },
+          },
+        ]
+      : [];
+    setDecorations(ready.editor, [...executedDecorations(monaco, f.lines.filter((l) => l !== a?.line)), ...arrive]);
+    ready.editor.updateOptions({ glyphMargin: true });
     ready.editor.layout();
-    repaintWhenTokenized(ready.monaco, [ready.editor], f.language);
-    if (f.lines.length) flashLine(ready.monaco, ready.editor, f.lines[0]);
+    repaintWhenTokenized(monaco, [ready.editor], f.language);
+    if (a) {
+      ready.editor.revealLineInCenter(a.line);
+      ready.editor.setPosition({ lineNumber: a.line, column: 1 });
+    } else if (f.lines.length) flashLine(monaco, ready.editor, f.lines[0]);
   }
 
   /* En-tête */

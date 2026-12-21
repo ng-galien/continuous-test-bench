@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { benchConfig, configFault, limits, listen, otlpListen, perfSampleMs, ports, runDir, stateDir, version } from './config.ts';
+import { servedStamp } from './build-stamp.ts';
+import { benchConfig, configFault, limits, listen, otlpListen, packageDir, perfSampleMs, ports, runDir, stateDir, version } from './config.ts';
+import { fileURLToPath } from 'node:url';
 import { connect, expectedSchema, listMigrations, migrate, schemaVersion } from './db.ts';
 import { Bench } from './engine.ts';
 import type { HealthProbe } from './health.ts';
@@ -59,7 +61,15 @@ const mcp = startMcpHttp(bench, ports.mcp, listen, probe);
 fs.mkdirSync(runDir, { recursive: true });
 fs.writeFileSync(
   path.join(runDir, 'bench.config.json'),
-  JSON.stringify({ version, schema, pid: process.pid, startedAt, file: benchConfig.file, config: flatConfig(benchConfig.config), origins: benchConfig.origins }, null, 1),
+  JSON.stringify(
+    {
+      version, schema, pid: process.pid, startedAt, file: benchConfig.file, config: flatConfig(benchConfig.config), origins: benchConfig.origins,
+      // Code servi : construction de dist/ (build.json), ou sources de bench/ au lancement.
+      build: servedStamp(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), packageDir),
+    },
+    null,
+    1,
+  ),
 );
 
 await bench.publish();

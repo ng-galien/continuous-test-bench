@@ -154,3 +154,54 @@ export function formatSql(text: string): string {
     .join('\n')
     .trim();
 }
+
+/** Endroit du code déclaré par un span : fichier, ligne, fonction (attributs code.* d'OpenTelemetry, anciens noms compris). */
+export type CodeMark = { file?: string; line?: number; fn?: string };
+export function codeMarkOf(node: Pick<TraceNode, 'attributes'>): CodeMark | null {
+  const a = node.attributes;
+  const str = (...keys: string[]) => keys.map((k) => a[k]).find((v): v is string => typeof v === 'string' && v.trim() !== '');
+  const num = (...keys: string[]) => keys.map((k) => Number(a[k])).find((v) => Number.isInteger(v) && v > 0);
+  const mark: CodeMark = { file: str('code.file.path', 'code.filepath'), line: num('code.line.number', 'code.lineno'), fn: str('code.function.name', 'code.function') };
+  return mark.file || mark.fn ? mark : null;
+}
+
+/** Fichier du pas désigné par un chemin d'attribut : le plus long suffixe commun, par segments entiers. */
+export function fileForPath<F extends { path: string }>(files: F[], path: string): F | undefined {
+  const want = path.replace(/^\.?\//, '').split('/').filter(Boolean);
+  let best: F | undefined;
+  let score = 0;
+  for (const f of files) {
+    const have = f.path.split('/');
+    let n = 0;
+    while (n < want.length && n < have.length && want[want.length - 1 - n] === have[have.length - 1 - n]) n++;
+    if (n > score) [best, score] = [f, n];
+  }
+  return score > 0 ? best : undefined;
+}
+
+/** Arrivée du code pour une ligne de la trace : le span lui-même, sinon son plus proche ancêtre qui la porte, sinon estimée. */
+export type Arrival<F> = { file: F; line: number; fn?: string; source: 'span' | 'ancestor' | 'estimate'; via?: string };
+
+export function arrivalOf<F extends { path: string; side: string; lines: number[] }>(step: { tree: TraceNode[]; after: TraceNode[]; files: F[] }, key: string | null): Arrival<F> | null {
+  const chain = (nodes: TraceNode[], trail: TraceNode[]): TraceNode[] | null => {
+    for (const n of nodes) {
+      const here = [...trail, n];
+      if (nodeKey(n) === key) return here;
+      const found = chain(n.children, here);
+      if (found) return found;
+    }
+    return null;
+  };
+  const path = key ? (chain(step.tree, []) ?? chain(step.after, [])) : null;
+  if (path) {
+    for (let i = path.length - 1; i >= 0; i--) {
+      const mark = codeMarkOf(path[i]);
+      const file = mark?.file ? fileForPath(step.files, mark.file) : undefined;
+      if (!mark || !file) continue;
+      const line = mark.line ?? file.lines[0] ?? 1;
+      return { file, line, ...(mark.fn ? { fn: mark.fn } : {}), source: i === path.length - 1 ? 'span' : 'ancestor', ...(i < path.length - 1 ? { via: path[i].name } : {}) };
+    }
+  }
+  const file = step.files.find((f) => f.side === 'server' && f.lines.length) ?? step.files.find((f) => f.lines.length);
+  return file ? { file, line: file.lines[0], source: 'estimate' } : null;
+}

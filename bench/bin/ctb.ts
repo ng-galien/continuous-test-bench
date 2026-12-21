@@ -21,6 +21,7 @@ import {
   pgEnv,
   placeWaitMs,
   ports,
+  restartWaitMs,
   root,
   runDir,
   stateDir,
@@ -40,6 +41,7 @@ import { readSecrets } from '../src/settings/secrets.ts';
 import { rulesInForce, rulesText } from '../src/display/config.ts';
 import { compareQueries, compareText } from '../src/query-compare.ts';
 import { appDrainFile, endDrain, startDrain } from '../src/drain.ts';
+import { stampLines, stampOf, type BuildStamp } from '../src/build-stamp.ts';
 import { appPrint, holderPrint, holderRun, holderRunName, type HolderRun } from '../src/holder-run.ts';
 import { all, connect, expectedSchema, listMigrations, migrate, one, readOnlyQuery, schemaVersion } from '../src/db.ts';
 import { loadProductSpec, projectionDir } from '../src/product-spec.ts';
@@ -231,7 +233,8 @@ export type StartAppDeps = {
 export async function startApp(contract: Contract, deps: StartAppDeps = {}) {
   if (contract.database) (deps.ensureDatabase ?? ensureDatabase)(contract.database);
   const wait = deps.waitFor ?? waitFor;
-  const timeoutMs = deps.startTimeoutMs ?? limits.startTimeoutMs;
+  // Une application gérée se construit au démarrage (paquet du navigateur, inspecteur attendu) : même attente qu'après un changement.
+  const timeoutMs = deps.startTimeoutMs ?? (contract.start ? Math.max(limits.startTimeoutMs, restartWaitMs()) : limits.startTimeoutMs);
   if (!contract.start) {
     if (!(await wait(contract.baseUrl + contract.health, undefined, timeoutMs))) {
       throw new Error(`${contract.name} (cible externe) ne répond pas sur ${contract.baseUrl + contract.health}`);
@@ -564,9 +567,14 @@ async function restartBenchDrained(force: boolean, idleMs: number) {
   await stopProcess('screen');
   await stopProcess('bench');
   if (alive('bench')) throw new Error(`le processus du banc ${before} ne s'arrête pas`);
-  for (const c of measured) await stopApp(c.name);
+  // Rejeux coupés (relance forcée) : lus avant le banc neuf, pour qu'une application à état dans son processus soit
+  // relancée avant qu'aucun rejeu ne la vise.
+  const cut = await interruptedByRestart(stoppedAt, new Set(measured.map((c) => c.name)));
+  const dirtied = runningApps(kept, cut);
+  for (const c of [...measured, ...dirtied]) await stopApp(c.name);
+  for (const c of dirtied) await stopProcess(holderRunName(c.name));
   await launchBench(serviceEnv());
-  for (const c of measured) await startApp(c);
+  for (const c of [...measured, ...dirtied]) await startApp(c);
   launch('screen', process.execPath, [here, 'screen'], root, serviceEnv());
   if (!(await waitFor(screenUrl, undefined, 10000))) throw new Error(`l'écran de suivi ne répond pas : voir ${logOf('screen')}`);
   const apps = [
@@ -576,10 +584,9 @@ async function restartBenchDrained(force: boolean, idleMs: number) {
   console.log(
     `banc relancé (processus ${before ?? 'absent'} → ${alive('bench')}), écran relancé (processus ${screenBefore ?? 'absent'} → ${alive('screen')}), ${Date.now() - t0} ms ; base inchangée, ${apps}`,
   );
-  const cut = await interruptedByRestart(stoppedAt, new Set(measured.map((c) => c.name)));
-  for (const c of runningApps(kept, cut)) {
-    // Application dont l'état vit dans le processus, gardée en marche, qu'un rejeu coupé a pu modifier : relancée.
-    console.log(`${c.name} : état dans le processus, modifié par un rejeu coupé : ${await restartApp(c)}`);
+  for (const c of dirtied) {
+    // Application dont l'état vit dans le processus, qu'un rejeu coupé a pu modifier : relancée avec le banc.
+    console.log(`${c.name} : état dans le processus, modifié par un rejeu coupé : relancée avec le banc`);
     for (const r of cut) if (r.project === c.name) r.line = interruptedLine(r, true);
   }
   for (const r of cut) console.log(r.line);
@@ -704,7 +711,9 @@ async function status() {
     if (!r.ready) process.exitCode = 2;
     const recorded = path.join(runDir, 'bench.config.json');
     if (fs.existsSync(recorded)) {
-      const running = JSON.parse(fs.readFileSync(recorded, 'utf8')).config as Record<string, unknown>;
+      const file = JSON.parse(fs.readFileSync(recorded, 'utf8')) as { config: Record<string, unknown>; build?: BuildStamp };
+      for (const l of stampLines(file.build, stampOf(root))) console.log(l);
+      const running = file.config;
       const mine = flatConfig(benchConfig.config);
       const differ = Object.keys(mine).filter((k) => JSON.stringify(running[k] ?? null) !== JSON.stringify(mine[k]));
       if (differ.length) console.log(`configuration du banc en marche différente de celle de la commande : ${differ.map((k) => `${k} ${running[k]} ≠ ${mine[k]}`).join(', ')}`);

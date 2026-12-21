@@ -10,7 +10,8 @@
   "files": [
     "dist",
     "docs",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "NOTICE"
   ],
   "bin": {
     "ctb": "dist/bin/ctb.js"
@@ -24,6 +25,7 @@
     "gate:fast": "node scripts/gate.ts --fast",
     "typecheck": "tsc -p tsconfig.json",
     "check:changed": "node scripts/check-changed.ts",
+    "icons": "node scripts/file-icons.ts",
     "test": "node scripts/test.ts"
   },
   "dependencies": {
@@ -49,6 +51,7 @@
   "devDependencies": {
     "@types/node": "26.6.6",
     "@types/pg": "8.23.1",
+    "material-icon-theme": "5.41.0",
     "tsx": "4.23.15",
     "typescript": "7.0.2"
   }

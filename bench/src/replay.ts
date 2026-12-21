@@ -27,7 +27,7 @@ import { concurrencyOf, concurrencyText, locksOf, parallel } from './concurrency
 import * as states from './states.ts';
 import { replaceSelection } from './selection-capture.ts';
 import { restoreFrom, stepsToRestore } from './restore.ts';
-import { appDrainFile, waitWhileDraining } from './drain.ts';
+import { appDrainFile, draining, waitWhileDraining } from './drain.ts';
 
 import type { DisplayResult } from './display/sweep.ts';
 
@@ -163,17 +163,30 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     [reference.capture_id],
   );
   const values = generateValues(journey.definition.variables);
-  const sourceState = await states.nameState(b);
-  const capture = await one<{ id: number }>(
-    b.pool,
-    `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash, project_id, state) values ($1, $2, 'run', $3, $4, $5, $6, $7) returning id`,
-    [journey.id, journeyName, options.by ?? null, values, b.rulesHash, b.id, sourceState],
-  );
-  const run = await one<{ id: number }>(
-    b.pool,
-    `insert into run (journey_id, reference_id, capture_id, change_id, trigger, requested_by, project_id, state) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
-    [journey.id, reference.id, capture!.id, options.change?.id ?? null, trigger, options.by ?? null, b.id, sourceState],
-  );
+  let sourceState: string | null = null;
+  let capture: { id: number } | undefined;
+  let run: { id: number } | undefined;
+  // Le rejeu est inscrit, puis l'annonce d'une relance relue : une relance annoncée entre les deux le retire avant tout
+  // pas et l'attend ; sinon la relance, qui attend les rejeux inscrits, le voit. Aucun rejeu ne démarre sous une relance.
+  for (;;) {
+    sourceState = await states.nameState(b);
+    capture = await one<{ id: number }>(
+      b.pool,
+      `insert into capture (journey_id, journey_name, origin, agent, variables, rules_hash, project_id, state) values ($1, $2, 'run', $3, $4, $5, $6, $7) returning id`,
+      [journey.id, journeyName, options.by ?? null, values, b.rulesHash, b.id, sourceState],
+    );
+    run = await one<{ id: number }>(
+      b.pool,
+      `insert into run (journey_id, reference_id, capture_id, change_id, trigger, requested_by, project_id, state) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+      [journey.id, reference.id, capture!.id, options.change?.id ?? null, trigger, options.by ?? null, b.id, sourceState],
+    );
+    if (!draining() && !draining(appDrainFile(b.name))) break;
+    await b.pool.query('delete from run where id = $1', [run!.id]);
+    await b.pool.query('delete from capture where id = $1', [capture!.id]);
+    await waitWhileDraining(() => b.stopping);
+    await waitWhileDraining(() => b.stopping, appDrainFile(b.name));
+    if (b.stopping) throw new BenchError(`${b.stopping} : rejeu de ${journeyName} non lancé`);
+  }
   try {
     await event(b, 'replay-started', { run: run!.id, change: options.change?.id, journey: journeyName, actor: options.by });
     if (trigger === 'agent' && !b.changeRunning) setPhase(b, `rejeu de ${journeyName} demandé par ${options.by || 'un agent'}`);
@@ -186,11 +199,25 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     const nominal = (journey as { nature?: string }).nature === 'nominal' && kind === 'browser';
     const account = journey.definition.account ?? null;
     let accountState: AccountSession | null = null;
-    if (account && !initialAbort) {
-      accountState = await accountSession(b, account, kind).catch((e: Error) => {
-        startError = e.message;
-        return null;
-      });
+    // Application qui redémarre ou se reconstruit : attente bornée qu'elle réponde avant le premier geste, connexion comprise.
+    let startDown = false;
+    if (!initialAbort && !b.app.reachable && !(await waitRepaired(b, brokenWaitMs()))) startDown = true;
+    if (account && !initialAbort && !startDown) {
+      const login = () =>
+        accountSession(b, account, kind).catch((e: Error) => {
+          startError = e.message;
+          return null;
+        });
+      accountState = await login();
+      // Connexion refusée par une application qui ne répond plus : elle redémarre ; même attente, puis une seconde connexion.
+      if (!accountState && connectionRefused(startError)) {
+        await monitorApp(b).catch(() => {});
+        if (!b.app.reachable && !(await waitRepaired(b, brokenWaitMs()))) startDown = true;
+        else {
+          startError = null;
+          accountState = await login();
+        }
+      }
     }
     const accountVars = accountVariables(accountState, b.contract.baseUrl);
     const captured = capturedNames(refSteps.map((r) => r.action));
@@ -236,17 +263,14 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
       if (initialAbort) {
         outcome = 'interrupted';
         error = initialAbort;
+      } else if (startDown || !b.app.reachable) {
+        // Construction cassée ou redémarrage au-delà de l'attente bornée : refus nommé, pas un écart du parcours.
+        outcome = 'error';
+        error = appDownError(b, 'au début du rejeu');
+        unreachable = true;
       } else if (startError) {
         outcome = 'error';
         error = startError;
-      } else if (!b.app.reachable) {
-        // Construction cassée (un fichier en cours d'édition) : attente bornée de la reconstruction, puis refus nommé.
-        if (b.app.broken) await waitRepaired(b, brokenWaitMs());
-        if (!b.app.reachable) {
-          outcome = 'error';
-          error = appDownError(b, 'au début du rejeu');
-          unreachable = true;
-        }
       }
       for (const ref of outcome === 'clean' ? refSteps : []) {
         const abort = options.shouldAbort?.();
@@ -658,6 +682,9 @@ async function newTarget(b: Project): Promise<boolean> {
 }
 
 const unreachableErrors = /ERR_CONNECTION_(REFUSED|RESET|CLOSED)|ERR_EMPTY_RESPONSE/;
+
+/** Erreur d'une connexion que l'application n'a pas reçue : elle ne répond pas (redémarrage, arrêt). */
+export const connectionRefused = (error: string | null): boolean => Boolean(error && /ECONNREFUSED|ECONNRESET|ERR_CONNECTION_(REFUSED|RESET)|fournisseur injoignable/.test(error));
 
 /** Signe, dans les mesures d'un pas, que l'application ne répondait pas : page d'erreur du navigateur ou connexion refusée. */
 /**

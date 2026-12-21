@@ -1,5 +1,5 @@
 /* Dessin des arbres de l'écran : icônes au trait, lignes virtualisées de hauteur fixe, clavier des rôles tree/treeitem.
- Sert à l'arbre des sources (Couverture, Code du pas) et à l'arbre des traces. */
+ Sert à l'arbre des sources (Couverture, Code du pas) et à l'arbre des traces ; les icônes de fichier viennent de file-icons.ts. */
 
 /** Icônes au trait, 20 × 20 : dossiers, types de fichier, natures de span, outils. */
 export const ICON: Record<string, string> = {
@@ -11,17 +11,6 @@ export const ICON: Record<string, string> = {
   collapse: '<path d="M2.5 6.5v9h11V8.5H8L6.8 6.5z"/><path d="M6.5 4.5V3.5h4.2l1.2 2h5.6v8h-2.5"/>',
   clear: '<path d="m6 6 8 8M14 6l-8 8"/>',
   target: '<circle cx="10" cy="10" r="5.5"/><circle cx="10" cy="10" r="1.6"/><path d="M10 2v2.5M10 15.5V18M2 10h2.5M15.5 10H18"/>',
-  /* Types de fichier : la page du fichier et la marque de son type. */
-  'file-ts': '<path d="M4.5 2.5h7L15.5 6.5v11h-11z"/><path d="M7 10.5h3.4M8.7 10.5v4.5"/><path d="M14 11c-.4-.5-1-.6-1.4-.5-1.2.3-.9 1.6.2 1.8 1.2.3 1.3 1.9-.1 2-.5 0-1-.2-1.3-.5"/>',
-  'file-js': '<path d="M4.5 2.5h7L15.5 6.5v11h-11z"/><path d="M9.2 10.5v3.4c0 1-1.3 1.4-2 .6"/><path d="M14 11c-.4-.5-1-.6-1.4-.5-1.2.3-.9 1.6.2 1.8 1.2.3 1.3 1.9-.1 2-.5 0-1-.2-1.3-.5"/>',
-  'file-sql': '<ellipse cx="10" cy="5" rx="5.5" ry="2.2"/><path d="M4.5 5v10c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2V5"/><path d="M4.5 10c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2"/>',
-  'file-html': '<path d="M4.5 2.5h7L15.5 6.5v11h-11z"/><path d="m8.5 10-2 2 2 2M11.5 10l2 2-2 2"/>',
-  'file-css': '<path d="M4.5 2.5h7L15.5 6.5v11h-11z"/><path d="M8 9.5c-1 0-1 1.2-1 2s-.5 1-1 1c.5 0 1 .2 1 1s0 2 1 2M12 9.5c1 0 1 1.2 1 2s.5 1 1 1c-.5 0-1 .2-1 1s0 2-1 2"/>',
-  'file-json': '<path d="M4.5 2.5h7L15.5 6.5v11h-11z"/><path d="M8.5 9.5c-.8 0-1 .5-1 1.2v.6c0 .5-.3.8-.8.8.5 0 .8.3.8.8v.6c0 .7.2 1.2 1 1.2M11.5 9.5c.8 0 1 .5 1 1.2v.6c0 .5.3.8.8.8-.5 0-.8.3-.8.8v.6c0 .7-.2 1.2-1 1.2"/>',
-  'file-md': '<path d="M4.5 2.5h7L15.5 6.5v11h-11z"/><path d="M6.8 15v-4l1.6 2 1.6-2v4M12.5 10.5v4.2M11.2 13.4l1.3 1.3 1.3-1.3"/>',
-  'file-test': '<path d="M4.5 2.5h7L15.5 6.5v11h-11z"/><path d="m7 12.3 2 2 4-4.3"/>',
-  'file-config': '<path d="M4.5 2.5h7L15.5 6.5v11h-11z"/><circle cx="10" cy="12.5" r="1.6"/><path d="M10 9.2v1.2M10 14.6v1.2M6.8 12.5H8M12 12.5h1.2M7.7 10.2l.9.9M11.4 13.9l.9.9M12.3 10.2l-.9.9M8.6 13.9l-.9.9"/>',
-  'file-other': '<path d="M5 2.5h6.5L15 6v11.5H5z"/><path d="M11.5 2.5V6H15"/>',
   /* Natures de span : banc, requête du navigateur, serveur, SQL ; pas, après la réponse. */
   bench: '<circle cx="10" cy="10" r="6.5"/><path d="M10 6.2V10l2.6 1.7"/>',
   browser: '<rect x="2.5" y="3.5" width="15" height="13" rx="1.5"/><path d="M2.5 7.3h15"/><path d="M5 5.4h.01M7.2 5.4h.01"/>',
@@ -40,8 +29,6 @@ export const ICON: Record<string, string> = {
 };
 
 export const svg = (name: string, cls = '') => `<svg class="${cls}" viewBox="0 0 20 20" aria-hidden="true">${ICON[name] ?? ICON.file}</svg>`;
-/** Icône d'un fichier selon son type (ts, js, sql, html, css, json, md, test, config, other). */
-export const fileIcon = (kind: string | undefined, cls = '') => svg(ICON[`file-${kind}`] ? `file-${kind}` : 'file-other', `${cls} k-${kind || 'other'}`);
 
 /** Ligne d'arbre : profondeur, dépliable, ouverte, indice du parent (-1 à la racine) ; null pour une liste à plat. */
 export type TreeShape = { expandable: boolean; open: boolean; parent: number } | null;

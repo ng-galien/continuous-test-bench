@@ -88,3 +88,19 @@ test('la trace servie à l écran type ses fichiers et retire cookies et jetons 
   assert.deepEqual(shown.steps[0].tree[0].http?.response.headers, { 'content-type': 'application/json' });
   assert.deepEqual(shown.steps[0].files.map((f) => [f.kind, f.language]), [['ts', 'typescript'], ['sql', 'sql']]);
 });
+
+test('arrivée du code : attributs du span, sinon de l ancêtre le plus proche, sinon estimée', async () => {
+  const { arrivalOf, fileForPath } = await import('../screen/trace-model.ts');
+  const files = [
+    { path: 'p/src/db.ts', side: 'server', lines: [3, 4] },
+    { path: 'p/src/routes/items.ts', side: 'server', lines: [10, 11, 12] },
+  ];
+  assert.equal(fileForPath(files, '/app/src/routes/items.ts')?.path, 'p/src/routes/items.ts');
+  assert.equal(fileForPath(files, 'other.ts'), undefined);
+  const sql = node({ spanId: 's', name: 'pg.query', attributes: { 'db.query.text': 'select 1' } });
+  const route = node({ spanId: 'r', name: 'GET /items', attributes: { 'code.file.path': 'src/routes/items.ts', 'code.line.number': 11, 'code.function.name': 'listItems' }, children: [sql] });
+  const s = { tree: [route], after: [], files };
+  assert.deepEqual(arrivalOf(s, 't/r'), { file: files[1], line: 11, fn: 'listItems', source: 'span' });
+  assert.deepEqual(arrivalOf(s, 't/s'), { file: files[1], line: 11, fn: 'listItems', source: 'ancestor', via: 'GET /items' });
+  assert.deepEqual(arrivalOf({ tree: [sql], after: [], files }, 't/s'), { file: files[0], line: 3, source: 'estimate' });
+});

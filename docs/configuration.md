@@ -80,6 +80,9 @@ réponse d'un autre statut la dit en construction cassée : un serveur à rechar
 attend au plus `CTB_BROKEN_WAIT_MS` (60 s par défaut) avant chaque rejeu, puis le refuse en erreur « application en
 construction cassée : <erreur> », sans écart imputé au parcours. Une réponse 5xx pendant un pas relit la santé de la même
 façon. Un rejeu coupé ainsi joue sa remise en état dès que la santé répond 2xx, dans la même attente.
+Une application injoignable au début d'un rejeu (redémarrage, relance du banc), ou dont la connexion d'un compte est
+refusée faute de réponse, est attendue de la même façon ; au-delà, le rejeu sort en erreur « application injoignable … au
+début du rejeu », sans écart imputé au parcours.
 
 Un port n'est employé que par un projet et jamais par le banc (base 5470, MCP 4470, OTLP 4471, écran 4472, API 4473, ou les
 ports de la configuration du banc).

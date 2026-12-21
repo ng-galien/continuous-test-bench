@@ -4,7 +4,8 @@
 
 import { choice } from './ui.ts';
 import { buildModel, filtering, flatMode, parentRow, passes as passesWith, search as searchWith, sharePercent, visibleRows, type CoverageTree, type DirNode, type Item, type Model, type Result, type Row, type TreeFile, type TreeNode, type TreeSettings } from './source-tree.ts';
-import { createTreeView, fileIcon, svg } from './tree-view.ts';
+import { createTreeView, svg } from './tree-view.ts';
+import { themedFileIcon, themedFolderIcon } from './file-icons.ts';
 
 export { sharePercent } from './source-tree.ts';
 export type { CoverageTree, TreeFile, TreeFunction } from './source-tree.ts';
@@ -273,7 +274,7 @@ export function createExplorer(opts: ExplorerOptions) {
       const dir = n.path.slice(0, n.path.length - n.name.length - 1);
       const off = n.path.length - n.name.length;
       return `<div class="ex-row res${active}${n.path === st.openPath ? ' on' : ''}${n.f.l === null ? ' nocode' : ''}" role="option" aria-selected="${isActive}" ${at} data-tip="${esc(n.path)}">
-        ${fileIcon(n.f.k, 'ex-ico')}<span class="ex-name">${mark(n.name, x.pos.filter((p) => p >= off).map((p) => p - off))}</span><span class="ex-dir">${mark(dir, x.pos.filter((p) => p < off))}</span>${marks(n.f.m, n.f.u)}${shareHtml(n.f.e, n.f.l)}</div>`;
+        ${themedFileIcon(n.path, 'ex-fi')}<span class="ex-name">${mark(n.name, x.pos.filter((p) => p >= off).map((p) => p - off))}</span><span class="ex-dir">${mark(dir, x.pos.filter((p) => p < off))}</span>${marks(n.f.m, n.f.u)}${shareHtml(n.f.e, n.f.l)}</div>`;
     }
     const n = x.node;
     if (x.flat && !n.dir) {
@@ -283,13 +284,13 @@ export function createExplorer(opts: ExplorerOptions) {
       const cls = `ex-row res${n.path === st.openPath ? ' on' : ''}${active}`;
       const title = `${n.path} · ${n.f.e}/${n.f.l ?? 0} lignes (${missed} non couvertes)`;
       return `<div class="${cls}" role="option" aria-selected="${n.path === st.openPath}" ${at} data-tip="${esc(title)}">
-        ${fileIcon(n.f.k, 'ex-ico')}<span class="ex-name">${esc(n.name)}</span>${shortDir ? `<span class="ex-dir">${esc(shortDir)}</span>` : ''}${missed ? `<span class="ex-flat-miss num" title="${missed} lignes non couvertes">−${missed}</span>` : ''}${marks(n.f.m, n.f.u)}${shareHtml(n.f.e, n.f.l)}</div>`;
+        ${themedFileIcon(n.path, 'ex-fi')}<span class="ex-name">${esc(n.name)}</span>${shortDir ? `<span class="ex-dir">${esc(shortDir)}</span>` : ''}${missed ? `<span class="ex-flat-miss num" title="${missed} lignes non couvertes">−${missed}</span>` : ''}${marks(n.f.m, n.f.u)}${shareHtml(n.f.e, n.f.l)}</div>`;
     }
     const changed = st.changed.get(n.dir ? 'dir:' + n.path : n.path);
     const cls = `ex-row${n.dir ? ' dir' : ''}${!n.dir && n.path === st.openPath ? ' on' : ''}${!n.dir && n.f.l === null ? ' nocode' : ''}${active}${changed && Date.now() - changed < 1600 ? ' changed' : ''}`;
     const aria = `role="treeitem" aria-level="${x.depth + 1}" aria-selected="${!n.dir && n.path === st.openPath}"${n.dir ? ` aria-expanded="${x.open}"` : ''}`;
     const indent = `<span class="ex-indent" style="width:${x.depth * 12}px"></span>`;
-    const icon = n.dir ? svg(x.open ? 'foldOpen' : 'fold', 'ex-ico') : fileIcon(n.f.k, 'ex-ico');
+    const icon = n.dir ? themedFolderIcon(n.path, x.open, 'ex-fi') : themedFileIcon(n.path, 'ex-fi');
     const title = n.dir ? `${n.path}, ${nf.format(n.files)} fichiers${n.l ? `, ${n.e} / ${n.l} lignes exercées` : ''}` : n.path;
     const count = x.match !== null && filtering(settings) ? `<span class="ex-match num">${nf.format(x.match)}</span>` : '';
     const share = n.dir ? (n.code ? shareHtml(n.e, n.l) : shareHtml(0, null)) : shareHtml(n.f.e, n.f.l);

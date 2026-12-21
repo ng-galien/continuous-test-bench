@@ -1712,11 +1712,9 @@ div.blame > .fn-link { max-width: 100%; }
 .tr-fl { min-width: 5.5em; text-align: right; }
 .tr-fbar { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; }
 .tr-fpath { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
-.ex-ico.k-ts, .ex-ico.k-js { stroke: var(--blue); }
-.ex-ico.k-sql { stroke: var(--k-sql); }
-.ex-ico.k-html, .ex-ico.k-css { stroke: var(--k-server); }
-.ex-ico.k-json, .ex-ico.k-config { stroke: var(--ink-2); }
-.ex-ico.k-test { stroke: var(--green); }
+/* Icônes de fichiers et dossiers du thème : leurs couleurs propres, 16 px. */
+.fi { display: inline-flex; width: 16px; height: 16px; flex: none; }
+.fi svg { width: 16px; height: 16px; display: block; }
 @container tr (max-width: 720px) {
   .tr-cols, .tr-row { grid-template-columns: minmax(0, 1fr) 60px; }
   .tr-bar, .tr-col-bar { display: none; }
@@ -1754,34 +1752,43 @@ div.blame > .fn-link { max-width: 100%; }
 .lv-tile-act { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lv-tile-by { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lv-tile .lv-bar { position: static; height: 5px; gap: 2px; margin-top: auto; }
-.lv-tile .lv-bar i { position: relative; overflow: hidden; border-radius: 1px; background: var(--line); transition: background-color .35s ease; }
+.lv-tile .lv-bar i { position: relative; overflow: hidden; border-radius: 1px; background: var(--line); transition: background-color .12s ease; }
 .lv-tile .lv-bar i.done { background: var(--blue); }
 .lv-tile .lv-bar i.bad { background: var(--red); }
 .lv-tile .lv-bar i.skip { background: var(--slate-mark); }
 .lv-bar i.now { opacity: 1; background: color-mix(in srgb, var(--blue) 35%, var(--line)); position: relative; overflow: hidden; }
-.lv-bar i.now::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--blue) 85%, transparent), transparent); transform: translateX(-100%); animation: lv-sweep 1.3s ease-in-out infinite; }
+.lv-bar i.now::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--blue) 85%, transparent), transparent); transform: translateX(-100%); animation: lv-sweep .9s linear infinite; }
 @keyframes lv-sweep { to { transform: translateX(100%); } }
-.lv-tiles .lv-bar i.done, .lv-tiles .lv-bar i.bad { animation: lv-cell .55s ease-out; transform-origin: left center; }
-@keyframes lv-cell { from { transform: scaleX(.15); filter: brightness(1.5); } 60% { filter: brightness(1.25); } }
-.lv-tile { transition: border-color .3s ease, opacity .4s ease; }
+.lv-tiles .lv-bar i.done, .lv-tiles .lv-bar i.bad { animation: lv-cell .16s ease-out; transform-origin: left center; }
+@keyframes lv-cell { from { transform: scaleX(.4); filter: brightness(1.35); } }
+.lv-tile { transition: border-color .12s ease, opacity .2s ease; }
 .lv-tile[aria-current='true'] { border-color: transparent; box-shadow: none; }
 .lv-tile.closed { opacity: .72; }
 .lv-tile.closed.failed .lv-tile-step { color: var(--red); }
 .lv-tile.enter { opacity: 0; }
-.lv-tile::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--blue) 14%, transparent) 50%, transparent 70%); transform: translateX(-100%); opacity: 0; }
-.lv-tile.tick::after { animation: lv-tick .8s ease-out; }
-@keyframes lv-tick { 0% { transform: translateX(-100%); opacity: 1; } 100% { transform: translateX(100%); opacity: 0; } }
-.lv-tile.tick .lv-tile-now { animation: lv-now .45s ease-out; }
-@keyframes lv-now { from { opacity: .2; transform: translateY(4px); } }
+.lv-tile.tick .lv-tile-now { animation: lv-now .14s ease-out; }
+@keyframes lv-now { from { opacity: .45; } }
 .lv-spot {
   position: absolute; top: 0; left: 0; width: 0; height: 0; z-index: 2; pointer-events: none; opacity: 0;
   border: 2px solid var(--blue); border-radius: var(--radius); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 16%, transparent);
-  transition: transform .42s cubic-bezier(.3, .7, .2, 1), width .42s cubic-bezier(.3, .7, .2, 1), height .42s cubic-bezier(.3, .7, .2, 1), opacity .2s ease;
+  transition: transform .14s ease-out, width .14s ease-out, height .14s ease-out, opacity .1s ease;
 }
 .lv-spot.on { opacity: 1; }
 .lv-spot.instant { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   .lv-spot, .lv-tile, .lv-tile .lv-bar i { transition: none; }
-  .lv-bar i.now::after, .lv-tiles .lv-bar i.done, .lv-tiles .lv-bar i.bad, .lv-tile.tick::after, .lv-tile.tick .lv-tile-now { animation: none; }
+  .lv-bar i.now::after, .lv-tiles .lv-bar i.done, .lv-tiles .lv-bar i.bad, .lv-tile.tick .lv-tile-now { animation: none; }
   .lv-bar i.now::after { display: none; }
 }
+.tr-arrive { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 9px; font-size: 12.5px; border-radius: var(--radius-s); background: var(--blue-soft); border-left: 3px solid var(--blue); white-space: nowrap; overflow: hidden; }
+.tr-arrive svg { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--blue); stroke-width: 1.6; stroke-linecap: round; }
+.tr-arrive .faint { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tr-arrive.estimate { background: var(--surface-2); border-left-color: var(--slate-mark); }
+.tr-arrive.estimate svg { stroke: var(--slate-mark); }
+.tr-code { display: flex; flex-direction: column; }
+.tr-code .tr-fslot { flex: 0 0 30%; min-height: 90px; }
+.tr-code .tr-edit { flex: 1 1 auto; min-height: 220px; }
+.monaco-editor .tr-arrive-line { background: color-mix(in srgb, var(--blue) 16%, transparent); box-shadow: inset 3px 0 0 var(--blue); }
+.monaco-editor .tr-arrive-line.estimate { background: color-mix(in srgb, var(--slate-mark) 16%, transparent); box-shadow: inset 3px 0 0 var(--slate-mark); }
+.monaco-editor .tr-arrive-glyph { background: var(--blue); clip-path: polygon(20% 20%, 80% 50%, 20% 80%); }
+.monaco-editor .tr-arrive-after { color: var(--blue); font-style: italic; opacity: .85; }

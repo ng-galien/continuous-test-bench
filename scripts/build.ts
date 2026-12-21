@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stampFile, stampOf } from '../bench/src/build-stamp.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bench = path.join(root, 'bench');
@@ -47,4 +48,6 @@ if (fs.existsSync(acornSrc)) {
   fs.copyFileSync(acornSrc, acornDst);
 }
 fs.chmodSync(path.join(dist, 'bin', 'ctb.js'), 0o755);
+// Version construite : ctb status la compare aux sources du dépôt.
+fs.writeFileSync(stampFile(dist), JSON.stringify(stampOf(root), null, 1));
 console.log(`dist/ construit : code JavaScript et ${copied.length} ressources.`);
