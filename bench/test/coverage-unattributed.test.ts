@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { coverageSummary, unattributedOf, unattributedReason, unattributedSummary } from '../src/readings.ts';
-import { noteBrowserScript, ownBrowserScript, unmappedBrowserReason, unmappedBrowserScripts } from '../src/step-trace.ts';
+import { mapCoverage, noteBrowserScript, ownBrowserScript, unmappedBrowserReason, unmappedBrowserScripts } from '../src/step-trace.ts';
 import { coverageDigestText } from '../bin/ctb.ts';
 
 test('un script du navigateur servi sans carte est noté avec sa raison, puis retiré quand il se rattache', () => {
@@ -43,4 +43,15 @@ test('le résumé donne les taux par dossier et les fichiers aux plus nombreuses
   assert.deepEqual(s.byDirectory.find((d) => d.dir === 'server'), { dir: 'server', files: 2, lines: 20, byStep: 15, notAttested: 5, exercisedShare: 75 });
   assert.equal(s.mostNotAttested.length, 20);
   assert.deepEqual(s.mostNotAttested.slice(0, 2).map((x) => x.file), ['client/c.ts', 'server/a.ts']);
+});
+
+test('le morceau d exécution du bundler, sans source du projet, n est pas noté non rattachable ; un script du projet sans carte l est', async () => {
+  const contract = { name: 'bundle-runtime', dir: '/srv/bundle-runtime', baseUrl: 'http://127.0.0.1:4601', sources: [{ dir: 'bundle-runtime/src', side: 'browser' }] } as any;
+  const pool = { query: async () => ({ rows: [] }) } as any;
+  const fn = { functionName: '', isBlockCoverage: true, ranges: [{ startOffset: 0, endOffset: 10, count: 1 }] };
+  await mapCoverage(pool, contract, [
+    { scriptId: '1', url: 'http://127.0.0.1:4601/assets/rolldown-runtime-Dp.js', source: '// \\0rolldown/runtime.js\nvar __create = Object.create;\n', functions: [fn] },
+    { scriptId: '2', url: 'http://127.0.0.1:4601/assets/index-abc.js', source: 'console.log(1);\n', functions: [fn] },
+  ]);
+  assert.deepEqual(unmappedBrowserScripts('bundle-runtime').map((x) => x.url), ['http://127.0.0.1:4601/assets/index-abc.js']);
 });

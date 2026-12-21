@@ -178,7 +178,8 @@ async function replay(dir: string, test: ProjectedJourney, secrets: Record<strin
       env[`HURL_VARIABLE_${name}`] = `${spec.prefix}-${crypto.randomBytes(6).toString('hex')}`;
     }
     command = 'hurl';
-    args = ['--test', '--max-time', '20', '--report-json', report, '--', file];
+    // Remise en état : Hurl joue la suite du fichier après un échec, jusqu'à ses derniers pas.
+    args = ['--test', '--max-time', '20', ...(test.restore ? ['--continue-on-error'] : []), '--report-json', report, '--', file];
   }
   const start = performance.now();
   const child = spawn(command, args, { env, stdio: 'ignore' });

@@ -18,13 +18,25 @@ import { hashOf } from '../src/sources.ts';
 const loadedSrc = ['const routes = [];', 'function a() {', '  return 1;', '}'].join('\n');
 const unloadedSrc = ['const x = 1;', 'function b() {', '  return 2;', '}'].join('\n');
 
+/** Capture de sélection propre à chaque lecture : la couverture d'une capture finie est gardée par son numéro. */
+let captureSeq = 0;
+
+/** Réponse du faux pool aux lectures de la couverture : référence active, puis pas de sa capture de sélection. */
+function selectionRows(sql: string, capture: number, coverage: object) {
+  if (sql.includes('r.selection_capture_id as capture from reference')) return { rows: [{ name: 'parcours', project_id: 1, capture }] };
+  if (sql.includes('from capture_step s where s.capture_id = any')) return { rows: [{ capture_id: capture, ordinal: 1, coverage, network: [] }] };
+  return null;
+}
+
 function reading(loaded: Record<string, string> | null) {
   const files: Record<string, string> = { 'app/server/loaded.js': loadedSrc, 'app/server/unloaded.js': unloadedSrc };
+  const capture = ++captureSeq;
   const pool: any = {
+    capture,
     query: async (sql: string) => {
       if (sql.includes('bench_state')) return { rows: loaded ? [{ loaded: { generation: 1, pid: 7, scripts: loaded } }] : [] };
-      if (sql.includes('select j.name, s.coverage from journey'))
-        return { rows: [{ name: 'parcours', coverage: { 'app/server/loaded.js': { hash: hashOf(loadedSrc), side: 'server', lines: [3], functions: [{ name: 'a', start: 2, end: 4 }] } } }] };
+      const sel = selectionRows(sql, capture, { 'app/server/loaded.js': { hash: hashOf(loadedSrc), side: 'server', lines: [3], functions: [{ name: 'a', start: 2, end: 4 }] } });
+      if (sel) return sel;
       return { rows: [] };
     },
   };
@@ -65,9 +77,7 @@ test('une capture de référence sans détail de blocs : coverage_read ne donne 
   const b = reading({ 'app/server/loaded.js': hashOf(loadedSrc) });
   const query = b.pool.query;
   b.pool.query = async (sql: string) =>
-    sql.includes('select j.name, s.coverage from journey')
-      ? { rows: [{ name: 'parcours', coverage: { 'app/server/loaded.js': { hash: hashOf(loadedSrc), side: 'server', lines: [], functions: [{ name: 'a', start: 2, end: 4, coarse: true }] } } }] }
-      : query(sql);
+    selectionRows(sql, b.pool.capture, { 'app/server/loaded.js': { hash: hashOf(loadedSrc), side: 'server', lines: [], functions: [{ name: 'a', start: 2, end: 4, coarse: true }] } }) ?? query(sql);
   const out = await coverage(b);
   assert.equal(out.exercisedShare, null);
   assert.equal(out.byStepShare, null);

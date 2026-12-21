@@ -163,7 +163,7 @@ test('module serveur sans rattachement : le banc en dit la raison', () => {
     const contract = { name: 'proj', dir: path.join(dir, 'proj'), baseUrl: 'http://127.0.0.1:9', sources: [{ dir: 'proj/src', side: 'server', extensions: ['.ts'] }] } as unknown as Contract;
     const url = `file://${dir}/proj/src/a.ts`;
     const inline = (map: object) => `export const a = 1;\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString('base64')}\n`;
-    assert.match(unmappedServerReason(contract, 'proj/src/a.ts', 'export const a = 1;\n', url)!, /sans carte de sources/);
+    assert.equal(unmappedServerReason(contract, 'proj/src/a.ts', 'export const a = 1;\n', url), null, 'texte sans carte : version du fichier, rien de non rattaché');
     assert.match(unmappedServerReason(contract, 'proj/src/a.ts', inline({ version: 3, sources: ['/ailleurs/b.ts'], mappings: 'AAAA' }), url)!, /sans ce fichier/);
     assert.equal(unmappedServerReason(contract, 'proj/src/a.ts', inline({ version: 3, sources: [`${dir}/proj/src/a.ts`], mappings: 'AAAA' }), url), null);
     // Texte vide et carte sans source, comme tsx pour un module de types : rien à rattacher, sauf si le fichier a du code.

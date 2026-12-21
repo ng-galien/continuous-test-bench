@@ -111,6 +111,28 @@ export async function locate(page: Page, target: (root: Frame) => Locator, frame
     await pause(Math.min(100, Math.max(0, deadline - Date.now())));
   }
 }
+
+/** Appui maintenu : pointeur posé au centre de la cible, enfoncé pendant `ms`, puis relâché. */
+export async function hold(page: Page, target: Locator, ms: number, timeout: number): Promise<void> {
+  await target.hover({ timeout });
+  await page.mouse.down();
+  await pause(ms);
+  await page.mouse.up();
+}
+
+/**
+ * Attend, au plus `timeout`, que la page et ses cadres aient joué les tâches déjà en file (minuterie nulle, image suivante)
+ * puis fini leurs animations et transitions de durée finie : un élément qui sort de l'écran n'est pas mesuré à mi-course,
+ * et une requête lancée par ces tâches est partie avant le retour. Rend le nombre d'animations attendues.
+ */
+export async function settleRendering(page: Page, timeout: number): Promise<number> {
+  const drain = `new Promise((done) => setTimeout(() => requestAnimationFrame(() => setTimeout(() => {
+    const running = document.getAnimations().filter((a) => a.playState === 'running' && Number.isFinite(a.effect ? a.effect.getComputedTiming().endTime : Infinity));
+    Promise.all(running.map((a) => a.finished.catch(() => {}))).then(() => done(running.length));
+  }, 0)), 0))`;
+  const counts = await Promise.all(page.frames().map((frame) => Promise.race([frame.evaluate(drain).then((n) => Number(n) || 0, () => 0), pause(timeout).then(() => 0)])));
+  return counts.reduce((a, b) => a + b, 0);
+}
 // </cadres>
 
 type Measure = 'url' | 'aria' | 'text' | 'network';
@@ -213,9 +235,15 @@ export async function browserProjection(page: Page, browser: Browser, settings: 
     const deadline = Date.now() + 5000;
     await page.waitForLoadState('load', { timeout: 5000 }).catch(() => {});
     const endOfAction = Date.now();
-    while (Date.now() - Math.max(activity, endOfAction) < 60 || [...requests.values()].some((entry) => !entry.done)) {
-      if (Date.now() >= deadline) throw new Error('Réseau encore actif.');
-      await sleep(15);
+    for (;;) {
+      while (Date.now() - Math.max(activity, endOfAction) < 60 || [...requests.values()].some((entry) => !entry.done)) {
+        if (Date.now() >= deadline) throw new Error('Réseau encore actif.');
+        await sleep(15);
+      }
+      // Comme au banc : tâches en file et animations de la page finies, sans requête partie entre-temps.
+      const before = activity;
+      await settleRendering(page, Math.min(2000, Math.max(0, deadline - Date.now())));
+      if (activity === before && ![...requests.values()].some((entry) => !entry.done)) return;
     }
   }
 
@@ -301,5 +329,7 @@ export async function browserProjection(page: Page, browser: Browser, settings: 
   }
   /** Cible d'un geste, cherchée comme au banc dans la page et ses cadres. */
   const inFrames = (on: Page, build: (root: Frame) => Locator, frame?: FrameDesignation) => locate(on, build, frame, browserOptions.actionTimeout).then((found) => found.locator);
-  return { value, secret, login, step, inFrames, visited: (ordinal: number) => urls[ordinal - 1] };
+  /** Appui maintenu sur une cible, comme au banc. */
+  const holdOn = (on: Page, target: Locator, ms: number) => hold(on, target, ms, browserOptions.actionTimeout);
+  return { value, secret, login, step, inFrames, hold: holdOn, visited: (ordinal: number) => urls[ordinal - 1] };
 }

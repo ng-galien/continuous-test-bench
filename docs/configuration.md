@@ -90,6 +90,12 @@ Le fichier désigné par `display` définit les largeurs vérifiées, les seuils
 défaut d'affichage bloque l'auto-activation d'une référence (`session_propose`), l'acceptation en lot (`ctb accept` /
 `accept_runs`) et la génération de baseline (`ctb baseline`).
 
+Les largeurs se mesurent sur la page du parcours, puis le banc vérifie que son arbre d'accessibilité est celui d'avant
+la mesure ; sinon le pas porte un défaut `display-measure` et les mesures suivantes se font à part. Une application qui
+change d'état selon la largeur déclare `"measure": "apart"` : chaque mesure se fait dans un contexte isolé amené à l'état
+du parcours en rejouant ses pas, avec les réponses HTTP et les trames WebSocket reçues par la page du parcours ; aucune
+écriture n'est envoyée deux fois au serveur.
+
 Le banc ajoute l'en-tête `traceparent` du pas aux requêtes que la page envoie à `baseUrl`, et à aucune autre origine.
 Une application dont une partie est servie sur une autre origine (API, service) la déclare dans `traces.origins` :
 `"traces": { "protocol": "otlp-http-json", "propagation": "w3c-traceparent", "origins": ["http://127.0.0.1:4890"] }`.

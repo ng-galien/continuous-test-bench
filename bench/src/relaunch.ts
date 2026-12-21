@@ -3,12 +3,13 @@
 /** Outils sans effet de bord : une requête perdue pendant une relance se rejoue telle quelle. */
 const readTools = new Set([
   'journeys', 'deviation_read', 'run_read', 'project_status', 'proposal_read', 'proposal_wait', 'change_response', 'coverage_read', 'coverage_lines',
-  'journey_search', 'journey_texts', 'display_rules', 'query', 'report', 'tx_status', 'rehearse',
+  'journey_search', 'journey_texts', 'display_rules', 'query', 'report', 'tx_status', 'rehearse', 'perf',
 ]);
 
 /** Vrai pour un outil qui ne change rien : lecture, ou concurrence d'un parcours lue sans exclusive ni group. */
 export function readOnlyTool(name: string, args: Record<string, unknown> = {}): boolean {
   if (name === 'journey_concurrency') return args.exclusive === undefined && args.group === undefined;
+  if (name === 'journey_restore') return args.restore === undefined;
   return readTools.has(name);
 }
 

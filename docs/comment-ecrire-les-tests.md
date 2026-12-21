@@ -185,6 +185,8 @@ Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s
 {"click": {"role": "button", "name": "Fermer", "frame": 0}}
 ```
 
+- Un bouton qui n'agit qu'après un appui tenu (« Hold to delete ») se joue par `hold`, même désignation que `click`, `frame` compris : `{"hold": {"role": "button", "name": "Hold to delete", "ms": 1500}}`. Le pointeur est posé au centre de la cible, enfoncé `ms` millisecondes (100 à 10000), puis relâché ; le pas attend les requêtes lancées pendant l'appui et au relâchement. Choisissez une durée nettement supérieure à celle que l'application exige.
+
 - Les requêtes, trames WebSocket, erreurs de console et scripts d'un cadre comptent dans le pas comme ceux de la page : stabilisation, réseau, couverture du navigateur. Les règles d'affichage (`display-check`) mesurent la page principale ; un iframe y est une boîte comme une image, son contenu n'est pas contrôlé.
 
 ---
@@ -197,6 +199,7 @@ Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s
 - Préférez un groupe d'état à l'exclusivité quand seuls quelques parcours touchent le même réglage.
 - La déclaration vit dans le fichier du produit, à côté des affectations : `"concurrency": { "<parcours>": "exclusive" | "parallel" | { "group": "<nom>" } }`, posée par `ctb product add` (un parcours absent du fichier garde celle de la base). `ctb concurrency` dit quand la base et le fichier divergent et donne la ligne à écrire ; `ctb hurl --apply --exclusive | --group <nom>` et `session_propose` (`exclusive`, `group`) la posent à l'activation de la référence. La projection CI et la baseline n'en dépendent pas.
 - Le parcours remet quand même l'état de départ en dernier pas (Gotcha 1) : la déclaration évite le chevauchement, pas la dérive.
+- Déclarez ces derniers pas comme remise en état : `ctb restore <parcours> --last <n> --by "<nom>"` (outil MCP `journey_restore`, ou `restore` dans `session_propose` et `ctb hurl --apply --restore <n>`). Le banc les joue même quand un pas précédent a échoué : au rejeu, au rejeu d'essai et dans la projection CI (Playwright les joue après l'échec puis rend cet échec ; Hurl joue la suite du fichier avec `--continue-on-error`). `ctb run` dit s'ils ont été joués ; `--last 0` retire la déclaration, qui survit à un réenregistrement.
 
 ---
 

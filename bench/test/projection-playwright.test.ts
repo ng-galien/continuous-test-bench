@@ -98,6 +98,7 @@ function fakePage(snapshot: () => { url: string; aria: string; text: string }) {
       innerText: async () => snapshot().text,
     }),
     mainFrame: () => ({ locator: page.locator }),
+    frames: () => [],
   };
   return { page: page as never, emit };
 }

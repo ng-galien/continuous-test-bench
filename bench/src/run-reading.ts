@@ -3,6 +3,7 @@ import { readRun } from './api/resources/runs.ts';
 import type { ApiDb } from './api/db.ts';
 import { groupDefects, zoneGroups } from './response.ts';
 import { outcomeText, zoneLines } from './manual-replay.ts';
+import { restoreFrom } from './restore.ts';
 
 /**
  * Lecture d'une exécution close ou en cours : la vue de l'API (GET /runs/{id}) complétée de chaque pas (action, issue,
@@ -24,7 +25,7 @@ export type RunStep = {
   displayError?: string;
 };
 
-export async function runReading(db: Pick<ApiDb, 'pool' | 'rulesOf'>, id: number) {
+export async function runReading(db: Pick<ApiDb, 'pool' | 'rulesOf'>, id: number, options: { allElements?: boolean } = {}) {
   const run = await readRun(db as ApiDb, id);
   const { rows: played } = await db.pool.query<StepRow>(
     `select ordinal, action, outcome, error, duration_ms, measures->>'url' as url, measures->'aria' as aria, display
@@ -66,6 +67,10 @@ export async function runReading(db: Pick<ApiDb, 'pool' | 'rulesOf'>, id: number
         ...(Array.isArray(failedRow.aria) ? { aria: failedRow.aria as string[] } : {}),
       }
     : null;
+  const definition = (await db.pool.query<{ definition: any }>('select j.definition from run r join journey j on j.id = r.journey_id where r.id = $1', [id])).rows[0]?.definition;
+  const from = definition ? restoreFrom(definition) : null;
+  const restore = from === null ? null : restoreState(from, steps, failure?.step ?? null);
+  const selectionKept = (await db.pool.query<{ kept: string | null }>("select detail->>'selectionKept' as kept from loop_event where kind = 'replay-finished' and run_id = $1 order by id desc limit 1", [id])).rows[0]?.kept ?? null;
   const { groups, volatileIgnored, ...head } = run;
   const durationMs = run.finishedAt ? new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime() : null;
   return {
@@ -73,9 +78,27 @@ export async function runReading(db: Pick<ApiDb, 'pool' | 'rulesOf'>, id: number
     durationMs,
     steps,
     ...(failure ? { failure } : {}),
+    ...(restore ? { restore } : {}),
+    ...(selectionKept ? { selectionKept } : {}),
     deviations: zoneGroups(groups),
-    display: groupDefects(defects),
+    display: groupDefects(defects, options.allElements ? Infinity : undefined),
   };
+}
+
+/** Remise en état d'une exécution : ses pas, joués ou non, et si elle a suivi un échec. */
+export function restoreState(from: number, steps: Pick<RunStep, 'step' | 'outcome'>[], failedAt: number | null) {
+  const own = steps.filter((s) => s.step >= from).sort((a, b) => a.step - b.step);
+  const played = own.filter((s) => s.outcome !== 'not-played').map((s) => s.step);
+  const afterFailure = (failedAt !== null && failedAt < from) || steps.some((s) => s.step < from && s.outcome === 'not-played');
+  return { from, to: own.length ? own[own.length - 1].step : from, played, afterFailure };
+}
+
+/** Ligne de la remise en état pour ctb run. */
+export function restoreLine(r: NonNullable<ReturnType<typeof restoreState>>): string {
+  const span = r.from === r.to ? `pas ${r.from}` : `pas ${r.from} à ${r.to}`;
+  const all = r.played.length === r.to - r.from + 1;
+  const what = !r.played.length ? 'non jouée' : all ? 'jouée' : `jouée en partie (pas ${r.played.join(', ')})`;
+  return `Remise en état (${span}) : ${what}${r.afterFailure && r.played.length ? ' après l\'échec' : ''}`;
 }
 
 export type RunReading = Awaited<ReturnType<typeof runReading>>;
@@ -86,6 +109,7 @@ export function runText(r: RunReading): string[] {
     `Rejeu ${r.id} · ${r.journey.name} · ${r.project} · ${r.state === 'running' ? 'en cours' : outcomeText(r.state)}${r.durationMs !== null ? ` · ${r.durationMs} ms` : ''} · demandé par ${r.requestedBy ?? r.trigger}`,
   ];
   if (r.error) lines.push(`  ${r.error}`);
+  if (r.selectionKept) lines.push(`  ${r.selectionKept}`);
   lines.push(`Pas (${r.steps.filter((s) => s.outcome !== 'not-played').length} joués sur ${r.steps.length}) :`);
   const label = { done: 'fait', failed: 'ÉCHEC', 'not-played': 'non joué' } as const;
   for (const s of r.steps) {
@@ -105,6 +129,7 @@ export function runText(r: RunReading): string[] {
       for (const l of r.failure.aria) lines.push(`    ${l}`);
     }
   }
+  if (r.restore) lines.push(restoreLine(r.restore));
   if (r.deviations.length) {
     lines.push(`Écarts (${r.deviationCount}), par pas :`);
     const byStep = new Map<number, any[]>();
@@ -119,7 +144,7 @@ export function runText(r: RunReading): string[] {
     for (const g of r.display) {
       lines.push(`  ${g.rule} · ${g.width} px${g.input ? ` · ${g.input}` : ''} · ${g.count} élément${g.count > 1 ? 's' : ''}${g.expected !== undefined ? ` · attendu ${g.expected}` : ''}`);
       for (const e of g.elements) lines.push(`    ${e.element}${e.label ? ` « ${e.label} »` : ''} : ${e.value}${e.detail ? ` (${e.detail})` : ''} · pas ${e.steps.join(', ')}`);
-      if (g.more) lines.push(`    … ${g.more} autre${g.more > 1 ? 's' : ''}`);
+      if (g.more) lines.push(`    … ${g.more} autre${g.more > 1 ? 's' : ''} omis (--all)`);
     }
   }
   if (r.proposals.length) lines.push(`Propositions : ${r.proposals.map((p: any) => `${p.id} (${p.state})`).join(', ')}`);

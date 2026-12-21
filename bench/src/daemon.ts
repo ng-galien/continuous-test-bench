@@ -7,6 +7,8 @@ import type { HealthProbe } from './health.ts';
 import { startJobRunner } from './jobs.ts';
 import { startMcpHttp } from './mcp.ts';
 import { startOtlpReceiver } from './otlp.ts';
+import { metricsText, startRetention } from './perf.ts';
+import { poolGauges } from './perf-metrics.ts';
 import { flatConfig } from './settings/bench-config.ts';
 import { isTrackedTrace } from './step-trace.ts';
 
@@ -17,11 +19,13 @@ if (configFault) {
   process.exit(78);
 }
 
-const pool = connect('bench', 10);
+const pool = connect('bench', 16);
 await migrate(pool);
 const expected = expectedSchema(listMigrations());
 const schema = await schemaVersion(pool);
 const reader = connect('bench_reader', 3);
+poolGauges(pool, 'bench');
+poolGauges(reader, 'bench_reader');
 const bench = new Bench(pool, reader);
 await bench.shared.live.seed(pool).catch((error) => console.error(`exécutions récentes non relues : ${error.message}`));
 await bench.reconcile();
@@ -38,6 +42,7 @@ const startedAt = new Date().toISOString();
 let stopping = false;
 const probe: HealthProbe = {
   info: () => ({ status: 'ok', version, schema, pid: process.pid, stateDir, startedAt }),
+  metrics: () => metricsText(reader),
   ready: async () => {
     if (stopping) return { ready: false, reason: 'arrêt en cours' };
     try {
@@ -59,6 +64,7 @@ fs.writeFileSync(
 
 await bench.publish();
 const jobs = startJobRunner(bench);
+const retention = startRetention(pool, (line) => console.log(line));
 let monitoring = false;
 const monitor = setInterval(() => {
   if (monitoring) return;
@@ -79,6 +85,7 @@ async function stop() {
   }, limits.stopTimeoutMs);
   timer.unref();
   clearInterval(monitor);
+  retention.stop();
   const pending = jobs.stop();
   otlp.close();
   mcp.close();

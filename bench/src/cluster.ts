@@ -54,13 +54,78 @@ export function startCluster(): void {
       `\nlisten_addresses = ''\nunix_socket_directories = '${pgDir}'\nport = ${ports.pg}\nmax_connections = ${benchConfig.config.database.maxConnections}\nshared_buffers = 32MB\n`,
     );
   }
+  const changed = writeTuning(bin);
   if (!clusterRunning()) {
     execFileSync(path.join(bin, 'pg_ctl'), ['start', '-D', pgDir, '-l', logFile(), '-w', '-s'], {
       stdio: 'ignore',
       env: { ...process.env, LC_ALL: process.env.LC_ALL || 'en_US.UTF-8' },
     });
+  } else if (changed) {
+    execFileSync(path.join(bin, 'pg_ctl'), ['reload', '-D', pgDir, '-s'], { stdio: 'ignore' });
   }
   ensureDatabase('bench');
+}
+
+/** Fichier des réglages du serveur du banc, inclus à la fin de postgresql.conf ; le banc le réécrit à chaque démarrage. */
+export const tuningFile = 'ctb-tuning.conf';
+
+/**
+ * Réglages du serveur du banc. Mémoire : 256 Mo de cache partagé tiennent les index et les relevés relus (références
+ * actives, derniers rejeux) d'une base d'environ 1 Go après rétention, sans prendre la machine ; 16 Mo par tri ou hachage.
+ * Connexions : pools du banc (démon 16 + 3, écran 6, API 8, terminal 6), commandes, et bases des applications d'essai.
+ */
+export function tuning(maxConnections: number, statements: boolean): Record<string, string> {
+  return {
+    shared_buffers: '256MB',
+    work_mem: '16MB',
+    maintenance_work_mem: '128MB',
+    effective_cache_size: '2GB',
+    max_connections: String(maxConnections),
+    track_io_timing: 'on',
+    log_temp_files: '10MB',
+    log_min_duration_statement: '2000',
+    ...(statements ? { shared_preload_libraries: "'pg_stat_statements'", 'pg_stat_statements.max': '2000', 'pg_stat_statements.track': 'top' } : {}),
+  };
+}
+
+/** Texte du fichier de réglages. */
+export function tuningText(settings: Record<string, string>): string {
+  return ['# Réglages du serveur du banc, réécrits à chaque démarrage par le banc.', ...Object.entries(settings).map(([k, v]) => `${k} = ${v}`), ''].join('\n');
+}
+
+/** Bibliothèque pg_stat_statements présente à côté du serveur `bin`. */
+function hasStatements(bin: string): boolean {
+  try {
+    const lib = execFileSync(path.join(bin, 'pg_config'), ['--pkglibdir'], { encoding: 'utf8' }).trim();
+    return ['.so', '.dylib'].some((ext) => fs.existsSync(path.join(lib, `pg_stat_statements${ext}`)));
+  } catch {
+    return false;
+  }
+}
+
+/** Écrit les réglages et leur inclusion dans postgresql.conf ; rend vrai quand le fichier a changé. */
+function writeTuning(bin: string): boolean {
+  const conf = path.join(pgDir, 'postgresql.conf');
+  const include = `include_if_exists = '${tuningFile}'`;
+  const text = fs.readFileSync(conf, 'utf8');
+  if (!text.split('\n').some((l) => l.trim() === include)) fs.appendFileSync(conf, `\n${include}\n`);
+  const file = path.join(pgDir, tuningFile);
+  const next = tuningText(tuning(benchConfig.config.database.maxConnections, hasStatements(bin)));
+  const was = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  if (was === next) return false;
+  fs.writeFileSync(file, next);
+  return true;
+}
+
+/** Arrête et redémarre le serveur du banc, pour les réglages qui le demandent (mémoire partagée, connexions, bibliothèques). */
+export function restartCluster(): void {
+  if (isExternalDatabase()) return;
+  const bin = pgBin();
+  writeTuning(bin);
+  execFileSync(path.join(bin, 'pg_ctl'), ['restart', '-D', pgDir, '-l', logFile(), '-m', 'fast', '-w', '-s'], {
+    stdio: 'ignore',
+    env: { ...process.env, LC_ALL: process.env.LC_ALL || 'en_US.UTF-8' },
+  });
 }
 
 /** Crée une base de la grappe du banc si elle n'existe pas : celle du banc, ou celle d'un projet. */

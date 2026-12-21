@@ -211,6 +211,8 @@ test('un rejeu propre dont un pas n\'a pas sa couverture serveur garde la versio
     assert.equal(run.outcome, 'clean', JSON.stringify(run.deviations));
     assert.deepEqual(run.coverageMissing, [{ step: 1, action: 'Lire (GET /x)', reason: 'inspecteur non joint (fetch failed)' }]);
     assert.ok(!queries.some((q) => /update reference set selection_capture_id/.test(q.sql)));
+    assert.equal(run.selectionKept, 'mesure de la référence gardée : couverture serveur absente au pas 1 (inspecteur non joint (fetch failed))');
+    assert.match(JSON.stringify(queries.find((q) => /insert into loop_event/.test(q.sql) && q.params.includes('replay-finished'))?.params), /selectionKept/);
   } finally {
     close();
   }
@@ -224,6 +226,7 @@ test('un rejeu propre couvert côté serveur met à jour la version vue par la r
     assert.equal(run.outcome, 'clean', JSON.stringify(run.deviations));
     assert.deepEqual(run.coverageMissing, []);
     assert.ok(queries.some((q) => /update reference set selection_capture_id/.test(q.sql)));
+    assert.equal(run.selectionKept, undefined);
   } finally {
     close();
   }

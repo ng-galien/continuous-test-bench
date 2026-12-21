@@ -2,6 +2,7 @@
 // qui atteignent un fichier modifié par leurs imports, un par un. Jamais la suite entière.
 // npm run check:changed            fichiers modifiés, suivis ou non, depuis HEAD
 // npm run check:changed -- <rev>   depuis une autre révision
+// npm run check:changed -- <fichiers…>   les seuls tests concernés par ces fichiers
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -81,11 +82,15 @@ function lastLines(text: string, pattern: RegExp, n: number): string[] {
 }
 
 async function main() {
-  const rev = process.argv[2] ?? 'HEAD';
-  const changed = changedFiles(rev);
+  const args = process.argv.slice(2);
+  const named = args.map((a) => path.resolve(process.cwd(), a)).filter((f) => fs.existsSync(f) && fs.statSync(f).isFile());
+  if (named.length && named.length !== args.length) throw new Error(`fichiers introuvables : ${args.filter((a) => !fs.existsSync(path.resolve(process.cwd(), a))).join(', ')}`);
+  if (!named.length && args.length > 1) throw new Error('une seule révision, ou des fichiers');
+  const rev = named.length ? null : (args[0] ?? 'HEAD');
+  const changed = rev ? changedFiles(rev) : named;
   const red: string[] = [];
   const rel = (f: string) => path.relative(root, f);
-  console.log(`${changed.length} fichier${changed.length > 1 ? 's' : ''} modifié${changed.length > 1 ? 's' : ''} depuis ${rev}`);
+  console.log(`${changed.length} fichier${changed.length > 1 ? 's' : ''} ${rev ? `modifié${changed.length > 1 ? 's' : ''} depuis ${rev}` : `nommé${changed.length > 1 ? 's' : ''}`}`);
 
   let t0 = Date.now();
   const tsc = spawnSync(process.execPath, [path.join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', 'tsconfig.json'], { cwd: root, encoding: 'utf8' });

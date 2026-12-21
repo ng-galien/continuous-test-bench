@@ -20,7 +20,7 @@ import {
   waitForRemoteCoverage,
   waitForServerSpans,
 } from './step-trace.ts';
-import { frameAria, locate, type FrameDesignation } from './frames.ts';
+import { frameAria, hold, locate, settleRendering, type FrameDesignation } from './frames.ts';
 import { displayMeasureRule, measureDisplay, type DisplayResult, type DisplaySurface } from './display/sweep.ts';
 import type { DisplayConfig } from './display/config.ts';
 
@@ -35,11 +35,16 @@ export type BrowserAction =
   | { fill: { label: string; value: string; frame?: FrameDesignation } }
   | { select: { label: string; option: string; frame?: FrameDesignation } }
   | { press: { key: string; label?: string; frame?: FrameDesignation } }
+  | { hold: { role: string; name: string; ms: number; frame?: FrameDesignation } }
   | { reload: true }
   | { revisit: number };
 
 /** Cadre d'une action : titre ou nom de l'iframe, ou rang (0 : la page). */
 const frameSchema = { oneOf: [{ type: 'string', minLength: 1 }, { type: 'integer', minimum: 0 }] } as const;
+
+/** Durée d'un appui maintenu (`hold`), en ms. */
+export const holdMinMs = 100;
+export const holdMaxMs = 10000;
 
 export const browserActionSchema = {
   type: 'object',
@@ -93,6 +98,23 @@ export const browserActionSchema = {
       },
       additionalProperties: false,
     },
+    {
+      required: ['hold'],
+      properties: {
+        hold: {
+          type: 'object',
+          required: ['role', 'name', 'ms'],
+          properties: {
+            role: { type: 'string', minLength: 1 },
+            name: { type: 'string', minLength: 1 },
+            ms: { type: 'integer', minimum: holdMinMs, maximum: holdMaxMs },
+            frame: frameSchema,
+          },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
     { required: ['reload'], properties: { reload: { const: true } }, additionalProperties: false },
     { required: ['revisit'], properties: { revisit: { type: 'integer', minimum: 1 } }, additionalProperties: false },
   ],
@@ -105,6 +127,7 @@ export function describeBrowserAction(action: BrowserAction): string {
   if ('click' in action) return `cliquer sur ${action.click.role} « ${action.click.name} »${inFrame(action.click.frame)}`;
   if ('fill' in action) return `remplir « ${action.fill.label} » avec « ${action.fill.value} »${inFrame(action.fill.frame)}`;
   if ('select' in action) return `choisir « ${action.select.option} » dans « ${action.select.label} »${inFrame(action.select.frame)}`;
+  if ('hold' in action) return `maintenir l'appui ${action.hold.ms} ms sur ${action.hold.role} « ${action.hold.name} »${inFrame(action.hold.frame)}`;
   if ('reload' in action) return 'recharger la page';
   if ('revisit' in action) return `revenir à l'adresse du pas ${action.revisit}`;
   return `appuyer sur ${action.press.key}${action.press.label ? ` dans « ${action.press.label} »` : ''}${inFrame(action.press.frame)}`;
@@ -120,6 +143,9 @@ export const actionTimeoutAfterCauseMs = actionTimeoutAfterCauseSetting();
 
 /** Requête de la page ; `answered` : réponse reçue (en-têtes au moins), terminée ou flux encore ouvert. */
 type Tracked = { entry: NetworkEntry; started: number; request: Request; answered?: true };
+
+/** Attente bornée des tâches en file et des animations de la page, à chaque calme du réseau. */
+const renderingWaitMs = 2000;
 
 /** Attente bornée de la réponse à une trame WebSocket envoyée par la page (message poussé en retour). */
 const wsReplyMs = 2000;
@@ -287,6 +313,10 @@ async function perform(page: Page, action: BrowserAction, baseUrl: string, timeo
     const { role, name, frame } = action.click;
     const found = await locate(page, (root) => root.getByRole(role as any, { name, exact: true }), frame, timeout);
     await found.locator.click({ timeout: found.timeout });
+  } else if ('hold' in action) {
+    const { role, name, ms, frame } = action.hold;
+    const found = await locate(page, (root) => root.getByRole(role as any, { name, exact: true }), frame, timeout);
+    await hold(page, found.locator, ms, found.timeout);
   } else if ('fill' in action) {
     const { label, value, frame } = action.fill;
     const found = await locate(page, (root) => root.getByLabel(label, { exact: true }), frame, timeout);
@@ -764,7 +794,14 @@ export class Tab implements Runner {
       const quiet = Date.now() - Math.max(this.lastActivity, this.requests.admittedAt);
       // Une trame envoyée sans trame reçue depuis attend sa réponse, au plus wsReplyMs.
       const awaitingReply = this.wsSentAt > this.wsReceivedAt && Date.now() - this.wsSentAt < wsReplyMs;
-      if (this.inflight === 0 && this.requests.waiting === 0 && !awaitingReply && quiet >= quietMs && Date.now() - actionEnd >= minWaitMs) return;
+      if (this.inflight === 0 && this.requests.waiting === 0 && !awaitingReply && quiet >= quietMs && Date.now() - actionEnd >= minWaitMs) {
+        // Le calme du réseau ne suffit pas : une tâche encore en file dans la page (minuterie, rendu, page occupée) peut
+        // lancer une requête, une transition peut montrer un élément qui s'en va. Calme seulement si rien n'a bougé depuis.
+        const activity = Math.max(this.lastActivity, this.requests.admittedAt);
+        await settleRendering(this.page, Math.min(renderingWaitMs, Math.max(0, deadline - Date.now())));
+        if (this.inflight === 0 && this.requests.waiting === 0 && Math.max(this.lastActivity, this.requests.admittedAt) === activity) return;
+        continue;
+      }
       await sleep(10);
     }
   }

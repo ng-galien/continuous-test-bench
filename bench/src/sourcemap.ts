@@ -261,7 +261,8 @@ export function serverSourceMap(scriptSource: string, scriptUrl: string): string
 
 /**
  * Raison pour laquelle un module serveur exécuté, dont le texte diffère du fichier sur disque, ne se rattache pas aux
- * lignes de `relPath` ; null quand sa carte de sources l'y rattache.
+ * lignes de `relPath` ; null quand sa carte de sources l'y rattache, qu'il n'a pas de carte (version du fichier lui-même)
+ * ou qu'il n'a que des types.
  */
 export function unmappedServerReason(
   contract: Contract,
@@ -271,7 +272,8 @@ export function unmappedServerReason(
   serverFiles?: readonly string[],
 ): string | null {
   const url = extractSourceMapUrl(scriptSource);
-  if (!url) return 'texte exécuté différent du fichier, sans carte de sources';
+  // Sans carte, le texte exécuté est une version du fichier lui-même (chargée avant un changement) : attestée à sa version.
+  if (!url) return null;
   const raw = serverSourceMap(scriptSource, scriptUrl);
   if (raw === null) return `carte de sources illisible (${url.startsWith('data:') ? 'en ligne' : url})`;
   const decoded = decodeSourceMap(raw);

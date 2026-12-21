@@ -28,7 +28,7 @@ export const roles: Record<Role, { label: string; tools: readonly string[] }> = 
   },
   maintainer: {
     label: 'mainteneur du banc',
-    tools: [...reads, 'tx_status', 'tx_rollback', 'tx_promote', 'tx_sync', 'feedback_follow_up', 'product_baseline', 'change_response', 'proposal_read'],
+    tools: [...reads, 'tx_status', 'tx_rollback', 'tx_promote', 'tx_sync', 'feedback_follow_up', 'product_baseline', 'change_response', 'proposal_read', 'perf'],
   },
   coder: {
     label: 'développeur',

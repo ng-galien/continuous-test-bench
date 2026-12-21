@@ -270,6 +270,50 @@
                 },
                 {
                   "required": [
+                    "hold"
+                  ],
+                  "properties": {
+                    "hold": {
+                      "type": "object",
+                      "required": [
+                        "role",
+                        "name",
+                        "ms"
+                      ],
+                      "properties": {
+                        "role": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "ms": {
+                          "type": "integer",
+                          "minimum": 100,
+                          "maximum": 10000
+                        },
+                        "frame": {
+                          "oneOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "required": [
                     "reload"
                   ],
                   "properties": {

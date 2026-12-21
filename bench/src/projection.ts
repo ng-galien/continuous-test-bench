@@ -13,6 +13,8 @@ const projected = entry.extend({
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   secrets: z.array(variable),
   variables: z.record(variable, z.object({ kind: z.literal('unique'), prefix: z.string().regex(/^[a-z0-9-]+$/) })),
+  /** Derniers pas de remise en état, joués même après un échec. */
+  restore: z.number().int().positive().optional(),
 });
 const omitted = entry.extend({ reason: z.enum(['unité banc seulement', 'parcours de navigateur']) });
 const objectId = z.string().regex(/^[a-f0-9]{40}([a-f0-9]{24})?$/);

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "real-node",
+  "baseUrl": "http://127.0.0.1:4999",
+  "health": "/",
+  "traces": {
+    "protocol": "otlp-http-json",
+    "propagation": "w3c-traceparent"
+  },
+  "coverage": {},
+  "sources": [
+    {
+      "dir": "src",
+      "side": "server",
+      "extensions": [
+        ".mjs"
+      ]
+    }
+  ],
+  "rules": "bench/rules.json",
+  "invariants": "bench/invariants.json"
+}

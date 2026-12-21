@@ -144,7 +144,8 @@ export async function decide(pool: pg.Pool, proposalId: number, decision: 'valid
       const journey = (
         await client.query(
           `insert into journey (name, title, definition, project_id, account, unit_id) values ($1, $2, $3, $4, $5, $6)
-           on conflict (name) do update set title = excluded.title, definition = excluded.definition, account = excluded.account, unit_id = excluded.unit_id
+           on conflict (name) do update set title = excluded.title, account = excluded.account, unit_id = excluded.unit_id,
+             definition = case when journey.definition ? 'restore' and not excluded.definition ? 'restore' then excluded.definition || jsonb_build_object('restore', journey.definition->'restore') else excluded.definition end
            where journey.project_id = excluded.project_id and journey.unit_id = excluded.unit_id returning id`,
           [def.name, def.title, def, proposal.project_id, def.account ?? null, unit.id],
         )

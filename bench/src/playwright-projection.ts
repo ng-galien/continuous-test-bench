@@ -14,13 +14,13 @@ export function playwrightRuntime(): string {
 }
 
 type RecordedStep = { ordinal: number; action: BrowserAction; measures: Measures };
-type Capture = { variables: Variables; spec: JourneyDefinition['variables']; account: string | null };
+type Capture = { variables: Variables; spec: JourneyDefinition['variables']; account: string | null; restore: number | null };
 
 /** Écriture d'un secret au banc : {{ nom }}, espaces admis. */
 export const secretPattern = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
 
 /** Source d'un geste ; `resolver` est `value` pour un pas du parcours, `secret` pour la connexion. */
-function sourceOfAction(action: BrowserAction, baseUrl: string, resolver: 'value' | 'secret') {
+export function sourceOfAction(action: BrowserAction, baseUrl: string, resolver: 'value' | 'secret') {
   const value = (input: string) => 'runner.' + resolver + '(' + JSON.stringify(input) + ')';
   // Comme au banc : la cible est cherchée dans la page et ses cadres, ou dans le cadre désigné.
   const found = (locator: string, frame: string | number | undefined) =>
@@ -30,6 +30,7 @@ function sourceOfAction(action: BrowserAction, baseUrl: string, resolver: 'value
   if ('click' in action) return found('getByRole(' + JSON.stringify(action.click.role) + ', { name: ' + value(action.click.name) + ', exact: true })', action.click.frame) + '.then((target) => target.click())';
   if ('fill' in action) return field(action.fill.label, action.fill.frame) + '.then((target) => target.fill(' + value(action.fill.value) + '))';
   if ('select' in action) return field(action.select.label, action.select.frame) + '.then((target) => target.selectOption({ label: ' + value(action.select.option) + ' }))';
+  if ('hold' in action) return found('getByRole(' + JSON.stringify(action.hold.role) + ', { name: ' + value(action.hold.name) + ', exact: true })', action.hold.frame) + '.then((target) => runner.hold(page, target, ' + action.hold.ms + '))';
   if ('reload' in action) return 'page.reload()';
   if ('revisit' in action) return 'page.goto(runner.visited(' + action.revisit + '))';
   return action.press.label ? field(action.press.label, action.press.frame) + '.then((target) => target.press(' + value(action.press.key) + '))' : 'page.keyboard.press(' + value(action.press.key) + ')';
@@ -41,7 +42,7 @@ export async function projectBrowser(
   contract: Contract,
 ) {
   const { rows: [capture] } = await db.query<Capture>(`
-    select c.variables, j.definition->'variables' as spec, j.account
+    select c.variables, j.definition->'variables' as spec, j.account, (j.definition->>'restore')::int as restore
     from reference r join capture c on c.id = r.capture_id join journey j on j.id = r.journey_id
     where r.id = $1
   `, [ref.reference]);
@@ -138,6 +139,9 @@ export async function projectBrowser(
     }) + ');',
   ];
   if (commands.length) content.push('  await runner.login(async (page) => {', ...commands, '  });');
+  // Remise en état : ses pas jouent aussi après l'échec d'un pas précédent, qui reste l'échec rendu.
+  const restoreAt = capture.restore ? Math.max(2, steps.length - Math.min(capture.restore, steps.length) + 1) : null;
+  const blocks: { ordinal: number; lines: string[] }[] = [];
   for (const [index, { ordinal, action, measures }] of steps.entries()) {
     if (ordinal !== index + 1 || !measures.url || !Array.isArray(measures.aria) || !Array.isArray(measures.text) || measures.console.length ||
         measures.network.some((entry) => entry.failure || entry.status <= 0)) fail('Observation non représentable · pas ' + ordinal);
@@ -147,9 +151,19 @@ export async function projectBrowser(
       text: measures.text.map((line) => normalized(line, 'text')),
       network: measures.network.map(({ method, path, status }) => method + ' ' + normalized(path, 'network') + ' → ' + status).sort(),
     };
-    content.push('  await runner.step(' + ordinal + ', () => ' + stepSource(action, index) + ',');
-    content.push(...JSON.stringify(observation, null, 2).split('\n').map((line) => '    ' + line));
-    content[content.length - 1] += ');';
+    const lines = ['  await runner.step(' + ordinal + ', () => ' + stepSource(action, index) + ',', ...JSON.stringify(observation, null, 2).split('\n').map((line) => '    ' + line)];
+    lines[lines.length - 1] += ');';
+    blocks.push({ ordinal, lines });
+  }
+  const indent = (lines: string[], by: string) => lines.map((l) => by + l);
+  if (restoreAt === null || restoreAt > steps.length) content.push(...blocks.flatMap((b) => b.lines));
+  else {
+    const main = blocks.filter((b) => b.ordinal < restoreAt).flatMap((b) => b.lines);
+    const restore = blocks.filter((b) => b.ordinal >= restoreAt);
+    content.push('  let failure: unknown;', '  try {', ...indent(main, '  '), '  } catch (error) {', '    failure = error;', '  }');
+    content.push('  if (failure === undefined) {', ...indent(restore.flatMap((b) => b.lines), '  '), '  } else {');
+    for (const b of restore) content.push('    try {', ...indent(b.lines, '    '), '    } catch {}');
+    content.push('    throw failure;', '  }');
   }
   content.push('});', '');
   return { text: content.join('\n'), secrets: [...secrets].sort(), variables: spec };

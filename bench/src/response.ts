@@ -47,7 +47,8 @@ const defectSample = 3;
  * Défauts d'affichage d'une exécution, regroupés par règle, largeur et valeur attendue : nombre d'éléments, les premiers
  * avec leur valeur mesurée et leurs pas ; ni image ni rectangle.
  */
-export function groupDefects(defects: any[]) {
+/** Défauts groupés par règle, largeur et attendu ; sample éléments par groupe (tous avec Infinity), more dit combien sont omis. */
+export function groupDefects(defects: any[], sample = defectSample) {
   const groups: any[] = [];
   for (const d of defects) {
     const key = JSON.stringify([d.rule, d.width, d.expected]);
@@ -62,8 +63,8 @@ export function groupDefects(defects: any[]) {
   return groups.map(({ key, elements, changedFunctions, ...g }) => ({
     ...g,
     count: elements.length,
-    elements: elements.slice(0, defectSample),
-    ...(elements.length > defectSample ? { more: elements.length - defectSample } : {}),
+    elements: elements.slice(0, sample),
+    ...(elements.length > sample ? { more: elements.length - sample } : {}),
     ...(changedFunctions.length ? { changedFunctions } : {}),
   }));
 }

@@ -93,7 +93,7 @@ const keys: KeySpec[] = [
   { key: 'ports.api', env: 'CTB_API_PORT', kind: 'port', def: 4473 },
   { key: 'stateDir', env: 'CTB_STATE_DIR', kind: 'dir', def: null },
   { key: 'database.bin', env: 'CTB_PG_BIN', kind: 'dir', def: null },
-  { key: 'database.maxConnections', kind: 'connections', def: 30 },
+  { key: 'database.maxConnections', kind: 'connections', def: 60 },
   { key: 'database.host', env: 'CTB_PG_HOST', kind: 'host', def: null },
   { key: 'database.user', env: 'CTB_PG_USER', kind: 'text', def: 'bench' },
   { key: 'database.name', env: 'CTB_PG_DATABASE', kind: 'text', def: 'bench' },

@@ -399,6 +399,14 @@ export function noteBrowserScript(project: string, url: string, reason: string |
 }
 
 /** Script du navigateur servi par l'application elle-même, hors dépendances. */
+/**
+ * Morceau produit par le bundler lui-même, sans source du projet : il commence par le nom d'un module virtuel
+ * (préfixe \0 de Rollup, Rolldown et Vite, écrit tel quel ou en caractère nul, par exemple `// \0rolldown/runtime.js`). Il n'a rien à rattacher.
+ */
+export function bundlerGenerated(source: string | undefined): boolean {
+  return /^\s*\/\/ (?:\\0|\0)\S+\s*\n/.test(source ?? '');
+}
+
 export function ownBrowserScript(contract: Pick<Contract, 'baseUrl'>, url: string): boolean {
   try {
     return new URL(url).origin === new URL(contract.baseUrl).origin && !url.includes('/node_modules/');
@@ -450,7 +458,7 @@ export async function mapCoverage(pool: pg.Pool, contract: Contract, scripts: (V
       noteBrowserScript(contract.name, script.url, null);
     } else if (contract.sources.some((d) => d.side === 'browser') && ownBrowserScript(contract, script.url)) {
       const declared = script.source ? extractSourceMapUrl(script.source) : null;
-      noteBrowserScript(contract.name, script.url, declared ? `carte de sources illisible (${declared.startsWith('data:') ? 'en ligne' : declared}), lignes non rattachables` : unmappedBrowserReason);
+      noteBrowserScript(contract.name, script.url, !declared && bundlerGenerated(script.source) ? null : declared ?`carte de sources illisible (${declared.startsWith('data:') ? 'en ligne' : declared}), lignes non rattachables` : unmappedBrowserReason);
     }
   }
   return coverage;

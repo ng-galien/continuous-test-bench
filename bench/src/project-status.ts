@@ -60,6 +60,8 @@ export type LastRun = {
   trigger: string | null;
   requestedBy: string | null;
   finishedAt: Date | null;
+  /** État des sources de la capture dont la référence tient sa mesure de couverture. */
+  measuredState?: string | null;
 };
 
 export type Deviation = { run: number; ordinal: number; measure: string; class: string; kind: string; reference: unknown; observed: unknown };
@@ -96,6 +98,8 @@ export type ProjectStatus = {
   uncommitted: number;
   failing: JourneyStatus[];
   never: string[];
+  /** Parcours dont la mesure de couverture vient d'une autre version que le code en service. */
+  measuredElsewhere: string[];
   /** Causes communes à plusieurs parcours ; `alike` : autres causes communes aux mêmes parcours. */
   shared: { cause: string; journeys: string[]; alike: number }[];
 };
@@ -155,14 +159,16 @@ export function buildStatus(project: string, last: LastRun[], deviations: Deviat
     else bySet.set(key, { cause, journeys, alike: 0 });
   }
   const shared = [...bySet.values()].sort((a, b) => b.journeys.length - a.journeys.length || a.cause.localeCompare(b.cause));
-  return { project, counts, uncommitted: failing.filter((f) => f.standing === 'uncommitted').length, failing, never, shared };
+  const measuredElsewhere = code.working ? last.filter((l) => l.measuredState && l.measuredState !== code.working).map((l) => l.journey) : [];
+  return { project, counts, uncommitted: failing.filter((f) => f.standing === 'uncommitted').length, failing, never, measuredElsewhere, shared };
 }
 
 /** Lit les derniers rejeux d'un projet et rend son bilan. */
 export async function projectStatus(pool: pg.Pool, project: { id: number; name: string; contract: Contract }): Promise<ProjectStatus> {
   const last = await all<LastRun>(
     pool,
-    `select j.name as journey, r.id as run, r.outcome, r.error, r.state, r.trigger, r.requested_by as "requestedBy", r.finished_at as "finishedAt"
+    `select j.name as journey, r.id as run, r.outcome, r.error, r.state, r.trigger, r.requested_by as "requestedBy", r.finished_at as "finishedAt",
+            (select c.state from capture c where c.id = coalesce(ref.selection_capture_id, ref.capture_id)) as "measuredState"
        from journey j join reference ref on ref.journey_id = j.id and ref.replaced_at is null
        left join lateral (select * from run x where x.journey_id = j.id and x.reference_id = ref.id and x.finished_at is not null and x.outcome is distinct from 'interrupted'
                           order by x.id desc limit 1) r on true
@@ -209,6 +215,10 @@ export function statusText(s: ProjectStatus): string[] {
     lines.push(`    ${f.cause}`);
   }
   if (s.never.length) lines.push('', `Jamais rejoués depuis leur référence : ${s.never.join(', ')}`);
+  if (s.measuredElsewhere.length) {
+    const shown = s.measuredElsewhere.slice(0, 10).join(', ') + (s.measuredElsewhere.length > 10 ? ', …' : '');
+    lines.push('', `Mesure de couverture à une autre version que le code en service : ${plural(s.measuredElsewhere.length, 'parcours', 'parcours')} (${shown})`);
+  }
   if (s.shared.length) {
     lines.push('', 'Causes partagées :');
     for (const g of s.shared) {

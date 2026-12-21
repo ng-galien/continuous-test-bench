@@ -24,6 +24,7 @@ import { projectStatus } from './project-status.ts';
 import { hurlCheck } from './hurl-check.ts';
 import { journeyTexts, searchJourneys } from './journey-search.ts';
 import { searchObserved } from './observed-search.ts';
+import { readRestore, setRestore } from './restore.ts';
 import { awaitResponse, replayReply } from './response.ts';
 import { rehearse } from './replay.ts';
 import * as review from './review.ts';
@@ -38,6 +39,8 @@ import {
 import { allowed, missionInstructions } from './roles.ts';
 import { closedNote } from './sessions.ts';
 import { handleHealth, type HealthProbe } from './health.ts';
+import { ingestFromExposition, perfReport, perfText } from './perf.ts';
+import { exposition } from './perf-metrics.ts';
 import { render, reportFormats } from './report/render.ts';
 import { reportContextOf, reportOf, reportTarget } from './report/context.ts';
 import {
@@ -53,7 +56,7 @@ const action = z
   .record(z.string(), z.any())
   .describe(
     'Une action sémantique, une seule clé : {"goto": "/chemin"}, {"click": {"role": "button", "name": "Enregistrer"}}, ' +
-      '{"fill": {"label": "Titre", "value": "Dune"}}, {"select": {"label": "…", "option": "…"}}, {"press": {"key": "Enter", "label": "…"}}, {"reload": true}, {"revisit": 3}. Aucune coordonnée.',
+      '{"fill": {"label": "Titre", "value": "Dune"}}, {"select": {"label": "…", "option": "…"}}, {"press": {"key": "Enter", "label": "…"}}, {"hold": {"role": "button", "name": "…", "ms": 1500}}, {"reload": true}, {"revisit": 3}. Aucune coordonnée.',
   );
 
 /** JSON indenté, les listes de nombres sur une ligne ; `dense` : sans indentation. */
@@ -275,6 +278,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         proposeOnly: z.boolean().optional().describe('Laisse la proposition en attente au lieu de l\'activer directement'),
         exclusive: z.boolean().optional().describe('Le parcours tourne seul dans son projet'),
         group: z.string().optional().describe("Groupe d'état : ses parcours ne se chevauchent pas entre eux"),
+        restore: z.number().int().min(1).optional().describe('Nombre de derniers pas de remise en état, toujours joués'),
       },
     },
     guarded(async (a: any) => {
@@ -296,7 +300,8 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
             a.reason || `Référence appliquée par ${actor}`,
           );
           const set = declared && propRow ? await concurrency.applyConcurrency(owner.pool, { id: owner.id, name: owner.name }, propRow.journey_name, declared, actor, 'proposal') : null;
-          return { ...created, status: 'validated', reference: applied.reference, autoApplied: true, ...(set ? { concurrency: set.text } : {}) };
+          const restore = a.restore && propRow ? await setRestore(owner.pool, { id: owner.id, name: owner.name }, propRow.journey_name, a.restore, actor) : null;
+          return { ...created, status: 'validated', reference: applied.reference, autoApplied: true, ...(set ? { concurrency: set.text } : {}), ...(restore ? { restore: restore.text } : {}) };
         }
       }
       if (typeof created?.proposal !== 'number') return created;
@@ -326,11 +331,13 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         proposeOnly: z.boolean().optional(),
         exclusive: z.boolean().optional().describe('Le parcours tourne seul dans son projet'),
         group: z.string().optional().describe("Groupe d'état : ses parcours ne se chevauchent pas entre eux"),
+        restore: z.number().int().min(1).optional().describe('Nombre de derniers pas de remise en état, toujours joués'),
       },
     },
-    guarded(async ({ project: name, ...a }: any) => {
+    guarded(async ({ project: name, restore, ...a }: any) => {
       const owner = bench.pick(name);
       const r: any = await proposals.applyHurl(owner, { ...a, unit: a.unit ?? m?.unit ?? undefined, mission });
+      if (r.autoApplied && restore) return { ...r, restore: (await setRestore(owner.pool, { id: owner.id, name: owner.name }, r.journey, restore, m?.agent || a.agent)).text };
       if (r.autoApplied || typeof r.proposal !== 'number') return r;
       const capture = await one<{ capture_id: number }>(owner.pool, 'select capture_id from proposal where id = $1', [r.proposal]);
       return capture ? review.withPending(r, await review.pendingReason(owner.pool, r.proposal, capture.capture_id, Boolean(a.proposeOnly))) : r;
@@ -547,12 +554,12 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       title: 'Lire un rejeu',
       description:
         'Détail d\'une exécution : parcours, issue, durée ; chaque pas avec action, issue, erreur, écarts et défauts d\'affichage ; pour le pas en échec, arbre d\'accessibilité au moment de l\'échec (failure.aria) ; ' +
-        'écarts groupés par zone ; défauts d\'affichage par règle et largeur, avec le sélecteur de l\'élément (display[].elements[].element). Arguments : run.',
-      inputSchema: { run: z.number().int() },
+        'écarts groupés par zone ; défauts d\'affichage par règle et largeur, avec le sélecteur de l\'élément (display[].elements[].element), trois par groupe (more : les omis) ou tous avec allElements. Arguments : run, allElements.',
+      inputSchema: { run: z.number().int(), allElements: z.boolean().optional() },
     },
     guarded(async (a: any) => {
       const p = await bench.owner('run', a.run, a.project);
-      return runReading({ pool: p.pool, rulesOf: async () => p.rules }, a.run);
+      return runReading({ pool: p.pool, rulesOf: async () => p.rules }, a.run, { allElements: a.allElements });
     }),
   );
 
@@ -621,6 +628,25 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
   );
 
   register(
+    'journey_restore',
+    {
+      title: 'Remise en état d\'un parcours',
+      description:
+        'Lit ou pose la remise en état d\'un parcours existant, sans le réenregistrer : ses restore derniers pas sont toujours joués, même après l\'échec d\'un pas précédent, ' +
+        'au rejeu, au rejeu d\'essai et en CI, pour rendre un état global qu\'il a changé (langue, réglage). restore: 0 la retire ; sans restore : lecture. ' +
+        'Arguments : journey (parcours[@compte]), project, agent (pour poser), restore.',
+      inputSchema: { journey: z.string(), project: z.string().optional(), agent: z.string().optional(), restore: z.number().int().min(0).optional() },
+    },
+    guarded(async (a: any) => {
+      const p = bench.pick(a.project);
+      const journey = await resolveJourneyName(p.pool, a.journey, p.id);
+      if (a.restore === undefined) return readRestore(p.pool, { id: p.id, name: p.name }, journey);
+      if (!a.agent) throw new BenchError('agent : votre nom, pour poser la remise en état d\'un parcours.');
+      return setRestore(p.pool, { id: p.id, name: p.name }, journey, a.restore, a.agent);
+    }),
+  );
+
+  register(
     'journey_concurrency',
     {
       title: 'Concurrence d\'un parcours',
@@ -677,6 +703,25 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       inputSchema: { summary: z.boolean().optional() },
     },
     guarded((a: any) => (a.summary ? coverageDigest(bench.pick(a.project)) : coverage(bench.pick(a.project)))),
+  );
+
+  register(
+    'perf',
+    {
+      title: 'Performance de la base',
+      description:
+        'État de la base du banc : taille par table, cache, lectures séquentielles anormales, fichiers temporaires, verrous en attente, sessions en transaction ouverte, ' +
+        'durée des rejeux et écart entre deux pas aux 50e et 95e centiles, écritures mesurées, requêtes les plus coûteuses ; un verdict par ligne avec son seuil. ' +
+        'Arguments : sampleSeconds (fenêtre des compteurs, 10 par défaut, 120 au plus), windowMinutes (fenêtre des durées, 60 par défaut).',
+      inputSchema: {
+        sampleSeconds: z.number().int().min(1).max(120).optional(),
+        windowMinutes: z.number().int().min(1).max(10080).optional(),
+      },
+    },
+    guarded(async (a: any) => {
+      const r = await perfReport(bench.shared.reader, { sampleSeconds: a.sampleSeconds ?? 10, windowMinutes: a.windowMinutes ?? 60, ingest: ingestFromExposition(exposition()) });
+      return { text: perfText(r), lines: r.lines, statements: r.state.statements };
+    }),
   );
 
   register(

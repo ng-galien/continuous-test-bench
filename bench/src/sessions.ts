@@ -59,6 +59,7 @@ export const actionVocabulary =
   'goto {"goto": "/shelves/${shelf}"} ; click {"click": {"role": "button", "name": "Enregistrer"}} ; ' +
   'fill {"fill": {"label": "Titre", "value": "Dune"}} (champ désigné par son étiquette) ; select {"select": {"label": "Étagère", "option": "Romans"}} ; ' +
   'press {"press": {"key": "Enter", "label": "Recherche"}} (label facultatif : touche sur la page sans champ) ; reload {"reload": true} (recharge la page) ; ' +
+  'hold {"hold": {"role": "button", "name": "Hold to delete", "ms": 1500}} (appui maintenu ms millisecondes, 100 à 10000, puis relâché) ; ' +
   'revisit {"revisit": 3} (revient à l\'adresse du pas 3 de l\'exécution, page créée pendant le parcours comprise) ; ' +
   'cible dans un iframe : cherchée dans la page et tous ses cadres ; présente dans plusieurs, précisez le cadre par "frame" (titre, nom ou rang, 0 pour la page) : {"click": {"role": "button", "name": "Dicter", "frame": "Jeu"}} ; ' +
   hurlVocabulary;

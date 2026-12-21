@@ -13,12 +13,12 @@ import { proposalView } from './proposals.ts';
 import { agentReplay } from './selection.ts';
 import { stateSummary } from './states.ts';
 
-type Reference = { name: string; project: string; unit_id: number; http: boolean; reference: number; proposal: number };
+type Reference = { name: string; project: string; unit_id: number; http: boolean; reference: number; proposal: number; restore: number | null };
 type Operator = { text: string; secrets: string[]; variables: ProjectedJourney['variables'] };
 
 async function references(db: pg.PoolClient, product: Product): Promise<Reference[]> {
   const { rows } = await db.query<Reference>(`
-    select j.name, p.name as project, j.unit_id, s.action ? 'request' as http, r.id as reference, r.proposal_id as proposal
+    select j.name, p.name as project, j.unit_id, s.action ? 'request' as http, r.id as reference, r.proposal_id as proposal, (j.definition->>'restore')::int as restore
     from product_project px join project p on p.id = px.project_id
     join journey j on j.project_id = p.id
     join reference r on r.journey_id = j.id and r.replaced_at is null
@@ -44,7 +44,7 @@ function projectJourney(ref: Reference, unit: Product['units'][number], operator
   const unknown = operator.secrets.find((secret) => !Object.hasOwn(declared, secret));
   if (unknown) throw new BenchError(`Secret non déclaré · ${ref.name} : ${unknown}.`);
   files.set(file, text);
-  return { journey: ref.name, project: ref.project, file, sha256: sha256(text), secrets: [...operator.secrets].sort(), variables: operator.variables };
+  return { journey: ref.name, project: ref.project, file, sha256: sha256(text), secrets: [...operator.secrets].sort(), variables: operator.variables, ...(ref.restore ? { restore: ref.restore } : {}) };
 }
 
 /** Attend la fin de la baseline en cours du produit, au plus waitMs ; refus au-delà ou à l'abandon de l'appelant. */

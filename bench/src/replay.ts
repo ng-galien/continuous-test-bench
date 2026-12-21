@@ -24,6 +24,7 @@ import { accountSession, accountVariables, type AccountSession } from './account
 import { hex } from './step-trace.ts';
 import { concurrencyOf, concurrencyText, locksOf, parallel } from './concurrency.ts';
 import * as states from './states.ts';
+import { restoreFrom, stepsToRestore } from './restore.ts';
 
 import type { DisplayResult } from './display/sweep.ts';
 
@@ -220,6 +221,8 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     const displayConfigKey = display ? JSON.stringify(display) : '';
     let compared = 0;
     let unreachable = false;
+    let reached = 0;
+    const restored: { step: number; outcome: 'done' | 'failed'; error?: string }[] = [];
     try {
       if (initialAbort) {
         outcome = 'interrupted';
@@ -244,6 +247,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
           error = `délai limite du rejeu dépassé (${runTimeoutMs} ms) avant le pas ${ref.ordinal}`;
           break;
         }
+        reached = ref.ordinal;
         b.active.get(run!.id)!.step = ref.ordinal;
         void publishStateThrottled(b, 400);
         const httpAction = httpOf(ref.action);
@@ -379,6 +383,25 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
           JSON.stringify(hideIn(comparison.volatileIgnored, hidden)),
         ]);
       }
+      if (outcome === 'failed' || (outcome === 'error' && !unreachable)) {
+        for (const ref of stepsToRestore(refSteps, restoreFrom(journey.definition), reached)) {
+          b.live.stepStart(live, ref.ordinal, describeAction(ref.action));
+          const step = await withTimeout(
+            tab.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, visited, variables: { ...values, ...accountVars }, hidden: hiddenNow() }),
+            stepTimeoutMs,
+          ).catch((e: Error) => e);
+          if (step instanceof Error) {
+            restored.push({ step: ref.ordinal, outcome: 'failed', error: step.message });
+            b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error: step.message });
+            continue;
+          }
+          step.action = ref.action;
+          await saveStep(b.pool, capture!.id, ref.ordinal, step, [], hiddenNow(step.measures.http?.captured));
+          if (step.measures.http) Object.assign(values, step.measures.http.captured);
+          restored.push({ step: ref.ordinal, outcome: step.outcome === 'failed' ? 'failed' : 'done', ...(step.error ? { error: step.error } : {}) });
+          b.live.stepEnd(live, ref.ordinal, { durationMs: step.durationMs, state: step.outcome === 'failed' ? 'impossible' : 'fait', ...(step.error ? { error: step.error } : {}) });
+        }
+      }
     } catch (e) {
       outcome = 'error';
       error = (e as Error).message || String(e);
@@ -501,10 +524,16 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     if (kind === 'browser') await keepScreens(b.pool, journey.id, capture!.id, outcome === 'clean').catch(() => {});
     // Une capture sans détail de blocs (banc joint à une application déjà démarrée) ne remplace pas la capture de sélection.
     const undetailed = executed.some(withoutDetail);
-    if (outcome === 'clean' && !coverageMissing.length && !undetailed) await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
+    // Rejeu propre qui ne remplace pas la mesure de la référence : il le dit, avec la raison.
+    const selectionKept =
+      outcome !== 'clean' ? null
+      : coverageMissing.length ? `mesure de la référence gardée : couverture serveur absente au pas ${coverageMissing[0].step} (${coverageMissing[0].reason})`
+      : undetailed ? `mesure de la référence gardée : ${lateJoinNote}`
+      : null;
+    if (outcome === 'clean' && !selectionKept) await b.pool.query('update reference set selection_capture_id = $2 where id = $1', [reference.id, capture!.id]);
     await event(b, 'replay-finished', {
       run: run!.id, change: options.change?.id, journey: journeyName,
-      detail: { outcome, deviations: deviations.length, error, ...(outcome === 'clean' && options.sourceState && !(coverageMissing.length && b.contract.coverage?.server) ? { sourceState: options.sourceState } : {}) },
+      detail: { outcome, deviations: deviations.length, error, ...(restored.length ? { restored } : {}), ...(selectionKept ? { selectionKept } : {}), ...(outcome === 'clean' && options.sourceState && !(coverageMissing.length && b.contract.coverage?.server) ? { sourceState: options.sourceState } : {}) },
     });
     return {
       run: run!.id,
@@ -514,6 +543,8 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
       state: sourceState,
       ...(account ? { account } : {}),
       outcome,
+      ...(restored.length ? { restored } : {}),
+      ...(selectionKept ? { selectionKept } : {}),
       ...(undetailed ? { coverageNote: lateJoinNote } : {}),
       ...(error ? { error } : {}),
       deviations: deviations.map((d) => ({
@@ -771,8 +802,13 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   const screenWait = screenWaitBudget();
   let outcome: 'clean' | 'deviations' | 'failed' | 'error' = 'clean';
   let error: string | null = null;
+  let reached = 0;
+  const restored: { step: number; outcome: 'done' | 'failed'; error?: string }[] = [];
+  const known = await one<{ restore: number | null }>(b.pool, "select (definition->>'restore')::int as restore from journey where project_id = $1 and name = $2", [b.id, journey]);
+  const from = restoreFrom({ actions: recorded.map((r) => r.action), restore: known?.restore ?? undefined });
   try {
     for (const ref of recorded) {
+      reached = ref.ordinal;
       const httpAction = httpOf(ref.action);
       b.live.stepStart(live, ref.ordinal, describeAction(ref.action), httpAction ? httpStepView(httpAction, null) : undefined);
       const step = await withTimeout(
@@ -836,6 +872,19 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
           ? { http: hideIn(httpStepView(httpAction, step.measures, { diffs: found, ignored: comparison.volatileIgnored, functions: serverFunctions(step.coverage, common, found.length ? base.changedFunctions : [], null), variables: values }), hidden) }
           : {}),
       });
+    }
+    if (outcome !== 'clean') {
+      for (const ref of stepsToRestore(recorded, from, reached)) {
+        const step = await withTimeout(
+          tab.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, visited, variables: { ...values, ...accountVars }, hidden: { ...hiddenValues(sensitive, values), ...accountVars } }),
+          stepTimeoutMs,
+        ).catch((e: Error) => e);
+        if (step instanceof Error) restored.push({ step: ref.ordinal, outcome: 'failed', error: step.message });
+        else {
+          if (step.measures.http) Object.assign(values, step.measures.http.captured);
+          restored.push({ step: ref.ordinal, outcome: step.outcome === 'failed' ? 'failed' : 'done', ...(step.error ? { error: step.error } : {}) });
+        }
+      }
     }
   } catch (e) {
     outcome = 'error';
@@ -910,6 +959,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
     steps: recorded.length,
     outcome,
     ...(error ? { error } : {}),
+    ...(restored.length ? { restored } : {}),
     durationMs: Date.now() - t0,
     deviationCount: deviations.length,
     deviations: groups,

@@ -2,6 +2,7 @@ import http from 'node:http';
 import zlib from 'node:zlib';
 import type pg from 'pg';
 import { listen } from './config.ts';
+import { ingestHelp, ingestMetric, timed } from './perf-metrics.ts';
 import { noteRemoteCoverageCollector, recordRemoteCoverage, spansStored, type RemoteCoverageEntry } from './step-trace.ts';
 
 type OtlpValue = {
@@ -397,12 +398,14 @@ export function parseOtlpTraces(raw: Buffer, contentType?: string, contentEncodi
 
 export async function insertSpans(pool: pg.Pool, rows: SpanRow[]): Promise<void> {
   if (!rows.length) return;
-  await pool.query(
-    `insert into span (trace_id, span_id, parent_span_id, source, service, name, kind, start_ns, end_ns, status_code, attributes)
-     select * from jsonb_to_recordset($1::jsonb) as x(trace_id text, span_id text, parent_span_id text, source text, service text,
-       name text, kind int, start_ns numeric, end_ns numeric, status_code int, attributes jsonb)
-     on conflict do nothing`,
-    [JSON.stringify(rows)],
+  await timed(ingestMetric, ingestHelp, { table: 'span' }, () =>
+    pool.query(
+      `insert into span (trace_id, span_id, parent_span_id, source, service, name, kind, start_ns, end_ns, status_code, attributes)
+       select * from jsonb_to_recordset($1::jsonb) as x(trace_id text, span_id text, parent_span_id text, source text, service text,
+         name text, kind int, start_ns numeric, end_ns numeric, status_code int, attributes jsonb)
+       on conflict do nothing`,
+      [JSON.stringify(rows)],
+    ),
   );
 }
 

@@ -14,6 +14,7 @@ dist/bin/ci.js
 dist/bin/config-check.js
 dist/bin/ctb.js
 dist/bin/mission.js
+dist/bin/perf.js
 dist/bin/project-init.js
 dist/bin/report.js
 dist/bin/ws.js
@@ -53,6 +54,7 @@ dist/sql/migrations/0081-proposal-described.sql
 dist/sql/migrations/0082-proposal-described-copies.sql
 dist/sql/migrations/0090-workspace-transactions.sql
 dist/sql/migrations/0091-workspace-tx-op-kinds.sql
+dist/sql/migrations/0093-retention-indexes.sql
 dist/src/account-view.js
 dist/src/accounts.js
 dist/src/api/auth.js
@@ -124,6 +126,8 @@ dist/src/mcp.js
 dist/src/mission-tools.js
 dist/src/missions.js
 dist/src/otlp.js
+dist/src/perf-metrics.js
+dist/src/perf.js
 dist/src/playwright-projection.js
 dist/src/product-spec.js
 dist/src/products.js

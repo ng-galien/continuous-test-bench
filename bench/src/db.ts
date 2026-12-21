@@ -5,8 +5,17 @@ import pg from 'pg';
 import { fileURLToPath } from 'node:url';
 import { databaseConnection } from './config.ts';
 
+/** Durée maximale d'une transaction ouverte sans ordre en cours : au-delà, le serveur ferme la session et rend ses verrous. */
+export const idleInTransactionMs = 60000;
+
 export function connect(user = 'bench', max = 8): pg.Pool {
-  const pool = new pg.Pool({ ...databaseConnection(user), max, connectionTimeoutMillis: 3000, statement_timeout: 15000 });
+  const pool = new pg.Pool({
+    ...databaseConnection(user),
+    max,
+    connectionTimeoutMillis: 3000,
+    statement_timeout: 15000,
+    idle_in_transaction_session_timeout: idleInTransactionMs,
+  });
   pool.on('error', () => {});
   return pool;
 }

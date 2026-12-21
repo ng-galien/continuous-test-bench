@@ -6,17 +6,30 @@ export type HealthInfo = { status: 'ok'; version: string; schema: number | null;
 /** Réponse de GET /ready : le banc sert ; `reason` dit ce qui manque. */
 export type Readiness = { ready: boolean; reason?: string; schema?: number | null; expectedSchema?: number };
 
-export type HealthProbe = { info: () => HealthInfo; ready: () => Promise<Readiness> };
+export type HealthProbe = { info: () => HealthInfo; ready: () => Promise<Readiness>; metrics?: () => Promise<string> };
 
 function send(res: http.ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   res.end(JSON.stringify(body));
 }
 
-/** Sert /health et /ready ; rend faux pour toute autre requête. */
+/** Sert /health, /ready et /metrics (format d'exposition Prometheus) ; rend faux pour toute autre requête. */
 export function handleHealth(req: http.IncomingMessage, res: http.ServerResponse, probe: HealthProbe): boolean {
   if (req.method !== 'GET') return false;
   const pathname = (req.url || '').split('?')[0];
+  if (pathname === '/metrics' && probe.metrics) {
+    probe.metrics().then(
+      (text) => {
+        res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(text);
+      },
+      (error) => {
+        res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end(`# base du banc sans réponse : ${(error as Error).message}\n`);
+      },
+    );
+    return true;
+  }
   if (pathname === '/health') {
     send(res, 200, probe.info());
     return true;

@@ -41,6 +41,10 @@ test('bilan : comptes, premier pas fautif, cause et causes partagées', () => {
   assert.equal(s.failing.find((f) => f.journey === 'e')!.cause, 'application arrêtée');
   assert.deepEqual(s.shared, [{ cause: 'body ajouté : « token.ignored_scopes: [] »', journeys: ['b', 'c'], alike: 0 }]);
   assert.equal(s.uncommitted, 3);
+  assert.deepEqual(s.measuredElsewhere, []);
+  const measured = buildStatus('p', [run('a', 1, 'clean', { measuredState: 'w' }), run('b', 2, 'clean', { measuredState: 'old' }), run('c', 3, 'clean', { measuredState: null })], [], [], { head: 'h', working: 'w' });
+  assert.deepEqual(measured.measuredElsewhere, ['b']);
+  assert.match(statusText(measured).join('\n'), /Mesure de couverture à une autre version que le code en service : 1 parcours \(b\)/);
   const text = statusText(s).join('\n');
   assert.match(text, /^token-hub · 6 parcours actifs : 1 propre, 2 en écart, 1 en échec, 1 en erreur, 1 jamais rejoué ; 3 non propres sur l'arbre non commité/);
   assert.match(text, /b · rejeu 2 · écart au pas 2 · arbre non commité · demandé par change/);

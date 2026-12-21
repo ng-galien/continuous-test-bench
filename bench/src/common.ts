@@ -4,6 +4,7 @@ import type pg from 'pg';
 import type { Contract } from './config.ts';
 import type { Deviation, Variables } from './compare.ts';
 import { one } from './db.ts';
+import { ingestHelp, ingestMetric, observe, timed } from './perf-metrics.ts';
 import { actionSchema, browserInputSchema, type Action, type StepResult } from './driver.ts';
 import { hideIn } from './http.ts';
 import type { DisplayFinding, DisplayResult } from './display/sweep.ts';
@@ -15,6 +16,8 @@ export type JourneyDefinition = {
   /** Compte sous lequel le parcours tourne ; `name` est alors parcours@compte. */
   account?: string;
   actions: Action[];
+  /** Nombre de derniers pas de remise en état, toujours joués (bench/src/restore.ts). */
+  restore?: number;
 };
 
 const variablesSchema = {
@@ -37,6 +40,7 @@ const journeySchema = {
     account: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]*$' },
     variables: variablesSchema,
     actions: { type: 'array', minItems: 1, items: actionSchema },
+    restore: { type: 'integer', minimum: 1 },
   },
 };
 
@@ -181,11 +185,39 @@ export async function activeReference(pool: pg.Pool, journeyId: number) {
 export async function saveStep(pool: pg.Pool, captureId: number, ordinal: number, step: StepResult, breaches: Deviation[], hidden: Record<string, string> = {}) {
   step = hideIn(step, hidden);
   breaches = hideIn(breaches, hidden);
-  await pool.query(
-    `insert into capture_step (capture_id, ordinal, action, outcome, error, measures, breaches, coverage, trace_id, started_at, duration_ms, warnings)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-    [captureId, ordinal, step.action, step.outcome, step.error, step.measures, JSON.stringify(breaches), step.coverage, step.traceId, step.startedAt, step.durationMs, JSON.stringify(step.warnings ?? [])],
+  await timed(ingestMetric, ingestHelp, { table: 'capture_step' }, () =>
+    pool.query(
+      `insert into capture_step (capture_id, ordinal, action, outcome, error, measures, breaches, coverage, trace_id, started_at, duration_ms, warnings)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      [captureId, ordinal, step.action, step.outcome, step.error, step.measures, JSON.stringify(breaches), step.coverage, step.traceId, step.startedAt, step.durationMs, JSON.stringify(step.warnings ?? [])],
+    ),
   );
+  observe('ctb_step_duration_seconds', "Durée d'un pas, action et mesures comprises.", (step.durationMs ?? 0) / 1000);
+}
+
+/**
+ * Images d'affichage d'un pas, rangées par empreinte : une image déjà stockée garde son numéro, les autres s'insèrent
+ * en une requête. Rend le numéro de chaque image, dans l'ordre reçu.
+ */
+export async function storeImages(pool: pg.Pool, captureId: number, ordinal: number, images: { width: number; jpeg: Uint8Array }[]): Promise<number[]> {
+  if (!images.length) return [];
+  const hashes = images.map((i) => crypto.createHash('sha256').update(i.jpeg).digest());
+  const ids = new Map<string, number>();
+  const { rows: known } = await pool.query<{ id: number; hash: Buffer }>(
+    'select distinct on (hash) id, hash from display_image where hash = any($1::bytea[]) order by hash, id',
+    [hashes],
+  );
+  for (const r of known) ids.set(r.hash.toString('hex'), r.id);
+  const fresh = images.map((image, i) => ({ image, hash: hashes[i] })).filter((x, i, all) => !ids.has(x.hash.toString('hex')) && all.findIndex((y) => y.hash.equals(x.hash)) === i);
+  if (fresh.length) {
+    const { rows } = await pool.query<{ id: number; hash: Buffer }>(
+      `insert into display_image (capture_id, ordinal, width, jpeg, hash)
+       select $1, $2, w, j, h from unnest($3::int[], $4::bytea[], $5::bytea[]) as x(w, j, h) returning id, hash`,
+      [captureId, ordinal, fresh.map((f) => f.image.width), fresh.map((f) => Buffer.from(f.image.jpeg)), fresh.map((f) => f.hash)],
+    );
+    for (const r of rows) ids.set(r.hash.toString('hex'), r.id);
+  }
+  return hashes.map((h) => ids.get(h.toString('hex'))!);
 }
 
 /** Défaut d'affichage enregistré : image de sa largeur en base (image), sans le relevé. */
@@ -198,10 +230,8 @@ export type RunDefect = ShownDefect & { step: number; action: string; changedFun
 export async function saveDisplay(pool: pg.Pool, captureId: number, ordinal: number, display: DisplayResult | undefined): Promise<ShownDefect[]> {
   if (!display) return [];
   const images = new Map<number, { id: number; width: number; height: number }>();
-  for (const image of display.images) {
-    const row = await one<{ id: number }>(pool, 'insert into display_image (capture_id, ordinal, width, jpeg) values ($1, $2, $3, $4) returning id', [captureId, ordinal, image.width, Buffer.from(image.jpeg)]);
-    images.set(image.width, { id: row!.id, width: image.imageWidth, height: image.imageHeight });
-  }
+  const ids = await timed(ingestMetric, ingestHelp, { table: 'display_image' }, () => storeImages(pool, captureId, ordinal, display.images));
+  display.images.forEach((image, i) => images.set(image.width, { id: ids[i], width: image.imageWidth, height: image.imageHeight }));
   const defects: ShownDefect[] = display.findings.map(({ touch, ...f }) => ({ ...f, input: touch ? 'doigt' : 'souris', ...(images.has(f.width) ? { image: images.get(f.width)! } : {}) }));
   await pool.query('update capture_step set display = $3 where capture_id = $1 and ordinal = $2', [
     captureId,

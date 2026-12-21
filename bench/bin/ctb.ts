@@ -50,7 +50,9 @@ import { fileView } from '../src/concurrency-file.ts';
 import * as manual from '../src/manual-replay.ts';
 import { runText } from '../src/run-reading.ts';
 import { statusText } from '../src/project-status.ts';
+import { defectRows, lastBrowserRuns, summarizeDefects, summaryText } from '../src/display-summary.ts';
 import { observedLine } from '../src/observed-search.ts';
+import { readRestore, setRestore } from '../src/restore.ts';
 import * as relaunch from '../src/relaunch.ts';
 import { awaitBenchBack, NotSent } from '../src/relaunch.ts';
 
@@ -803,6 +805,21 @@ async function concurrencyCommand() {
   if (result.diverges) console.log(`Fichier du produit ${result.file} : ${result.inFile ? JSON.stringify(result.inFile) : 'aucune déclaration'} ; pour qu'il porte celle de la base : ${result.fileLine}`);
 }
 
+/** Lit ou pose la remise en état d'un parcours : ses derniers pas toujours joués. */
+async function restoreCommand() {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' }, last: { type: 'string' }, by: { type: 'string' }, json: { type: 'boolean' } } });
+  if (positionals.length !== 1 || (values.last !== undefined && (!/^\d+$/.test(values.last) || !values.by))) {
+    throw new UsageError('Usage : ctb restore <parcours> [--project <nom>] [--last <n> --by "<nom>"] [--json] ; --last 0 retire la remise en état');
+  }
+  const p0 = values.project ? await pickProject(values.project) : null;
+  const name = await withPool((pool) => resolveJourneyName(pool, positionals[0], p0?.id ?? null));
+  const p = p0 ?? (await withPool((pool) => one<{ id: number; name: string }>(pool, 'select x.id, x.name from journey j join project x on x.id = j.project_id where j.name = $1', [name])));
+  if (!p) throw new UsageError(`Parcours inconnu : ${name}.`);
+  const result = await withPool((pool) => (values.last === undefined ? readRestore(pool, p, name) : setRestore(pool, p, name, Number(values.last), values.by!)));
+  if (values.json) return print(result);
+  console.log(`${name} · ${p.name} · ${result.text}`);
+}
+
 /** Change la description d'un parcours : nature, phrase, libellés ; un --step absent garde le libellé courant. */
 async function describeCommand() {
   const { values, positionals } = parseArgs({
@@ -1381,8 +1398,26 @@ async function withReader<T>(fn: (pool: ReturnType<typeof connect>) => Promise<T
 
 /** Passage complet : chaque parcours de navigateur nommé, ou tous, rejoué ; l'affichage est mesuré à chaque pas et à toutes les largeurs. */
 async function displayCheck() {
-  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { project: { type: 'string' } } });
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: { project: { type: 'string' }, summary: { type: 'boolean' }, runs: { type: 'string' }, json: { type: 'boolean' } },
+  });
   const p = await pickProject(values.project);
+  const summarize = async (runs: number[] | null, journeys: string[] = []) => {
+    const reader = connect('bench_reader', 1);
+    try {
+      const s = summarizeDefects(await defectRows(reader, runs ?? (await lastBrowserRuns(reader, Number(p.id), journeys))));
+      console.log(values.json ? JSON.stringify(s, null, 2) : summaryText(s).join('\n'));
+    } finally {
+      await reader.end();
+    }
+  };
+  if (values.runs) {
+    const runs = values.runs.split(/[\s,]+/).filter(Boolean).map(Number);
+    if (runs.some((r) => !Number.isInteger(r))) throw new UsageError('--runs attend des numéros de rejeu séparés par des virgules.');
+    return summarize(runs);
+  }
   const pool = connect('bench_reader', 1);
   let names: string[];
   try {
@@ -1403,14 +1438,21 @@ async function displayCheck() {
   const ambiguous = named.find((x) => x.found.length > 1);
   if (ambiguous) throw new UsageError(`Parcours ambigu : ${ambiguous.n}. Précisez le compte : ${ambiguous.found.join(', ')}.`);
   if (positionals.length) names = names.filter((n) => named.some((x) => x.found[0] === n));
+  if (values.summary) return summarize(null, positionals.length ? names : []);
+  const played: number[] = [];
   for (const journey of names) {
     const t0 = Date.now();
     const r = await replayOnce(journey, p.name, { agent: 'ctb display-check', onWait: sayWaiting(journey) });
     const body = r.reply ?? { error: r.refused };
     const run = body.runs?.[0] ?? {};
     const groups = (run.display ?? []).map((g: any) => `${g.rule} ${g.width} px × ${g.count}`).join(', ');
+    if (typeof body.run === 'number') played.push(body.run);
     const detail = body.outcome && body.outcome !== 'clean' && typeof body.run === 'number' ? `  détail : ctb run ${body.run}` : '';
-    console.log(`${journey.padEnd(22)} ${String(body.outcome ?? body.error).padEnd(11)} ${String(run.displayCount ?? 0).padStart(3)} défaut(s)  ${Date.now() - t0} ms${groups ? `  ${groups}` : ''}${detail}`);
+    (values.json ? console.error : console.log)(`${journey.padEnd(22)} ${String(body.outcome ?? body.error).padEnd(11)} ${String(run.displayCount ?? 0).padStart(3)} défaut(s)  ${Date.now() - t0} ms${groups ? `  ${groups}` : ''}${detail}`);
+  }
+  if (played.length > 1 || values.json) {
+    if (!values.json) console.log('');
+    await summarize(played);
   }
 }
 
@@ -1427,6 +1469,7 @@ async function hurlText() {
       project: { type: 'string' },
       run: { type: 'boolean' },
       apply: { type: 'boolean' },
+      restore: { type: 'string' },
       unit: { type: 'string' },
       title: { type: 'string' },
       vars: { type: 'string' },
@@ -1474,9 +1517,10 @@ async function hurlText() {
       ...(values['propose-only'] ? { proposeOnly: true } : {}),
       ...(values.exclusive ? { exclusive: true } : {}),
       ...(values.group ? { group: values.group } : {}),
+      ...(values.restore ? { restore: Number(values.restore) } : {}),
     });
     if (values.json) return console.log(JSON.stringify(res, null, 2));
-    if (res.autoApplied) console.log(`${res.journey} : référence ${res.reference} activée (proposition ${res.proposal}, ${res.steps} pas)${res.concurrency ? `, ${res.concurrency}` : ''}.`);
+    if (res.autoApplied) console.log(`${res.journey} : référence ${res.reference} activée (proposition ${res.proposal}, ${res.steps} pas)${res.concurrency ? `, ${res.concurrency}` : ''}${res.restore ? `, ${res.restore}` : ''}.`);
     else {
       console.log(`${res.journey} : proposition ${res.proposal} en attente (${res.steps} pas)${res.pending ? ` : ${res.pending.reason}` : ''}.`);
       if (res.pending) console.log(`  ensuite : ${res.pending.next}`);
@@ -1584,9 +1628,10 @@ async function hurlCheckCommand(values: { check?: string; project?: string; vars
 
 /** Détail d'une exécution : pas, échec et son arbre d'accessibilité, écarts par pas, défauts d'affichage par règle et largeur. */
 async function runCommand() {
-  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' } } });
-  if (positionals.length !== 1 || !/^\d+$/.test(positionals[0])) throw new UsageError('Usage : ctb run <rejeu> [--json]');
-  const r = await callTool('run_read', { run: Number(positionals[0]) });
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' }, all: { type: 'boolean' } } });
+  if (positionals.length !== 1 || !/^\d+$/.test(positionals[0])) throw new UsageError('Usage : ctb run <rejeu> [--json] [--all]');
+  // Le JSON rend tous les éléments de chaque groupe d'affichage ; le texte en montre trois, tous avec --all.
+  const r = await callTool('run_read', { run: Number(positionals[0]), ...(values.json || values.all ? { allElements: true } : {}) });
   if (values.json) return print(r);
   for (const line of runText(r)) console.log(line);
 }
@@ -1716,8 +1761,10 @@ ctb ws connect <ws://…|wss://…> [--token-env <VAR>] [--scopes …]   connect
 ctb ws attach <projet> --url <http://…> --token <jeton> --dir <dossier> [--state <S>] [--read-only] [--once]   dossier POSIX local synchronisé (ou :ro)
 ctb ws sh <projet> --url <http://…> --token <jeton> [--state <S>] -- <commande>   commande shell réelle à distance sur le pod CTB
 ctb report …                rapports d'exécution (ctb report pour l'aide)
+ctb perf …                  performance de la base, purge de rétention, maintenance (ctb perf --help)
 ctb product add <fichier> | remove <nom>
 ctb journeys [--product <nom>] [--project <nom>] [--json]   parcours par unité : nominaux (action de l'utilisateur, pas lisibles), puis autres
+ctb restore <parcours[@compte]> [--project <nom>] [--last <n> --by "<nom>"]   lit ou pose la remise en état : les n derniers pas, toujours joués même après un échec ; --last 0 la retire
 ctb describe <parcours[@compte]> [--project <nom>] --nature nominal|other [--intent "Pour …, l'utilisateur …"] [--step "<n>=<libellé>"]… --by "<nom>"   change la description d'un parcours
 ctb concurrency <parcours> [--project <nom>] [--exclusive | --group <nom> | --parallel] [--by "<nom>"]   lit ou pose la concurrence d'un parcours : exclusif, groupe d'état, parallèle
 ctb baseline <produit>
@@ -1739,11 +1786,12 @@ ctb feedback-withdraw <retour> --by "<nom de son auteur>"   retire un retour d'e
 ctb mcp [--list | <outil> '<arguments JSON>' [--time]]   sortie : le JSON seul ; durée sur la sortie d'erreur au terminal ou avec --time
 ctb mcp <outil> - <<'JSON' … JSON   arguments lus sur l'entrée standard (libellés avec apostrophe)
 ctb display-check [--project <nom>] [parcours…]   rejoue les parcours de navigateur nommés, ou tous, et résume leurs défauts d'affichage
+  --summary : sans rejouer, synthèse par règle du dernier rejeu de chaque parcours ; --runs <n,n…> : synthèse de ces rejeux ; --json
 ctb hurl <parcours[@compte] | proposition> [--project <nom>] [--run]   texte Hurl rejouable seul ; --run le rejoue par hurl --test
 ctb hurl [<parcours[@compte]>] --check <fichier.hurl | -> [--project <nom>] [--vars '<json>']   tous les refus de lecture, sans jouer ni écrire
-ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--title <titre>] [--vars '<json>'] [--nature nominal|other] [--intent "…"] [--exclusive | --group <nom>] [--by <acteur>] [--reason "..."] [--propose-only]   injecte et active un parcours Hurl en 1 étape ; --unit : unité d'un nouveau parcours
+ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--title <titre>] [--vars '<json>'] [--nature nominal|other] [--intent "…"] [--exclusive | --group <nom>] [--restore <n>] [--by <acteur>] [--reason "..."] [--propose-only]   injecte et active un parcours Hurl en 1 étape ; --unit : unité d'un nouveau parcours
 ctb accept <run_id...> [--journey <parcours...>] [--project <nom>] --by "<acteur>" --reason "<raison>"   accepte en lot les runs en écart sans défaut d'affichage
-ctb run <rejeu> [--json]   détail d'un rejeu : pas, échec et son arbre, écarts par pas, défauts d'affichage
+ctb run <rejeu> [--json] [--all]   détail d'un rejeu : pas, échec et son arbre, écarts par pas, défauts d'affichage (trois éléments par groupe, tous avec --all ou --json)
 ctb coverage [<fichier>] [--project <nom>] [--lines <n | a-b>] [--json]   sans fichier : résumé du projet ; avec : lignes non couvertes par fonction ; --lines : parcours qui les exécutent
 ctb search "<texte>" [--project <nom>] [--json]   lignes des pas des parcours actifs qui contiennent le texte, puis valeurs observées par les dernières exécutions (variables, arbre, textes, HTTP) : parcours, rejeu, pas
 ctb texts [--project <nom>] [--out <dossier>] [--json]   texte de tous les parcours actifs ; --out : un fichier par parcours
@@ -1755,7 +1803,7 @@ Un parcours se nomme sans son @compte quand un seul parcours porte ce nom ; sino
 /** Commandes de ctb, celles que l'aiguillage ci-dessous reconnaît. */
 export const commandNames = [
   'accept', 'api', 'app', 'baseline', 'commit', 'concurrency', 'config', 'coverage', 'describe', 'display-check', 'display-rules', 'doctor', 'down', 'feedback-withdraw', 'feedbacks',
-  'follow-up', 'hurl', 'journeys', 'mcp', 'mission', 'product', 'project', 'proposal', 'proposals', 'query', 'reject', 'replay', 'report', 'restart-bench', 'retire', 'run', 'screen',
+  'follow-up', 'hurl', 'journeys', 'mcp', 'mission', 'perf', 'product', 'project', 'proposal', 'proposals', 'query', 'reject', 'replay', 'report', 'restart-bench', 'restore', 'retire', 'run', 'screen',
   'search', 'sql', 'state', 'status', 'texts', 'up', 'validate', 'version', 'withdraw', 'ws',
 ] as const;
 
@@ -1775,6 +1823,7 @@ if (import.meta.main) {
     else if (command === 'api') await delegate('api-token', rest);
     else if (command === 'ws') await delegate('ws', rest);
     else if (command === 'report') await delegate('report', rest);
+    else if (command === 'perf') await delegate('perf', rest);
     else if (command === 'doctor') await doctorCommand();
     else if (command === 'up') await up();
     else if (command === 'down') await down();
@@ -1803,6 +1852,7 @@ if (import.meta.main) {
     else if (command === 'journeys') await journeysCommand();
     else if (command === 'describe') await describeCommand();
     else if (command === 'concurrency') await concurrencyCommand();
+    else if (command === 'restore') await restoreCommand();
     else if (command === 'baseline') await baselineCommand();
     else if (command === 'replay') await replayCommand();
     else if (command === 'commit') await commitCommand();
