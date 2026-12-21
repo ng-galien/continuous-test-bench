@@ -120,13 +120,26 @@ export async function hold(page: Page, target: Locator, ms: number, timeout: num
 /**
  * Attend, au plus `timeout`, que la page et ses cadres aient joué les tâches déjà en file (minuterie nulle, image suivante)
  * puis fini leurs animations et transitions de durée finie : un élément qui sort de l'écran n'est pas mesuré à mi-course,
- * et une requête lancée par ces tâches est partie avant le retour. Rend le nombre d'animations attendues.
+ * et une requête lancée par ces tâches est partie avant le retour. Un cadre que Chromium ne peint pas (caché, hors de
+ * l'écran et d'une autre origine) ne rend pas d'image : passé `unpaintedMs`, il n'a ni rendu ni animation à attendre.
+ * Rend le nombre d'animations attendues.
  */
 export async function settleRendering(page: Page, timeout: number): Promise<number> {
-  const drain = `new Promise((done) => setTimeout(() => requestAnimationFrame(() => setTimeout(() => {
-    const running = document.getAnimations().filter((a) => a.playState === 'running' && Number.isFinite(a.effect ? a.effect.getComputedTiming().endTime : Infinity));
-    Promise.all(running.map((a) => a.finished.catch(() => {}))).then(() => done(running.length));
-  }, 0)), 0))`;
+  const unpaintedMs = 50;
+  const drain = `new Promise((done) => setTimeout(() => {
+    let next = false;
+    const after = (painted) => {
+      if (next) return;
+      next = true;
+      setTimeout(() => {
+        if (!painted) return done(0);
+        const running = document.getAnimations().filter((a) => a.playState === 'running' && Number.isFinite(a.effect ? a.effect.getComputedTiming().endTime : Infinity));
+        Promise.all(running.map((a) => a.finished.catch(() => {}))).then(() => done(running.length));
+      }, 0);
+    };
+    requestAnimationFrame(() => after(true));
+    setTimeout(() => after(false), ${unpaintedMs});
+  }, 0))`;
   const counts = await Promise.all(page.frames().map((frame) => Promise.race([frame.evaluate(drain).then((n) => Number(n) || 0, () => 0), pause(timeout).then(() => 0)])));
   return counts.reduce((a, b) => a + b, 0);
 }

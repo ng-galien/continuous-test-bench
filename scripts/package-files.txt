@@ -55,6 +55,7 @@ dist/sql/migrations/0082-proposal-described-copies.sql
 dist/sql/migrations/0090-workspace-transactions.sql
 dist/sql/migrations/0091-workspace-tx-op-kinds.sql
 dist/sql/migrations/0093-retention-indexes.sql
+dist/sql/migrations/0094-perf-sample.sql
 dist/src/account-view.js
 dist/src/accounts.js
 dist/src/api/auth.js

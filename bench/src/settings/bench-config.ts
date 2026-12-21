@@ -30,6 +30,7 @@ export type BenchConfig = {
     uplink: { url: string | null; tokenEnv: string | null; scopes: string; reconnectMaxMs: number };
   };
   jobs: { pollMs: number; concurrency: number };
+  perf: { sampleMs: number };
   reports: { publicUrl: string };
 };
 
@@ -132,6 +133,7 @@ const keys: KeySpec[] = [
   { key: 'api.uplink.reconnectMaxMs', env: 'CTB_UPLINK_RECONNECT_MAX_MS', kind: 'ms50', def: 30000 },
   { key: 'jobs.pollMs', env: 'CTB_JOB_POLL_MS', kind: 'ms50', def: 1000 },
   { key: 'jobs.concurrency', env: 'CTB_JOB_CONCURRENCY', kind: 'count', def: 2 },
+  { key: 'perf.sampleMs', env: 'CTB_PERF_SAMPLE_MS', kind: 'ms0', def: 60000 },
   { key: 'reports.publicUrl', env: 'CTB_PUBLIC_URL', kind: 'text', def: null },
 ];
 

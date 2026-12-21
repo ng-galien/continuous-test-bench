@@ -1,13 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { benchConfig, configFault, limits, listen, otlpListen, ports, runDir, stateDir, version } from './config.ts';
+import { benchConfig, configFault, limits, listen, otlpListen, perfSampleMs, ports, runDir, stateDir, version } from './config.ts';
 import { connect, expectedSchema, listMigrations, migrate, schemaVersion } from './db.ts';
 import { Bench } from './engine.ts';
 import type { HealthProbe } from './health.ts';
 import { startJobRunner } from './jobs.ts';
 import { startMcpHttp } from './mcp.ts';
 import { startOtlpReceiver } from './otlp.ts';
-import { metricsText, startRetention } from './perf.ts';
+import { metricsText, startCollector, startRetention } from './perf.ts';
 import { poolGauges } from './perf-metrics.ts';
 import { flatConfig } from './settings/bench-config.ts';
 import { isTrackedTrace } from './step-trace.ts';
@@ -65,6 +65,7 @@ fs.writeFileSync(
 await bench.publish();
 const jobs = startJobRunner(bench);
 const retention = startRetention(pool, (line) => console.log(line));
+const collector = startCollector(pool, perfSampleMs(), (line) => console.log(line));
 let monitoring = false;
 const monitor = setInterval(() => {
   if (monitoring) return;
@@ -86,6 +87,7 @@ async function stop() {
   timer.unref();
   clearInterval(monitor);
   retention.stop();
+  collector.stop();
   const pending = jobs.stop();
   otlp.close();
   mcp.close();

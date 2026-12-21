@@ -72,6 +72,7 @@ export const apiWriterUser = () => c.api.database.writerUser;
 export const apiAdminUser = () => c.api.database.adminUser;
 export const jobPollMs = () => c.jobs.pollMs;
 export const jobConcurrency = () => c.jobs.concurrency;
+export const perfSampleMs = () => c.perf.sampleMs;
 export const reportPublicUrl = () => c.reports.publicUrl;
 
 export type SourceDir = {

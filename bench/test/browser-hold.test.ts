@@ -110,3 +110,24 @@ test('un appui trop court ne fait rien ; tenu, il agit et le pas attend la requ�
     await context.close();
   }
 });
+
+test('mesuré à part, aux largeurs tactiles comprises, l appui maintenu est rejoué par la page de mesure sans seconde suppression', async () => {
+  const { parseDisplayConfig } = await import('../src/display/config.ts');
+  const config = parseDisplayConfig({ version: 1, widths: [390, 1280], heights: { touch: 800, pointer: 800 }, touchBelow: 600, rules: {}, exceptions: [], measure: 'apart' });
+  deletes = 0;
+  const tab = await Tab.open(await browsers.get(false));
+  try {
+    for (const action of [{ goto: '/' }, hold(1000)] as BrowserAction[]) {
+      const step = await tab.step({ action, contract: contract(), pool, server: coverage, variables: {} });
+      assert.equal(step.error, null);
+      const measured = await tab.display(config);
+      assert.deepEqual(measured.findings.filter((f) => f.rule === 'display-measure'), []);
+      assert.deepEqual(measured.widths.map((w) => `${w.width} ${w.touch}`), ['390 true', '1280 false']);
+    }
+    // La page de mesure a rejoué l'appui : son arbre égale celui de la page du parcours, sans la note supprimée.
+    assert.equal(deletes, 1);
+    assert.ok(!(await tab.measure()).text.includes('Note A'));
+  } finally {
+    await tab.close();
+  }
+});

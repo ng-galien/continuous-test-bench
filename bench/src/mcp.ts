@@ -39,7 +39,7 @@ import {
 import { allowed, missionInstructions } from './roles.ts';
 import { closedNote } from './sessions.ts';
 import { handleHealth, type HealthProbe } from './health.ts';
-import { ingestFromExposition, perfReport, perfText } from './perf.ts';
+import { ingestFromExposition, perfReport, perfText, retentionFromExposition } from './perf.ts';
 import { exposition } from './perf-metrics.ts';
 import { render, reportFormats } from './report/render.ts';
 import { reportContextOf, reportOf, reportTarget } from './report/context.ts';
@@ -719,7 +719,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       },
     },
     guarded(async (a: any) => {
-      const r = await perfReport(bench.shared.reader, { sampleSeconds: a.sampleSeconds ?? 10, windowMinutes: a.windowMinutes ?? 60, ingest: ingestFromExposition(exposition()) });
+      const r = await perfReport(bench.shared.reader, { sampleSeconds: a.sampleSeconds ?? 10, windowMinutes: a.windowMinutes ?? 60, ingest: ingestFromExposition(exposition()), retention: retentionFromExposition(exposition()) });
       return { text: perfText(r), lines: r.lines, statements: r.state.statements };
     }),
   );

@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { all, one } from './db.ts';
-import { counterLines, exposition, gaugeLines } from './perf-metrics.ts';
+import { counterLines, exposition, gauge, gaugeLines, histogramDelta, histogramState, ingestMetric, poolCounts, type HistogramDelta, type HistogramState } from './perf-metrics.ts';
 
 /**
  * Performance de la base du banc : relevé par fenêtre et par différence des compteurs de PostgreSQL, verdict par ligne
@@ -77,7 +77,8 @@ async function readState(pool: pg.Pool) {
     all<{ name: string }>(pool, 'select name from pg_settings where pending_restart'),
     readStatements(pool),
   ]);
-  return { waitingLocks: locks?.waiting ?? 0, sessions, settings, pendingRestart: pending.map((p) => p.name), statements };
+  const up = await one<{ s: number }>(pool, 'select extract(epoch from now() - pg_postmaster_start_time())::float8 as s');
+  return { waitingLocks: locks?.waiting ?? 0, sessions, settings, pendingRestart: pending.map((p) => p.name), statements, uptimeSeconds: up?.s ?? null };
 }
 
 /** Requêtes les plus coûteuses selon pg_stat_statements ; vide quand l'extension n'est ni chargée ni créée. */
@@ -145,10 +146,14 @@ export type PerfFacts = {
   state: Awaited<ReturnType<typeof readState>>;
   durations: Awaited<ReturnType<typeof benchDurations>>;
   ingest: IngestSummary | null;
+  retention?: RetentionSummary | null;
 };
 export type PerfReport = PerfFacts & { lines: PerfLine[] };
 
-export async function perfReport(pool: pg.Pool, opts: { sampleSeconds: number; windowMinutes: number; ingest?: IngestSummary | null }): Promise<PerfReport> {
+export async function perfReport(
+  pool: pg.Pool,
+  opts: { sampleSeconds: number; windowMinutes: number; ingest?: IngestSummary | null; retention?: RetentionSummary | null; now?: number },
+): Promise<PerfReport> {
   const before = await readCounters(pool);
   await new Promise((r) => setTimeout(r, Math.max(1, opts.sampleSeconds) * 1000));
   const after = await readCounters(pool);
@@ -166,8 +171,9 @@ export async function perfReport(pool: pg.Pool, opts: { sampleSeconds: number; w
     state,
     durations,
     ingest: opts.ingest ?? null,
+    retention: opts.retention ?? null,
   };
-  return { ...report, lines: verdicts(report) };
+  return { ...report, lines: verdicts(report, opts.now ?? Date.now()) };
 }
 
 const pct = (x: number) => `${(x * 100).toFixed(1)} %`;
@@ -181,13 +187,14 @@ function grade(value: number, good: number, watch: number, higherIsBetter = fals
 }
 
 /** Une ligne par mesure, avec le seuil qui la juge. */
-export function verdicts(r: PerfFacts): PerfLine[] {
+export function verdicts(r: PerfFacts, now = Date.now()): PerfLine[] {
   const lines: PerfLine[] = [];
   lines.push({ name: 'taille de la base', value: mb(r.totalBytes), threshold: 'relevé', verdict: 'relevé' });
   for (const t of r.sizes.slice(0, 6)) lines.push({ name: `table ${t.table}`, value: `${mb(t.bytes)}, ${Math.round(t.rows)} lignes`, threshold: 'relevé', verdict: 'relevé' });
   const images = r.sizes.find((t) => t.table === 'display_image');
   if (images) lines.push({ name: "images d'affichage", value: mb(images.bytes), threshold: '≤ 300 Mo bon, ≤ 600 Mo à surveiller', verdict: grade(images.bytes, 300 * 1048576, 600 * 1048576) });
-  lines.push({ name: 'cache (fenêtre)', value: pct(r.rates.cacheHit), threshold: '≥ 99 % bon, ≥ 95 % à surveiller', verdict: grade(r.rates.cacheHit, 0.99, 0.95, true) });
+  const up = r.state.uptimeSeconds;
+  lines.push({ name: 'cache (fenêtre)', value: `${pct(r.rates.cacheHit)}${up === null || up === undefined ? '' : `, serveur démarré il y a ${duration(up)}${up < 3600 ? ' (cache encore froid)' : ''}`}`, threshold: '≥ 99 % bon, ≥ 95 % à surveiller', verdict: grade(r.rates.cacheHit, 0.99, 0.95, true) });
   lines.push({ name: 'blocs lus sur disque', value: `${Math.round(r.rates.diskBlocksPerMin)} / min`, threshold: '≤ 5 000 / min bon, ≤ 50 000 à surveiller', verdict: grade(r.rates.diskBlocksPerMin, 5000, 50000) });
   const abnormal = r.rates.tables.filter((t) => t.rows > seqScanRows && t.seqScansPerMin > 0);
   lines.push({
@@ -217,7 +224,55 @@ export function verdicts(r: PerfFacts): PerfLine[] {
       lines.push({ name: `écriture ${table}`, value: `${v.count}, moyenne ${ms(v.mean)}, 95e centile ≤ ${ms(v.p95)}`, threshold: '95e centile ≤ 50 ms bon, ≤ 250 ms à surveiller', verdict: grade(v.p95 ?? 0, 0.05, 0.25) });
     }
   }
+  if (r.retention) lines.push(retentionLine(r.retention, now));
   return lines;
+}
+
+/** Durée lisible : secondes, minutes ou heures. */
+function duration(s: number): string {
+  if (s < 120) return `${Math.round(s)} s`;
+  if (s < 7200) return `${Math.round(s / 60)} min`;
+  return `${(s / 3600).toFixed(1)} h`;
+}
+
+/** Dernière passe de la rétention continue : en retard au-delà de deux intervalles, ou en échec. */
+export function retentionLine(t: RetentionSummary, now: number): PerfLine {
+  const name = 'rétention continue';
+  const threshold = `une passe toutes les ${duration(t.intervalSeconds)}, en retard au-delà de deux`;
+  const late = 2 * t.intervalSeconds;
+  if (t.lastAt === null) {
+    const since = (now - t.startedAt) / 1000;
+    return since > late
+      ? { name, value: `aucune passe depuis le démarrage du démon il y a ${duration(since)}`, threshold, verdict: 'mauvais' }
+      : { name, value: `pas encore de passe, démon démarré il y a ${duration(since)}`, threshold, verdict: 'bon' };
+  }
+  const age = (now - t.lastAt) / 1000;
+  const what = t.failed ? 'en échec' : `${t.images} images et ${t.spans} spans retirés`;
+  const value = `dernière passe il y a ${duration(age)}, ${t.seconds.toFixed(1)} s, ${what}`;
+  return { name, value, threshold, verdict: t.failed || age > late ? 'mauvais' : 'bon' };
+}
+
+/** Dernière passe de rétention lue dans l'exposition du démon ; null quand le démon ne l'expose pas. */
+export type RetentionSummary = { startedAt: number; intervalSeconds: number; lastAt: number | null; seconds: number; images: number; spans: number; failed: boolean };
+
+export function retentionFromExposition(text: string): RetentionSummary | null {
+  const v = (name: string, label = '') => {
+    const m = text.match(new RegExp(`^${name}${label ? `\\{kind="${label}"\\}` : ''} (\\S+)$`, 'm'));
+    return m ? Number(m[1]) : null;
+  };
+  const started = v('ctb_retention_started_timestamp_seconds');
+  const interval = v('ctb_retention_interval_seconds');
+  if (started === null || interval === null) return null;
+  const last = v('ctb_retention_last_pass_timestamp_seconds');
+  return {
+    startedAt: started * 1000,
+    intervalSeconds: interval,
+    lastAt: last ? last * 1000 : null,
+    seconds: v('ctb_retention_last_pass_duration_seconds') ?? 0,
+    images: v('ctb_retention_last_purged', 'images') ?? 0,
+    spans: v('ctb_retention_last_purged', 'spans') ?? 0,
+    failed: v('ctb_retention_last_pass_failed') === 1,
+  };
 }
 
 /** Texte lisible d'un relevé : une ligne par mesure, verdict et seuil ; requêtes les plus coûteuses si elles sont connues. */
@@ -375,21 +430,47 @@ export async function purgeRetention(
   return done;
 }
 
+/** Dernière passe de la rétention continue du démon. */
+export type RetentionPass = { at: number; seconds: number; images: number; spans: number; failed: boolean };
+let lastPass: RetentionPass | null = null;
+export const lastRetentionPass = () => lastPass;
+
 /** Tâche de rétention du démon : une passe bornée toutes les `intervalMs`, jamais deux en même temps. */
-export function startRetention(pool: pg.Pool, log: (line: string) => void, intervalMs = 10 * 60000): { stop(): void } {
+export function startRetention(pool: pg.Pool, log: (line: string) => void, intervalMs = 10 * 60000): { stop(): void; pass(): Promise<void> } {
   let running = false;
-  const timer = setInterval(() => {
+  const startedAt = Date.now();
+  lastPass = null;
+  const single = (name: string, help: string, value: () => number | null) =>
+    gauge(name, help, () => {
+      const v = value();
+      return v === null ? [] : [{ labels: {}, value: v }];
+    });
+  single('ctb_retention_started_timestamp_seconds', 'Démarrage de la rétention continue (secondes Unix).', () => startedAt / 1000);
+  single('ctb_retention_interval_seconds', 'Intervalle entre deux passes de rétention.', () => intervalMs / 1000);
+  single('ctb_retention_last_pass_timestamp_seconds', 'Fin de la dernière passe de rétention (secondes Unix).', () => (lastPass ? lastPass.at / 1000 : null));
+  single('ctb_retention_last_pass_duration_seconds', 'Durée de la dernière passe de rétention.', () => lastPass?.seconds ?? null);
+  single('ctb_retention_last_pass_failed', 'Dernière passe de rétention en échec (1) ou réussie (0).', () => (lastPass ? Number(lastPass.failed) : null));
+  gauge('ctb_retention_last_purged', 'Lignes retirées par la dernière passe de rétention, zéro compris.', () =>
+    lastPass ? [{ labels: { kind: 'images' }, value: lastPass.images }, { labels: { kind: 'spans' }, value: lastPass.spans }] : [],
+  );
+  const pass = async () => {
     if (running) return;
     running = true;
-    purgeRetention(pool, { batch: 500, pauseMs: 100, maxBatches: 40 })
-      .then((d) => {
-        if (d.images || d.spans) log(`rétention : ${d.images} images d'affichage et ${d.spans} spans purgés`);
-      })
-      .catch((error) => log(`rétention : ${(error as Error).message}`))
-      .finally(() => (running = false));
-  }, intervalMs);
+    const t0 = Date.now();
+    try {
+      const d = await purgeRetention(pool, { batch: 500, pauseMs: 100, maxBatches: 40 });
+      lastPass = { at: Date.now(), seconds: (Date.now() - t0) / 1000, images: d.images, spans: d.spans, failed: false };
+      if (d.images || d.spans) log(`rétention : ${d.images} images d'affichage et ${d.spans} spans purgés`);
+    } catch (error) {
+      lastPass = { at: Date.now(), seconds: (Date.now() - t0) / 1000, images: 0, spans: 0, failed: true };
+      log(`rétention : ${(error as Error).message}`);
+    } finally {
+      running = false;
+    }
+  };
+  const timer = setInterval(() => void pass(), intervalMs);
   timer.unref();
-  return { stop: () => clearInterval(timer) };
+  return { stop: () => clearInterval(timer), pass };
 }
 
 /** Exposition Prometheus : mesures du processus, puis relevés de la base et durées du banc sur 15 minutes. */
@@ -435,4 +516,152 @@ export async function metricsText(pool: pg.Pool): Promise<string> {
     ]),
   ];
   return parts.join('');
+}
+
+/** Relevé compact enregistré par le démon à chaque intervalle ; durées en secondes, taux par minute. */
+export type PerfSample = {
+  seconds: number;
+  dbBytes: number;
+  tables: Record<string, number>;
+  cacheHit: number;
+  diskBlocksPerMin: number;
+  tempFilesPerMin: number;
+  tempBytesPerMin: number;
+  commitsPerMin: number;
+  deadlocks: number;
+  waitingLocks: number;
+  pools: ReturnType<typeof poolCounts>;
+  runsRunning: number;
+  runs: HistogramDelta | null;
+  stepGap: HistogramDelta | null;
+  ingest: Record<string, HistogramDelta>;
+  retention: RetentionPass | null;
+  costMs: number;
+};
+
+/** Durée de conservation des relevés enregistrés. */
+export const sampleKeepDays = 30;
+
+/**
+ * Relevé suivant, par différence avec le précédent : compteurs cumulés de PostgreSQL (statistiques, sans lecture de
+ * table), histogrammes et pools tenus en mémoire par le processus, une requête sur l'index des rejeux ouverts.
+ */
+export async function collectSample(pool: pg.Pool, prev: { counters: Counters; histograms: HistogramState }) {
+  const t0 = performance.now();
+  const [counters, live] = await Promise.all([
+    readCounters(pool),
+    one<{ waiting: number; running: number }>(
+      pool,
+      'select (select count(*) from pg_locks where not granted)::int as waiting, (select count(*) from run where finished_at is null)::int as running',
+    ),
+  ]);
+  const histograms = histogramState();
+  const r = rates(prev.counters, counters);
+  const one1 = (name: string) => histogramDelta(prev.histograms, histograms, name)[0] ?? null;
+  const sample: PerfSample = {
+    seconds: (counters.at - prev.counters.at) / 1000,
+    dbBytes: counters.tables.reduce((n, t) => n + t.total_bytes, 0),
+    tables: Object.fromEntries(counters.tables.slice(0, 5).map((t) => [t.relname, t.total_bytes])),
+    cacheHit: r.cacheHit,
+    diskBlocksPerMin: r.diskBlocksPerMin,
+    tempFilesPerMin: r.tempFilesPerMin,
+    tempBytesPerMin: r.tempBytesPerMin,
+    commitsPerMin: r.commitsPerMin,
+    deadlocks: r.deadlocks,
+    waitingLocks: live?.waiting ?? 0,
+    pools: poolCounts(),
+    runsRunning: live?.running ?? 0,
+    runs: one1('ctb_run_seconds'),
+    stepGap: one1('ctb_step_gap_seconds'),
+    ingest: Object.fromEntries(histogramDelta(prev.histograms, histograms, ingestMetric).map((d) => [d.labels.table ?? '', d])),
+    retention: lastPass,
+    costMs: 0,
+  };
+  sample.costMs = Math.round((performance.now() - t0) * 10) / 10;
+  return { sample, next: { counters, histograms } };
+}
+
+/** Collecte du démon : un relevé toutes les `intervalMs` (0 : aucune), relevés de plus de 30 jours retirés. */
+export function startCollector(pool: pg.Pool, intervalMs: number, log: (line: string) => void): { stop(): void; tick(): Promise<void> } {
+  let prev: { counters: Counters; histograms: HistogramState } | null = null;
+  let running = false;
+  let failing = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      if (!prev) prev = { counters: await readCounters(pool), histograms: histogramState() };
+      else {
+        const { sample, next } = await collectSample(pool, prev);
+        prev = next;
+        await pool.query('insert into perf_sample (at, sample) values (now(), $1) on conflict (at) do nothing', [sample]);
+        await pool.query(`delete from perf_sample where at < now() - interval '${sampleKeepDays} days'`);
+      }
+      failing = false;
+    } catch (error) {
+      if (!failing) log(`relevé de performance : ${(error as Error).message}`);
+      failing = true;
+    } finally {
+      running = false;
+    }
+  };
+  if (!intervalMs) return { stop() {}, tick };
+  void tick();
+  const timer = setInterval(() => void tick(), intervalMs);
+  timer.unref();
+  return { stop: () => clearInterval(timer), tick };
+}
+
+/** Une mesure de l'historique : sa valeur dans un relevé, sa limite et son unité. */
+type HistoryMeasure = { name: string; value: (s: PerfSample) => number | null; bad: (v: number) => boolean; limit: string; text: (v: number) => string };
+
+const historyMeasures: HistoryMeasure[] = [
+  { name: 'cache', value: (s) => s.cacheHit, bad: (v) => v < 0.95, limit: '< 95 %', text: pct },
+  { name: 'blocs lus sur disque / min', value: (s) => s.diskBlocksPerMin, bad: (v) => v > 50000, limit: '> 50 000', text: (v) => String(Math.round(v)) },
+  { name: 'fichiers temporaires / min', value: (s) => s.tempFilesPerMin, bad: (v) => v > 2, limit: '> 2', text: (v) => v.toFixed(1) },
+  { name: 'interblocages', value: (s) => s.deadlocks, bad: (v) => v > 0, limit: '> 0', text: String },
+  { name: 'verrous en attente', value: (s) => s.waitingLocks, bad: (v) => v > 5, limit: '> 5', text: String },
+  { name: 'connexions en attente', value: (s) => s.pools.reduce((n, p) => n + p.waiting, 0), bad: (v) => v > 0, limit: '> 0', text: String },
+  { name: 'rejeux en cours', value: (s) => s.runsRunning, bad: () => false, limit: '—', text: String },
+  { name: 'rejeux finis', value: (s) => s.runs?.count ?? 0, bad: () => false, limit: '—', text: String },
+  { name: 'rejeu, 95e centile', value: (s) => s.runs?.p95 ?? null, bad: (v) => v > 30, limit: '> 30 s', text: sec },
+  { name: 'écart entre pas, 95e centile', value: (s) => s.stepGap?.p95 ?? null, bad: (v) => v > 3, limit: '> 3 s', text: ms },
+  { name: 'écriture, 95e centile le plus haut', value: (s) => maxOf(Object.values(s.ingest).map((d) => d.p95)), bad: (v) => v > 0.25, limit: '> 250 ms', text: ms },
+  { name: 'taille de la base', value: (s) => s.dbBytes, bad: () => false, limit: '—', text: mb },
+  { name: 'coût du relevé', value: (s) => s.costMs / 1000, bad: (v) => v > 0.5, limit: '> 500 ms', text: ms },
+];
+
+function maxOf(values: (number | null)[]): number | null {
+  const v = values.filter((x): x is number => x !== null);
+  return v.length ? Math.max(...v) : null;
+}
+
+/** Série des relevés : minimum, médiane et maximum par mesure, minutes hors limite. */
+export function historySummary(rows: { at: Date; sample: PerfSample }[]) {
+  return historyMeasures.map((m) => {
+    const values = rows.map((r) => ({ at: r.at, v: m.value(r.sample) })).filter((x): x is { at: Date; v: number } => x.v !== null && Number.isFinite(x.v));
+    const sorted = values.map((x) => x.v).sort((a, b) => a - b);
+    const at = (q: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] : null);
+    const out = values.filter((x) => m.bad(x.v));
+    return { name: m.name, limit: m.limit, n: values.length, min: at(0), median: at(0.5), max: sorted.length ? sorted[sorted.length - 1] : null, outside: out.map((x) => ({ at: x.at.toISOString(), value: m.text(x.v) })), text: m.text };
+  });
+}
+
+export function historyText(rows: { at: Date; sample: PerfSample }[], since: string): string {
+  if (!rows.length) return `Aucun relevé enregistré depuis ${since}.\n`;
+  const out = [`Relevés du banc depuis ${since} : ${rows.length}, du ${rows[0].at.toISOString()} au ${rows[rows.length - 1].at.toISOString()}`];
+  const lines = historySummary(rows);
+  const width = Math.max(...lines.map((l) => l.name.length));
+  const f = (l: (typeof lines)[number], v: number | null) => (v === null ? '—' : l.text(v));
+  for (const l of lines) {
+    if (!l.n) continue;
+    out.push(`${l.outside.length ? '!!' : '  '} ${l.name.padEnd(width)}  min ${f(l, l.min)}, médiane ${f(l, l.median)}, max ${f(l, l.max)}${l.outside.length ? `  [${l.outside.length} hors limite ${l.limit}]` : ''}`);
+  }
+  const outside = lines.flatMap((l) => l.outside.map((o) => ({ ...o, name: l.name }))).sort((a, b) => a.at.localeCompare(b.at));
+  if (outside.length) {
+    out.push('', 'Relevés hors limite :');
+    for (const o of outside.slice(-30)) out.push(`  ${o.at}  ${o.name} ${o.value}`);
+    if (outside.length > 30) out.push(`  … ${outside.length - 30} plus anciens`);
+  }
+  return out.join('\n') + '\n';
 }

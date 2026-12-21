@@ -4,6 +4,7 @@ import type { ApiDb } from './api/db.ts';
 import { groupDefects, zoneGroups } from './response.ts';
 import { outcomeText, zoneLines } from './manual-replay.ts';
 import { restoreFrom } from './restore.ts';
+import type { SettleTime } from './compare.ts';
 
 /**
  * Lecture d'une exécution close ou en cours : la vue de l'API (GET /runs/{id}) complétée de chaque pas (action, issue,
@@ -11,7 +12,10 @@ import { restoreFrom } from './restore.ts';
  * regroupés par règle et largeur avec le sélecteur de l'élément.
  */
 
-type StepRow = { ordinal: number; action: any; outcome: string; error: string | null; duration_ms: number; url: string | null; aria: unknown; display: any };
+type StepRow = { ordinal: number; action: any; outcome: string; error: string | null; duration_ms: number; url: string | null; aria: unknown; display: any; settle: SettleTime | null };
+
+/** Attente de stabilisation montrée par ctb run : à partir de ce total, ou quand un plafond a été atteint. */
+export const settleShownMs = 1000;
 
 export type RunStep = {
   step: number;
@@ -23,12 +27,14 @@ export type RunStep = {
   deviations: number;
   displayDefects: number;
   displayError?: string;
+  /** Attente de stabilisation du pas, quand elle compte (settleShownMs) ou a atteint un plafond. */
+  settle?: SettleTime;
 };
 
 export async function runReading(db: Pick<ApiDb, 'pool' | 'rulesOf'>, id: number, options: { allElements?: boolean } = {}) {
   const run = await readRun(db as ApiDb, id);
   const { rows: played } = await db.pool.query<StepRow>(
-    `select ordinal, action, outcome, error, duration_ms, measures->>'url' as url, measures->'aria' as aria, display
+    `select ordinal, action, outcome, error, duration_ms, measures->>'url' as url, measures->'aria' as aria, display, measures->'settle' as settle
        from capture_step where capture_id = $1 and ordinal > 0 order by ordinal`,
     [(await db.pool.query<{ capture_id: number }>('select capture_id from run where id = $1', [id])).rows[0].capture_id],
   );
@@ -48,6 +54,7 @@ export async function runReading(db: Pick<ApiDb, 'pool' | 'rulesOf'>, id: number
       outcome: s.outcome === 'failed' ? 'failed' : 'done',
       ...(s.error ? { error: s.error } : {}),
       durationMs: s.duration_ms,
+      ...(s.settle && (s.settle.capped || s.settle.networkMs + s.settle.renderingMs >= settleShownMs) ? { settle: s.settle } : {}),
       ...(s.url ? { url: s.url } : {}),
       deviations: deviationsAt.get(s.ordinal) ?? 0,
       displayDefects: own.length,
@@ -120,6 +127,7 @@ export function runText(r: RunReading): string[] {
     ].filter(Boolean);
     lines.push(`  ${String(s.step).padStart(2)}. ${label[s.outcome].padEnd(8)} ${s.action}${extra.length ? ` · ${extra.join(' · ')}` : ''}`);
     if (s.error) lines.push(`        ${s.error}`);
+    if (s.settle) lines.push(`        attente de stabilisation : réseau ${s.settle.networkMs} ms, rendu ${s.settle.renderingMs} ms${s.settle.capped ? ', plafond atteint' : ''}`);
     if (s.displayError) lines.push(`        mesure d'affichage incomplète : ${s.displayError}`);
   }
   if (r.failure) {

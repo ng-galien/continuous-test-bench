@@ -1432,7 +1432,22 @@ async function displayCheck() {
     await pool.end();
   }
   const candidates = names.map((name) => ({ name, project: p.name }));
-  const named = positionals.map((n) => ({ n, found: manual.journeysNamed(n, candidates).map((j) => j.name) }));
+  let named = positionals.map((n) => ({ n, found: manual.journeysNamed(n, candidates).map((j) => j.name) }));
+  if (named.some((x) => !x.found.length)) {
+    // Un parcours retiré (sans référence active) est écarté en le disant ; seul un nom inconnu refuse la commande.
+    const reader = connect('bench_reader', 1);
+    const retired = await reader
+      .query<{ name: string }>(
+        'select j.name from journey j where j.project_id = $1 and not exists (select 1 from reference r where r.journey_id = j.id and r.replaced_at is null)',
+        [Number(p.id)],
+      )
+      .then((r) => r.rows.map((x) => ({ name: x.name, project: p.name })))
+      .finally(() => reader.end());
+    const skipped = named.filter((x) => !x.found.length && manual.journeysNamed(x.n, retired).length);
+    for (const x of skipped) console.error(`${x.n} : retiré, ignoré`);
+    named = named.filter((x) => !skipped.includes(x));
+    if (!named.length) return;
+  }
   const unknown = named.filter((x) => !x.found.length).map((x) => x.n);
   if (unknown.length) throw new UsageError(`Parcours de navigateur inconnu dans ${p.name} : ${unknown.join(', ')}.`);
   const ambiguous = named.find((x) => x.found.length > 1);
@@ -1737,11 +1752,22 @@ async function displayRules() {
   console.log(values.json ? JSON.stringify(rulesInForce(config), null, 2) : rulesText(config));
 }
 
+/** Lignes d'un résultat, une valeur par ligne : « colonne : valeur », objets en JSON, lignes séparées par leur numéro. */
+export function verticalRows(rows: Record<string, unknown>[]): string[] {
+  const width = Math.max(0, ...rows.flatMap((r) => Object.keys(r).map((k) => k.length)));
+  const text = (v: unknown) => (v === null || v === undefined ? 'null' : v instanceof Date ? v.toISOString() : typeof v === 'object' ? JSON.stringify(v) : String(v));
+  return rows.flatMap((r, i) => [`── ligne ${i + 1}`, ...Object.entries(r).map(([k, v]) => `${k.padEnd(width)} : ${text(v)}`)]);
+}
+
 async function sql() {
+  const flags = new Set<string>(rest.filter((a) => a === '--lines' || a === '-x' || a === '--json'));
+  const query = rest.filter((a) => !flags.has(a)).join(' ');
   const pool = connect('bench_reader', 1);
   try {
-    const { rows } = await readOnlyQuery(pool, rest.join(' '), 500);
-    console.table(rows);
+    const { rows } = await readOnlyQuery(pool, query, 500);
+    if (flags.has('--json')) print(rows);
+    else if (flags.has('--lines') || flags.has('-x')) console.log(verticalRows(rows as Record<string, unknown>[]).join('\n'));
+    else console.table(rows);
   } finally {
     await pool.end();
   }
@@ -1797,7 +1823,7 @@ ctb search "<texte>" [--project <nom>] [--json]   lignes des pas des parcours ac
 ctb texts [--project <nom>] [--out <dossier>] [--json]   texte de tous les parcours actifs ; --out : un fichier par parcours
 ctb display-rules [--project <nom>] [--json]  règles d'affichage en vigueur pour le projet, avec leurs valeurs et exceptions
 ctb query "<requête SQL>"   ou   ctb query <<'SQL' … SQL   (outil MCP query, lecture seule)
-ctb sql "<requête en lecture seule>"
+ctb sql [--lines | --json] "<requête en lecture seule>"   --lines (-x) : une valeur par ligne, sans tableau
 Un parcours se nomme sans son @compte quand un seul parcours porte ce nom ; sinon le banc liste les candidats.`;
 
 /** Commandes de ctb, celles que l'aiguillage ci-dessous reconnaît. */

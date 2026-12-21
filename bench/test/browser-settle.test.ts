@@ -67,4 +67,8 @@ test('une trame WebSocket compte comme activité et une requête en vol à la cl
   const reads = step.measures.network.filter((n) => n.path.startsWith('/api/'));
   assert.deepEqual(reads.map((n) => `${n.method} ${n.path} ${n.status}`).sort(), ['GET /api/state 200', 'GET /api/store 200']);
   assert.ok(step.measures.network.every((n) => n.status !== 0 || n.failure), JSON.stringify(step.measures.network));
+  // Le pas garde son attente : le calme du réseau attend la notification (400 ms) et la relecture (300 ms).
+  const settle = step.measures.settle!;
+  assert.ok(settle.networkMs >= 600, JSON.stringify(settle));
+  assert.ok(settle.renderingMs >= 0 && settle.capped === false, JSON.stringify(settle));
 });

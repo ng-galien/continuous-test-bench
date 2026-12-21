@@ -4,6 +4,8 @@ import type { BinaryBody } from './hurl.ts';
 
 export type NetworkEntry = { method: string; path: string; origin?: string; status: number; type: string; durationMs: number; failure?: string };
 
+export type SettleTime = { networkMs: number; renderingMs: number; capped: boolean };
+
 export type Measures = {
   url: string;
   aria: string[];
@@ -12,6 +14,8 @@ export type Measures = {
   console: string[];
   pageHeight: number;
   durationMs: number;
+  /** Attente de stabilisation du pas, sommée sur ses attentes : calme du réseau, puis rendu ; capped quand un plafond a été atteint. */
+  settle?: SettleTime;
   /** Échange d'un pas HTTP : les mesures de page restent vides. */
   http?: HttpExchange;
 };

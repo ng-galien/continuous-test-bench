@@ -21,6 +21,11 @@ document.getElementById('share').onclick = () => setTimeout(() => {
 document.getElementById('close').onclick = () => { document.body.classList.remove('open'); document.getElementById('sheet').setAttribute('aria-hidden', 'true'); };
 </script></body></html>`;
 
+/** Cadres d'une autre origine que Chromium ne peint pas : l'un sous le bas de la page, l'autre caché. */
+const framed = `<!doctype html><html lang="fr"><body><main><button>Valider</button><div style="height:3000px"></div>
+<iframe title="Bas" sandbox="allow-scripts" srcdoc="<button>Dans le bas</button>"></iframe>
+<iframe title="Caché" style="display:none" sandbox="allow-scripts" srcdoc="<button>Caché</button>"></iframe></main></body></html>`;
+
 let server: http.Server;
 let origin: string;
 const browsers = new Browsers();
@@ -34,6 +39,10 @@ before(async () => {
     if (req.url === '/') {
       res.setHeader('content-type', 'text/html; charset=utf-8');
       return res.end(page);
+    }
+    if (req.url === '/cadres') {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      return res.end(framed);
     }
     setTimeout(() => {
       res.setHeader('content-type', 'application/json');
@@ -64,5 +73,14 @@ test('un volet qui sort par une transition est mesuré une fois sorti, dans l ar
   await tab.step({ action: { goto: '/' }, contract: contract(), pool, server: coverage, variables: {}, screenWaitMs: 0 });
   const step = await click('Fermer');
   assert.ok(!step.measures.aria.some((l) => l.includes('dialog')), step.measures.aria.join('\n'));
-  assert.ok(!step.measures.text.includes('Aucun spectateur'), step.measures.text.join(' | '));
+  assert.ok(!step.measures.text.includes('Aucun spectateur'), step.measures.text.join(' | '));  // La transition de sortie est comptée dans l'attente de rendu du pas.
+  assert.ok(step.measures.settle!.renderingMs > 0, JSON.stringify(step.measures.settle));
+});
+
+test('un cadre que Chromium ne peint pas ne retient pas le pas jusqu au plafond d attente', async () => {
+  await tab.step({ action: { goto: '/cadres' }, contract: contract(), pool, server: coverage, variables: {}, screenWaitMs: 0 });
+  const step = await click('Valider');
+  assert.equal(step.error, null);
+  assert.ok(step.durationMs < 1000, `pas de ${step.durationMs} ms`);
+  assert.equal(step.measures.settle!.capped, false);
 });

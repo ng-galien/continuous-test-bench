@@ -11,6 +11,7 @@ import { hiddenValues, hideIn, loadSecrets, sensitiveNames, type HttpAction } fr
 export { withTimeout } from './common.ts';
 import { keepScreens, saveScreen } from './journey-description.ts';
 import { activeReference, BenchError, withTimeout, capturedNames, generateValues, journeyByName, saveDisplay, saveStep, sleep, substitute, type ChangedFile, type RunDefect } from './common.ts';
+import { observe } from './perf-metrics.ts';
 import { resolveRules, type DisplayConfig } from './display/config.ts';
 import { evaluateComponentSizeConsistency, evaluateComponentUnity, type SnapshotView, type UnityMeasure } from './display/unity.ts';
 import { httpStepView, plumbing, serverFunctions } from './thread.ts';
@@ -384,7 +385,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
         ]);
       }
       if (outcome === 'failed' || (outcome === 'error' && !unreachable)) {
-        for (const ref of stepsToRestore(refSteps, restoreFrom(journey.definition), reached)) {
+        for (const ref of stepsToRestore(refSteps, restoreFrom({ actions: refSteps.map((r) => r.action), restore: journey.definition.restore }), reached)) {
           b.live.stepStart(live, ref.ordinal, describeAction(ref.action));
           const step = await withTimeout(
             tab.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, visited, variables: { ...values, ...accountVars }, hidden: hiddenNow() }),
@@ -518,7 +519,8 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
       const sorted = ids.map((r) => r.id).sort((a, b) => a - b);
       deviations.forEach((d, i) => (d.id = sorted[i]));
     }
-    await b.pool.query('update run set outcome = $2, error = $3, finished_at = now() where id = $1', [run!.id, outcome, error]);
+    const ended = await b.pool.query<{ s: number }>('update run set outcome = $2, error = $3, finished_at = now() where id = $1 returning extract(epoch from finished_at - started_at)::float8 as s', [run!.id, outcome, error]);
+    observe('ctb_run_seconds', "Durée d'un rejeu fini.", ended.rows[0]?.s ?? NaN);
     await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, hideIn(values, hiddenNow())]);
     if (pendingScreens.length) await Promise.allSettled(pendingScreens);
     if (kind === 'browser') await keepScreens(b.pool, journey.id, capture!.id, outcome === 'clean').catch(() => {});

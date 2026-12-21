@@ -8,8 +8,8 @@ import pg from 'pg';
 import { pgBin, tuning, tuningText } from '../src/cluster.ts';
 import { storeImages } from '../src/common.ts';
 import { listMigrations } from '../src/db.ts';
-import { ingestFromExposition, purgeRetention, retentionPlan } from '../src/perf.ts';
-import { exposition, observe, resetMetrics } from '../src/perf-metrics.ts';
+import { historySummary, historyText, ingestFromExposition, purgeRetention, retentionFromExposition, retentionLine, retentionPlan, startCollector, startRetention, type PerfSample } from '../src/perf.ts';
+import { exposition, observe, observeStepGap, poolGauges, resetMetrics } from '../src/perf-metrics.ts';
 import { projectSelections } from '../src/readings.ts';
 import { OutcomeCounts, responseRuns } from '../src/screen.ts';
 
@@ -170,6 +170,64 @@ test('exposition Prometheus : histogramme lu en retour par table, moyenne et bor
   assert.equal(read.count, 20);
   assert.equal(read.p95, 0.005);
   assert.ok(Math.abs(read.mean! - (19 * 0.004 + 0.3) / 20) < 1e-9);
+});
+
+test('rétention continue : chaque passe, même vide, est exposée ; une passe en retard ou absente est signalée', async () => {
+  const lines: string[] = [];
+  const t = startRetention(pool, (l) => lines.push(l), 600000);
+  try {
+    const before = retentionFromExposition(exposition())!;
+    assert.equal(before.lastAt, null);
+    assert.equal(retentionLine(before, before.startedAt + 60000).verdict, 'bon');
+    assert.match(retentionLine(before, before.startedAt + 1500000).value, /aucune passe/);
+    await t.pass();
+    const after = retentionFromExposition(exposition())!;
+    assert.ok(after.lastAt! >= after.startedAt);
+    assert.deepEqual([after.images, after.spans, after.failed], [0, 0, false]);
+    assert.match(exposition(), /^ctb_retention_last_purged\{kind="spans"\} 0$/m);
+    assert.equal(retentionLine(after, after.lastAt! + 60000).verdict, 'bon');
+    assert.match(retentionLine(after, after.lastAt! + 60000).value, /0 images et 0 spans retirés/);
+    assert.equal(retentionLine(after, after.lastAt! + 1300000).verdict, 'mauvais');
+    assert.deepEqual(lines, []);
+  } finally {
+    t.stop();
+  }
+});
+
+test('collecte du banc : un relevé par intervalle, par différence, lu par l’historique avec ses relevés hors limite', async () => {
+  resetMetrics();
+  poolGauges(pool, 'bench');
+  const lines: string[] = [];
+  const c = startCollector(pool, 0, (l) => lines.push(l));
+  await c.tick();
+  assert.equal((await q('select count(*)::int as n from perf_sample')).n, 0);
+  observe('ctb_run_seconds', 'rejeux', 4);
+  observe('ctb_run_seconds', 'rejeux', 40);
+  observe('ctb_ingest_seconds', 'écritures', 0.003, { table: 'span' });
+  const t0 = Date.parse('2026-12-21T10:00:00Z');
+  observeStepGap(901, 1, t0, 100);
+  observeStepGap(901, 2, t0 + 700, 100);
+  observeStepGap(901, 4, t0 + 5000, 100);
+  await c.tick();
+  const { sample } = await q('select sample from perf_sample order by at desc limit 1');
+  const s = sample as PerfSample;
+  assert.deepEqual([s.runs?.count, s.runs?.p95], [2, 60]);
+  assert.deepEqual([s.stepGap?.count, s.stepGap?.p95], [1, 1]);
+  assert.equal(s.ingest.span.count, 1);
+  assert.ok(s.dbBytes > 0 && s.cacheHit > 0 && s.pools[0].pool === 'bench');
+  assert.ok(s.costMs < 500, `coût ${s.costMs} ms`);
+  await c.tick();
+  const rows = (await pool.query<{ at: Date; sample: PerfSample }>('select at, sample from perf_sample order by at')).rows;
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].sample.runs, null);
+  const summary = historySummary(rows);
+  const run95 = summary.find((l) => l.name === 'rejeu, 95e centile')!;
+  assert.deepEqual([run95.n, run95.outside.length], [1, 1]);
+  const text = historyText(rows, '1h');
+  assert.match(text, /!! rejeu, 95e centile .*\[1 hors limite > 30 s\]/);
+  assert.match(text, /Relevés hors limite :\n.*rejeu, 95e centile 60\.00 s/);
+  console.log(`coût d'un relevé : ${s.costMs} ms`);
+  assert.deepEqual(lines, []);
 });
 
 test('réglages du serveur : mémoire, connexions de la configuration, pg_stat_statements seulement si sa bibliothèque existe', () => {

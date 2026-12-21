@@ -40,6 +40,37 @@ export function observe(name: string, help: string, seconds: number, labels: Lab
   s.count++;
 }
 
+/** Copie des histogrammes à un instant, par nom puis par étiquettes. */
+export type HistogramState = Map<string, Map<string, Series>>;
+
+export function histogramState(): HistogramState {
+  return new Map([...histograms].map(([name, h]) => [name, new Map([...h.series].map(([k, s]) => [k, { ...s, counts: [...s.counts] }]))]));
+}
+
+/** Résumé d'un histogramme entre deux copies : nombre, moyenne, bornes des 50e et 95e centiles (secondes). */
+export type HistogramDelta = { labels: Labels; count: number; mean: number | null; p50: number | null; p95: number | null };
+
+export function histogramDelta(before: HistogramState, after: HistogramState, name: string): HistogramDelta[] {
+  const out: HistogramDelta[] = [];
+  for (const [key, s] of after.get(name) ?? []) {
+    const was = before.get(name)?.get(key);
+    const count = s.count - (was?.count ?? 0);
+    if (count <= 0) continue;
+    const counts = s.counts.map((n, i) => n - (was?.counts[i] ?? 0));
+    const bound = (q: number) => {
+      const i = counts.findIndex((n) => n >= q * count);
+      return i < 0 ? null : durationBuckets[i];
+    };
+    out.push({ labels: s.labels, count, mean: (s.sum - (was?.sum ?? 0)) / count, p50: bound(0.5), p95: bound(0.95) });
+  }
+  return out;
+}
+
+/** Connexions des pools inscrits, par pool. */
+export function poolCounts(): { pool: string; total: number; busy: number; waiting: number }[] {
+  return [...pools].map(([pool, c]) => ({ pool, total: c.totalCount, busy: c.totalCount - c.idleCount, waiting: c.waitingCount }));
+}
+
 /** Mesure la durée d'une écriture ou d'un traitement et la range dans `name`. */
 export async function timed<T>(name: string, help: string, labels: Labels, work: () => Promise<T>): Promise<T> {
   const t0 = performance.now();
@@ -102,6 +133,21 @@ export function counterLines(name: string, help: string, samples: { labels?: Lab
 /** Remet les histogrammes à zéro (tests). */
 export function resetMetrics() {
   histograms.clear();
+  stepEnds.clear();
   gauges.clear();
   pools.clear();
+}
+
+/** Fin du dernier pas enregistré de chaque capture en cours, pour l'écart entre deux pas. */
+const stepEnds = new Map<number, { ordinal: number; end: number }>();
+
+/** Range l'écart entre la fin du pas précédent d'une capture et le début de ce pas. */
+export function observeStepGap(captureId: number, ordinal: number, startedAt: Date | string | number | null | undefined, durationMs: number | null | undefined) {
+  if (startedAt === null || startedAt === undefined) return;
+  const start = new Date(startedAt).getTime();
+  const prev = stepEnds.get(captureId);
+  if (prev && prev.ordinal === ordinal - 1) observe('ctb_step_gap_seconds', 'Écart entre la fin d\'un pas et le début du suivant.', (start - prev.end) / 1000);
+  stepEnds.delete(captureId);
+  stepEnds.set(captureId, { ordinal, end: start + (durationMs ?? 0) });
+  if (stepEnds.size > 2000) stepEnds.delete(stepEnds.keys().next().value!);
 }

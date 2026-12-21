@@ -7,7 +7,7 @@ import { BenchError } from '../src/common.ts';
 import { benchConfig, isExternalDatabase, listen, pgDir, ports } from '../src/config.ts';
 import { appliedMigrations, connect, listMigrations, migrate, planMigrations } from '../src/db.ts';
 import { probeBench } from '../src/health.ts';
-import { comparePerf, ingestFromExposition, mb, perfReport, perfText, purgeRetention, retentionPlan, type PerfReport } from '../src/perf.ts';
+import { comparePerf, historySummary, historyText, ingestFromExposition, mb, perfReport, perfText, purgeRetention, retentionFromExposition, retentionPlan, type PerfReport, type PerfSample } from '../src/perf.ts';
 import { urlHost } from '../src/settings/bench-config.ts';
 
 /** Performance de la base du banc : relevé, enregistrement et comparaison, purge de rétention, passage de maintenance. */
@@ -16,6 +16,9 @@ const usage = `Usage :
       relevé de la base du banc, une ligne par mesure avec son verdict et son seuil ;
       --sample : fenêtre des compteurs (10 s), --window : fenêtre des durées (60 min),
       --save : enregistre le relevé, --compare : le compare à un relevé enregistré
+  ctb perf history [--since <durée>] [--json]
+      relevés enregistrés par le banc (perf.sampleMs, une minute par défaut, 30 jours gardés) depuis 30m, 6h, 7d (1h) :
+      minimum, médiane et maximum par mesure, relevés hors limite
   ctb perf purge [--dry-run] [--batch <n>]
       rétention des images d'affichage et des traces : garde celles des références actives, du dernier rejeu
       de chaque parcours, des propositions en attente et des captures ouvertes ; --dry-run dit ce qui partirait
@@ -25,12 +28,15 @@ const usage = `Usage :
 
 const benchUrl = `http://${urlHost(listen)}:${ports.mcp}`;
 
-async function daemonIngest() {
+/** Mesures du démon lues sur /metrics : écritures en base et dernière passe de rétention ; vides quand il ne répond pas. */
+async function daemonMetrics() {
   try {
     const res = await fetch(`${benchUrl}/metrics`, { signal: AbortSignal.timeout(3000) });
-    return res.ok ? ingestFromExposition(await res.text()) : null;
+    if (!res.ok) return { ingest: null, retention: null };
+    const text = await res.text();
+    return { ingest: ingestFromExposition(text), retention: retentionFromExposition(text) };
   } catch {
-    return null;
+    return { ingest: null, retention: null };
   }
 }
 
@@ -42,7 +48,7 @@ async function report(values: { sample?: string; window?: string; json?: boolean
   if (!(windowMinutes >= 1)) throw new BenchError('--window : 1 minute ou plus.');
   const pool = connect('bench_reader', 4);
   try {
-    const r = await perfReport(pool, { sampleSeconds, windowMinutes, ingest: await daemonIngest() });
+    const r = await perfReport(pool, { sampleSeconds, windowMinutes, ...(await daemonMetrics()) });
     if (values.save) {
       fs.mkdirSync(path.dirname(path.resolve(values.save)), { recursive: true });
       fs.writeFileSync(values.save, JSON.stringify(r, null, 1));
@@ -127,7 +133,7 @@ async function maintain(values: { 'dry-run'?: boolean }) {
       "select relname, pg_total_relation_size(relid)::float8 as total from pg_stat_user_tables where relname in ('display_image', 'span')",
     );
     const free = freeBytes(pgDir);
-    const kept = sizes.rows.reduce((n, r) => n + r.total, 0) - (dry ? plan.images.purgedBytes + plan.spans.purgedBytes : 0);
+    const kept = sizes.rows.reduce((n, r) => n + r.total, 0) - plan.images.purgedBytes - plan.spans.purgedBytes;
     step(
       4,
       `récupération de l'espace : vacuum full de display_image et span (verrou exclusif sur ces deux tables, réécriture de ce qui est gardé, environ ${mb(Math.max(0, kept))} ; ` +
@@ -154,6 +160,26 @@ async function maintain(values: { 'dry-run'?: boolean }) {
   }
 }
 
+/** Durée écrite 30m, 6h ou 7d, en intervalle PostgreSQL. */
+function sinceInterval(text: string): string {
+  const m = text.match(/^(\d+)\s*(m|min|h|d|j)$/);
+  if (!m || Number(m[1]) <= 0) throw new BenchError(`--since : durée attendue comme 30m, 6h ou 7d, reçu « ${text} ».`);
+  return `${m[1]} ${{ m: 'minutes', min: 'minutes', h: 'hours', d: 'days', j: 'days' }[m[2]]}`;
+}
+
+async function history(values: { since?: string; json?: boolean }) {
+  if (!clusterRunning()) throw new BenchError('la base est arrêtée : ctb up démarre tout');
+  const since = values.since ?? '1h';
+  const pool = connect('bench_reader', 1);
+  try {
+    const { rows } = await pool.query<{ at: Date; sample: PerfSample }>('select at, sample from perf_sample where at >= now() - $1::interval order by at', [sinceInterval(since)]);
+    if (values.json) process.stdout.write(JSON.stringify({ since, samples: rows, summary: historySummary(rows).map(({ text, ...l }) => l) }, null, 1) + '\n');
+    else process.stdout.write(historyText(rows, since));
+  } finally {
+    await pool.end();
+  }
+}
+
 async function main() {
   const [sub, ...args] = process.argv.slice(2);
   const command = sub && !sub.startsWith('-') ? sub : 'report';
@@ -168,6 +194,7 @@ async function main() {
       compare: { type: 'string' },
       'dry-run': { type: 'boolean' },
       batch: { type: 'string' },
+      since: { type: 'string' },
       help: { type: 'boolean' },
     },
   });
@@ -175,6 +202,7 @@ async function main() {
   if (command === 'report') return report(values);
   if (command === 'purge') return purge(values);
   if (command === 'maintain') return maintain(values);
+  if (command === 'history') return history(values);
   throw new BenchError(usage);
 }
 

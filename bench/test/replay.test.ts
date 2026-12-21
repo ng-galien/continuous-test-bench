@@ -130,11 +130,14 @@ test('pendant l\'attente le banc ne se rejoint pas à l\'ancien processus, qui s
 });
 
 /** Projet simulé pour un rejeu HTTP : base en mémoire qui consigne ses requêtes, application locale, inspecteur réglé. */
-async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string }) {
+async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: RegExp; declared?: boolean; nature?: string; browser?: boolean; route?: string; restore?: boolean }) {
   const { parseHurl } = await import('../src/hurl.ts');
   const { HttpClient } = await import('../src/http.ts');
   const { Browsers, Tab } = await import('../src/browser.ts');
-  const app = http.createServer((_req, res) => {
+  const hits: string[] = [];
+  const app = http.createServer((req, res) => {
+    hits.push(req.url ?? '');
+    if (req.url === '/casse') return res.end('{"ok":false}');
     if (options.browser) {
       res.setHeader('content-type', 'text/html; charset=utf-8');
       return res.end('<!doctype html><html lang="fr"><body><h1>Lire</h1></body></html>');
@@ -156,14 +159,17 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
     name: 'essai', dir, baseUrl: origin, health: '/health', sources: [{ dir: 'essai/srv', side: 'server' }],
     ...(options.declared ? { coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9' } } } : {}),
   } as any;
-  const [entry] = options.browser ? [{ goto: '/' } as any] : parseHurl(`# Lire\nGET ${origin}${options.route ?? '/x'}\nHTTP 200\n`, origin);
+  const entries = options.browser
+    ? [{ goto: '/' } as any]
+    : parseHurl(options.restore ? `# Casser\nGET ${origin}/casse\nHTTP 200\n[Captures]\njeton: jsonpath "$.jeton"\n\n# Remettre\nGET ${origin}/remettre\nHTTP 200\n` : `# Lire\nGET ${origin}${options.route ?? '/x'}\nHTTP 200\n`, origin);
+  const [entry] = entries;
   const queries: { sql: string; params: unknown[] }[] = [];
-  let refMeasures: unknown = null;
+  let refMeasures: unknown[] = [];
   const rows = (sql: string): unknown[] => {
-    if (/from journey where name/.test(sql)) return [{ id: 1, name: 'lire', definition: { variables: {} }, project_id: 1, nature: options.nature ?? 'other' }];
+    if (/from journey where name/.test(sql)) return [{ id: 1, name: 'lire', definition: { variables: {}, ...(options.restore ? { restore: 1 } : {}) }, project_id: 1, nature: options.nature ?? 'other' }];
     if (/from reference where journey_id/.test(sql)) return [{ id: 10, capture_id: 20, selection_capture_id: 20 }];
     if (/select variables from capture/.test(sql)) return [{ variables: {} }];
-    if (/from capture_step where capture_id/.test(sql)) return [{ ordinal: 1, action: entry, measures: refMeasures, trace_id: 't' }];
+    if (/from capture_step where capture_id/.test(sql)) return entries.map((action: unknown, i: number) => ({ ordinal: i + 1, action, measures: refMeasures[i], trace_id: 't' }));
     if (/insert into capture \(/.test(sql)) return [{ id: 30 }];
     if (/insert into run \(/.test(sql)) return [{ id: 40 }];
     if (/string_agg/.test(sql)) return [{ key: '' }];
@@ -181,13 +187,12 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
     },
   } as any;
   const browsers = new Browsers();
-  let reference;
   if (options.browser) {
     const tab = await Tab.open(await browsers.get(false));
-    reference = await tab.step({ action: entry, contract, pool, server: server as any, variables: {} });
+    refMeasures = [(await tab.step({ action: entry, contract, pool, server: server as any, variables: {} })).measures];
     await tab.close();
-  } else reference = await new HttpClient().step({ action: entry, contract, pool, server: server as any, variables: {} });
-  refMeasures = reference.measures;
+  } else for (const action of entries) refMeasures.push((await new HttpClient().step({ action, contract, pool, server: server as any, variables: {} })).measures);
+  hits.length = 0;
   queries.length = 0;
   const noop = () => {};
   const b = {
@@ -200,7 +205,7 @@ async function replayBench(options: { coverage: 'server' | 'missed'; failOn?: Re
     accountSessions: new Map(),
     browsers,
   } as any;
-  return { b, queries, close: () => { app.close(); void browsers.close(); } };
+  return { b, queries, hits, close: () => { app.close(); void browsers.close(); } };
 }
 
 test('un rejeu propre dont un pas n\'a pas sa couverture serveur garde la version vue par la référence et le dit', async () => {
@@ -373,6 +378,21 @@ test("l'écriture en échec d'un écran pendant un pas d'un parcours nominal de 
     const run = await replay(b, 'lire', 'agent');
     assert.equal(run.outcome, 'clean', JSON.stringify(run.deviations));
     assert.ok(queries.some((q) => /insert into step_screen/.test(q.sql)), "l'écran du pas a été copié et son écriture tentée");
+  } finally {
+    close();
+  }
+});
+
+test('un rejeu dont un pas échoue joue quand même ses pas de remise en état et le dit', async () => {
+  const { replay } = await import('../src/replay.ts');
+  const { b, queries, hits, close } = await replayBench({ coverage: 'server', restore: true });
+  try {
+    const run = await replay(b, 'lire', 'agent');
+    assert.equal(run.outcome, 'failed', JSON.stringify(run));
+    assert.deepEqual(hits, ['/casse', '/remettre']);
+    assert.deepEqual(run.restored, [{ step: 2, outcome: 'done' }]);
+    const finished = queries.find((q) => /insert into loop_event/.test(q.sql) && q.params.includes('replay-finished'));
+    assert.match(JSON.stringify(finished?.params), /restored/);
   } finally {
     close();
   }

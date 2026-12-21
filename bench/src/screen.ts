@@ -268,6 +268,7 @@ export class Screen {
       this.verifiedAt = new Date();
       this.readingSince = null;
       this.setBase('en marche');
+      this.agentKey = `${row.e}|${row.c}|${row.p}`;
       return `${probes}|${row.e}|${row.s?.toISOString?.() ?? ''}|${row.f}|${row.c}|${row.p}|${row.j}|${row.products}`;
     } catch (error) {
       this.readingSince = null;
@@ -307,13 +308,61 @@ export class Screen {
     for (const c of this.clients) c.write(data);
   }
 
-  async snapshot() {
-    await this.refreshProjects();
-    const changes = await all<any>(
+  /** Signature des lectures de l'activité des agents : événements, captures ouvertes et leurs pas, projets. */
+  private agentKey: string | null = null;
+  private agentCache: { key: string; value: Promise<{ agents: any[]; recent: any[] }> } | null = null;
+
+  /**
+   * Activité des agents : résumé par agent et événements de la frise. Relue seulement quand un événement, un pas de
+   * session ou un projet change ; la frise est bornée à sa fenêtre à chaque lecture.
+   */
+  private agentActivity(): Promise<{ agents: any[]; recent: any[] }> {
+    const key = this.agentKey;
+    if (!key || this.agentCache?.key !== key) {
+      const value = Promise.all([
+        all<any>(
+          this.reader,
+          `with ev as (${agentEvents('')}),
+                first as (select agent, project, min(at) as at from ev where project is not null group by agent, project),
+                projects as (select agent, array_agg(project order by at) as projects from first group by agent)
+           select ev.agent, min(ev.at) as first, max(ev.at) as last,
+                  count(*) filter (where kind = 'session-opened')::int as sessions, count(*) filter (where kind = 'action')::int as actions,
+                  count(*) filter (where kind = 'proposal')::int as proposals, count(*) filter (where kind = 'replay-started')::int as replays,
+                  count(*) filter (where kind = 'feedback')::int as feedback,
+                  count(*) filter (where kind not in ('session-opened', 'action', 'proposal', 'replay-started', 'feedback'))::int as decisions,
+                  coalesce(min(p.projects), '{}') as projects
+             from ev left join projects p on p.agent = ev.agent group by ev.agent order by min(ev.at)`,
+        ),
+        all<any>(this.reader, `${agentEvents('$1')} order by 1`, [new Date(Date.now() - timelineMs - 60000)]),
+      ]).then(([agents, recent]) => ({ agents, recent }));
+      value.catch(() => (this.agentCache = null));
+      this.agentCache = key ? { key, value } : null;
+      return value;
+    }
+    const since = Date.now() - timelineMs - 60000;
+    return this.agentCache.value.then((a) => ({ agents: a.agents, recent: a.recent.filter((r) => new Date(r.at).getTime() >= since) }));
+  }
+
+  /** Corps des réponses affichées, allégés, par numéro de réponse : une réponse ne change plus une fois écrite. */
+  private responseBodies = new Map<number, unknown>();
+
+  /** Derniers changements et leur réponse ; seuls les corps de réponse encore inconnus sont lus. */
+  private async changeRows() {
+    const rows = await all<any>(
       this.reader,
-      `select c.id, x.name as project, c.detected_at, c.ready_at, c.origin, c.includes, c.files, r.delay_ms, r.ready_at as response_at, r.body
+      `select c.id, x.name as project, c.detected_at, c.ready_at, c.origin, c.includes, c.files, r.id as response_id, r.delay_ms, r.ready_at as response_at
          from code_change c left join project x on x.id = c.project_id left join response r on r.change_id = c.id order by c.id desc limit ${changesShown}`,
     );
+    const missing = rows.filter((r) => r.response_id !== null && !this.responseBodies.has(r.response_id)).map((r) => r.response_id);
+    if (missing.length) for (const r of await all<any>(this.reader, 'select id, body from response where id = any($1::int[])', [missing])) this.responseBodies.set(r.id, slimResponse(r.body));
+    const shown = new Set(rows.map((r) => r.response_id));
+    for (const id of this.responseBodies.keys()) if (!shown.has(id)) this.responseBodies.delete(id);
+    return rows.map(({ response_id, ...r }) => ({ ...r, body: response_id === null ? null : (this.responseBodies.get(response_id) ?? null) }));
+  }
+
+  async snapshot() {
+    await this.refreshProjects();
+    const changes = await this.changeRows();
     const [activeProducts, state, proposals, journeys, references, runs, feedback, agentRows, recentEvents, decisions, changeCounts, outcomeCounts] = await Promise.all([
       products(this.reader),
       one<any>(this.reader, 'select to_jsonb(b) as s from bench_state b where id = 1'),
@@ -349,20 +398,8 @@ export class Screen {
                             from loop_event e where e.kind = 'feedback-follow-up' and e.detail->>'feedback' = f.id::text), '[]') as history
            from feedback f left join project x on x.id = f.project_id order by f.id desc`,
       ),
-      all<any>(
-        this.reader,
-        `with ev as (${agentEvents('')}),
-              first as (select agent, project, min(at) as at from ev where project is not null group by agent, project),
-              projects as (select agent, array_agg(project order by at) as projects from first group by agent)
-         select ev.agent, min(ev.at) as first, max(ev.at) as last,
-                count(*) filter (where kind = 'session-opened')::int as sessions, count(*) filter (where kind = 'action')::int as actions,
-                count(*) filter (where kind = 'proposal')::int as proposals, count(*) filter (where kind = 'replay-started')::int as replays,
-                count(*) filter (where kind = 'feedback')::int as feedback,
-                count(*) filter (where kind not in ('session-opened', 'action', 'proposal', 'replay-started', 'feedback'))::int as decisions,
-                coalesce(min(p.projects), '{}') as projects
-           from ev left join projects p on p.agent = ev.agent group by ev.agent order by min(ev.at)`,
-      ),
-      all<any>(this.reader, `${agentEvents('$1')} order by 1`, [new Date(Date.now() - timelineMs - 60000)]),
+      this.agentActivity().then((a) => a.agents),
+      this.agentActivity().then((a) => a.recent),
       all<any>(
         this.reader,
         `select v.id, x.name as project, v.proposal_id, v.decision, v.validated_by, v.reason, v.at, p.journey_name, p.kind, p.proposed_by, p.run_id
@@ -1033,6 +1070,12 @@ export class Screen {
       json(res, error instanceof BenchError ? 400 : 500, { error: (error as Error).message });
     }
   };
+}
+
+/** Corps de réponse sans les images d'affichage des rejeux, que l'écran ne lit pas ici. */
+export function slimResponse(body: any): any {
+  if (!body || !Array.isArray(body.runs)) return body;
+  return { ...body, runs: body.runs.map(({ display, ...run }: any) => run) };
 }
 
 /** Numéros des rejeux cités par les réponses des changements lus. */

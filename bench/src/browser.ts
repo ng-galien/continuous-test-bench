@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import type { Browser, BrowserContext, CDPSession, Frame, Page, Request, Response, WebSocketRoute } from 'playwright';
 import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserScreenWaitMs, headlessSessions, type Contract } from './config.ts';
-import type { Measures, NetworkEntry } from './compare.ts';
+import type { Measures, NetworkEntry, SettleTime } from './compare.ts';
 import type { V8Script } from './coverage.ts';
 import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspector.ts';
 import type { Runner, StepOptions, StepResult } from './driver.ts';
@@ -786,8 +786,24 @@ export class Tab implements Runner {
     };
   }
 
+  /** Temps d'attente de stabilisation du pas en cours, sommé sur ses appels à settle(). */
+  private settleTime: SettleTime = { networkMs: 0, renderingMs: 0, capped: false };
+
   private async settle(): Promise<void> {
-    const deadline = Date.now() + 10000;
+    const started = Date.now();
+    let rendering = 0;
+    try {
+      await this.settleWithin(started + 10000, (ms, capped) => {
+        rendering += ms;
+        if (capped) this.settleTime.capped = true;
+      });
+    } finally {
+      this.settleTime.renderingMs += rendering;
+      this.settleTime.networkMs += Date.now() - started - rendering;
+    }
+  }
+
+  private async settleWithin(deadline: number, rendered: (ms: number, capped: boolean) => void): Promise<void> {
     const actionEnd = Date.now();
     await this.page.waitForLoadState('load', { timeout: 10000 }).catch(() => {});
     while (Date.now() < deadline) {
@@ -798,12 +814,17 @@ export class Tab implements Runner {
         // Le calme du réseau ne suffit pas : une tâche encore en file dans la page (minuterie, rendu, page occupée) peut
         // lancer une requête, une transition peut montrer un élément qui s'en va. Calme seulement si rien n'a bougé depuis.
         const activity = Math.max(this.lastActivity, this.requests.admittedAt);
-        await settleRendering(this.page, Math.min(renderingWaitMs, Math.max(0, deadline - Date.now())));
+        const limit = Math.min(renderingWaitMs, Math.max(0, deadline - Date.now()));
+        const renderStart = Date.now();
+        await settleRendering(this.page, limit);
+        const spent = Date.now() - renderStart;
+        rendered(spent, spent >= limit - 5);
         if (this.inflight === 0 && this.requests.waiting === 0 && Math.max(this.lastActivity, this.requests.admittedAt) === activity) return;
         continue;
       }
       await sleep(10);
     }
+    this.settleTime.capped = true;
   }
 
   /** Attend, au plus `ms`, la réponse des requêtes du pas encore sans réponse. */
@@ -1074,6 +1095,7 @@ export class Tab implements Runner {
     // Une requête restée en vol à la clôture du pas précédent est rangée au pas où elle se termine.
     this.tracked = this.tracked.filter((t) => !t.answered);
     this.consoleErrors = [];
+    this.settleTime = { networkMs: 0, renderingMs: 0, capped: false };
     const startedAt = new Date();
     const t0 = performance.now();
     const startNs = BigInt(startedAt.getTime()) * 1000000n;
@@ -1120,7 +1142,7 @@ export class Tab implements Runner {
     }
     const warnings = received < expectedServer ? [`traces serveur : ${received} reçue(s) sur ${expectedServer} requête(s) vers l'application après ${spanWaitMs} ms`] : [];
     const baseMeasure = lastMeasure && lastMeasure.url === this.page.url() ? lastMeasure : await this.measure();
-    const measures: Measures = { ...baseMeasure, network, console: [...this.consoleErrors], durationMs };
+    const measures: Measures = { ...baseMeasure, network, console: [...this.consoleErrors], durationMs, settle: { ...this.settleTime } };
     const browserScripts = await this.takeBrowserCoverage(contract);
     const localCoverage = await mapCoverage(pool, contract, [...browserScripts, ...serverScripts]);
     const remoteCoverage = await resolveRemoteCoverage(pool, contract, takeRemoteCoverage(traceId));

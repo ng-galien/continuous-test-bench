@@ -4,7 +4,7 @@ import type pg from 'pg';
 import type { Contract } from './config.ts';
 import type { Deviation, Variables } from './compare.ts';
 import { one } from './db.ts';
-import { ingestHelp, ingestMetric, observe, timed } from './perf-metrics.ts';
+import { ingestHelp, ingestMetric, observe, observeStepGap, timed } from './perf-metrics.ts';
 import { actionSchema, browserInputSchema, type Action, type StepResult } from './driver.ts';
 import { hideIn } from './http.ts';
 import type { DisplayFinding, DisplayResult } from './display/sweep.ts';
@@ -193,6 +193,7 @@ export async function saveStep(pool: pg.Pool, captureId: number, ordinal: number
     ),
   );
   observe('ctb_step_duration_seconds', "Durée d'un pas, action et mesures comprises.", (step.durationMs ?? 0) / 1000);
+  observeStepGap(captureId, ordinal, step.startedAt, step.durationMs);
 }
 
 /**
