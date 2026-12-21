@@ -1,7 +1,8 @@
+import fs from 'node:fs';
 import type pg from 'pg';
-import type { Contract } from './config.ts';
+import { fileOf, relOf, type Contract } from './config.ts';
 import { all, one } from './db.ts';
-import { sourceDirOf } from './sources.ts';
+import { hashOf, sourceDirOf } from './sources.ts';
 
 export type SourceFile = {
   path: string;
@@ -112,6 +113,23 @@ export class BenchSourceProvider implements SourceProvider {
           'select b.hash, b.content from source_head h join source_blob b on b.hash = h.hash where h.path = $1',
           [path],
         );
-    return row ? { path, version: row.hash, content: row.content } : null;
+    if (row) return { path, version: row.hash, content: row.content };
+    return version ? null : this.onDisk(path);
+  }
+
+  /**
+   * Fichier source du projet sans version gardée (nommé par un span d'un rejeu antérieur au relevé des fichiers déclarés) :
+   * sa version actuelle du dépôt, jamais hors du dépôt ni hors des sources du contrat.
+   */
+  private onDisk(path: string): SourceContent | null {
+    if (!path.startsWith(`${this.contract.name}/`) || !sourceDirOf(this.contract, path)) return null;
+    try {
+      const abs = fileOf(this.contract, path);
+      if (relOf({ ...this.contract, dir: fs.realpathSync(this.contract.dir) }, fs.realpathSync(abs)) === null) return null;
+      const content = fs.readFileSync(abs, 'utf8');
+      return { path, version: hashOf(content), content };
+    } catch {
+      return null;
+    }
   }
 }

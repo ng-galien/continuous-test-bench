@@ -221,6 +221,23 @@ L'objectif standard d'un projet est **`"exceptions": []`**. Commandes : `ctb dis
 
 Un projet déclare ses comptes dans `bench/accounts.json` (`oauth`, `hurl`, `token`, `browser` ou anonyme `{}`). Les secrets proviennent d'un fichier hors dépôt (`secrets` dans le contrat) ou des variables `CTB_SECRET_<nom>`. Un parcours s'exécute sous un compte via `parcours@compte`.
 
+Un parcours de navigateur peut faire agir un second compte pendant que sa page reste ouverte : un pas HTTP joué sous un
+autre compte déclaré du projet. Par exemple, eve a le lecteur ouvert, dora démarre un partage en direct, puis eve voit
+l'avis et le suit. Ce pas s'enregistre en session de navigateur par `session_act` avec un texte Hurl qui commence par
+`# compte : dora`. Chaque requête devient un pas à la forme d'un pas HTTP, avec la clé `"as": "dora"`. Le compte
+s'authentifie comme pour un parcours HTTP, une fois par rejeu, et la page n'est pas touchée. Au rejeu, ce pas :
+- se compare comme un pas HTTP (statut, corps, captures), et ses captures deviennent des variables des pas suivants ;
+- n'a pas de mesure d'affichage ;
+- peut servir de pas de remise en état (`restore`).
+Son compte se lit partout où le pas est montré : `ctb journey`, `ctb run`, la vue en direct, la fiche du parcours et la
+trace du rejeu (nom du span et attribut `enduser.id`).
+
+Le compte `as` doit être déclaré dans `bench/accounts.json` et différent de celui du parcours. L'enregistrement le refuse
+sinon, et `ctb config check` le signale en faute pour les parcours en base, quand la base du banc est en marche. La
+sélection par les sources ne change pas : la couverture serveur du pas compte dans celle du parcours. La concurrence non
+plus : la déclaration reste celle du fichier du produit. `ctb config check` avertit un parcours à pas `as` qui reste
+`"parallel"` sans groupe, et `ctb concurrency <parcours>` nomme ces comptes.
+
 Les secrets, jetons, cookies et valeurs de forme JWT ne sont jamais écrits en base, dans les traces ni dans l'interface : ils restent uniquement en mémoire du banc et apparaissent masqués (`{{account_token}}`, `{{nom}}`).
 
 ## Contrat d'un projet (`bench/`)

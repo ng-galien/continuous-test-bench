@@ -6,7 +6,7 @@ import type { TraceNode } from '../src/run-trace.ts';
 import type { ShownFile, ShownStep, TraceView } from '../src/trace-view.ts';
 import { applyTheme, cssVar, editorOptions, executedDecorations, flashLine, fontsReady, loadMonaco, modelFor, quietLanguages, repaintWhenTokenized, setDecorations, setLenses, type CodeEditor, type Monaco } from './code-editor.ts';
 import { buildModel, parentRow, visibleRows, type Model, type Row, type TreeFile, type TreeSettings } from './source-tree.ts';
-import { arrivalOf, barOf, defaultClosed, formatSql, httpStatusOf, msText, NATURE_LABEL, natureOf, nodeFailed, statementOf, stepKey, stepRange, traceRows, type Nature, type Arrival, type TraceRow } from './trace-model.ts';
+import { arrivalOf, barOf, declaredPath, defaultClosed, languageOfPath, formatSql, httpStatusOf, msText, NATURE_LABEL, natureOf, nodeFailed, statementOf, stepKey, stepRange, traceRows, type Nature, type Arrival, type TraceRow } from './trace-model.ts';
 import { createTreeView, ICON, svg } from './tree-view.ts';
 import { themedFileIcon, themedFolderIcon } from './file-icons.ts';
 import { choice } from './ui.ts';
@@ -96,6 +96,18 @@ export function createTrace(h: TraceHost) {
   const ph = q('.tr-ph');
   const pnav = q('.tr-pnav');
   const pmain = q('.tr-pmain');
+
+  /**
+   * Fichier déclaré par un span hors des fichiers exécutés du pas : ouvert à la version que le banc en a relevée au rejeu,
+   * sinon (rejeu antérieur au relevé) à sa version actuelle (version vide).
+   */
+  const declaredFile = (step: ShownStep) => (path: string): ShownFile => {
+    const tail = `/${path.replace(/^\.?\//, '')}`;
+    const kept = step.declared?.find((d) => d.path.endsWith(tail));
+    const full = kept?.path ?? declaredPath(step.files, path, st.view?.run.project ?? '');
+    return { path: full, version: kept?.version ?? '', side: 'server', lines: [], ranges: '', kind: 'other', language: languageOfPath(full) };
+  };
+  const arrivalFor = (r: TraceRow) => arrivalOf(r.step, r.t === 'node' ? r.key : null, declaredFile(r.step));
 
   const view = createTreeView({
     list,
@@ -295,8 +307,8 @@ export function createTrace(h: TraceHost) {
       icon = natureOf(r.node);
       title = r.node.name;
       meta.push(r.node.service, msText(r.node.durationMs), `pas ${r.step.step}`);
-      const a = arrivalOf(r.step, r.key);
-      if (a && a.source !== 'estimate') meta.push(`${a.fn ? `${a.fn} · ` : ''}${shortPath(a.file.path)}:${a.line}${a.source === 'ancestor' ? ' (appel parent)' : ''}`);
+      const a = arrivalFor(r);
+      if (a && a.source !== 'estimate') meta.push(`${a.fn ? `${a.fn} · ` : ''}${shortPath(a.file.path)}:${a.line}${a.source === 'ancestor' ? ' (appel parent)' : ''}${a.executed ? '' : ' (non exécuté)'}`);
     } else if (r.t === 'after') {
       icon = 'after';
       title = 'Après la réponse';
@@ -492,14 +504,14 @@ export function createTrace(h: TraceHost) {
     fileRefresh();
   }
 
-  const fileBar = (f: ShownFile) => `${themedFileIcon(f.path, 'ex-fi')}<span class="mono tr-fpath" title="${esc(f.path)}">${esc(f.path)}</span><span class="faint mono">${esc(f.version.slice(0, 10))}</span>`;
+  const fileBar = (f: ShownFile) => `${themedFileIcon(f.path, 'ex-fi')}<span class="mono tr-fpath" title="${esc(f.path)}">${esc(f.path)}</span><span class="faint mono">${f.version ? esc(f.version.slice(0, 10)) : 'version actuelle'}</span>`;
 
   /** Arrivée nommée : fonction, fichier et ligne, et d'où vient l'endroit. */
   function arrivalHtml(a: Arrival<ShownFile>) {
     const where = `<span class="mono">${esc(shortPath(a.file.path))}:${a.line}</span>`;
     const fn = a.fn ? `<b class="mono">${esc(a.fn)}</b>` : '';
-    const from = a.source === 'span' ? 'arrivée du span' : a.source === 'ancestor' ? `arrivée de l'appel parent <span class="mono">${esc(a.via ?? '')}</span>` : 'estimée : première ligne exécutée';
-    return `<div class="tr-arrive ${a.source}">${svg('target')}${fn}${where}<span class="faint">${from}</span></div>`;
+    const from = !a.executed ? 'déclaré par le span, non exécuté dans ce pas · version actuelle' : a.source === 'span' ? 'arrivée du span' : a.source === 'ancestor' ? `arrivée de l'appel parent <span class="mono">${esc(a.via ?? '')}</span>` : 'estimée : première ligne exécutée';
+    return `<div class="tr-arrive ${a.source}${a.executed ? '' : ' unexecuted'}">${svg('target')}${fn}${where}<span class="faint">${from}</span></div>`;
   }
 
   function paintCode(r: TraceRow) {
@@ -522,7 +534,7 @@ export function createTrace(h: TraceHost) {
     }
     if (st.arrivalFor !== r.key) {
       st.arrivalFor = r.key;
-      st.arrival = arrivalOf(step, r.t === 'node' ? r.key : null);
+      st.arrival = arrivalFor(r);
       if (st.arrival) st.file = st.arrival.file;
     }
     const f = st.file;
@@ -550,7 +562,7 @@ export function createTrace(h: TraceHost) {
     let text = st.fileText.get(key);
     if (text === undefined) {
       try {
-        const res = await fetch(`/api/source?path=${encodeURIComponent(f.path)}&version=${encodeURIComponent(f.version)}`);
+        const res = await fetch(`/api/source?path=${encodeURIComponent(f.path)}${f.version ? `&version=${encodeURIComponent(f.version)}` : ''}`);
         const body = (await res.json()) as { content?: string; error?: string };
         if (!res.ok || typeof body.content !== 'string') throw new Error(body.error || 'Source inconnue');
         text = body.content;
@@ -568,7 +580,8 @@ export function createTrace(h: TraceHost) {
     if (ready.editor.getModel() !== model) ready.editor.setModel(model);
     setLenses(model, []);
     ready.editor.updateOptions({ wordWrap: 'off' });
-    const a = st.arrival && st.arrival.file.path === f.path ? st.arrival : null;
+    // Une ligne déclarée au-delà de la fin du fichier ouvert n'est pas marquée.
+    const a = st.arrival && st.arrival.file.path === f.path && st.arrival.line <= model.getLineCount() ? st.arrival : null;
     const monaco = ready.monaco;
     const arrive = a
       ? [
@@ -647,7 +660,9 @@ export function createTrace(h: TraceHost) {
     sizeTree();
     applyQuery();
     view.paint();
-    if (st.selected) paintPanel();
+    // Relecture d'un rejeu en cours : le panneau reste tel quel, sauf si sa ligne a disparu.
+    if (st.selected && !findRow(st.selected)) closePanel();
+    else if (st.selected && panel.hidden) paintPanel();
   }
 
   /** Pas et nœud désignés par l'adresse : la ligne est amenée dans la vue et le panneau ouvert. */
@@ -686,8 +701,11 @@ export function createTrace(h: TraceHost) {
 
   function sizeTree() {
     if (!el.isConnected) return;
-    const topPx = list.getBoundingClientRect().top;
-    list.style.height = `${Math.max(320, window.innerHeight - Math.max(0, topPx) - 16)}px`;
+    // Hauteur prise sur la position dans la page, pas dans la fenêtre : la page entière tient dans la fenêtre, sans défilement.
+    const main = el.closest<HTMLElement>('.main');
+    const below = main ? parseFloat(getComputedStyle(main).paddingBottom) || 0 : 0;
+    const topInPage = list.getBoundingClientRect().top + window.scrollY;
+    list.style.height = `${Math.max(320, window.innerHeight - topInPage - below - 4)}px`;
   }
 
   /* Gestes */

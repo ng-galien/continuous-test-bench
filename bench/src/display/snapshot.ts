@@ -742,7 +742,7 @@ export function restoreTextsPage(): number {
 /**
  * Laisse la mise en page se poser après un changement de largeur : une image, où passent les gestionnaires de
  * redimensionnement et de requêtes média ; si des éléments sont apparus ou ont disparu, jusqu'à un nombre stable ;
- * puis les animations finies, les images en chargement (une seconde au plus) et les polices.
+ * puis les images en chargement (une seconde au plus) et les polices. Les animations sont attendues par la surface.
  * Passée à l'évaluation dans la page.
  */
 export async function settleLayout(): Promise<void> {
@@ -757,8 +757,6 @@ export async function settleLayout(): Promise<void> {
     if (current === previous) break;
     previous = current;
   }
-  const finite = document.getAnimations().filter((animation) => animation.playState === 'running' && Number.isFinite(Number(animation.effect?.getComputedTiming?.().endTime ?? Infinity)));
-  if (finite.length) await Promise.race([Promise.all(finite.map((animation) => animation.finished.catch(() => undefined))), new Promise((done) => setTimeout(done, 1000))]);
   const pending = [...document.images].filter((image) => !image.complete);
   if (pending.length)
     await Promise.race([Promise.all(pending.map((image) => image.decode().catch(() => undefined))), new Promise((done) => setTimeout(done, 1000))]);

@@ -112,6 +112,16 @@ un texte rogné par son propre `overflow: hidden` ou `clip` (points de suspensio
 boîte visible, pas pour l'étendue de son texte entier. Un texte tronqué voisin d'un bouton n'est donc pas un
 chevauchement ; un texte qui déborde réellement sur un bouton en reste un.
 
+Avant de relever l'état d'un pas (arbre d'accessibilité, texte, mesure d'affichage, capture), le banc attend la fin des
+animations et transitions CSS de durée finie en cours dans la page, ses cadres et ses racines d'ombre ouvertes, et celles
+qu'elles enchaînent : un panneau qui s'ouvre en 300 ms est relevé ouvert. Une animation infinie (indicateur de
+chargement, balayage décoratif) n'est pas attendue. La même attente précède la mesure sur la page de mesure à part et
+chaque largeur mesurée, un changement de largeur pouvant lancer des transitions. L'attente porte sur l'état des
+animations et s'arrête au plafond `browser.renderingWaitMs` (2000 ms par défaut, voir [exploitation](exploitation.md)).
+Le temps passé est rangé dans `measures.settle.renderingMs` pour le pas et dans `display.settle` pour la mesure
+d'affichage ; `ctb run` montre l'un et l'autre (« rendu », « animations avant la mesure d'affichage ») et dit le plafond
+atteint.
+
 Les largeurs se mesurent sur la page du parcours, puis le banc vérifie que son arbre d'accessibilité est celui d'avant
 la mesure ; sinon le pas porte un défaut `display-measure` et les mesures suivantes se font à part. Une application qui
 change d'état selon la largeur déclare `"measure": "apart"` : chaque mesure se fait dans un contexte isolé amené à l'état
@@ -121,6 +131,11 @@ a fait la même écriture, avec les identifiants que celle-ci a tirés (un `requ
 du même chemin entre les deux écritures de même rang, ou jeton de même rang hors JSON, six caractères au moins. Un
 formulaire fermé à l'accusé du serveur l'est donc aussi sur la page de mesure. La comparaison de l'arbre d'avant et d'après la mesure applique les règles
 volatiles de `bench/rules.json`, comme la comparaison des rejeux : un chronomètre déclaré volatil ne fait pas de défaut.
+La page de mesure sert d'un pas à l'autre et ne rejoue que les pas qui lui manquent ; une mesure qui l'a changée la fait
+remplacer par une page neuve, reconstruite pendant le pas suivant du parcours. Une notification qu'elle rejoue dans une
+zone passagère est masquée pendant la mesure au lieu d'être attendue. `display.apart` dit, pour chaque mesure à part, le
+temps pour amener la page de mesure à l'état du parcours (`followMs`), les pas rejoués, les pages ouvertes et, le cas
+échéant, la différence qui a fait reconstruire la page de mesure (`rebuiltFor`).
 
 Une notification qui se retire seule (toast) se déclare comme zone passagère :
 `"transientSelectors": ["#maket-toast-region"]`, et au besoin `"transientWaitMs": 5000` (attente au plus, défaut

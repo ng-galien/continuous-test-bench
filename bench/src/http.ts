@@ -62,6 +62,7 @@ export const httpActionSchema = {
     stated: { type: 'array', items: { type: 'string' } },
     ignored: { type: 'array', items: { type: 'object', required: ['query', 'reason'], properties: { query: { type: 'string' }, reason: { type: 'string' } } } },
     retry: { type: 'object', required: ['count', 'intervalMs'], properties: { count: { type: 'integer' }, intervalMs: { type: 'integer' } } },
+    as: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]*$' },
   },
   additionalProperties: false,
 } as const;
@@ -72,7 +73,7 @@ export const hurlVocabulary =
   'une valeur ignorée : # jsonpath "$.x" ignorée : raison';
 
 export function describeHttpAction(action: HttpAction): string {
-  return `${action.alias} (${action.request.method} ${action.request.path})`;
+  return `${action.alias} (${action.request.method} ${action.request.path})${action.as ? ` · compte ${action.as}` : ''}`;
 }
 
 /** Secrets du projet par readSecrets : le fichier que nomme son contrat, puis CTB_SECRET_<nom> ; fichier fautif : SettingsError. */
@@ -325,12 +326,13 @@ export class HttpClient implements Runner {
         parent_span_id: null,
         source: 'bench',
         service: 'continuous-test-bench',
-        name: action.alias,
+        name: action.as ? `${action.alias} · compte ${action.as}` : action.alias,
         kind: 1,
         start_ns: String(startNs),
         end_ns: String(endNs),
         status_code: error ? 2 : 1,
-        attributes: hideIn({ action, error }, hidden),
+        // Pas joué sous un autre compte que celui du parcours : le compte, attribut OpenTelemetry de l'utilisateur final.
+        attributes: hideIn({ action, error, ...(action.as ? { 'enduser.id': action.as } : {}) }, hidden),
       },
       {
         trace_id: traceId,

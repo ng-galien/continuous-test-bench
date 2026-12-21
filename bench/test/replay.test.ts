@@ -351,6 +351,40 @@ test('une application qui attend l\'inspecteur est jointe dès que sa nouvelle c
   }
 });
 
+test('une application relancée en attente de l inspecteur pendant un changement en cours est jointe par la surveillance', async () => {
+  const { monitorApp } = await import('../src/replay.ts');
+  // Santé injoignable : le processus relancé attend l'inspecteur et ne sert rien tant que le banc ne s'y joint pas.
+  const closed = http.createServer();
+  await new Promise<void>((r) => closed.listen(0, '127.0.0.1', r));
+  const port = (closed.address() as { port: number }).port;
+  await new Promise<void>((r) => closed.close(() => r()));
+  let target = 'nouveau';
+  const joined: string[] = [];
+  const server: any = {
+    connected: false,
+    target: 'ancien',
+    targetId: async () => target,
+    ensure: async () => void joined.push(target),
+  };
+  const b = {
+    id: 1,
+    contract: { baseUrl: `http://127.0.0.1:${port}`, health: '/health' },
+    app: { reachable: false, since: new Date() },
+    lastDownAt: 0,
+    downWaiters: [],
+    changeRunning: true,
+    server,
+    shared: { publish: async () => {} },
+    pool: { query: async () => ({ rows: [] }) },
+  } as any;
+  await monitorApp(b);
+  assert.deepEqual(joined, ['nouveau']);
+  // Cible déjà jointe et changement en cours : la surveillance laisse la jonction à l'attente du redémarrage.
+  server.target = target = 'nouveau';
+  await monitorApp(b);
+  assert.deepEqual(joined, ['nouveau']);
+});
+
 test('une écriture des écrans de pas en échec laisse le rejeu aller à son résultat', async () => {
   const { replay } = await import('../src/replay.ts');
   const { b, queries, close } = await replayBench({ coverage: 'server', nature: 'nominal', failOn: /step_screen/, browser: true });

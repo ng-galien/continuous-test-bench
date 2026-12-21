@@ -33,6 +33,7 @@ export function sourceOfAction(action: BrowserAction, baseUrl: string, resolver:
   if ('hold' in action) return found('getByRole(' + JSON.stringify(action.hold.role) + ', { name: ' + value(action.hold.name) + ', exact: true })', action.hold.frame) + '.then((target) => runner.hold(page, target, ' + action.hold.ms + '))';
   if ('reload' in action) return 'page.reload()';
   if ('revisit' in action) return 'page.goto(runner.visited(' + action.revisit + '))';
+  if ('upload' in action) throw new BenchError('Projection Playwright refusée · dépôt de fichier non projeté');
   return action.press.label ? field(action.press.label, action.press.frame) + '.then((target) => target.press(' + value(action.press.key) + '))' : 'page.keyboard.press(' + value(action.press.key) + ')';
 }
 
@@ -108,6 +109,7 @@ export async function projectBrowser(
   function loginSource(action: BrowserAction) {
     if (!validateAction(action)) fail('Geste navigateur inconnu');
     if ('revisit' in action) fail('Adresse d’un pas précédent indisponible');
+    if ('upload' in action) fail('Dépôt de fichier non projeté');
     for (const [, name] of JSON.stringify(action).matchAll(secretPattern)) {
       if (!Object.hasOwn(declared, name)) fail('Secret non déclaré · ' + name);
       secrets.add(name);
@@ -117,6 +119,7 @@ export async function projectBrowser(
   function stepSource(action: BrowserAction, priorSteps: number) {
     if (!validateAction(action)) fail('Geste navigateur inconnu');
     if ('revisit' in action && action.revisit > priorSteps) fail('Adresse d’un pas précédent indisponible');
+    if ('upload' in action) fail('Dépôt de fichier non projeté');
     for (const [, name] of JSON.stringify(action).matchAll(/\$\{(\w+)\}/g)) if (!Object.hasOwn(spec, name)) fail('Variable inconnue · ' + name);
     return sourceOfAction(action, contract.baseUrl, 'value');
   }

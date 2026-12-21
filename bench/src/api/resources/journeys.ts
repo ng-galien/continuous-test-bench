@@ -151,6 +151,7 @@ const PRIORITY_ATTRIBUTE_KEYS = [
   'code.file.path',
   'code.line.number',
   'gen_ai.tool.name',
+  'enduser.id',
   'error.type',
   'exception.type',
   'exception.message',

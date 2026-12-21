@@ -8,7 +8,11 @@ export type NetworkEntry = { method: string; path: string; origin?: string; stat
  * Attente de stabilisation d'un pas. transientMs : attente de zones passagères vides (display.json transientSelectors),
  * transientCapped quand son plafond a été atteint avec une notification encore affichée.
  */
-export type SettleTime = { networkMs: number; renderingMs: number; capped: boolean; transientMs?: number; transientCapped?: boolean };
+/**
+ * Attente de stabilisation d'un pas : calme du réseau, rendu (tâches en file, animations et transitions de durée finie),
+ * notifications passagères ; `displayMs`, animations attendues par la mesure d'affichage (page de mesure, chaque largeur).
+ */
+export type SettleTime = { networkMs: number; renderingMs: number; capped: boolean; transientMs?: number; transientCapped?: boolean; displayMs?: number; displayCapped?: boolean };
 
 export type Measures = {
   url: string;
@@ -20,6 +24,8 @@ export type Measures = {
   durationMs: number;
   /** Attente de stabilisation du pas, sommée sur ses attentes : calme du réseau, puis rendu ; capped quand un plafond a été atteint. */
   settle?: SettleTime;
+  /** Fichiers déposés par une action `upload` : chemin relatif au dossier bench/, taille en octets, type. */
+  uploaded?: { file: string; size: number; type: string }[];
   /** Texte de chaque notification apparue pendant le pas dans une zone passagère déclarée, dans l'ordre d'apparition. */
   transient?: string[];
   /** Échange d'un pas HTTP : les mesures de page restent vides. */

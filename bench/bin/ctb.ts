@@ -42,6 +42,7 @@ import { rulesInForce, rulesText } from '../src/display/config.ts';
 import { compareQueries, compareText } from '../src/query-compare.ts';
 import { appDrainFile, endDrain, startDrain } from '../src/drain.ts';
 import { stampLines, stampOf, type BuildStamp } from '../src/build-stamp.ts';
+import { asAccountOf } from '../src/driver.ts';
 import { appPrint, holderPrint, holderRun, holderRunName, type HolderRun } from '../src/holder-run.ts';
 import { all, connect, expectedSchema, listMigrations, migrate, one, readOnlyQuery, schemaVersion } from '../src/db.ts';
 import { loadProductSpec, projectionDir } from '../src/product-spec.ts';
@@ -227,6 +228,33 @@ export type StartAppDeps = {
   launch?: typeof launch;
   waitFor?: typeof waitFor;
   startTimeoutMs?: number;
+  /** Journal de l'application écrit depuis le lancement. */
+  logSince?: (name: string, offset: number) => string;
+};
+
+/**
+ * Vrai quand le journal montre un processus lancé avec --inspect-wait encore en attente : son dernier « Debugger
+ * listening » n'est suivi d'aucun « Debugger attached ».
+ */
+export function awaitingInspector(log: string): boolean {
+  const listening = log.lastIndexOf('Debugger listening on ');
+  return listening >= 0 && log.indexOf('Debugger attached.', listening) < 0;
+}
+
+const logSize = (name: string) => {
+  try {
+    return fs.statSync(logOf(name)).size;
+  } catch {
+    return 0;
+  }
+};
+
+const logSinceOffset = (name: string, offset: number) => {
+  try {
+    return fs.readFileSync(logOf(name)).subarray(offset).toString('utf8');
+  } catch {
+    return '';
+  }
 };
 
 /** Lance l'application d'un projet (ou vérifie sa route de santé pour une cible externe) et attend sa disponibilité. */
@@ -242,6 +270,7 @@ export async function startApp(contract: Contract, deps: StartAppDeps = {}) {
     return;
   }
   const name = appRunName(contract.name);
+  const offset = logSize(name);
   if (!(deps.alive ?? alive)(name)) {
     if (!deps.launch) await startHolder(contract);
     const env = (deps.serviceEnv ?? serviceEnv)() as Record<string, string>;
@@ -249,7 +278,12 @@ export async function startApp(contract: Contract, deps: StartAppDeps = {}) {
     const [cmd, ...args] = contract.start.command;
     (deps.launch ?? launch)(name, cmd === 'node' ? process.execPath : cmd, args, contract.start.cwd, appEnv);
   }
-  if (!(await wait(contract.baseUrl + contract.health, undefined, timeoutMs))) throw new Error(`${contract.name} ne répond pas : voir ${logOf(name)}`);
+  if (!(await wait(contract.baseUrl + contract.health, undefined, timeoutMs))) {
+    if (awaitingInspector((deps.logSince ?? logSinceOffset)(name, offset))) {
+      throw new Error(`${contract.name} en attente de l'inspecteur, le banc ne s'est pas joint en ${Math.round(timeoutMs / 1000)} s : voir ${logOf(name)} et ${logOf('bench')} ; reprise : ctb restart-bench`);
+    }
+    throw new Error(`${contract.name} ne répond pas : voir ${logOf(name)}`);
+  }
 }
 
 /**
@@ -932,7 +966,7 @@ async function journeysCommand() {
       for (const j of nominal) {
         console.log(`      ${j.intent}`);
         console.log(`        ${j.name} · ${j.project} · ${lastReplayText(j)}${concurrencyNote(j)}`);
-        for (const step of j.walkthrough) console.log(`        ${step.ordinal}. ${step.label ?? step.action}${step.screen ? ' · écran' : ''}`);
+        for (const step of j.walkthrough) console.log(`        ${step.ordinal}. ${step.label ?? step.action}${step.label && step.account ? ` · compte ${step.account}` : ''}${step.screen ? ' · écran' : ''}`);
       }
       if (other.length) console.log('    Autres parcours');
       for (const j of other) console.log(`      ${j.name} · ${j.project} · ${j.intent ?? j.title} · ${lastReplayText(j)}${concurrencyNote(j)}`);
@@ -966,11 +1000,16 @@ async function concurrencyCommand() {
     const set = chosen
       ? await concurrency.applyConcurrency(pool, p, name, { exclusive: Boolean(values.exclusive), group: values.group ?? null }, values.by!, 'cli')
       : await concurrency.readConcurrency(pool, p, name);
-    return { ...set, ...(await fileView(pool, p.id, name, set)) };
+    const def = await one<{ actions: unknown[] }>(pool, "select definition->'actions' as actions from journey where project_id = $1 and name = $2", [p.id, name]);
+    const others = [...new Set((def?.actions ?? []).flatMap((x) => asAccountOf(x) ?? []))];
+    return { ...set, ...(await fileView(pool, p.id, name, set)), ...(others.length ? { otherAccounts: others } : {}) };
   });
   if (values.json) return print(result);
   console.log(`${name} · ${p.name} · ${result.text} · dans le fichier du produit : ${JSON.stringify(result.declaration)}`);
   if (result.diverges) console.log(`Fichier du produit ${result.file} : ${result.inFile ? JSON.stringify(result.inFile) : 'aucune déclaration'} ; pour qu'il porte celle de la base : ${result.fileLine}`);
+  if (result.otherAccounts) {
+    console.log(`Pas joués sous ${result.otherAccounts.join(', ')} : ces comptes agissent aussi ; un groupe { "group": "<nom>" } partagé avec les parcours de ${result.otherAccounts.join(', ')} qui touchent la même donnée les sérialise.`);
+  }
 }
 
 /** Suspend, reprend ou lit les rejeux sur changement d'un projet. */
@@ -1031,7 +1070,7 @@ async function describeCommand() {
   });
   if (values.json) return print(result);
   console.log(`${name} · ${p.name} · ${result!.nature === 'nominal' ? 'parcours nominal' : 'autre parcours'}${result!.intent ? ` · ${result!.intent}` : ''}`);
-  for (const step of result!.walkthrough) console.log(`  ${step.ordinal}. ${step.label ?? step.action}`);
+  for (const step of result!.walkthrough) console.log(`  ${step.ordinal}. ${step.label ?? step.action}${step.label && step.account ? ` · compte ${step.account}` : ''}`);
 }
 
 /** Lignes du dépôt et de l'état des sources d'un projet, pour ctb status ; lecture seule. */

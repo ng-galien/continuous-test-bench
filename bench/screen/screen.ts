@@ -570,7 +570,7 @@ function renderNav() {
     direct: runningNow ? `<span class="count blue">${runningNow}</span>` : '',
     boucle: pending ? `<span class="count blue" data-tip="${plural(pending, 'proposition en attente', 'propositions en attente')}">${pending}</span>` : '',
     parcours: issueTotal ? `<span class="count ${issueTone}" data-tip="${esc(issueTip)}">${issueTotal}</span>` : '',
-    couverture: uncovered ? `<span class="count red">${uncovered}</span>` : '',
+    couverture: uncovered ? `<span class="count red" data-tip="${plural(uncovered, 'fonction modifiée non couverte', 'fonctions modifiées non couvertes')}">${uncovered}</span>` : '',
   };
   const gutter = menu.mode === 'gouttière';
   const link = (v: any) => `<a href="${esc(href(v.id))}" ${v.id === current ? 'aria-current="page"' : ''} ${gutter ? `data-tip="${v.name}"` : ''}>${svg(v.id)}<span>${v.name}</span>${counts[v.id] || ''}</a>`;

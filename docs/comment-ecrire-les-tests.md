@@ -187,6 +187,13 @@ Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s
 
 - Un bouton qui n'agit qu'après un appui tenu (« Hold to delete ») se joue par `hold`, même désignation que `click`, `frame` compris : `{"hold": {"role": "button", "name": "Hold to delete", "ms": 1500}}`. Le pointeur est posé au centre de la cible, enfoncé `ms` millisecondes (100 à 10000), puis relâché ; le pas attend les requêtes lancées pendant l'appui et au relâchement. Choisissez une durée nettement supérieure à celle que l'application exige.
 
+- Un import de fichier se joue par `upload`. Les fichiers sont rangés dans le dossier `bench/` du projet (par exemple `bench/fixtures/photo.png`) et nommés par leur chemin relatif à ce dossier ; un chemin qui en sort (absolu, `..`, lien vers l'extérieur) est refusé, et `ctb config check` refuse un fichier absent. La cible est le champ de fichier par son nom accessible (`label`), ou le bouton qui ouvre le sélecteur de fichiers (`role` et `name`) ; `frame` comme ailleurs. Le glisser-déposer n'est pas traité : visez le champ ou le bouton de la même zone. Taille et type sont lus du fichier au moment du pas et montrés par `ctb run` ; le pas est comparé comme les autres, un nom de fichier que le serveur tire au hasard se déclare dans les règles volatiles. La page de mesure à part dépose les mêmes fichiers, et l'envoi qui suit reçoit la réponse observée sur la page du parcours.
+
+```json
+{"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}}
+{"upload": {"files": ["fixtures/a.png", "fixtures/b.jpg"], "role": "button", "name": "Drag or click to import"}}
+```
+
 - Les requêtes, trames WebSocket, erreurs de console et scripts d'un cadre comptent dans le pas comme ceux de la page : stabilisation, réseau, couverture du navigateur. Les règles d'affichage (`display-check`) mesurent la page principale ; un iframe y est une boîte comme une image, son contenu n'est pas contrôlé.
 
 ---

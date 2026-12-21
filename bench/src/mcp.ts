@@ -58,7 +58,8 @@ const action = z
   .record(z.string(), z.any())
   .describe(
     'Une action sémantique, une seule clé : {"goto": "/chemin"}, {"click": {"role": "button", "name": "Enregistrer"}}, ' +
-      '{"fill": {"label": "Titre", "value": "Dune"}}, {"select": {"label": "…", "option": "…"}}, {"press": {"key": "Enter", "label": "…"}}, {"hold": {"role": "button", "name": "…", "ms": 1500}}, {"reload": true}, {"revisit": 3}. Aucune coordonnée.',
+      '{"fill": {"label": "Titre", "value": "Dune"}}, {"select": {"label": "…", "option": "…"}}, {"press": {"key": "Enter", "label": "…"}}, {"hold": {"role": "button", "name": "…", "ms": 1500}}, ' +
+      '{"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} ou {"upload": {"files": ["…"], "role": "button", "name": "…"}} (fichiers relatifs au dossier bench/ du projet), {"reload": true}, {"revisit": 3}. Aucune coordonnée.',
   );
 
 /** JSON indenté, les listes de nombres sur une ligne ; `dense` : sans indentation. */
@@ -234,7 +235,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         session: z.string(),
         action: action.optional(),
         actions: z.array(action).optional().describe('Plusieurs actions, exécutées dans l\'ordre jusqu\'au premier refus'),
-        hurl: z.string().optional().describe('Parcours HTTP en texte Hurl'),
+        hurl: z.string().optional().describe('Parcours HTTP en texte Hurl ; dans une session de navigateur, requêtes jouées sous un autre compte déclaré, texte commençant par « # compte : <nom> », la page restant ouverte'),
       },
     },
     guarded((a: any) => {

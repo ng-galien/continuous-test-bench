@@ -134,6 +134,25 @@ test('à part, la page du parcours garde son état, une écriture n est pas rejo
   await act(tab, click('Write a message'));
 });
 
+test('une page de mesure changée par la mesure est reconstruite pendant le pas suivant : la mesure suivante ne rejoue que ce pas', async (t) => {
+  const tab = await open(t);
+  const config = parseDisplayConfig({ ...threeWidths, measure: 'apart' });
+  await act(tab, { goto: '/' });
+  await act(tab, click('Exchanges'));
+  const first = await tab.display(config);
+  assert.deepEqual(first.findings.filter((f) => f.rule === 'display-measure'), []);
+  assert.deepEqual({ opened: first.apart!.opened, replayed: first.apart!.replayed }, { opened: 1, replayed: 2 });
+  for (const name of ['Documents', 'Exchanges', 'Documents']) {
+    await act(tab, click(name));
+    const res = await tab.display(config);
+    assert.deepEqual(res.findings.filter((f) => f.rule === 'display-measure'), [], name);
+    // La mesure a remis le panneau de la page de mesure sur Documents ; la page reconstruite pendant le pas l'attendait.
+    assert.deepEqual({ opened: res.apart!.opened, replayed: res.apart!.replayed }, { opened: 0, replayed: 1 }, name);
+  }
+  assert.equal(posts, 0);
+  assert.equal(framesFromPages, 1);
+});
+
 test('l écart de deux arbres d accessibilité nomme les lignes propres à chacun', () => {
   assert.equal(ariaDifference(['- a', '- b'], ['- a', '- b'], 'avant', 'après'), '');
   assert.equal(ariaDifference(['- a', '- complementary "Exchanges"'], ['- a', '- complementary "Documents"'], 'disparu', 'apparu'), 'disparu : - complementary "Exchanges" · apparu : - complementary "Documents"');

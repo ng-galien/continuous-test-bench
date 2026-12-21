@@ -127,8 +127,18 @@ export function createTreeView(o: TreeViewOptions) {
     else return;
     ev.preventDefault();
   });
+  // Focus au clavier : la première ligne devient active. Au pointeur, rien ne bouge avant le clic : redessiner ou défiler
+  // entre l'appui et le relâchement ferait perdre le clic.
+  let pointing = false;
+  list.addEventListener('pointerdown', () => {
+    pointing = true;
+  });
+  window.addEventListener('pointerup', () => {
+    pointing = false;
+  });
   list.addEventListener('focus', () => {
-    if (st.active < 0 && o.count()) setActive(0);
+    if (pointing || st.active >= 0 || !o.count()) return;
+    setActive(Math.min(o.count() - 1, Math.floor(list.scrollTop / ROW)));
   });
   list.addEventListener('click', (ev) => {
     const row = (ev.target as HTMLElement).closest<HTMLElement>('[data-i]');

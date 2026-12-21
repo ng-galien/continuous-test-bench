@@ -136,13 +136,14 @@ function fakeSurface() {
     },
     screenshot: async () => ({ jpeg: new Uint8Array(), width, height: 800 }),
     touch: async (on) => void log.push(on ? 'doigt' : 'souris'),
+    settle: async () => (log.push('animations'), { capped: false }),
   };
   return { surface, log };
 }
 
 test('chaque mesure relève toutes les largeurs, seuils encadrés, puis rend la largeur du parcours', async () => {
   const config = parseDisplayConfig({ ...base, thresholds: true });
-  const all = ['relevé 1100', 'doigt', 'largeur 390', 'relevé 390', 'largeur 767', 'relevé 767', 'souris', 'largeur 768', 'relevé 768', 'largeur 1100'];
+  const all = ['animations', 'relevé 1100', 'doigt', 'largeur 390', 'animations', 'relevé 390', 'largeur 767', 'animations', 'relevé 767', 'souris', 'largeur 768', 'animations', 'relevé 768', 'largeur 1100', 'animations'];
   for (let i = 0; i < 2; i++) {
     const page = fakeSurface();
     await measureDisplay(page.surface, config);
@@ -293,6 +294,7 @@ test('les règles @container sont converties en largeurs de fenêtre', async () 
     },
     screenshot: async () => ({ jpeg: new Uint8Array(), width, height: 800 }),
     touch: async () => {},
+    settle: async () => ({ capped: false }),
   };
   await measureDisplay(surface, parseDisplayConfig({ ...base, thresholds: true }));
   assert.ok(log.includes('relevé 899'), `attendu 899 dans ${log.join(', ')}`);
@@ -312,6 +314,7 @@ test('restoreTextsPage est appelé inconditionnellement en finally même si stre
     },
     screenshot: async () => ({ jpeg: new Uint8Array(), width: 1100, height: 800 }),
     touch: async () => {},
+    settle: async () => ({ capped: false }),
   };
   const res = await measureDisplay(surface, parseDisplayConfig({ ...base, widths: [1100], stressText: { selector: 'p', samples: ['Long texte'] } }));
   assert.equal(res.error, 'boom');

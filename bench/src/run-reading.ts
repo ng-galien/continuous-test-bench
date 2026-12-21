@@ -5,6 +5,7 @@ import { groupDefects, zoneGroups } from './response.ts';
 import { outcomeText, zoneLines } from './manual-replay.ts';
 import { restoreFrom } from './restore.ts';
 import type { SettleTime } from './compare.ts';
+import { sizeText, type UploadedFile } from './upload.ts';
 
 /**
  * Lecture d'une exécution close ou en cours : la vue de l'API (GET /runs/{id}) complétée de chaque pas (action, issue,
@@ -12,7 +13,7 @@ import type { SettleTime } from './compare.ts';
  * regroupés par règle et largeur avec le sélecteur de l'élément.
  */
 
-type StepRow = { ordinal: number; action: any; outcome: string; error: string | null; duration_ms: number; url: string | null; aria: unknown; display: any; settle: SettleTime | null };
+type StepRow = { ordinal: number; action: any; outcome: string; error: string | null; duration_ms: number; url: string | null; aria: unknown; display: any; settle: SettleTime | null; uploaded: UploadedFile[] | null };
 
 /** Attente de stabilisation montrée par ctb run : à partir de ce total, ou quand un plafond a été atteint. */
 export const settleShownMs = 1000;
@@ -29,12 +30,22 @@ export type RunStep = {
   displayError?: string;
   /** Attente de stabilisation du pas, quand elle compte (settleShownMs) ou a atteint un plafond. */
   settle?: SettleTime;
+  /** Fichiers déposés par le pas : chemin, taille, type. */
+  uploaded?: UploadedFile[];
 };
+
+/** Attente du pas, augmentée de celle de sa mesure d'affichage quand elle a eu lieu. */
+function withDisplaySettle(settle: SettleTime, display: unknown): SettleTime {
+  if (!display || typeof display !== 'object') return settle;
+  const { renderingMs, capped } = display as { renderingMs?: unknown; capped?: unknown };
+  if (typeof renderingMs !== 'number') return settle;
+  return { ...settle, displayMs: renderingMs, ...(capped === true ? { displayCapped: true } : {}) };
+}
 
 export async function runReading(db: Pick<ApiDb, 'pool' | 'rulesOf'>, id: number, options: { allElements?: boolean } = {}) {
   const run = await readRun(db as ApiDb, id);
   const { rows: played } = await db.pool.query<StepRow>(
-    `select ordinal, action, outcome, error, duration_ms, measures->>'url' as url, measures->'aria' as aria, display, measures->'settle' as settle
+    `select ordinal, action, outcome, error, duration_ms, measures->>'url' as url, measures->'aria' as aria, display, measures->'settle' as settle, measures->'uploaded' as uploaded
        from capture_step where capture_id = $1 and ordinal > 0 order by ordinal`,
     [(await db.pool.query<{ capture_id: number }>('select capture_id from run where id = $1', [id])).rows[0].capture_id],
   );
@@ -46,6 +57,7 @@ export async function runReading(db: Pick<ApiDb, 'pool' | 'rulesOf'>, id: number
   const deviationsAt = new Map(counts.map((c) => [c.ordinal, c.n]));
   const defects: any[] = [];
   const steps: RunStep[] = played.map((s) => {
+    const shown = s.settle ? withDisplaySettle(s.settle, s.display?.settle) : null;
     const own = (Array.isArray(s.display?.defects) ? s.display.defects : []).filter((d: any) => (d.severity ?? 'error') !== 'indicator');
     for (const d of own) defects.push({ ...d, step: s.ordinal });
     return {
@@ -54,8 +66,9 @@ export async function runReading(db: Pick<ApiDb, 'pool' | 'rulesOf'>, id: number
       outcome: s.outcome === 'failed' ? 'failed' : 'done',
       ...(s.error ? { error: s.error } : {}),
       durationMs: s.duration_ms,
-      ...(s.settle && (s.settle.capped || s.settle.transientCapped || s.settle.networkMs + s.settle.renderingMs + (s.settle.transientMs ?? 0) >= settleShownMs) ? { settle: s.settle } : {}),
+      ...(shown && (shown.capped || shown.transientCapped || shown.displayCapped || shown.networkMs + shown.renderingMs + (shown.transientMs ?? 0) + (shown.displayMs ?? 0) >= settleShownMs) ? { settle: shown } : {}),
       ...(s.url ? { url: s.url } : {}),
+      ...(Array.isArray(s.uploaded) && s.uploaded.length ? { uploaded: s.uploaded } : {}),
       deviations: deviationsAt.get(s.ordinal) ?? 0,
       displayDefects: own.length,
       ...(s.display?.error ? { displayError: String(s.display.error) } : {}),
@@ -127,9 +140,11 @@ export function runText(r: RunReading): string[] {
     ].filter(Boolean);
     lines.push(`  ${String(s.step).padStart(2)}. ${label[s.outcome].padEnd(8)} ${s.action}${extra.length ? ` · ${extra.join(' · ')}` : ''}`);
     if (s.error) lines.push(`        ${s.error}`);
+    if (s.uploaded) lines.push(`        fichiers déposés : ${s.uploaded.map((f) => `${f.file} (${sizeText(f.size)}, ${f.type})`).join(' ; ')}`);
     if (s.settle) {
       const transient = s.settle.transientMs !== undefined ? `, notifications passagères ${s.settle.transientMs} ms${s.settle.transientCapped ? ' (plafond atteint, notification encore affichée)' : ''}` : '';
-      lines.push(`        attente de stabilisation : réseau ${s.settle.networkMs} ms, rendu ${s.settle.renderingMs} ms${s.settle.capped ? ', plafond atteint' : ''}${transient}`);
+      const display = s.settle.displayMs !== undefined ? `, animations avant la mesure d'affichage ${s.settle.displayMs} ms${s.settle.displayCapped ? ' (plafond atteint)' : ''}` : '';
+      lines.push(`        attente de stabilisation : réseau ${s.settle.networkMs} ms, rendu ${s.settle.renderingMs} ms${s.settle.capped ? ', plafond atteint' : ''}${transient}${display}`);
     }
     if (s.displayError) lines.push(`        mesure d'affichage incomplète : ${s.displayError}`);
   }

@@ -26,6 +26,11 @@ export type DisplaySurface = {
   screenshot(maxHeight: number): Promise<{ jpeg: Uint8Array; width: number; height: number }>;
   /** Écran tactile (pointer: coarse, hover: none) ou retour à l'état d'origine. */
   touch(on: boolean): Promise<void>;
+  /**
+   * Attend, au plus le plafond du banc, la fin des animations et transitions de durée finie de la page, de ses cadres et
+   * de ses racines d'ombre ouvertes ; `capped` quand le plafond a été atteint.
+   */
+  settle(): Promise<{ capped: boolean }>;
   /** Appelé après chaque largeur mesurée (step sur of), puis après le retour à la largeur de départ (restored). */
   checkpoint?(at: { width: number; touch: boolean; step: number; of: number; restored?: true }): Promise<void>;
 };
@@ -54,6 +59,14 @@ export type DisplayResult = {
   images: DisplayImage[];
   durationMs: number;
   error?: string;
+  /** Attente des animations et transitions avant les relevés de la mesure, sommée ; capped quand un plafond a été atteint. */
+  settle?: { renderingMs: number; capped: boolean };
+  /**
+   * Mesure à part : temps pour amener la page de mesure à l'état du parcours (`followMs`), pas rejoués pour cela,
+   * pages de mesure ouvertes (0 : celle du pas précédent servait encore), différence qui a fait reconstruire la page de
+   * mesure, et temps de la vérification d'après mesure.
+   */
+  apart?: { followMs: number; replayed: number; opened: number; rebuiltFor?: string; afterMs: number };
   /** Relevés en mémoire pour l'agrégation inter-pas (non persistés en base). */
   snapshots?: { width: number; touch: boolean; snapshot: Snapshot }[];
   /** Mesures d'unité visuelle en mémoire pour l'agrégation inter-pas (non persistées en base). */
@@ -209,7 +222,18 @@ export async function measureDisplay(
   let resized = false;
   let touching = false;
   let current = { width: start.width, touch: false };
+  const settled = { renderingMs: 0, capped: false };
+  const settle = async () => {
+    const s0 = performance.now();
+    try {
+      if ((await surface.settle()).capped) settled.capped = true;
+    } finally {
+      settled.renderingMs += Math.round(performance.now() - s0);
+    }
+  };
   try {
+    // La page est relevée une fois ses animations finies : un panneau qui s'ouvre n'est pas mesuré à mi-course.
+    await settle();
     const resolved = resolveRules(config);
     const options = collectOptionsOf(config);
     const phoneBelow = config.phoneBelow ?? config.touchBelow;
@@ -247,7 +271,11 @@ export async function measureDisplay(
         await surface.resize(width, touch ? config.heights.touch : config.heights.pointer);
         resized = true;
       }
-      if (width !== start.width || touch) await surface.evaluate(settleLayout, undefined);
+      if (width !== start.width || touch) {
+        await surface.evaluate(settleLayout, undefined);
+        // Un changement de largeur ou de saisie peut lancer des transitions : la largeur est relevée une fois posée.
+        await settle();
+      }
       const snapshot = await surface.evaluate(collectSnapshot, options);
       if (sizeRule) snapshots.push({ width, touch, snapshot });
       const found = findingsOf(snapshot, config, width, touch);
@@ -402,8 +430,10 @@ export async function measureDisplay(
     if (touching) await surface.touch(false).catch(() => {});
     if (resized) await surface.resize(start.width, start.height).catch(() => {});
     if (resized || touching) await surface.evaluate(settleLayout, undefined).catch(() => {});
+    if (resized || touching) await settle().catch(() => {});
     if (resized || touching) await surface.checkpoint?.({ width: start.width, touch: false, step: 0, of: 0, restored: true }).catch(() => {});
     result.durationMs = Math.round(performance.now() - t0);
+    result.settle = settled;
   }
   return result;
 }

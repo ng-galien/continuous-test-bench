@@ -77,6 +77,12 @@ export const browserInputSchema = { type: 'object', oneOf: browserActionSchema.o
 
 export const kindOf = (action: unknown): DriverKind => (action && typeof action === 'object' && 'request' in action ? 'http' : 'browser');
 
+/** Compte d'un pas HTTP joué sous un autre compte que celui du parcours ; null sinon. */
+export function asAccountOf(action: unknown): string | null {
+  if (!action || typeof action !== 'object' || !('request' in action) || !('as' in action)) return null;
+  return typeof action.as === 'string' ? action.as : null;
+}
+
 export function describeAction(action: Action): string {
   return kindOf(action) === 'http' ? describeHttpAction(action as HttpAction) : describeBrowserAction(action as BrowserAction);
 }

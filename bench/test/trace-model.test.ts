@@ -100,7 +100,23 @@ test('arrivée du code : attributs du span, sinon de l ancêtre le plus proche, 
   const sql = node({ spanId: 's', name: 'pg.query', attributes: { 'db.query.text': 'select 1' } });
   const route = node({ spanId: 'r', name: 'GET /items', attributes: { 'code.file.path': 'src/routes/items.ts', 'code.line.number': 11, 'code.function.name': 'listItems' }, children: [sql] });
   const s = { tree: [route], after: [], files };
-  assert.deepEqual(arrivalOf(s, 't/r'), { file: files[1], line: 11, fn: 'listItems', source: 'span' });
-  assert.deepEqual(arrivalOf(s, 't/s'), { file: files[1], line: 11, fn: 'listItems', source: 'ancestor', via: 'GET /items' });
-  assert.deepEqual(arrivalOf({ tree: [sql], after: [], files }, 't/s'), { file: files[0], line: 3, source: 'estimate' });
+  assert.deepEqual(arrivalOf(s, 't/r'), { file: files[1], line: 11, fn: 'listItems', source: 'span', executed: true });
+  assert.deepEqual(arrivalOf(s, 't/s'), { file: files[1], line: 11, fn: 'listItems', source: 'ancestor', via: 'GET /items', executed: true });
+  assert.deepEqual(arrivalOf({ tree: [sql], after: [], files }, 't/s'), { file: files[0], line: 3, source: 'estimate', executed: true });
+});
+
+test('l endroit déclaré par le span prime, même hors des fichiers exécutés du pas', async () => {
+  const { arrivalOf, declaredPath } = await import('../screen/trace-model.ts');
+  const files = [
+    { path: 'token-hub/store/lib/mcp/protocol.ts', side: 'server', lines: [5] },
+    { path: 'token-hub/store/lib/routes/agent-access.ts', side: 'server', lines: [67] },
+  ];
+  assert.equal(declaredPath(files, 'store/lib/mcp/tools-artifacts.ts', 'token-hub'), 'token-hub/store/lib/mcp/tools-artifacts.ts');
+  assert.equal(declaredPath(files, 'autre/x.ts', 'token-hub'), 'token-hub/autre/x.ts');
+  const tool = node({ spanId: 'c', name: 'tools/call publish_artifact', attributes: { 'code.file.path': 'store/lib/mcp/tools-artifacts.ts', 'code.line.number': 309, 'code.function.name': 'publishArtifactTool' } });
+  const route = node({ spanId: 'r', name: 'POST /mcp', attributes: { 'code.file.path': 'store/lib/routes/agent-access.ts', 'code.line.number': 67, 'code.function.name': 'handleMcpEndpoint' }, children: [tool] });
+  const made = (p: string) => ({ path: declaredPath(files, p, 'token-hub'), side: 'server', lines: [] as number[] });
+  const a = arrivalOf({ tree: [route], after: [], files }, 't/c', made);
+  assert.deepEqual(a, { file: { path: 'token-hub/store/lib/mcp/tools-artifacts.ts', side: 'server', lines: [] }, line: 309, fn: 'publishArtifactTool', source: 'span', executed: false });
+  assert.equal(arrivalOf({ tree: [route], after: [], files }, 't/r', made)?.executed, true);
 });

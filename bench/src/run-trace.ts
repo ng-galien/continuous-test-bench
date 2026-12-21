@@ -43,6 +43,9 @@ export type TraceNode = {
   children: TraceNode[];
 };
 
+/** Clé des versions des fichiers déclarés par les spans, dans les mesures d'un pas : chemin enregistré → empreinte. */
+export const declaredKey = 'declaredFiles';
+
 export type TraceFile = { path: string; version: string; side: 'server' | 'browser'; lines: number[]; ranges: string };
 
 export type TraceStep = {
@@ -61,6 +64,8 @@ export type TraceStep = {
   /** Requêtes du pas sans span correspondant. */
   network: NetworkEntry[];
   files: TraceFile[];
+  /** Fichiers nommés par les spans du pas (`code.file.path`) hors des fichiers exécutés, à leur version du rejeu. */
+  declared?: TraceFile[];
 };
 
 export type RunTrace = {
@@ -84,6 +89,8 @@ export type TraceStepInput = {
   http?: HttpExchange;
   network: NetworkEntry[];
   coverage: StepCoverage;
+  /** Versions des fichiers déclarés par les spans : chemin enregistré → empreinte. */
+  declaredVersions?: Record<string, string>;
 };
 
 export type RunTraceInput = {
@@ -206,6 +213,10 @@ export function stepTrace(step: TraceStepInput, all: StoredSpan[], max = traceSp
     else if (root && s !== root && s.traceId === own) nodes.get(key(root.traceId, root.spanId))!.children.push(node);
     else tree.push(node);
   }
+  const declared: TraceFile[] = Object.entries(step.declaredVersions ?? {})
+    .filter(([path]) => !step.coverage[path])
+    .map(([path, version]) => ({ path, version, side: 'server' as const, lines: [], ranges: '' }))
+    .sort((a, b) => a.path.localeCompare(b.path));
   const files = Object.entries(step.coverage)
     .map(([path, c]) => ({ path, version: c.hash, side: c.side, lines: [...c.lines].sort((a, b) => a - b), ranges: lineRanges(c.lines) }))
     .sort((a, b) => a.path.localeCompare(b.path));
@@ -223,6 +234,7 @@ export function stepTrace(step: TraceStepInput, all: StoredSpan[], max = traceSp
     after,
     network,
     files,
+    ...(declared.length ? { declared } : {}),
   };
 }
 
@@ -252,6 +264,7 @@ type StepRow = {
   http: HttpExchange | null;
   network: NetworkEntry[] | null;
   coverage: StepCoverage | null;
+  declared: Record<string, string> | null;
 };
 
 /** Trace d'un rejeu lue en base ; undefined pour un rejeu inconnu. */
@@ -268,7 +281,8 @@ export async function readRunTrace(pool: Pick<pg.Pool, 'query'>, runId: number):
     run.capture_id === null
       ? { rows: [] as StepRow[] }
       : await pool.query<StepRow>(
-          `select ordinal, action, outcome, error, duration_ms, started_at, trace_id, measures->'http' as http, measures->'network' as network, coverage
+          `select ordinal, action, outcome, error, duration_ms, started_at, trace_id, measures->'http' as http, measures->'network' as network, coverage,
+                  measures->'${declaredKey}' as declared
              from capture_step where capture_id = $1 and ordinal > 0 order by ordinal`,
           [run.capture_id],
         );
@@ -289,6 +303,7 @@ export async function readRunTrace(pool: Pick<pg.Pool, 'query'>, runId: number):
       ...(r.http ? { http: r.http } : {}),
       network: Array.isArray(r.network) ? r.network : [],
       coverage: r.coverage ?? {},
+      ...(r.declared ? { declaredVersions: r.declared } : {}),
     })),
   });
 }

@@ -17,11 +17,11 @@ const env = { ...process.env, LC_ALL: 'C', LANG: 'C' };
 let pool: pg.Pool;
 let runId: number;
 
-const step = (capture: number, ordinal: number, action: unknown, extra: { outcome?: string; error?: string; aria?: string[]; display?: unknown; settle?: unknown } = {}) =>
+const step = (capture: number, ordinal: number, action: unknown, extra: { outcome?: string; error?: string; aria?: string[]; display?: unknown; settle?: unknown; uploaded?: unknown } = {}) =>
   pool.query(
     `insert into capture_step (capture_id, ordinal, action, outcome, error, measures, trace_id, started_at, duration_ms, display)
      values ($1, $2, $3, $4, $5, $6, 't', now(), 120, $7)`,
-    [capture, ordinal, action, extra.outcome ?? 'done', extra.error ?? null, { url: '/', aria: extra.aria ?? ['- main'], ...(extra.settle ? { settle: extra.settle } : {}) }, extra.display ?? null],
+    [capture, ordinal, action, extra.outcome ?? 'done', extra.error ?? null, { url: '/', aria: extra.aria ?? ['- main'], ...(extra.settle ? { settle: extra.settle } : {}), ...(extra.uploaded ? { uploaded: extra.uploaded } : {}) }, extra.display ?? null],
   );
 
 before(async () => {
@@ -42,7 +42,7 @@ before(async () => {
   const runCapture = (await pool.query("insert into capture (journey_id, journey_name, origin, project_id) values ($1, 'photos', 'run', $2) returning id", [j, project])).rows[0].id;
   const defect = (rule: string, width: number, element: string) => ({ rule, width, element, title: rule, label: '', value: '48 px', expected: '44 px', input: 'souris' });
   await step(runCapture, 1, actions[0], { display: { error: 'Touch points must be between 1 and 16', defects: [defect('overlap', 1100, 'header › button.close'), defect('overlap', 1100, 'header › button.menu'), defect('icon-size', 390, 'nav › svg')] } });
-  await step(runCapture, 2, actions[1], { aria: ['- complementary "Photos"'], settle: { networkMs: 300, renderingMs: 2004, capped: true } });
+  await step(runCapture, 2, actions[1], { aria: ['- complementary "Photos"'], settle: { networkMs: 300, renderingMs: 2004, capped: true }, display: { defects: [], settle: { renderingMs: 450, capped: false } }, uploaded: [{ file: 'fixtures/photo.png', size: 2150, type: 'image/png' }] });
   await step(runCapture, 3, actions[2], { outcome: 'failed', error: 'locator.click: Timeout 5000ms exceeded.', aria: ['- complementary "Photos":', '  - button "Add image"'] });
   runId = (await pool.query(
     "insert into run (journey_id, reference_id, capture_id, trigger, requested_by, outcome, project_id, started_at, finished_at) values ($1, $2, $3, 'agent', 'agent-maket', 'failed', $4, now() - interval '13 seconds', now()) returning id",
@@ -78,7 +78,8 @@ test('un rejeu en échec se lit en une fois : pas, échec avec son arbre, écart
   assert.match(text, /^Rejeu \d+ · photos · maket · pas impossible · \d+ ms · demandé par agent-maket/);
   assert.match(text, /\n +3\. ÉCHEC +.*\n {8}locator\.click: Timeout 5000ms exceeded\./);
   assert.match(text, /\n +4\. non joué/);
-  assert.match(text, /\n +2\. fait .*\n {8}attente de stabilisation : réseau 300 ms, rendu 2004 ms, plafond atteint/);
+  assert.match(text, /\n +2\. fait .*\n {8}fichiers déposés .*\n {8}attente de stabilisation : réseau 300 ms, rendu 2004 ms, plafond atteint, animations avant la mesure d'affichage 450 ms\n/);
+  assert.match(text, /\n +2\. fait .*\n {8}fichiers déposés : fixtures\/photo\.png \(2,1 Ko, image\/png\)\n {8}attente de stabilisation/);
   assert.match(text, /Arbre d'accessibilité au moment de l'échec :\n {4}- complementary "Photos":\n {6}- button "Add image"/);
   assert.match(text, /Écarts \(2\), par pas :\n {2}pas 2\n/);
   assert.match(text, /overlap · 1100 px · souris · 2 éléments · attendu 44 px\n {4}header › button\.close : 48 px · pas 1/);

@@ -1731,7 +1731,7 @@ div.blame > .fn-link { max-width: 100%; }
   .tr-dl { grid-template-columns: minmax(0, 1fr); }
   .tr-dl dd { padding-bottom: 4px; }
 }
-.tr-crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0 0 6px; font-size: 12.5px; white-space: nowrap; overflow: hidden; }
+.tr-crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 22px; margin: 0 0 8px; font-size: 12.5px; line-height: 20px; white-space: nowrap; overflow: hidden; }
 .tr-crumbs a { color: var(--ink-2); text-decoration: none; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
 .tr-crumbs a:hover { color: var(--blue); text-decoration: underline; }
 .tr-crumbs [aria-current] { color: var(--ink); font-weight: 500; flex: none; }
@@ -1739,7 +1739,7 @@ div.blame > .fn-link { max-width: 100%; }
 
 /* Exécutions simultanées : tuiles gardées en place, même en-tête pour HTTP et navigateur, progression animée. */
 .lv-tiles-slot { margin-bottom: 12px; }
-.lv-tiles-slot .lv-tiles { position: relative; margin-bottom: 0; align-items: stretch; }
+.lv-tiles-slot .lv-tiles { position: relative; margin-bottom: 0; align-items: stretch; grid-auto-rows: 286px; }
 .lv-tile .lv-tile-meta { padding: 0; }
 .lv-tile.is-browser, .lv-tile.is-http { padding: 10px 12px 12px; gap: 7px; }
 .lv-tile-dur { margin-left: auto; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -1757,34 +1757,28 @@ div.blame > .fn-link { max-width: 100%; }
 .lv-tile .lv-bar i.bad { background: var(--red); }
 .lv-tile .lv-bar i.skip { background: var(--slate-mark); }
 .lv-bar i.now { opacity: 1; background: color-mix(in srgb, var(--blue) 35%, var(--line)); position: relative; overflow: hidden; }
-.lv-bar i.now::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--blue) 85%, transparent), transparent); transform: translateX(-100%); animation: lv-sweep .9s linear infinite; }
-@keyframes lv-sweep { to { transform: translateX(100%); } }
-.lv-tiles .lv-bar i.done, .lv-tiles .lv-bar i.bad { animation: lv-cell .16s ease-out; transform-origin: left center; }
-@keyframes lv-cell { from { transform: scaleX(.4); filter: brightness(1.35); } }
-.lv-tile { transition: border-color .12s ease, opacity .2s ease; }
+.lv-tile { transition: opacity .2s ease; }
+.lv-tile-hole { visibility: hidden; }
 .lv-tile[aria-current='true'] { border-color: transparent; box-shadow: none; }
 .lv-tile.closed { opacity: .72; }
 .lv-tile.closed.failed .lv-tile-step { color: var(--red); }
 .lv-tile.enter { opacity: 0; }
-.lv-tile.tick .lv-tile-now { animation: lv-now .14s ease-out; }
-@keyframes lv-now { from { opacity: .45; } }
 .lv-spot {
   position: absolute; top: 0; left: 0; width: 0; height: 0; z-index: 2; pointer-events: none; opacity: 0;
   border: 2px solid var(--blue); border-radius: var(--radius); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 16%, transparent);
-  transition: transform .14s ease-out, width .14s ease-out, height .14s ease-out, opacity .1s ease;
+  transition: none;
 }
 .lv-spot.on { opacity: 1; }
 .lv-spot.instant { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   .lv-spot, .lv-tile, .lv-tile .lv-bar i { transition: none; }
-  .lv-bar i.now::after, .lv-tiles .lv-bar i.done, .lv-tiles .lv-bar i.bad, .lv-tile.tick .lv-tile-now { animation: none; }
-  .lv-bar i.now::after { display: none; }
 }
 .tr-arrive { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 9px; font-size: 12.5px; border-radius: var(--radius-s); background: var(--blue-soft); border-left: 3px solid var(--blue); white-space: nowrap; overflow: hidden; }
 .tr-arrive svg { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--blue); stroke-width: 1.6; stroke-linecap: round; }
 .tr-arrive .faint { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .tr-arrive.estimate { background: var(--surface-2); border-left-color: var(--slate-mark); }
 .tr-arrive.estimate svg { stroke: var(--slate-mark); }
+.tr-arrive.unexecuted { border-left-style: dashed; }
 .tr-code { display: flex; flex-direction: column; }
 .tr-code .tr-fslot { flex: 0 0 30%; min-height: 90px; }
 .tr-code .tr-edit { flex: 1 1 auto; min-height: 220px; }

@@ -23,10 +23,11 @@ async function activeJourneys(b: Reading) {
 /** Texte d'un parcours : HTTP en Hurl, pas séparés par une ligne vide ; navigateur, un pas numéroté par ligne. */
 export function journeyText(definition: JourneyDefinition, baseUrl: string): { kind: 'http' | 'browser'; text: string } {
   const actions = definition.actions as Action[];
-  const http = actions.some((a) => kindOf(a) === 'http');
+  // Parcours de navigateur : un pas HTTP sous un autre compte s'y lit sur sa ligne, compte nommé.
+  const http = actions.length > 0 && kindOf(actions[0]) === 'http';
   const text = http
     ? actions.map((a) => stepLines(a, baseUrl).join('\n')).join('\n\n') + '\n'
-    : actions.map((a, i) => `${i + 1}. ${stepLines(a, baseUrl).join(' ')}`).join('\n') + '\n';
+    : actions.map((a, i) => `${i + 1}. ${kindOf(a) === 'http' ? describeAction(a) : stepLines(a, baseUrl).join(' ')}`).join('\n') + '\n';
   return { kind: http ? 'http' : 'browser', text };
 }
 

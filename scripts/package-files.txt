@@ -116,6 +116,7 @@ dist/src/coverage.js
 dist/src/cross-project.js
 dist/src/daemon.js
 dist/src/db.js
+dist/src/declared-sources.js
 dist/src/designation.js
 dist/src/display-defects.js
 dist/src/display-summary.js
@@ -195,6 +196,7 @@ dist/src/settings/bench-config.js
 dist/src/settings/check.js
 dist/src/settings/contract.js
 dist/src/settings/init.js
+dist/src/settings/journey-accounts.js
 dist/src/settings/ports.js
 dist/src/settings/rules.js
 dist/src/settings/schemas.js
@@ -211,6 +213,7 @@ dist/src/step-trace.js
 dist/src/thread.js
 dist/src/trace-read.js
 dist/src/trace-view.js
+dist/src/upload.js
 dist/src/watch-pause.js
 dist/src/workspace-ignore.js
 dist/src/workspace-proxy.js

@@ -165,7 +165,7 @@ export function codeMarkOf(node: Pick<TraceNode, 'attributes'>): CodeMark | null
   return mark.file || mark.fn ? mark : null;
 }
 
-/** Fichier du pas désigné par un chemin d'attribut : le plus long suffixe commun, par segments entiers. */
+/** Fichier du pas désigné par un chemin d'attribut : le plus long suffixe commun, par segments entiers, couvrant l'un des deux chemins. */
 export function fileForPath<F extends { path: string }>(files: F[], path: string): F | undefined {
   const want = path.replace(/^\.?\//, '').split('/').filter(Boolean);
   let best: F | undefined;
@@ -174,15 +174,50 @@ export function fileForPath<F extends { path: string }>(files: F[], path: string
     const have = f.path.split('/');
     let n = 0;
     while (n < want.length && n < have.length && want[want.length - 1 - n] === have[have.length - 1 - n]) n++;
-    if (n > score) [best, score] = [f, n];
+    // Le chemin déclaré entier, ou le chemin du fichier sans son premier dossier (le projet) : pas un simple nom de fichier commun.
+    const whole = n === want.length || n >= have.length - 1;
+    if (whole && n > score) [best, score] = [f, n];
   }
   return score > 0 ? best : undefined;
 }
 
 /** Arrivée du code pour une ligne de la trace : le span lui-même, sinon son plus proche ancêtre qui la porte, sinon estimée. */
-export type Arrival<F> = { file: F; line: number; fn?: string; source: 'span' | 'ancestor' | 'estimate'; via?: string };
+/** Arrivée du code ; `executed` est faux quand le fichier déclaré par un span n'est pas parmi les fichiers exécutés du pas. */
+export type Arrival<F> = { file: F; line: number; fn?: string; source: 'span' | 'ancestor' | 'estimate'; via?: string; executed: boolean };
 
-export function arrivalOf<F extends { path: string; side: string; lines: number[] }>(step: { tree: TraceNode[]; after: TraceNode[]; files: F[] }, key: string | null): Arrival<F> | null {
+/**
+ * Chemin complet, au sens des fichiers du pas, d'un fichier déclaré par un span mais absent de ces fichiers : le préfixe
+ * est celui d'un fichier du pas qui partage le plus long dossier commun ; à défaut, `fallback` (le projet).
+ */
+export function declaredPath(files: { path: string }[], declared: string, fallback: string): string {
+  const parts = declared.replace(/^\.?\//, '').split('/').filter(Boolean);
+  for (let n = parts.length - 1; n > 0; n--) {
+    for (let k = 0; k + n <= parts.length - 1; k++) {
+      const dir = parts.slice(k, k + n).join('/');
+      for (const f of files) {
+        const at = f.path.startsWith(`${dir}/`) ? 0 : f.path.indexOf(`/${dir}/`) + 1;
+        if (at > 0 || f.path.startsWith(`${dir}/`)) return `${f.path.slice(0, at)}${parts.slice(k).join('/')}`;
+      }
+    }
+  }
+  return fallback ? `${fallback}/${parts.join('/')}` : parts.join('/');
+}
+
+/** Langage de l'éditeur d'après l'extension. */
+export function languageOfPath(path: string): string {
+  const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
+  return ({ ts: 'typescript', mts: 'typescript', cts: 'typescript', tsx: 'typescript', js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript', sql: 'sql', json: 'json', html: 'html', css: 'css', md: 'markdown', yaml: 'yaml', yml: 'yaml' } as Record<string, string>)[ext] ?? 'plaintext';
+}
+
+/**
+ * Arrivée du code pour une ligne de la trace : l'endroit déclaré par le span lui-même prime, même hors des fichiers
+ * exécutés (`declared` fabrique alors le fichier) ; sinon celui du plus proche ancêtre ; sinon estimée.
+ */
+export function arrivalOf<F extends { path: string; side: string; lines: number[] }>(
+  step: { tree: TraceNode[]; after: TraceNode[]; files: F[] },
+  key: string | null,
+  declared?: (path: string) => F | undefined,
+): Arrival<F> | null {
   const chain = (nodes: TraceNode[], trail: TraceNode[]): TraceNode[] | null => {
     for (const n of nodes) {
       const here = [...trail, n];
@@ -196,12 +231,14 @@ export function arrivalOf<F extends { path: string; side: string; lines: number[
   if (path) {
     for (let i = path.length - 1; i >= 0; i--) {
       const mark = codeMarkOf(path[i]);
-      const file = mark?.file ? fileForPath(step.files, mark.file) : undefined;
-      if (!mark || !file) continue;
+      if (!mark?.file) continue;
+      const hit = fileForPath(step.files, mark.file);
+      const file = hit ?? declared?.(mark.file);
+      if (!file) continue;
       const line = mark.line ?? file.lines[0] ?? 1;
-      return { file, line, ...(mark.fn ? { fn: mark.fn } : {}), source: i === path.length - 1 ? 'span' : 'ancestor', ...(i < path.length - 1 ? { via: path[i].name } : {}) };
+      return { file, line, ...(mark.fn ? { fn: mark.fn } : {}), source: i === path.length - 1 ? 'span' : 'ancestor', ...(i < path.length - 1 ? { via: path[i].name } : {}), executed: Boolean(hit) };
     }
   }
   const file = step.files.find((f) => f.side === 'server' && f.lines.length) ?? step.files.find((f) => f.lines.length);
-  return file ? { file, line: file.lines[0], source: 'estimate' } : null;
+  return file ? { file, line: file.lines[0], source: 'estimate', executed: true } : null;
 }

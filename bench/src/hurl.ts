@@ -34,6 +34,8 @@ export type HurlEntry = {
   stated?: string[];
   ignored?: { query: string; reason: string }[];
   retry?: { count: number; intervalMs: number };
+  /** Dans un parcours de navigateur : compte déclaré du projet sous lequel la requête part, autre que celui du parcours. */
+  as?: string;
   /** Ligne de la requête dans le texte reçu ; absente d'un pas enregistré. */
   line?: number;
 };

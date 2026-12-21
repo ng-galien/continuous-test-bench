@@ -123,3 +123,19 @@ test('la vérification de la mesure d affichage applique les règles volatiles d
   const without = await tab.display(config);
   assert.equal(without.findings.filter((f) => f.rule === displayMeasureRule).length, 1);
 });
+
+test('à part, la notification rejouée par la page de mesure est masquée pendant la mesure, sans attendre qu elle parte', async () => {
+  const apart = await Tab.open(await browsers.get(false));
+  try {
+    const on = (action: object) => apart.step({ action: action as never, contract, pool, server: coverage, variables: {} });
+    await on({ goto: '/' });
+    await on({ click: { role: 'button', name: 'Notification qui reste' } });
+    const measured = await apart.display(parseDisplayConfig({ ...displayRaw, measure: 'apart' }));
+    assert.deepEqual(measured.findings.filter((f) => f.rule === displayMeasureRule), []);
+    assert.ok(measured.apart, 'mesure faite à part');
+    // La notification ne part jamais : attendue sur la page de mesure, elle aurait retenu la mesure jusqu'à son plafond (3 s).
+    assert.ok(measured.durationMs < 3000, `mesure à part de ${measured.durationMs} ms`);
+  } finally {
+    await apart.close();
+  }
+});

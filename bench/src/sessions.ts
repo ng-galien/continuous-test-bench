@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { checkInvariants, lineChanges, type Deviation, type Variables } from './compare.ts';
 import type pg from 'pg';
 import { all, one } from './db.ts';
-import { describeAction, kindOf, openRunner, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
+import { asAccountOf, describeAction, kindOf, openRunner, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
 import { hiddenValues, hideIn, HttpClient, hurlVocabulary, loadSecrets, receivedText, sensitiveNames, type HttpAction } from './http.ts';
 import { checkedPath, HurlError, inferAsserts, literalBraces, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, rereadText, sameShape, type HurlEntry } from './hurl.ts';
 import { ajv, BenchError, generateValues, journeyByName, placeholders, saveDisplay, saveStep, substitute, validateAction, validateVariables, type JourneyDefinition } from './common.ts';
@@ -42,6 +42,8 @@ export type Session = {
   captureId: number;
   /** Pilote ouvert au premier pas, selon sa sorte : un parcours HTTP n'ouvre aucun navigateur. */
   tab: Runner | null;
+  /** Client HTTP des pas joués sous un autre compte dans un parcours de navigateur ; la page reste ouverte. */
+  aside?: Runner;
   kind: DriverKind | null;
   /** Fenêtre navigateur visible (false par défaut, aligné sur ctb replay). */
   headed?: boolean;
@@ -60,6 +62,8 @@ export const actionVocabulary =
   'fill {"fill": {"label": "Titre", "value": "Dune"}} (champ désigné par son étiquette) ; select {"select": {"label": "Étagère", "option": "Romans"}} ; ' +
   'press {"press": {"key": "Enter", "label": "Recherche"}} (label facultatif : touche sur la page sans champ) ; reload {"reload": true} (recharge la page) ; ' +
   'hold {"hold": {"role": "button", "name": "Hold to delete", "ms": 1500}} (appui maintenu ms millisecondes, 100 à 10000, puis relâché) ; ' +
+  'upload {"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} (dépose un ou plusieurs fichiers dans le champ de fichier de ce nom accessible ; ' +
+  'ou {"upload": {"files": ["fixtures/a.png", "fixtures/b.jpg"], "role": "button", "name": "Drag or click to import"}} : le bouton qui ouvre le sélecteur ; chemins relatifs au dossier bench/ du projet, sans en sortir ; glisser-déposer non traité) ; ' +
   'revisit {"revisit": 3} (revient à l\'adresse du pas 3 de l\'exécution, page créée pendant le parcours comprise) ; ' +
   'cible dans un iframe : cherchée dans la page et tous ses cadres ; présente dans plusieurs, précisez le cadre par "frame" (titre, nom ou rang, 0 pour la page) : {"click": {"role": "button", "name": "Dicter", "frame": "Jeu"}} ; ' +
   hurlVocabulary;
@@ -247,7 +251,9 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
   if (kind === 'http' && !fromHurl) {
     throw new BenchError('Pas refusé, non exécuté : un parcours HTTP s\'écrit en texte Hurl, par session_act {"session": "…", "hurl": "…"}.');
   }
-  if (s.kind && s.kind !== kind) {
+  // Pas HTTP sous un autre compte dans un parcours de navigateur : joué à côté de la page, qui reste ouverte.
+  const asAccount = kind === 'http' && s.kind === 'browser' ? asAccountOf(rawAction) : null;
+  if (s.kind && s.kind !== kind && !asAccount) {
     throw new BenchError(
       `Pas refusé : la session enregistre un parcours ${s.kind === 'http' ? 'HTTP' : 'de navigateur'} ; un parcours ne mêle pas pas de navigateur et pas HTTP.`,
     );
@@ -270,8 +276,9 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     };
   }
   const recorded = placeholders(rawAction as Action, s.generated);
-  const acc = await accountValues(b, s.account, kind);
-  if (!s.tab) {
+  const acc = await accountValues(b, asAccount ?? s.account, kind);
+  if (asAccount) s.aside ??= new HttpClient();
+  else if (!s.tab) {
     s.tab = await openRunner(kind, b.browsers, Boolean(s.headed), acc.session?.cookies, kind === 'browser' ? initScriptsOf(b.contract) : []);
     s.kind = kind;
     s.accountAt = acc.session?.obtainedAt;
@@ -281,16 +288,17 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
   if (!(await waitReachable(b, restartWaitMs))) {
     throw new BenchError(`Application injoignable (${b.contract.baseUrl}${b.contract.health}) depuis ${restartWaitMs / 1000} s : action non exécutée ; réessayez quand elle répond.`);
   }
-  if (acc.session && s.accountAt !== acc.session.obtainedAt) {
+  if (!asAccount && acc.session && s.accountAt !== acc.session.obtainedAt) {
     await s.tab!.setCookies?.(acc.session.cookies);
     s.accountAt = acc.session.obtainedAt;
   }
+  const runner = asAccount ? s.aside! : s.tab!;
   const stepStart = Date.now();
   const ordinal = s.steps.length + 1;
   const httpAction = kind === 'http' ? (recorded as HttpAction) : null;
   const sensitive = httpAction ? sensitiveNames([...s.steps.map((st) => st.action), recorded], loadSecrets(b.contract)) : [];
   b.live.stepStart(s.live, ordinal, describeAction(recorded), httpAction ? httpStepView(httpAction, null) : undefined);
-  const step = await s.tab!.step({
+  const step = await runner.step({
     action: substitute(recorded, s.values),
     contract: b.contract,
     pool: b.pool,
@@ -507,6 +515,7 @@ export async function closeSession(b: Project, sessionId: string, reason: CloseR
   }
   b.live.end(s.live, { outcome: reason });
   await s.tab?.close();
+  await s.aside?.close();
   await recordingVersions(b.pool, s.captureId);
   await b.pool.query('update capture set finished_at = now() where id = $1', [s.captureId]);
   await event(b, 'session-closed', { journey: s.journey, actor: s.agent, mission: s.mission, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason } });
@@ -672,6 +681,60 @@ async function inferSession(b: Project, s: Session) {
   return notes;
 }
 
+/**
+ * Requêtes HTTP d'un parcours de navigateur jouées sous un autre compte déclaré du projet (`# compte : <nom>` en tête du
+ * texte) : un second compte agit pendant que la page du premier reste ouverte. Chaque requête devient un pas `as`.
+ */
+async function actHurlAs(b: Project, s: Session, sessionId: string, text: string, stated: string | null) {
+  if (!stated) {
+    throw new BenchError(
+      'Texte refusé, aucun pas joué : dans un parcours de navigateur, une requête HTTP part sous un autre compte déclaré du projet ; le texte commence par « # compte : <nom> ».',
+    );
+  }
+  if (stated === s.account) throw new BenchError(`Texte refusé, aucun pas joué : ${stated} est le compte du parcours ; un pas HTTP du parcours part sous un autre compte.`);
+  try {
+    accountOf(b, stated);
+  } catch (e) {
+    throw new BenchError(`Texte refusé, aucun pas joué : ${(e as Error).message}`);
+  }
+  const acc = await accountValues(b, stated, 'http');
+  let entries: HurlEntry[];
+  try {
+    entries = parseHurl(text, b.contract.baseUrl);
+  } catch (e) {
+    if (e instanceof HurlError) throw new BenchError(`Texte refusé, aucun pas joué : ${e.message}`);
+    throw e;
+  }
+  entries = entries.map((e) => withAccount(e, acc.session, b.contract.baseUrl));
+  const known = new Set([...Object.keys(s.values), ...Object.keys(loadSecrets(b.contract)), ...Object.keys(acc.vars)]);
+  for (const e of entries) {
+    for (const name of requestVariables(e.request)) {
+      if (!known.has(name)) throw new BenchError(`Texte refusé, aucun pas joué : ligne ${e.line} : variable inconnue {{${name}}} (variables de la session, captures des pas précédents, secrets du projet) ; ${literalBraces}.`);
+    }
+    for (const name of Object.keys(e.capture ?? {})) known.add(name);
+  }
+  const recorded: Record<string, unknown>[] = [];
+  for (const [i, entry] of entries.entries()) {
+    const { line, ...action } = entry;
+    if (action.asserts?.length) action.stated = [...action.asserts];
+    let result: any;
+    try {
+      result = await act(b, sessionId, { ...action, as: stated }, true);
+    } catch (error) {
+      if (!(error instanceof BenchError)) throw error;
+      result = { recorded: false, refused: error.message };
+    }
+    if (!result.recorded) {
+      const reason = result.held ?? result.refused ?? result.error ?? result.note ?? 'pas non enregistré';
+      return hideIn({ recorded, steps: s.steps.length, stoppedAt: { line, alias: entry.alias, reason }, notRun: entries.length - i - 1 }, acc.vars);
+    }
+    const { recorded: _r, codeVersion: _c, outcome: _o, error: _e, ...detail } = result;
+    recorded.push({ ...detail, account: stated });
+  }
+  await publishState(b);
+  return hideIn({ recorded, steps: s.steps.length, account: stated }, acc.vars);
+}
+
 /** Texte Hurl des pas HTTP de la session. */
 export const sessionText = (b: Project, s: Session) => renderHurl(s.steps.map((st) => st.action as HttpAction), b.contract.baseUrl, s.account);
 
@@ -681,8 +744,8 @@ export const sessionText = (b: Project, s: Session) => renderHurl(s.steps.map((s
  */
 export async function actHurl(b: Project, sessionId: string, text: string) {
   const s = session(b, sessionId);
-  if (s.kind === 'browser') throw new BenchError('Texte refusé : la session enregistre un parcours de navigateur ; un parcours ne mêle pas pas de navigateur et pas HTTP.');
   const stated = accountOfText(text);
+  if (s.kind === 'browser') return actHurlAs(b, s, sessionId, text, stated);
   if (stated !== s.account && stated !== null) throw new BenchError(`Texte refusé, aucun pas joué : compte du texte ${stated}, compte de la session ${s.account ?? 'aucun'}.`);
   const acc = await accountValues(b, s.account, 'http');
   let entries: HurlEntry[];

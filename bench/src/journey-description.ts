@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { BenchError, insertEvent } from './common.ts';
-import { describeAction, type Action } from './driver.ts';
+import { asAccountOf, describeAction, type Action } from './driver.ts';
 
 /** Nature d'un parcours : nominal documente comment l'utilisateur accomplit une action ; other couvre variantes et cas limites. */
 export const natures = ['nominal', 'other'] as const;
@@ -14,6 +14,8 @@ export type WalkthroughStep = {
   ordinal: number;
   label: string | null;
   action: string;
+  /** Compte d'un pas HTTP joué sous un autre compte que celui du parcours. */
+  account?: string;
   screen: { capture: number; width: number; height: number; link: string } | null;
 };
 
@@ -122,6 +124,7 @@ export async function readings(pool: Pick<pg.Pool, 'query'>, journeyIds: number[
       ordinal: r.ordinal,
       label: (r.step_labels as (string | null)[])[r.ordinal - 1] ?? null,
       action: describeAction(r.action as Action),
+      ...(asAccountOf(r.action) ? { account: asAccountOf(r.action)! } : {}),
       screen: s ? { capture: s.capture_id, width: s.width, height: s.height, link: screenLink(r.project, r.name, r.ordinal) } : null,
     });
   }

@@ -166,11 +166,23 @@ export function createLive(h: LiveHelpers) {
     e.kind === 'session' && !e.finishedAt && !e.steps.some((s) => s.state === 'en cours') && Date.now() - activity(e) > 15000;
   const running = () => visible().filter((e) => !e.finishedAt && !isIdleSession(e));
 
-  /** Exécution affichée : celle choisie, sinon celle dont le dernier événement (début, pas, fin) est le plus récent. */
+  /** Temps pendant lequel une exécution close garde la mise en avant avant qu'elle passe à une autre. */
+  const HELD_AFTER_END_MS = 1200;
+  let held: string | null = null;
+  /**
+   * Exécution affichée : celle choisie ; sinon celle déjà mise en avant tant qu'elle court (et un instant après sa fin),
+   * puis celle en cours dont le dernier événement est le plus récent. La mise en avant suit un parcours, pas chaque pas.
+   */
   function shown(): Execution | null {
+    const seen = visible();
     const pinned = state.pinned ? state.executions.get(state.pinned) : undefined;
-    if (pinned && visible().includes(pinned)) return pinned;
-    return visible().sort((a, b) => activity(b) - activity(a))[0] ?? null;
+    if (pinned && seen.includes(pinned)) return pinned;
+    const kept = held ? seen.find((e) => e.id === held) : undefined;
+    if (kept && !isIdleSession(kept) && (!kept.finishedAt || Date.now() - new Date(kept.finishedAt).getTime() < HELD_AFTER_END_MS)) return kept;
+    const byActivity = (list: Execution[]) => [...list].sort((x, y) => activity(y) - activity(x))[0];
+    const next = byActivity(seen.filter((e) => !e.finishedAt && !isIdleSession(e))) ?? kept ?? byActivity(seen) ?? null;
+    held = next ? next.id : null;
+    return next;
   }
 
   const outcomeTag = (e: Execution) => {
@@ -429,17 +441,11 @@ export function createLive(h: LiveHelpers) {
     if (e.finishedAt && took?.querySelector('[data-clock]')) setHtml(took, clock(e, 'faint'));
     syncBar(el, e);
     const sig = tileSig(e);
-    const before = state.tileSig.get(e.id);
     state.tileSig.set(e.id, sig);
-    if (!fresh && before !== undefined && before !== sig) {
-      el.classList.remove('tick');
-      void el.offsetWidth;
-      el.classList.add('tick');
-    }
     return el;
   }
 
-  /** Spot de mise en avant posé sur la tuile de l'exécution montrée ; il glisse d'une tuile à l'autre. */
+  /** Cadre de mise en avant posé sur la tuile de l'exécution montrée ; d'une tuile à l'autre il apparaît en fondu, sans traverser la grille. */
   function placeSpot(target: HTMLElement | undefined) {
     if (!target || !target.isConnected) {
       spot.classList.remove('on');
@@ -457,6 +463,18 @@ export function createLive(h: LiveHelpers) {
     }
   }
 
+  /** Places de la grille : identifiant de l'exécution qui l'occupe, null pour une place libre. */
+  const places: (string | null)[] = [];
+  const holes: HTMLElement[] = [];
+  /** Depuis quand chaque place est libre (0 : occupée), et temps qu'une place libre attend une nouvelle exécution avant d'être comblée. */
+  const freeSince: number[] = [];
+  const FREE_PLACE_HELD_MS = 2500;
+  const hole = () => {
+    const el = document.createElement('div');
+    el.className = 'lv-tile-hole';
+    el.setAttribute('aria-hidden', 'true');
+    return el;
+  };
   /** Tuiles posées dans leur place de la rubrique, mises à jour en place. */
   function syncTiles() {
     const slot = document.getElementById('lv-tiles-slot');
@@ -471,12 +489,43 @@ export function createLive(h: LiveHelpers) {
         tileEls.delete(id);
         state.tileSig.delete(id);
       }
+    // Chaque exécution garde sa place : une place libérée reste vide jusqu'à ce qu'une nouvelle exécution la prenne.
+    for (let i = 0; i < places.length; i++) if (places[i] && !keep.has(places[i]!)) places[i] = null;
+    for (const e of list)
+      if (!places.includes(e.id)) {
+        const free = places.indexOf(null);
+        if (free < 0) places.push(e.id);
+        else places[free] = e.id;
+      }
+    while (places.length && places[places.length - 1] === null) places.pop();
+    // Une place restée libre un moment reçoit la dernière carte de la grille : une seule carte bouge, jamais celle mise en avant.
+    const at = Date.now();
+    for (let i = 0; i < places.length; i++) {
+      if (places[i] !== null) {
+        freeSince[i] = 0;
+        continue;
+      }
+      freeSince[i] ||= at;
+      if (at - freeSince[i]! < FREE_PLACE_HELD_MS) continue;
+      let last = places.length - 1;
+      while (last > i && (places[last] === null || places[last] === shownId)) last--;
+      if (last <= i) continue;
+      places[i] = places[last]!;
+      places[last] = null;
+      freeSince[i] = 0;
+      while (places.length && places[places.length - 1] === null) places.pop();
+      break;
+    }
+    freeSince.length = places.length;
+    const byId = new Map(list.map((e) => [e.id, e]));
     let prev: Element = spot;
-    for (const e of list) {
-      const el = syncTile(e, e.id === shownId);
+    places.forEach((id, i) => {
+      const e = id ? byId.get(id) : undefined;
+      const el = e ? syncTile(e, e.id === shownId) : (holes[i] ??= hole());
       if (prev.nextElementSibling !== el) prev.after(el);
       prev = el;
-    }
+    });
+    while (prev.nextElementSibling) prev.nextElementSibling.remove();
     requestAnimationFrame(() => {
       placeSpot(shownId ? tileEls.get(shownId) : undefined);
       for (const el of tileEls.values()) el.classList.remove('enter');
@@ -497,6 +546,7 @@ export function createLive(h: LiveHelpers) {
         break;
       }
     }
+    if (tilesEl.isConnected && freeSince.some((t) => t && now - t >= FREE_PLACE_HELD_MS)) changed();
   }
   setInterval(tickClocks, 1000);
   window.addEventListener('resize', () => {

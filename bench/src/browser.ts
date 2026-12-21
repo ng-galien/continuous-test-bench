@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import type { Browser, BrowserContext, CDPSession, Frame, Page, Request, Response, WebSocketRoute } from 'playwright';
-import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserScreenWaitMs, headlessSessions, traceLateMs, loadDisplay, type Contract, type Rules } from './config.ts';
+import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserRenderingWaitMs, browserScreenWaitMs, headlessSessions, traceLateMs, loadDisplay, type Contract, type Rules } from './config.ts';
 import { mask, type Measures, type NetworkEntry, type SettleTime } from './compare.ts';
 import type { V8Script } from './coverage.ts';
 import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspector.ts';
@@ -26,6 +26,7 @@ import { displayMeasureRule, measureDisplay, type DisplayResult, type DisplaySur
 import type { DisplayConfig } from './display/config.ts';
 import { correlate, rewrite, type IdPairs } from './ws-correlation.ts';
 import { hrNs } from './clock.ts';
+import { describeUploads, readUploads, uploadDirOf, type UploadedFile } from './upload.ts';
 
 /** Playwright, chargé au premier lancement d'un navigateur : un module qui importe ce pilote se charge sans lui. */
 const chromiumOf = async () => (await import('playwright')).chromium;
@@ -39,8 +40,15 @@ export type BrowserAction =
   | { select: { label: string; option: string; frame?: FrameDesignation } }
   | { press: { key: string; label?: string; frame?: FrameDesignation } }
   | { hold: { role: string; name: string; ms: number; frame?: FrameDesignation } }
+  | { upload: UploadTarget }
   | { reload: true }
   | { revisit: number };
+
+/**
+ * Dépôt de fichiers : `files`, chemins relatifs au dossier bench/ du projet ; cible désignée par `label` (le champ de
+ * fichier par son nom accessible) ou par `role` et `name` (le bouton qui ouvre le sélecteur de fichiers).
+ */
+export type UploadTarget = { files: string[]; label?: string; role?: string; name?: string; frame?: FrameDesignation };
 
 /** Cadre d'une action : titre ou nom de l'iframe, ou rang (0 : la page). */
 const frameSchema = { oneOf: [{ type: 'string', minLength: 1 }, { type: 'integer', minimum: 0 }] } as const;
@@ -118,6 +126,28 @@ export const browserActionSchema = {
       },
       additionalProperties: false,
     },
+    {
+      required: ['upload'],
+      properties: {
+        upload: {
+          type: 'object',
+          required: ['files'],
+          properties: {
+            files: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+            label: { type: 'string', minLength: 1 },
+            role: { type: 'string', minLength: 1 },
+            name: { type: 'string', minLength: 1 },
+            frame: frameSchema,
+          },
+          oneOf: [
+            { required: ['label'], not: { anyOf: [{ required: ['role'] }, { required: ['name'] }] } },
+            { required: ['role', 'name'], not: { required: ['label'] } },
+          ],
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
     { required: ['reload'], properties: { reload: { const: true } }, additionalProperties: false },
     { required: ['revisit'], properties: { revisit: { type: 'integer', minimum: 1 } }, additionalProperties: false },
   ],
@@ -131,6 +161,10 @@ export function describeBrowserAction(action: BrowserAction): string {
   if ('fill' in action) return `remplir « ${action.fill.label} » avec « ${action.fill.value} »${inFrame(action.fill.frame)}`;
   if ('select' in action) return `choisir « ${action.select.option} » dans « ${action.select.label} »${inFrame(action.select.frame)}`;
   if ('hold' in action) return `maintenir l'appui ${action.hold.ms} ms sur ${action.hold.role} « ${action.hold.name} »${inFrame(action.hold.frame)}`;
+  if ('upload' in action) {
+    const { files, label, role, name, frame } = action.upload;
+    return `déposer ${files.join(', ')} dans ${label !== undefined ? `« ${label} »` : `${role} « ${name} »`}${inFrame(frame)}`;
+  }
   if ('reload' in action) return 'recharger la page';
   if ('revisit' in action) return `revenir à l'adresse du pas ${action.revisit}`;
   return `appuyer sur ${action.press.key}${action.press.label ? ` dans « ${action.press.label} »` : ''}${inFrame(action.press.frame)}`;
@@ -147,8 +181,8 @@ export const actionTimeoutAfterCauseMs = actionTimeoutAfterCauseSetting();
 /** Requête de la page ; `answered` : réponse reçue (en-têtes au moins), terminée ou flux encore ouvert. */
 type Tracked = { entry: NetworkEntry; started: number; startedNs: bigint; endedNs?: bigint; request: Request; answered?: true };
 
-/** Attente bornée des tâches en file et des animations de la page, à chaque calme du réseau. */
-const renderingWaitMs = 2000;
+/** Attente bornée des tâches en file et des animations de la page, à chaque calme du réseau et avant chaque relevé. */
+const renderingWaitMs = browserRenderingWaitMs();
 
 /** Attente bornée de la réponse à une trame WebSocket envoyée par la page (message poussé en retour). */
 const wsReplyMs = 2000;
@@ -248,6 +282,21 @@ function showTransient(): void {
     else zone.setAttribute('aria-hidden', was);
     zone.removeAttribute('data-ctb-transient');
   }
+}
+
+/**
+ * Masque le contenu des zones passagères (`display: none` sur leurs enfants) : la page de mesure, qui vient de rejouer
+ * une notification, a la mise en page de la page du parcours, dont le pas a attendu que la zone soit vide.
+ */
+function maskTransientContent(selectors: string[]): void {
+  const style = document.createElement('style');
+  style.id = '__ctbTransientMask';
+  style.textContent = selectors.map((selector) => `:is(${selector}) > * { display: none !important; }`).join('\n');
+  document.head.append(style);
+}
+
+function unmaskTransientContent(): void {
+  document.getElementById('__ctbTransientMask')?.remove();
 }
 
 /** Détenteur de la fenêtre du serveur pour une page : un pas, ou la page hors de ses pas. */
@@ -451,7 +500,7 @@ class AppRequests {
   }
 }
 
-async function perform(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[]): Promise<void> {
+async function perform(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir = ''): Promise<void> {
   if ('goto' in action) await page.goto(baseUrl + action.goto, { timeout });
   else if ('reload' in action) await page.reload({ timeout });
   else if ('revisit' in action) {
@@ -467,6 +516,21 @@ async function perform(page: Page, action: BrowserAction, baseUrl: string, timeo
     const { role, name, ms, frame } = action.hold;
     const found = await locate(page, (root) => root.getByRole(role as any, { name, exact: true }), frame, timeout);
     await hold(page, found.locator, ms, found.timeout);
+  } else if ('upload' in action) {
+    const { files, label, role, name, frame } = action.upload;
+    const payload = readUploads(uploadDir, files);
+    if (label !== undefined) {
+      const found = await locate(page, (root) => root.getByLabel(label, { exact: true }), frame, timeout);
+      await found.locator.setInputFiles(payload, { timeout: found.timeout });
+    } else {
+      const found = await locate(page, (root) => root.getByRole(role as any, { name, exact: true }), frame, timeout);
+      const chooser = page.waitForEvent('filechooser', { timeout: found.timeout });
+      chooser.catch(() => {});
+      await found.locator.click({ timeout: found.timeout });
+      const opened = await chooser.catch(() => null);
+      if (!opened) throw new Error(`${role} « ${name} » n'a pas ouvert de sélecteur de fichiers`);
+      await opened.setFiles(payload, { timeout: found.timeout });
+    }
   } else if ('fill' in action) {
     const { label, value, frame } = action.fill;
     const found = await locate(page, (root) => root.getByLabel(label, { exact: true }), frame, timeout);
@@ -572,7 +636,7 @@ export class Browsers {
 }
 
 /** Geste joué sur la page du parcours, rejoué tel quel par la page de mesure ; `restore` : rechargement d'une adresse. */
-type JourneyEntry = { action: BrowserAction; baseUrl: string; visited: string[]; failed: boolean } | { restore: string | null };
+type JourneyEntry = { action: BrowserAction; baseUrl: string; uploadDir: string; visited: string[]; failed: boolean } | { restore: string | null };
 
 /** Réponse reçue par la page du parcours, rendue à la page de mesure à la même requête. */
 type Observed = { status: number; headers: Record<string, string>; body: Buffer };
@@ -598,6 +662,8 @@ type Mirror = {
   sockets: { route: WebSocketRoute; observed: ObservedSocket | undefined; sent: number; written: number; ids: IdPairs }[];
   inflight: number;
   lastActivity: number;
+  /** Mesurée au moins une fois : une page jamais mesurée qui diffère du parcours n'est pas reconstruite. */
+  measured: boolean;
 };
 
 const pointerFine = [
@@ -802,6 +868,8 @@ export class Tab implements Runner {
 
   async close(): Promise<void> {
     await this.closeMirror();
+    await this.preparing;
+    await this.closeMirror();
     await this.requests.close();
     await this.context.close().catch(() => {});
   }
@@ -895,6 +963,7 @@ export class Tab implements Runner {
         sockets,
         inflight: 0,
         lastActivity: Date.now(),
+        measured: false,
       };
       page.on('request', () => {
         mirror.inflight++;
@@ -936,9 +1005,60 @@ export class Tab implements Runner {
   }
 
   private async closeMirror(): Promise<void> {
+    this.mirrorGeneration++;
     const mirror = this.mirror;
     this.mirror = null;
     await mirror?.context.close().catch(() => {});
+  }
+
+  /** Page de mesure en construction pendant que le parcours continue ; la mesure suivante l'attend. */
+  private preparing: Promise<void> | null = null;
+  /** Change à chaque fermeture de la page de mesure : une construction d'une génération passée s'arrête. */
+  private mirrorGeneration = 0;
+
+  /**
+   * Reconstruit en arrière-plan une page de mesure aux pas déjà joués, après une mesure qui a changé la précédente : le
+   * pas suivant du parcours se joue pendant ce temps, et la mesure suivante n'a plus que ce pas à rejouer.
+   */
+  private prepareMirror(): void {
+    const generation = this.mirrorGeneration;
+    const upTo = this.journey.length;
+    this.preparing = (async () => {
+      const mirror = await this.openMirror();
+      if (generation !== this.mirrorGeneration) return void (await mirror.context.close().catch(() => {}));
+      this.mirror = mirror;
+      this.pushFrames(mirror);
+      const failure = await this.replay(mirror, upTo, { replayed: 0 }, generation);
+      // Un pas impossible est rejoué par la mesure suivante, qui en dit la raison.
+      if (failure && generation === this.mirrorGeneration) await this.closeMirror();
+    })()
+      .catch(() => {})
+      .finally(() => {
+        this.preparing = null;
+      });
+  }
+
+  /** Rejoue sur la page de mesure les pas du parcours jusqu'au rang `upTo` ; rend la raison d'un pas impossible. */
+  private async replay(mirror: Mirror, upTo: number, stats: { replayed: number }, generation = this.mirrorGeneration): Promise<string> {
+    while (mirror.done < upTo) {
+      if (generation !== this.mirrorGeneration) return 'page de mesure fermée';
+      const entry = this.journey[mirror.done]!;
+      try {
+        if ('restore' in entry) await mirror.page.goto(entry.restore ?? 'about:blank', { timeout: 5000 });
+        else await perform(mirror.page, entry.action, entry.baseUrl, actionTimeoutDefaultMs, entry.visited, entry.uploadDir);
+      } catch (e) {
+        if (!('restore' in entry) && !entry.failed) {
+          return `pas ${mirror.done + 1} (${describeBrowserAction(entry.action)}) impossible sur la page de mesure : ${String((e as Error).message || e).split('\n')[0]}`;
+        }
+      }
+      mirror.done++;
+      stats.replayed++;
+      this.pushFrames(mirror);
+      await this.settleMirror(mirror);
+      // Écriture que la page de mesure n'a pas refaite : les trames qui la suivaient partent quand même.
+      if (this.pushFrames(mirror, true)) await this.settleMirror(mirror);
+    }
+    return '';
   }
 
   private async settleMirror(mirror: Mirror): Promise<void> {
@@ -1020,36 +1140,24 @@ export class Tab implements Runner {
    * Amène la page de mesure à l'état de la page du parcours en rejouant les pas qui lui manquent ; une page de mesure qui
    * en diffère est reconstruite une fois depuis le premier pas. Rend la différence restante, vide quand les arbres sont égaux.
    */
-  private async follow(target: string[]): Promise<string> {
+  private async follow(target: string[], stats: { replayed: number; opened: number; rebuiltFor?: string }): Promise<string> {
     await Promise.race([Promise.all(this.observing), sleep(2000)]);
+    if (this.preparing) await this.preparing;
     for (;;) {
-      const fresh = !this.mirror;
-      if (!this.mirror) this.mirror = await this.openMirror();
-      const mirror = this.mirror;
-      let failure = '';
-      this.pushFrames(mirror);
-      while (mirror.done < this.journey.length) {
-        const entry = this.journey[mirror.done]!;
-        try {
-          if ('restore' in entry) await mirror.page.goto(entry.restore ?? 'about:blank', { timeout: 5000 });
-          else await perform(mirror.page, entry.action, entry.baseUrl, actionTimeoutDefaultMs, entry.visited);
-        } catch (e) {
-          if (!('restore' in entry) && !entry.failed) {
-            failure = `pas ${mirror.done + 1} (${describeBrowserAction(entry.action)}) impossible sur la page de mesure : ${String((e as Error).message || e).split('\n')[0]}`;
-            break;
-          }
-        }
-        mirror.done++;
-        this.pushFrames(mirror);
-        await this.settleMirror(mirror);
-        // Écriture que la page de mesure n'a pas refaite : les trames qui la suivaient partent quand même.
-        if (this.pushFrames(mirror, true)) await this.settleMirror(mirror);
+      if (!this.mirror) {
+        this.mirror = await this.openMirror();
+        stats.opened++;
       }
+      const mirror = this.mirror;
+      const fresh = !mirror.measured;
+      this.pushFrames(mirror);
+      const failure = await this.replay(mirror, this.journey.length, stats);
       const difference =
         failure || ariaDifference(this.sameAria(target), this.sameAria(await this.converge(mirror.page, target, 3000)), 'page du parcours seulement', 'page de mesure seulement');
       if (!difference) return '';
       await this.closeMirror();
       if (fresh) return difference;
+      stats.rebuiltFor = difference;
     }
   }
 
@@ -1107,9 +1215,8 @@ export class Tab implements Runner {
         const activity = Math.max(this.lastActivity, this.requests.admittedAt);
         const limit = Math.min(renderingWaitMs, Math.max(0, deadline - Date.now()));
         const renderStart = Date.now();
-        await settleRendering(this.page, limit);
-        const spent = Date.now() - renderStart;
-        rendered(spent, spent >= limit - 5);
+        const { capped } = await settleRendering(this.page, limit);
+        rendered(Date.now() - renderStart, capped);
         if (this.inflight === 0 && this.requests.waiting === 0 && Math.max(this.lastActivity, this.requests.admittedAt) === activity) return;
         continue;
       }
@@ -1232,20 +1339,32 @@ export class Tab implements Runner {
     let result: DisplayResult;
     if ((this.apart || config.measure === 'apart') && this.journey.length) {
       const t0 = performance.now();
-      const difference = await this.follow(before).catch((e) => `page de mesure : ${String((e as Error).message || e).split('\n')[0]}`);
+      const stats: { replayed: number; opened: number; rebuiltFor?: string } = { replayed: 0, opened: 0 };
+      const difference = await this.follow(before, stats).catch((e) => `page de mesure : ${String((e as Error).message || e).split('\n')[0]}`);
       if (difference) {
         result = defect({ widths: [], findings: [], images: [], durationMs: Math.round(performance.now() - t0) }, 'Page de mesure différente de la page du parcours', difference, 'la page de mesure à l’état de la page du parcours');
       } else {
+        const followMs = Math.round(performance.now() - t0);
         const mirror = this.mirror!;
-        await this.transientGone(mirror.page);
+        // Une notification rejouée sur la page de mesure n'est pas attendue : elle est masquée pendant la mesure.
+        const masked = zones.length > 0 && (await mirror.page.evaluate(maskTransientContent, zones).then(() => true, () => false));
         mirror.state.measuring = true;
+        mirror.measured = true;
         try {
           result = await measureDisplay(this.surface(mirror.page, mirror.cdp), config);
         } finally {
           mirror.state.measuring = false;
+          if (masked) await mirror.page.evaluate(unmaskTransientContent).catch(() => {});
         }
-        // Une page de mesure que la mesure a changée est reconstruite à la prochaine mesure.
-        if (ariaDifference(this.sameAria(before), this.sameAria(await this.converge(mirror.page, before, 1000)), '', '')) await this.closeMirror();
+        // Une page de mesure que la mesure a changée est remplacée, reconstruite pendant le pas suivant du parcours.
+        const a0 = performance.now();
+        await this.settleMirror(mirror);
+        await settleRendering(mirror.page, renderingWaitMs);
+        if (ariaDifference(this.sameAria(before), this.sameAria(await this.aria(mirror.page)), '', '')) {
+          await this.closeMirror();
+          this.prepareMirror();
+        }
+        result.apart = { followMs, ...stats, afterMs: Math.round(performance.now() - a0) };
         result.durationMs = Math.round(performance.now() - t0);
       }
     } else {
@@ -1302,6 +1421,7 @@ export class Tab implements Runner {
         const jpeg = await page.screenshot({ type: 'jpeg', quality: 60, fullPage: true, clip: { x: 0, y: 0, width: size.width, height } });
         return { jpeg, width: size.width, height };
       },
+      settle: () => settleRendering(page, renderingWaitMs),
       touch: async (on) => {
         // Chromium refuse 0 point de contact, même pour couper l'émulation : 1 hors tactile.
         await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: on, maxTouchPoints: on ? 5 : 1 });
@@ -1417,11 +1537,14 @@ export class Tab implements Runner {
     const t0 = performance.now();
     const startNs = hrNs(t0);
     let error: string | null = null;
+    let uploaded: UploadedFile[] | null = null;
     // Inscrit avant le geste : une trame WebSocket reçue pendant le pas est rendue à la page de mesure après ce geste.
-    const entry = { action, baseUrl: contract.baseUrl, visited: [...visited], failed: false };
+    const uploadDir = uploadDirOf(contract.dir);
+    const entry = { action, baseUrl: contract.baseUrl, uploadDir, visited: [...visited], failed: false };
     this.journey.push(entry);
     try {
-      await perform(this.page, action, contract.baseUrl, actionTimeoutMs, visited);
+      if ('upload' in action) uploaded = describeUploads(uploadDir, action.upload.files);
+      await perform(this.page, action, contract.baseUrl, actionTimeoutMs, visited, uploadDir);
     } catch (e) {
       error = String((e as Error).message || e).split('\n')[0];
       entry.failed = true;
@@ -1472,6 +1595,7 @@ export class Tab implements Runner {
       console: [...this.consoleErrors],
       durationMs,
       settle: { ...this.settleTime },
+      ...(uploaded ? { uploaded } : {}),
       ...(gone ? { transient: [...this.transientSeen] } : {}),
     };
     const browserScripts = await this.takeBrowserCoverage(contract);

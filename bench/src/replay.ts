@@ -6,8 +6,8 @@ import { checkInvariants, compareStep, screenMatches, type Deviation, type Measu
 import { undetailedNote, type StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { actionTimeoutAfterCauseMs } from './browser.ts';
-import { describeAction, kindOf, openRunner, type Action } from './driver.ts';
-import { hiddenValues, hideIn, loadSecrets, sensitiveNames, type HttpAction } from './http.ts';
+import { asAccountOf, describeAction, kindOf, openRunner, type Action, type Runner } from './driver.ts';
+import { hiddenValues, hideIn, HttpClient, loadSecrets, sensitiveNames, type HttpAction } from './http.ts';
 export { withTimeout } from './common.ts';
 import { keepScreens, saveScreen } from './journey-description.ts';
 import { activeReference, BenchError, withTimeout, capturedNames, generateValues, journeyByName, saveDisplay, saveStep, sleep, substitute, type ChangedFile, type RunDefect } from './common.ts';
@@ -26,6 +26,7 @@ import { hex } from './step-trace.ts';
 import { concurrencyOf, concurrencyText, locksOf, parallel } from './concurrency.ts';
 import * as states from './states.ts';
 import { replaceSelection } from './selection-capture.ts';
+import { recordDeclaredSources } from './declared-sources.ts';
 import { restoreFrom, stepsToRestore } from './restore.ts';
 import { appDrainFile, draining, waitWhileDraining } from './drain.ts';
 
@@ -116,6 +117,29 @@ export const restartWaitMs = restartWaitSetting();
 /** Début de l'avertissement d'un pas dont la couverture serveur n'a pas été prise. */
 const coverageMissingWarning = 'couverture serveur absente';
 const stepTimeoutMs = stepTimeoutSetting();
+
+/**
+ * Pilote et variables de compte d'un pas : la page du parcours, ou, pour un pas joué sous un autre compte (`as`), un
+ * client HTTP sous la session de ce compte, obtenue une fois par rejeu.
+ */
+export function stepDrivers(b: Project, tab: Runner, journeyVars: Record<string, string>) {
+  let client: Runner | null = null;
+  const sessions = new Map<string, Record<string, string>>();
+  return {
+    async of(action: Action): Promise<{ runner: Runner; vars: Record<string, string> }> {
+      const as = asAccountOf(action);
+      if (!as) return { runner: tab, vars: journeyVars };
+      client ??= new HttpClient();
+      if (!sessions.has(as)) sessions.set(as, accountVariables(await accountSession(b, as, 'http'), b.contract.baseUrl));
+      return { runner: client, vars: sessions.get(as)! };
+    },
+    /** Valeurs des sessions des autres comptes, masquées comme celles du compte du parcours. */
+    hidden: (): Record<string, string> => Object.assign({}, ...sessions.values()),
+    close: async () => {
+      await client?.close();
+    },
+  };
+}
 
 const httpOf = (action: Action) => (kindOf(action) === 'http' ? (action as HttpAction) : null);
 
@@ -223,7 +247,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     const captured = capturedNames(refSteps.map((r) => r.action));
     const sensitive = sensitiveNames(refSteps.map((r) => r.action), loadSecrets(b.contract));
     const hiddenNow = (extra: Variables = {}) => ({ ...hiddenValues(sensitive, { ...values, ...extra }), ...accountVars });
-    const common = kind === 'http' ? await plumbing(b.pool, b.id) : new Set<string>();
+    const common = refSteps.some((r) => kindOf(r.action) === 'http') ? await plumbing(b.pool, b.id) : new Set<string>();
     const opened = startError || initialAbort
       ? null
       : await openRunner(kind, b.browsers, false, accountState?.cookies, kind === 'browser' ? initScriptsOf(b.contract) : []).catch((e: Error) => {
@@ -239,6 +263,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     const frames = opened?.frames();
     if (frames) b.live.attach(live, frames);
     const tab = opened!;
+    const drivers = stepDrivers(b, tab, accountVars);
     const deadline = Date.now() + runTimeoutMs;
     let error: string | null = null;
     const deviations: (Deviation & { id?: number; step: number; action: string; traceId: string; changedFunctions: unknown[] })[] = [];
@@ -296,18 +321,19 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
           down = () => resolve('down');
           b.downWaiters.push(down);
         });
+        const driver = await drivers.of(ref.action);
         const step = await Promise.race([
           withTimeout(
-            tab.step({
+            driver.runner.step({
               action: substitute(ref.action, values),
               contract: b.contract,
               pool: b.pool,
               server: b.server,
               visited,
-              variables: { ...values, ...accountVars },
-              hidden: hiddenNow(),
+              variables: { ...values, ...driver.vars },
+              hidden: { ...hiddenNow(), ...drivers.hidden() },
               onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
-              ...(kind === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, refCapture!.variables, values), screenWaitMs: screenWait.left() } : {}),
+              ...(kindOf(ref.action) === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, refCapture!.variables, values), screenWaitMs: screenWait.left() } : {}),
               ...(earlierChanged.some((e) => e.function === designation.notExecutedLabel || e.function === designation.deletedRequestedLabel)
                 ? { actionTimeoutMs: actionTimeoutAfterCauseMs }
                 : {}),
@@ -369,7 +395,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
         }
         if (step.measures.http) Object.assign(values, step.measures.http.captured);
         let measured: DisplayResult | undefined;
-        if (display && tab.display) {
+        if (display && tab.display && kindOf(ref.action) === 'browser') {
           const dKey = displayCacheKey(sourceState, b.rulesHash, displayConfigKey, step.measures.url, step.measures.aria, step.measures.pageHeight);
           const cached = getCachedDisplay(dKey);
           if (cached) {
@@ -431,10 +457,15 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
       } else if (outcome === 'failed' || outcome === 'interrupted' || outcome === 'error') {
         for (const ref of toRestore) {
           b.live.stepStart(live, ref.ordinal, describeAction(ref.action));
-          const step = await withTimeout(
-            tab.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, visited, variables: { ...values, ...accountVars }, hidden: hiddenNow() }),
-            stepTimeoutMs,
-          ).catch((e: Error) => e);
+          const step = await drivers
+            .of(ref.action)
+            .then((driver) =>
+              withTimeout(
+                driver.runner.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, visited, variables: { ...values, ...driver.vars }, hidden: { ...hiddenNow(), ...drivers.hidden() } }),
+                stepTimeoutMs,
+              ),
+            )
+            .catch((e: Error) => e);
           if (step instanceof Error) {
             restored.push({ step: ref.ordinal, outcome: 'failed', error: step.message });
             b.live.stepEnd(live, ref.ordinal, { state: 'non enregistré', error: step.message });
@@ -452,6 +483,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
       error = (e as Error).message || String(e);
     } finally {
       if (opened) await withTimeout(opened.close(), 3000).catch(() => {});
+      if (opened) await drivers.close().catch(() => {});
       let interruption = options.shouldAbort?.();
       if (!interruption && outcome === 'clean' && options.verify) {
         try {
@@ -563,6 +595,8 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
       const sorted = ids.map((r) => r.id).sort((a, b) => a - b);
       deviations.forEach((d, i) => (d.id = sorted[i]));
     }
+    // Fichiers nommés par les spans du rejeu hors de ses fichiers exécutés : leur version du rejeu, pour la trace.
+    await recordDeclaredSources(b.pool, b.contract, capture!.id).catch((e: Error) => console.error(`${b.name} : fichiers déclarés par les spans non relevés (rejeu ${run!.id}) : ${e.message}`));
     const ended = await b.pool.query<{ s: number }>('update run set outcome = $2, error = $3, finished_at = now() where id = $1 returning extract(epoch from finished_at - started_at)::float8 as s', [run!.id, outcome, error]);
     observe('ctb_run_seconds', "Durée d'un rejeu fini.", ended.rows[0]?.s ?? NaN);
     await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, hideIn(values, hiddenNow())]);
@@ -664,8 +698,10 @@ export async function monitorApp(b: Project): Promise<void> {
     await event(b, reachable ? 'app-reachable' : broken ? 'app-broken' : 'app-unreachable', { detail: { url: b.contract.baseUrl + b.contract.health, ...(broken ? { error: broken } : {}) } });
     await publishState(b);
   }
-  // Une application lancée avec --inspect-wait ne répond qu'une fois l'inspecteur joint : se joindre à toute cible nouvelle.
-  if (b.server.connected === false && !b.changeRunning && (reachable || (await newTarget(b)))) {
+  // Une application lancée avec --inspect-wait ne répond qu'une fois l'inspecteur joint : se joindre à toute cible nouvelle,
+  // changement en cours compris (relance par `ctb app restart`, par le banc ou par un superviseur au milieu d'un lot de
+  // rejeux). Pendant l'attente d'un redémarrage, l'inspecteur est suspendu et waitForRestart fait seul la jonction.
+  if (b.server.connected === false && ((reachable && !b.changeRunning) || (await newTarget(b)))) {
     const before = b.server.pid;
     await b.server.ensure().catch(() => {});
     if (before && b.server.pid && b.server.pid !== before) {
@@ -869,13 +905,14 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   const live = b.live.begin({ project: b.name, kind: 'rehearsal', journey, by, total: recorded.length });
   const captured = capturedNames(recorded.map((r) => r.action));
   const sensitive = sensitiveNames(recorded.map((r) => r.action), loadSecrets(b.contract));
-  const common = kindOf(recorded[0].action) === 'http' ? await plumbing(b.pool, b.id) : new Set<string>();
+  const common = recorded.some((r) => kindOf(r.action) === 'http') ? await plumbing(b.pool, b.id) : new Set<string>();
   const tab = await openRunner(kindOf(recorded[0].action), b.browsers, false, accountState?.cookies, kindOf(recorded[0].action) === 'browser' ? initScriptsOf(b.contract) : []).catch((e: Error) => {
     b.live.end(live, { outcome: 'error', error: e.message });
     throw e;
   });
   const frames = tab.frames();
   if (frames) b.live.attach(live, frames);
+  const drivers = stepDrivers(b, tab, accountVars);
   const display = tab.kind === 'browser' ? loadDisplay(b.contract) : null;
   const displayed: RunDefect[] = [];
   const unityMeasures: UnityMeasure[] = [];
@@ -897,17 +934,18 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
       reached = ref.ordinal;
       const httpAction = httpOf(ref.action);
       b.live.stepStart(live, ref.ordinal, describeAction(ref.action), httpAction ? httpStepView(httpAction, null) : undefined);
+      const driver = await drivers.of(ref.action);
       const step = await withTimeout(
-        tab.step({
+        driver.runner.step({
           action: substitute(ref.action, values),
           contract: b.contract,
           pool: b.pool,
           server: b.server,
           visited,
-          variables: { ...values, ...accountVars },
-          hidden: { ...hiddenValues(sensitive, values), ...accountVars },
+          variables: { ...values, ...driver.vars },
+          hidden: { ...hiddenValues(sensitive, values), ...accountVars, ...drivers.hidden() },
           onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
-          ...(tab.kind === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, recordedVars, values), screenWaitMs: screenWait.left() } : {}),
+          ...(kindOf(ref.action) === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, recordedVars, values), screenWaitMs: screenWait.left() } : {}),
         }),
         stepTimeoutMs,
       ).catch((e: Error) => {
@@ -939,7 +977,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
       const hidden = { ...hiddenValues(sensitive, { ...values }), ...accountVars };
       for (const d of hideIn(found, hidden)) deviations.push({ ...base, ...d });
       for (const v of comparison.volatileIgnored) for (const rule of v.rules) volatile[rule] = (volatile[rule] || 0) + 1;
-      const measured = display && tab.display ? await tab.display(display, b.rules) : undefined;
+      const measured = display && tab.display && kindOf(ref.action) === 'browser' ? await tab.display(display, b.rules) : undefined;
       const defects = (measured?.findings ?? []).map(({ touch, ...f }) => ({ ...f, input: touch ? ('doigt' as const) : ('souris' as const) }));
       if (measured?.unityMeasures?.length) {
         for (const m of measured.unityMeasures) unityMeasures.push({ ...m, view: `pas ${ref.ordinal}` });
@@ -961,10 +999,15 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
     }
     if (outcome !== 'clean') {
       for (const ref of stepsToRestore(recorded, from, reached)) {
-        const step = await withTimeout(
-          tab.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, visited, variables: { ...values, ...accountVars }, hidden: { ...hiddenValues(sensitive, values), ...accountVars } }),
-          stepTimeoutMs,
-        ).catch((e: Error) => e);
+        const step = await drivers
+          .of(ref.action)
+          .then((driver) =>
+            withTimeout(
+              driver.runner.step({ action: substitute(ref.action, values), contract: b.contract, pool: b.pool, server: b.server, visited, variables: { ...values, ...driver.vars }, hidden: { ...hiddenValues(sensitive, values), ...accountVars, ...drivers.hidden() } }),
+              stepTimeoutMs,
+            ),
+          )
+          .catch((e: Error) => e);
         if (step instanceof Error) restored.push({ step: ref.ordinal, outcome: 'failed', error: step.message });
         else {
           if (step.measures.http) Object.assign(values, step.measures.http.captured);
@@ -1034,6 +1077,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
     }
     b.live.end(live, { outcome: outcome === 'clean' && (deviations.length || displayed.some((d) => d.severity !== 'indicator')) ? 'deviations' : outcome, error });
     await withTimeout(tab.close(), 3000).catch(() => {});
+    await drivers.close().catch(() => {});
   }
   if (outcome === 'clean' && (deviations.length || displayed.some((d) => d.severity !== 'indicator'))) outcome = 'deviations';
   designation.settleDesignations(b.contract, deviations, changedFiles);

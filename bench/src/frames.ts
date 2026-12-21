@@ -117,29 +117,53 @@ export async function hold(page: Page, target: Locator, ms: number, timeout: num
   await page.mouse.up();
 }
 
+/** Attente de rendu : animations et transitions de durée finie attendues ; `capped` quand le plafond a été atteint. */
+export type Rendered = { animations: number; capped: boolean };
+
 /**
  * Attend, au plus `timeout`, que la page et ses cadres aient joué les tâches déjà en file (minuterie nulle, image suivante)
- * puis fini leurs animations et transitions de durée finie : un élément qui sort de l'écran n'est pas mesuré à mi-course,
- * et une requête lancée par ces tâches est partie avant le retour. Un cadre que Chromium ne peint pas (caché, hors de
- * l'écran et d'une autre origine) ne rend pas d'image : passé `unpaintedMs`, il n'a ni rendu ni animation à attendre.
- * Rend le nombre d'animations attendues.
+ * puis fini leurs animations et transitions de durée finie, celles des racines d'ombre ouvertes comprises, et celles
+ * qu'elles enchaînent : un panneau qui s'ouvre n'est pas mesuré à mi-course, et une requête lancée par ces tâches est
+ * partie avant le retour. Une animation infinie (indicateur de chargement) n'est pas attendue. Un cadre que Chromium ne
+ * peint pas (caché, hors de l'écran et d'une autre origine) ne rend pas d'image : passé `unpaintedMs`, il n'a ni rendu
+ * ni animation à attendre.
  */
-export async function settleRendering(page: Page, timeout: number): Promise<number> {
+export async function settleRendering(page: Page, timeout: number): Promise<Rendered> {
   const unpaintedMs = 50;
   const drain = `new Promise((done) => setTimeout(() => {
+    const finite = () => {
+      const roots = [document];
+      for (let i = 0; i < roots.length; i++) for (const el of roots[i].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
+      return roots.flatMap((root) => root.getAnimations()).filter((a) => a.playState === 'running' && Number.isFinite(a.effect ? a.effect.getComputedTiming().endTime : Infinity));
+    };
     let next = false;
+    let waited = 0;
+    const round = () => {
+      const running = finite();
+      if (!running.length) return done(waited);
+      waited += running.length;
+      Promise.all(running.map((a) => a.finished.catch(() => {}))).then(() => requestAnimationFrame(() => setTimeout(round, 0)));
+    };
     const after = (painted) => {
       if (next) return;
       next = true;
-      setTimeout(() => {
-        if (!painted) return done(0);
-        const running = document.getAnimations().filter((a) => a.playState === 'running' && Number.isFinite(a.effect ? a.effect.getComputedTiming().endTime : Infinity));
-        Promise.all(running.map((a) => a.finished.catch(() => {}))).then(() => done(running.length));
-      }, 0);
+      setTimeout(() => (painted ? round() : done(0)), 0);
     };
     requestAnimationFrame(() => after(true));
     setTimeout(() => after(false), ${unpaintedMs});
   }, 0))`;
-  const counts = await Promise.all(page.frames().map((frame) => Promise.race([frame.evaluate(drain).then((n) => Number(n) || 0, () => 0), pause(timeout).then(() => 0)])));
-  return counts.reduce((a, b) => a + b, 0);
+  let capped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cap = new Promise<number>((resolve) => {
+    timer = setTimeout(() => {
+      capped = true;
+      resolve(0);
+    }, timeout);
+  });
+  try {
+    const counts = await Promise.all(page.frames().map((frame) => Promise.race([frame.evaluate(drain).then((n) => Number(n) || 0, () => 0), cap])));
+    return { animations: counts.reduce((a, b) => a + b, 0), capped };
+  } finally {
+    clearTimeout(timer);
+  }
 }
