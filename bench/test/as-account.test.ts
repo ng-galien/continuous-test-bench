@@ -54,9 +54,9 @@ test('au rejeu, le pas sous dora part par un client HTTP avec la session de dora
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => server.close());
   const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  const contract = { name: 'hub', dir, baseUrl: origin, health: '/health', sources: [], accounts: path.join(dir, 'bench', 'accounts.json') } as any;
+  const contract = { name: 'boutique', dir, baseUrl: origin, health: '/health', sources: [], accounts: path.join(dir, 'bench', 'accounts.json') } as any;
   const pool = { query: async () => ({ rows: [{ n: 0 }] }) } as any;
-  const b = { id: 1, name: 'hub', contract, pool, accountSessions: new Map(), server: { pid: null, hold: async () => {}, release: async () => [] }, shared: { projects: new Map() } } as any;
+  const b = { id: 1, name: 'boutique', contract, pool, accountSessions: new Map(), server: { pid: null, hold: async () => {}, release: async () => [] }, shared: { projects: new Map() } } as any;
 
   // Enregistrement : l'en-tête du compte du pas est posé comme pour un parcours HTTP, valeur en variable.
   const [entry] = parseHurl(`# Partager en direct\nPOST ${origin}/api/live-share\nHTTP 200\n`, origin);
@@ -87,9 +87,9 @@ test('un texte Hurl part sous un compte déclaré nommé en tête : en navigateu
   fs.mkdirSync(path.join(dir, 'bench'));
   fs.writeFileSync(path.join(dir, 'bench', 'accounts.json'), JSON.stringify({ version: 1, eve: { token: 'jeton-eve' }, dora: { token: 'jeton-dora' } }));
   const origin = 'http://127.0.0.1:9';
-  const contract = { name: 'hub', dir, baseUrl: origin, health: '/health', sources: [], accounts: path.join(dir, 'bench', 'accounts.json') } as any;
+  const contract = { name: 'boutique', dir, baseUrl: origin, health: '/health', sources: [], accounts: path.join(dir, 'bench', 'accounts.json') } as any;
   const s = { kind: 'browser', account: 'eve', values: {}, steps: [] };
-  const b = { id: 1, name: 'hub', contract, pool: { query: async () => ({ rows: [] }) }, sessions: new Map([['s1', s]]), accountSessions: new Map(), server: { pid: null }, shared: { projects: new Map() } } as any;
+  const b = { id: 1, name: 'boutique', contract, pool: { query: async () => ({ rows: [] }) }, sessions: new Map([['s1', s]]), accountSessions: new Map(), server: { pid: null }, shared: { projects: new Map() } } as any;
   const text = (account: string | null) => `${account ? `# compte : ${account}\n\n` : ''}# Partager en direct\nPOST ${origin}/api/live-share\nHTTP 200\n`;
   await assert.rejects(actHurl(b, 's1', text(null)), /une requête HTTP part sous un compte déclaré du projet, celui du parcours compris ; le texte commence par « # compte : <nom> »/);
   await assert.rejects(actHurl(b, 's1', text('zoe')), /Texte refusé, aucun pas joué : .*zoe/);

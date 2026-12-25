@@ -31,7 +31,7 @@ before(async () => {
   execFileSync(path.join(bin, 'createdb'), ['-h', dir, '-p', String(port), '-U', 'bench', 'bench'], { stdio: 'ignore', env });
   pool = new pg.Pool({ host: dir, port, user: 'bench', database: 'bench', max: 2 });
   for (const m of listMigrations()) await pool.query(fs.readFileSync(m.file, 'utf8'));
-  const project = (await pool.query("insert into project (name, dir, registered_at) values ('maket', '/srv/maket', now()) returning id")).rows[0].id;
+  const project = (await pool.query("insert into project (name, dir, registered_at) values ('atelier', '/srv/atelier', now()) returning id")).rows[0].id;
   const j = (await pool.query("insert into journey (name, title, definition, project_id) values ('photos', 'Photos', '{}', $1) returning id", [project])).rows[0].id;
   const refCapture = (await pool.query("insert into capture (journey_id, journey_name, origin, project_id) values ($1, 'photos', 'session', $2) returning id", [j, project])).rows[0].id;
   const actions = [{ goto: '/' }, { click: { role: 'button', name: 'Photos' } }, { click: { role: 'button', name: 'Ajouter' } }, { click: { role: 'button', name: 'Fermer' } }];
@@ -45,7 +45,7 @@ before(async () => {
   await step(runCapture, 2, actions[1], { aria: ['- complementary "Photos"'], settle: { networkMs: 300, renderingMs: 2004, capped: true }, display: { defects: [], settle: { renderingMs: 450, capped: false } }, uploaded: [{ file: 'fixtures/photo.png', size: 2150, type: 'image/png' }] });
   await step(runCapture, 3, actions[2], { outcome: 'failed', error: 'locator.click: Timeout 5000ms exceeded.', aria: ['- complementary "Photos":', '  - button "Add image"'] });
   runId = (await pool.query(
-    "insert into run (journey_id, reference_id, capture_id, trigger, requested_by, outcome, project_id, started_at, finished_at) values ($1, $2, $3, 'agent', 'agent-maket', 'failed', $4, now() - interval '13 seconds', now()) returning id",
+    "insert into run (journey_id, reference_id, capture_id, trigger, requested_by, outcome, project_id, started_at, finished_at) values ($1, $2, $3, 'agent', 'agent-atelier', 'failed', $4, now() - interval '13 seconds', now()) returning id",
     [j, ref, runCapture, project],
   )).rows[0].id;
   for (const [kind, ref_, obs] of [['removed', '- heading "Photos"', null], ['added', null, '- paragraph: vide']]) {
@@ -75,7 +75,7 @@ test('un rejeu en échec se lit en une fois : pas, échec avec son arbre, écart
     ['icon-size', 390, 1, ['nav › svg']],
   ]);
   const text = runText(r).join('\n');
-  assert.match(text, /^Rejeu \d+ · photos · maket · pas impossible · \d+ ms · demandé par agent-maket/);
+  assert.match(text, /^Rejeu \d+ · photos · atelier · pas impossible · \d+ ms · demandé par agent-atelier/);
   assert.match(text, /\n +3\. ÉCHEC +.*\n {8}locator\.click: Timeout 5000ms exceeded\./);
   assert.match(text, /\n +4\. non joué/);
   assert.match(text, /\n +2\. fait .*\n {8}fichiers déposés .*\n {8}attente de stabilisation : réseau 300 ms, rendu 2004 ms, plafond atteint, animations avant la mesure d'affichage 450 ms\n/);

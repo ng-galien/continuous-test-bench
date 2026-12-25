@@ -381,8 +381,8 @@ test('Exécution réelle de tests Java 21 + Python dans le virtual workspace (co
   git(appDir, 'branch', 'main');
   git(appDir, 'push', '-u', 'origin', 'main');
 
-  // Simule la réécriture Kubernetes de bench/contract.json + --skip-worktree (comme dans sf-lab-ctb)
-  const k8sContract = fs.readFileSync(path.join(appDir, 'bench/contract.json'), 'utf8').replace('http://127.0.0.1:4890', 'http://sf-lab-api:8080');
+  // Simule la réécriture Kubernetes de bench/contract.json + --skip-worktree (comme dans banc-distant)
+  const k8sContract = fs.readFileSync(path.join(appDir, 'bench/contract.json'), 'utf8').replace('http://127.0.0.1:4890', 'http://app-distante:8080');
   fs.writeFileSync(path.join(appDir, 'bench/contract.json'), k8sContract);
   git(appDir, 'update-index', '--skip-worktree', '--', 'bench/contract.json');
 
@@ -390,7 +390,7 @@ test('Exécution réelle de tests Java 21 + Python dans le virtual workspace (co
     name: 'poly-app',
     dir: appDir,
     file: path.join(appDir, 'bench/contract.json'),
-    baseUrl: 'http://sf-lab-api:8080',
+    baseUrl: 'http://app-distante:8080',
     health: '/',
     traces: { protocol: 'otlp-http-json', propagation: 'w3c-traceparent' },
     coverage: {},
@@ -452,7 +452,7 @@ test('Exécution réelle de tests Java 21 + Python dans le virtual workspace (co
   // Test tx_rollback : restaure S0 proprement TOUT EN PRÉSERVANT la réécriture Kubernetes skip-worktree !
   await rollbackTransaction(project, coder, { reason: 'verify skip-worktree preservation' });
   assert.equal(fs.existsSync(path.join(appDir, 'src/main/java/demo/Triple.java')), false);
-  assert.match(fs.readFileSync(path.join(appDir, 'bench/contract.json'), 'utf8'), /http:\/\/sf-lab-api:8080/);
+  assert.match(fs.readFileSync(path.join(appDir, 'bench/contract.json'), 'utf8'), /http:\/\/app-distante:8080/);
   assert.equal((await skipWorktreePaths(appDir)).has('bench/contract.json'), true);
 
   // Test tx_sync avec --skip-worktree actif : pousse un commit amont et vérifie que skip-worktree survit aussi !
@@ -463,7 +463,7 @@ test('Exécution réelle de tests Java 21 + Python dans le virtual workspace (co
   git(peerDir, 'push', '-q', 'origin', 'main');
   const synced = await syncTransactionBranch(project, coder, { remote: 'origin', sourceBranch: 'main' });
   assert.equal(synced.updated, true);
-  assert.match(fs.readFileSync(path.join(appDir, 'bench/contract.json'), 'utf8'), /http:\/\/sf-lab-api:8080/);
+  assert.match(fs.readFileSync(path.join(appDir, 'bench/contract.json'), 'utf8'), /http:\/\/app-distante:8080/);
   assert.equal((await skipWorktreePaths(appDir)).has('bench/contract.json'), true);
   assert.equal((await wsList(project, { state: synced.state })).items.some((f) => f.path === 'NOTES.md'), true);
 });

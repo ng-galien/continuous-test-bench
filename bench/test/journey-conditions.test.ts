@@ -19,7 +19,7 @@ const carte = document.getElementById('carte'); let depuis;
 const part = (e) => { const b = carte.getBoundingClientRect(); return [(e.clientX - b.x) / b.width, (e.clientY - b.y) / b.height].map((v) => v.toFixed(2)).join(' '); };
 carte.onmousedown = (e) => { depuis = part(e); };
 carte.onmouseup = (e) => { document.getElementById('clic').textContent = 'de ' + depuis + ' à ' + part(e); };
-fetch('/mer').then((r) => r.ok ? r.json() : Promise.reject(r.status)).then((m) => 'vagues ' + m.h, (e) => 'panne ' + e).then((t) => { document.getElementById('donnee').textContent = t; });
+fetch('/stock').then((r) => r.ok ? r.json() : Promise.reject(r.status)).then((m) => 'reste ' + m.h, (e) => 'panne ' + e).then((t) => { document.getElementById('donnee').textContent = t; });
 document.getElementById('jour').textContent = new Date().toISOString().slice(0, 10) + ' ' + (Date.now() - new Date().getTime() < 50);
 new EventSource('/flux');
 setTimeout(() => document.getElementById('attente').remove(), 900);
@@ -36,13 +36,13 @@ let contract: Contract;
 before(async () => {
   server = http.createServer((request, response) => {
     asked.push(request.url ?? '');
-    if (request.url === '/mer') return response.setHeader('content-type', 'application/json').end('{"h":1}');
+    if (request.url === '/stock') return response.setHeader('content-type', 'application/json').end('{"h":1}');
     if (request.url === '/flux') return response.writeHead(200, { 'content-type': 'text/event-stream' }).write(': ouvert\n\n');
     return response.setHeader('content-type', 'text/html; charset=utf-8').end(html);
   });
   await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
   const { port } = server.address() as { port: number };
-  fs.writeFileSync(path.join(dir, 'doubles.json'), JSON.stringify({ version: 1, doubles: { 'mer en panne': { description: 'service de mer coupé', responses: [{ url: '/mer$', status: 503 }] }, tempête: { description: 'mer forte', responses: [{ url: '/mer$', json: { h: 9 } }] } } }));
+  fs.writeFileSync(path.join(dir, 'doubles.json'), JSON.stringify({ version: 1, doubles: { 'stock en panne': { description: 'service de stock coupé', responses: [{ url: '/stock$', status: 503 }] }, rupture: { description: 'stock presque vide', responses: [{ url: '/stock$', json: { h: 9 } }] } } }));
   contract = { name: 'essai', dir, baseUrl: `http://127.0.0.1:${port}`, health: '/', sources: [], coverage: {}, browser: { doubles: 'doubles.json' }, site: { pageDelayMs: 1000, ready: { gone: ['#attente'], maxMs: 5000 } } } as unknown as Contract;
 });
 
@@ -67,25 +67,25 @@ test('réponses doublées, date, geste sur la carte et scène prête', async () 
   const step = (action: BrowserAction) => tab.step({ action, contract, pool, server: coverage, screenWaitMs: 0 });
   try {
     await step({ date: '2026-07-14T10:00:00+02:00' });
-    await step({ double: 'mer en panne' });
+    await step({ double: 'stock en panne' });
     const opened = await step({ goto: '/' });
     assert.equal(opened.outcome, 'done', opened.error ?? '');
     assert.ok(opened.measures.text.includes('panne 503'), opened.measures.text.join('|'));
     assert.ok(opened.measures.text.includes('2026-07-14 true'));
     assert.ok(!opened.measures.text.includes('Chargement'), 'le pas attend que le témoin parte');
-    assert.ok(!asked.includes('/mer'), 'le service réel ne reçoit rien');
+    assert.ok(!asked.includes('/stock'), 'le service réel ne reçoit rien');
     assert.ok(opened.durationMs < 4500, `le flux ouvert ne retient pas le pas : ${opened.durationMs} ms`);
     const click = await step({ pointer: { at: [0.25, 0.5] } });
     assert.ok(click.measures.text.includes('de 0.25 0.50 à 0.25 0.50'), click.measures.text.join('|'));
     const drag = await step({ pointer: { at: [0.25, 0.5], to: [0.5, 0.75] } });
     assert.ok(drag.measures.text.includes('de 0.25 0.50 à 0.50 0.75'), drag.measures.text.join('|'));
     assert.match((await step({ pointer: { at: [0.85, 0.08] } })).error ?? '', /recouvert : button « Zoom »/);
-    assert.match((await step({ double: 'inconnu' })).error ?? '', /non déclarées ; jeux de doubles.json : mer en panne, tempête/);
-    await step({ double: 'tempête' });
-    assert.ok((await step({ reload: true })).measures.text.includes('vagues 9'));
+    assert.match((await step({ double: 'inconnu' })).error ?? '', /non déclarées ; jeux de doubles.json : stock en panne, rupture/);
+    await step({ double: 'rupture' });
+    assert.ok((await step({ reload: true })).measures.text.includes('reste 9'));
     await step({ double: null });
-    assert.ok((await step({ reload: true })).measures.text.includes('vagues 1'));
-    assert.ok(asked.includes('/mer'));
+    assert.ok((await step({ reload: true })).measures.text.includes('reste 1'));
+    assert.ok(asked.includes('/stock'));
   } finally {
     await tab.close();
   }

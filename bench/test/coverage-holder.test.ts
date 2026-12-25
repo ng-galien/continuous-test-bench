@@ -76,10 +76,10 @@ test('par le porteur, un banc relancé garde le détail par bloc et la mesure du
 test('ctb status dit si le porteur tient la mesure, et la reprise quand il manque', async () => {
   const { holderLine } = await import('../bin/ctb.ts');
   const { appPrint } = await import('../src/holder-run.ts');
-  const contract = { name: 'maket', start: { command: ['node', '--inspect-wait=127.0.0.1:9339', 'srv.js'], cwd: '.', env: {} }, coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9339' } } } as any;
+  const contract = { name: 'atelier', start: { command: ['node', '--inspect-wait=127.0.0.1:9339', 'srv.js'], cwd: '.', env: {} }, coverage: { server: { adapter: 'v8-inspector', address: '127.0.0.1:9339' } } } as any;
   const run = { pid: 1, port: 41000, appPrint: appPrint(contract), holderPrint: 'h' };
   assert.equal(holderLine(contract, true, run, 'h'), 'porteur de mesure actif (127.0.0.1:41000) : une relance du banc garde la mesure à la ligne');
-  assert.equal(holderLine(contract, true, null, 'h'), "porteur de mesure absent : la prochaine relance du banc relancera l'application ; reprise : ctb app restart maket");
+  assert.equal(holderLine(contract, true, null, 'h'), "porteur de mesure absent : la prochaine relance du banc relancera l'application ; reprise : ctb app restart atelier");
   assert.match(holderLine(contract, true, { ...run, appPrint: 'autre' }, 'h') ?? '', /lancement de l'application changé/);
   assert.match(holderLine(contract, true, run, 'nouveau') ?? '', /code du porteur changé/);
   assert.equal(holderLine(contract, false, null, 'h'), null);

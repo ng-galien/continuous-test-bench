@@ -2,7 +2,7 @@ import type { Rules } from './config.ts';
 
 /**
  * Contenu vivant d'une page : lignes de l'arbre ou du texte, requêtes et messages de console qu'une règle `whole` écarte
- * de la comparaison, parce que leur présence même change d'un passage à l'autre (navires d'une carte, tuiles, flux).
+ * de la comparaison, parce que leur présence même change d'un passage à l'autre (repères d'une carte, tuiles, flux).
  */
 
 type Volatile = Pick<Rules, 'volatile'>;

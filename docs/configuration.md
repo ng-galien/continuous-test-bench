@@ -60,7 +60,7 @@ d'adresse, valeur de la page). `ctb config check` refuse un fichier absent, un c
 `browser.doubles` nomme le fichier des réponses doublées du projet (schéma `doubles`) : des jeux nommés, chacun avec sa situation et ses réponses, reconnues par une expression régulière sur l'adresse. Un jeu ne vaut que pour le parcours qui le pose.
 
 ```json
-{ "version": 1, "doubles": { "mer en panne": { "description": "service de mer coupé", "responses": [{ "url": "/mer$", "status": 503 }] } } }
+{ "version": 1, "doubles": { "stock en panne": { "description": "service de stock coupé", "responses": [{ "url": "/stock$", "status": 503 }] } } }
 ```
 
 `failure` (`refused`, `offline`, `timeout`, `pending`) remplace la réponse par une panne.
@@ -90,7 +90,7 @@ réponse d'un autre statut la dit en construction cassée : un serveur à rechar
 attend au plus `CTB_BROKEN_WAIT_MS` (60 s par défaut) avant chaque rejeu, puis le clôt « application en construction
 cassée : <erreur> », interrompu (`interrupted`) : ni écart ni échec n'est imputé au parcours, et le rejeu
 ne compte pas dans sa part de rejeux propres. Quand le corps de la santé porte une pile, le banc en tire le fichier et le
-message (`HTTP 503 · token-hub/store/lib/x.ts:12 · SyntaxError: …`) ; `ctb status` dit « construction cassée depuis
+message (`HTTP 503 · boutique/store/lib/x.ts:12 · SyntaxError: …`) ; `ctb status` dit « construction cassée depuis
 <heure> (<fichier, message>) ». Une réponse 5xx ou un pas impossible pendant un rejeu relit la santé de la même façon : un
 rejeu surpris en cours de route par une construction cassée (même brève, vue par la surveillance pendant le pas) est
 interrompu, joue sa remise en état dès que la santé répond de nouveau 2xx (au plus `CTB_RESTORE_WAIT_MS`, 10 min par défaut,
@@ -158,7 +158,7 @@ Un `bench/display.json` de site mesure aussi le petit téléphone (320) et le t�
 ### Contenu vivant
 
 Une règle de `bench/rules.json` avec `"whole": true` dit vivante la ligne entière (`aria`, `text`), le message (`console`)
-ou la requête (`network`) où son motif se trouve : navires d'une carte, tuiles, flux. Ce contenu n'est ni comparé, ni
+ou la requête (`network`) où son motif se trouve : repères d'une carte, tuiles, flux. Ce contenu n'est ni comparé, ni
 attendu avant la mesure, ni compté par les invariants ; dans l'arbre, ses descendants non plus. Chaque comparaison nomme la règle et ce
 qu'elle a écarté, et un pas dont des requêtes vivantes échouent en porte le nombre en avertissement.
 
@@ -200,7 +200,7 @@ temps pour amener la page de mesure à l'état du parcours (`followMs`), les pas
 échéant, la différence qui a fait reconstruire la page de mesure (`rebuiltFor`).
 
 Une notification qui se retire seule (toast) se déclare comme zone passagère :
-`"transientSelectors": ["#maket-toast-region"]`, et au besoin `"transientWaitMs": 5000` (attente au plus, défaut
+`"transientSelectors": ["#atelier-toast-region"]`, et au besoin `"transientWaitMs": 5000` (attente au plus, défaut
 5000 ms). Pour chaque zone déclarée :
 
 - le texte de chaque notification apparue pendant le pas (enfant de la zone, sous-arbres `aria-hidden` exclus, donc sans

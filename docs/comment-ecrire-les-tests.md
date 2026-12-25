@@ -215,7 +215,7 @@ Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s
 - Un autre que le proposant valide la référence : `ctb proposal <id> --full`, puis `ctb validate <id> --by "<nom>" --reason "<raison>"`.
 - Un parcours de téléphone commence par son format : `{"viewport": {"width": 390, "height": 844, "touch": true}}`, avant la première adresse ; un second pas `viewport` couche l'appareil. Sans lui, la page fait 1100 × 800, à la souris.
 - Une carte ou une scène se touche au point : `{"pointer": {"at": [0.5, 0.4]}}`, en parts de la plus grande surface dessinée ; `to` fait glisser, `count: 2` double-clique, `on: {role, name}` désigne une autre surface. Un point que recouvre une commande est refusé.
-- Un parcours joue une situation que le site ne montre pas sur demande : `{"double": "mer en panne"}` pose un jeu de `browser.doubles` pour la suite de ce seul parcours, `{"double": null}` rend les vraies réponses. Les données sont inventées, jamais copiées du site.
+- Un parcours joue une situation que le site ne montre pas sur demande : `{"double": "stock en panne"}` pose un jeu de `browser.doubles` pour la suite de ce seul parcours, `{"double": null}` rend les vraies réponses. Les données sont inventées, jamais copiées du site.
 - `{"date": "2026-07-14T10:00:00+02:00"}` place la page à cette date, d'où le temps avance ; le pas se met avant la première adresse.
 
 ## Rappel — Pas HTTP sous un autre compte dans un parcours de navigateur
@@ -227,10 +227,10 @@ Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s
 - Le cookie ou le jeton du compte est ajouté par le banc. Ne l'écrivez pas.
 - Une capture (`[Captures]`) devient une variable du parcours : `{{live_id}}` dans un texte Hurl suivant, `${live_id}` dans une action de navigateur.
 
-Exemple tiré de `vue-en-direct-spectateur@bob` (token-hub). Bob est sur l'accueil ; l'admin relance le partage :
+Exemple : `suivi-en-direct-invite@bob`, projet `boutique`. Bob est sur l'accueil ; l'admin relance le partage :
 
 ```json
-{"session": "<session>", "hurl": "# compte : admin\n\n# L'admin relance le partage\nPOST http://127.0.0.1:4466/api/live\n{\"slug\": \"sudoku\", \"target_type\": \"community\", \"target_id\": \"comm-alpha\"}\nHTTP 200\n[Captures]\nlive_id: jsonpath \"$.id\""}
+{"session": "<session>", "hurl": "# compte : admin\n\n# L'admin relance le partage\nPOST http://127.0.0.1:4460/api/live\n{\"slug\": \"sudoku\", \"target_type\": \"group\", \"target_id\": \"groupe-alpha\"}\nHTTP 200\n[Captures]\nlive_id: jsonpath \"$.id\""}
 ```
 
 Le texte Hurl, lisible :
@@ -239,8 +239,8 @@ Le texte Hurl, lisible :
 # compte : admin
 
 # L'admin relance le partage
-POST http://127.0.0.1:4466/api/live
-{"slug": "sudoku", "target_type": "community", "target_id": "comm-alpha"}
+POST http://127.0.0.1:4460/api/live
+{"slug": "sudoku", "target_type": "group", "target_id": "groupe-alpha"}
 HTTP 200
 [Captures]
 live_id: jsonpath "$.id"
@@ -252,13 +252,13 @@ Bob ouvre ensuite le partage dans sa page (`{"goto": "/watch/${live_id}"}`), pui
 # compte : admin
 
 # L'admin arrête le partage
-DELETE http://127.0.0.1:4466/api/live/{{live_id}}
+DELETE http://127.0.0.1:4460/api/live/{{live_id}}
 HTTP 200
 [Asserts]
 jsonpath "$.ok" == true
 ```
 
-`ctb journey vue-en-direct-spectateur@bob --project token-hub` montre ces pas : « L'admin relance le partage (POST /api/live) · compte admin ».
+`ctb journey suivi-en-direct-invite@bob --project boutique` montre ces pas : « L'admin relance le partage (POST /api/live) · compte admin ».
 
 ---
 

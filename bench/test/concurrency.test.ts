@@ -117,8 +117,8 @@ before(async () => {
   execFileSync(path.join(bin, 'createdb'), ['-h', dir, '-p', String(port), '-U', 'bench', 'bench'], { stdio: 'ignore', env });
   pool = new pg.Pool({ host: dir, port, user: 'bench', database: 'bench', max: 2 });
   for (const m of listMigrations()) await pool.query(fs.readFileSync(m.file, 'utf8'));
-  const id = (await pool.query("insert into project (name, dir, registered_at) values ('maket', '/srv/maket', now()) returning id")).rows[0].id;
-  project = { id, name: 'maket' };
+  const id = (await pool.query("insert into project (name, dir, registered_at) values ('atelier', '/srv/atelier', now()) returning id")).rows[0].id;
+  project = { id, name: 'atelier' };
   await pool.query("insert into journey (name, title, definition, project_id) values ('langue', 'Langue', '{}', $1)", [id]);
 });
 
@@ -134,7 +134,7 @@ after(async () => {
 test('la déclaration se pose et se lit sur un parcours existant, avec son auteur consigné', async () => {
   assert.equal((await readConcurrency(pool, project, 'langue')).text, 'parallèle');
   assert.equal((await applyConcurrency(pool, project, 'langue', { exclusive: true }, 'agent-1', 'cli')).text, 'exclusif');
-  assert.deepEqual(await readConcurrency(pool, project, 'langue'), { journey: 'langue', project: 'maket', exclusive: true, group: null, text: 'exclusif' });
+  assert.deepEqual(await readConcurrency(pool, project, 'langue'), { journey: 'langue', project: 'atelier', exclusive: true, group: null, text: 'exclusif' });
   await applyConcurrency(pool, project, 'langue', { group: 'reglages' }, 'agent-1', 'mcp');
   assert.equal((await readConcurrency(pool, project, 'langue')).text, 'groupe reglages');
   const ev = (await pool.query("select actor, detail from loop_event where kind = 'journey-concurrency' order by id desc limit 1")).rows[0];
@@ -146,18 +146,18 @@ test('la déclaration se pose et se lit sur un parcours existant, avec son auteu
 
 test('une session d enregistrement tient la place de son parcours : un rejeu en conflit l attend, une session en conflit est refusée en la nommant', async () => {
   const locks = new JourneyLocks();
-  const releaseSession = await locks.take(X, 'session s1 (vue-en-direct-spectateur@bob, agent-v)');
+  const releaseSession = await locks.take(X, 'session s1 (suivi-en-direct-invite@bob, agent-v)');
   let replayed = false;
-  const replay = locks.take(P, 'rejeu de player-balltrap-partie@bob').then((release) => {
+  const replay = locks.take(P, 'rejeu de joueur-quiz-partie@bob').then((release) => {
     replayed = true;
     release();
   });
-  await assert.rejects(locks.take(P, 'session s2 (player-balltrap-partie@bob, agent-l)', 100), (e: Error) => {
-    assert.match(e.message, /^session s2 \(player-balltrap-partie@bob, agent-l\) : place de concurrence \(parallèle\) non libérée en 1 s, tenue par session s1 \(vue-en-direct-spectateur@bob, agent-v\)\.$/);
+  await assert.rejects(locks.take(P, 'session s2 (joueur-quiz-partie@bob, agent-l)', 100), (e: Error) => {
+    assert.match(e.message, /^session s2 \(joueur-quiz-partie@bob, agent-l\) : place de concurrence \(parallèle\) non libérée en 1 s, tenue par session s1 \(suivi-en-direct-invite@bob, agent-v\)\.$/);
     return true;
   });
   assert.equal(replayed, false);
-  assert.deepEqual(locks.holders(G('cercles')), ['session s1 (vue-en-direct-spectateur@bob, agent-v)']);
+  assert.deepEqual(locks.holders(G('groupes')), ['session s1 (suivi-en-direct-invite@bob, agent-v)']);
   releaseSession();
   await replay;
   assert.equal(replayed, true);

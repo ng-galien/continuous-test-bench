@@ -9,17 +9,17 @@ test('un script du navigateur servi sans carte est noté avec sa raison, puis re
   assert.equal(ownBrowserScript(contract, 'http://127.0.0.1:4600/assets/index-abc.js'), true);
   assert.equal(ownBrowserScript(contract, 'http://127.0.0.1:4600/node_modules/.vite/deps/react.js'), false);
   assert.equal(ownBrowserScript(contract, 'https://cdn.example.org/lib.js'), false);
-  noteBrowserScript('maket', 'http://127.0.0.1:4600/assets/index-abc.js?v=3', unmappedBrowserReason);
-  assert.deepEqual(unmappedBrowserScripts('maket').map((x) => [x.url, x.reason]), [['http://127.0.0.1:4600/assets/index-abc.js', 'sans carte de sources, lignes non rattachables']]);
-  noteBrowserScript('maket', 'http://127.0.0.1:4600/assets/index-abc.js', null);
-  assert.deepEqual(unmappedBrowserScripts('maket'), []);
+  noteBrowserScript('atelier', 'http://127.0.0.1:4600/assets/index-abc.js?v=3', unmappedBrowserReason);
+  assert.deepEqual(unmappedBrowserScripts('atelier').map((x) => [x.url, x.reason]), [['http://127.0.0.1:4600/assets/index-abc.js', 'sans carte de sources, lignes non rattachables']]);
+  noteBrowserScript('atelier', 'http://127.0.0.1:4600/assets/index-abc.js', null);
+  assert.deepEqual(unmappedBrowserScripts('atelier'), []);
 });
 
 test('les fichiers aux lignes non rattachables sont nommés, avec la raison, et sortent des taux', async () => {
   const pool = {
     query: async () => ({ rows: [{ server: { 'server/app.ts': 'texte exécuté différent du fichier, sans carte de sources' }, browser: [{ url: 'http://127.0.0.1:4600/assets/index.js', reason: unmappedBrowserReason, at: 'x' }] }] }),
   } as any;
-  const u = await unattributedOf(pool, { name: 'maket' });
+  const u = await unattributedOf(pool, { name: 'atelier' });
   assert.equal(unattributedReason(u, { file: 'server/app.ts', side: 'server', byStep: 0 }), 'texte exécuté différent du fichier, sans carte de sources');
   assert.equal(unattributedReason(u, { file: 'server/db.ts', side: 'server', byStep: 0 }), null);
   assert.equal(unattributedReason(u, { file: 'client/App.tsx', side: 'browser', byStep: 0 }), '1 script du navigateur sans carte de sources, lignes non rattachables');

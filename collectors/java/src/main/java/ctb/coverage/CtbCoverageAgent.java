@@ -10,7 +10,7 @@ import java.util.jar.JarFile;
  *
  * Activation :
  *   JAVA_TOOL_OPTIONS="-javaagent:/opt/ctb-coverage/ctb-java-coverage-agent.jar"
- *   CTB_COVERAGE_URL="http://sf-lab-ctb:4471/v1/coverage"
+ *   CTB_COVERAGE_URL="http://banc-distant:4471/v1/coverage"
  *   CTB_COVERAGE_INCLUDE="demo.budget.**;!demo.budget.model.*"   (ou CTB_COVERAGE_PACKAGES, wildcards ou regex)
  *   CTB_COVERAGE_EXCLUDE="demo.budget.config.**"                 (optionnel, wildcards ou regex)
  *   CTB_COVERAGE_SERVICE="budget-api"                            (optionnel, repli sur OTEL_SERVICE_NAME)

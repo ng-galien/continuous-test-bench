@@ -9,8 +9,8 @@ test('les attributs de code, de base et d outil d IA passent avant la limite des
     'code.file.path': 'store/browser/player.ts',
     'code.line.number': 149,
     'db.system.name': 'sqlite',
-    'db.collection.name': 'artifact',
-    'gen_ai.tool.name': 'publish_artifact',
+    'db.collection.name': 'document',
+    'gen_ai.tool.name': 'publish_document',
   };
   const out = compactSpanAttributes({ ...noise, ...wanted })!;
   assert.equal(Object.keys(out).length, 40);

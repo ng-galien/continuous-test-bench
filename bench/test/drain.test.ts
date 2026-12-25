@@ -31,6 +31,6 @@ test('une relance annoncée retient les nouveaux rejeux tant que sa commande vit
 
 test('la relance d une application n annonce que pour son projet', async () => {
   const { appDrainFile } = await import('../src/drain.ts');
-  assert.notEqual(appDrainFile('token-hub'), appDrainFile('maket'));
-  assert.match(path.basename(appDrainFile('token-hub')), /^app-drain-token-hub\.json$/);
+  assert.notEqual(appDrainFile('boutique'), appDrainFile('atelier'));
+  assert.match(path.basename(appDrainFile('boutique')), /^app-drain-boutique\.json$/);
 });

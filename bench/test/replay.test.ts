@@ -545,13 +545,13 @@ test('un rejeu surpris par une construction cassée est interrompu sans écart, 
 test('la santé d une construction cassée donne fichier et message ; ctb status dit depuis quand', async () => {
   const { brokenCause } = await import('../src/replay.ts');
   const { brokenLine } = await import('../src/state.ts');
-  const body = "module load failed:\nfile:///srv/token-hub/store/lib/x.ts:12\n  }\n  ^\n\nSyntaxError: Unexpected token '}'\n    at compileSourceTextModule (node:internal)";
-  assert.equal(brokenCause(503, body, '/srv/token-hub', 'token-hub'), "HTTP 503 · token-hub/store/lib/x.ts:12 · SyntaxError: Unexpected token '}'");
-  assert.equal(brokenCause(503, 'build failed', '/srv/token-hub', 'token-hub'), 'HTTP 503 · build failed');
+  const body = "module load failed:\nfile:///srv/boutique/store/lib/x.ts:12\n  }\n  ^\n\nSyntaxError: Unexpected token '}'\n    at compileSourceTextModule (node:internal)";
+  assert.equal(brokenCause(503, body, '/srv/boutique', 'boutique'), "HTTP 503 · boutique/store/lib/x.ts:12 · SyntaxError: Unexpected token '}'");
+  assert.equal(brokenCause(503, 'build failed', '/srv/boutique', 'boutique'), 'HTTP 503 · build failed');
   const since = new Date(2026, 11, 21, 20, 41, 3);
   assert.equal(
-    brokenLine('token-hub', { broken: 'HTTP 503 · token-hub/store/lib/x.ts:12 · SyntaxError: x', since: since.toISOString() }),
-    "cassée       token-hub : construction cassée depuis 20:41:03 (HTTP 503 · token-hub/store/lib/x.ts:12 · SyntaxError: x) ; un rejeu qu'elle surprend est interrompu sans écart ni échec, remis en état et repris dès qu'elle répond",
+    brokenLine('boutique', { broken: 'HTTP 503 · boutique/store/lib/x.ts:12 · SyntaxError: x', since: since.toISOString() }),
+    "cassée       boutique : construction cassée depuis 20:41:03 (HTTP 503 · boutique/store/lib/x.ts:12 · SyntaxError: x) ; un rejeu qu'elle surprend est interrompu sans écart ni échec, remis en état et repris dès qu'elle répond",
   );
 });
 

@@ -28,7 +28,7 @@ test('bilan : comptes, premier pas fautif, cause et causes partagées', () => {
   ];
   const deviations = [added(2, 3, 'token.ignored_scopes: []'), added(2, 2, 'token.scope: "x"'), added(3, 1, 'token.ignored_scopes: []')];
   const failed = [{ run: 4, ordinal: 2, action: { goto: '/x' }, error: 'locator.click: Timeout 4999ms exceeded.' }];
-  const s = buildStatus('token-hub', last, deviations, failed, { head: 'h', working: 'w' });
+  const s = buildStatus('boutique', last, deviations, failed, { head: 'h', working: 'w' });
   assert.deepEqual(s.counts, { active: 6, clean: 1, deviations: 2, failed: 1, error: 1, never: 1 });
   assert.deepEqual(s.never, ['f']);
   const b = s.failing.find((f) => f.journey === 'b')!;
@@ -45,10 +45,10 @@ test('bilan : comptes, premier pas fautif, cause et causes partagées', () => {
   const measured = buildStatus('p', [run('a', 1, 'clean', { measuredState: 'w' }), run('b', 2, 'clean', { measuredState: 'old' }), run('c', 3, 'clean', { measuredState: null })], [], [], { head: 'h', working: 'w' });
   assert.deepEqual(measured.measuredElsewhere, ['b']);
   assert.match(statusText(measured).join('\n'), /Mesure de couverture à une autre version que le code en service : 1 parcours \(b\)/);
-  const cut = statusText({ ...measured, interrupted: [{ run: 10304, journey: 'api-magasin-partage@carole', error: 'banc arrêté pendant le rejeu' }] }).join('\n');
-  assert.match(cut, /Rejeux interrompus, état de l'application peut-être modifié ; reprise : ctb app restart p\n {2}api-magasin-partage@carole · rejeu 10304 · banc arrêté pendant le rejeu/);
+  const cut = statusText({ ...measured, interrupted: [{ run: 10304, journey: 'api-catalogue-partage@carole', error: 'banc arrêté pendant le rejeu' }] }).join('\n');
+  assert.match(cut, /Rejeux interrompus, état de l'application peut-être modifié ; reprise : ctb app restart p\n {2}api-catalogue-partage@carole · rejeu 10304 · banc arrêté pendant le rejeu/);
   const text = statusText(s).join('\n');
-  assert.match(text, /^token-hub · 6 parcours actifs : 1 propre, 2 en écart, 1 en échec, 1 en erreur, 1 jamais rejoué ; 3 non propres sur l'arbre non commité/);
+  assert.match(text, /^boutique · 6 parcours actifs : 1 propre, 2 en écart, 1 en échec, 1 en erreur, 1 jamais rejoué ; 3 non propres sur l'arbre non commité/);
   assert.match(text, /b · rejeu 2 · écart au pas 2 · arbre non commité · demandé par change/);
   assert.match(text, /body ajouté : « token.ignored_scopes: \[\] » : 2 parcours\n    b, c/);
 });
@@ -61,7 +61,7 @@ test('un écart sans mesure en écart vient des défauts d’affichage ; les cau
     { run: 2, ordinal: 2, rule: 'text-size', n: 1 },
     { run: 2, ordinal: 2, rule: 'touch-target', n: 1 },
   ];
-  const s = buildStatus('maket', last, [], [], { head: null, working: null }, display);
+  const s = buildStatus('atelier', last, [], [], { head: null, working: null }, display);
   assert.equal(s.failing[0].cause, "4 défauts d'affichage : text-size, touch-target");
   assert.equal(s.failing[1].step, 2);
   assert.deepEqual(s.shared, [{ cause: 'affichage : text-size', journeys: ['a', 'b'], alike: 1 }]);

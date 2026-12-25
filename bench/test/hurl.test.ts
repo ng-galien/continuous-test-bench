@@ -271,14 +271,14 @@ test('accolades doubles d\'une réponse écrites \\u{7b}, relues comme du texte 
 test('corps texte vide omis dans renderHurl (pas de bloc ```\\n\\n```) et relu proprement', async () => {
   const { requestBlock, rereadText } = await import('../src/hurl.ts');
   const emptyEntry = {
-    alias: 'Import maket vide refusé',
-    request: { method: 'POST', path: '/api/import-maket', headers: { 'content-type': 'application/octet-stream' }, body: '', bodyType: 'text' as const },
+    alias: 'Import atelier vide refusé',
+    request: { method: 'POST', path: '/api/import-atelier', headers: { 'content-type': 'application/octet-stream' }, body: '', bodyType: 'text' as const },
     status: 400,
     asserts: ['jsonpath "$.error" == "Empty upload"'],
   };
   const nonEmptyEntry = {
-    alias: 'Import maket invalide refusé',
-    request: { method: 'POST', path: '/api/import-maket', headers: { 'content-type': 'application/octet-stream' }, body: 'not-a-valid-bundle', bodyType: 'text' as const },
+    alias: 'Import atelier invalide refusé',
+    request: { method: 'POST', path: '/api/import-atelier', headers: { 'content-type': 'application/octet-stream' }, body: 'not-a-valid-bundle', bodyType: 'text' as const },
     status: 400,
     asserts: ['jsonpath "$.error" exists'],
   };
@@ -287,15 +287,15 @@ test('corps texte vide omis dans renderHurl (pas de bloc ```\\n\\n```) et relu p
   assert.equal(
     rendered,
     [
-      '# Import maket vide refusé',
-      `POST ${base}/api/import-maket`,
+      '# Import atelier vide refusé',
+      `POST ${base}/api/import-atelier`,
       'content-type: application/octet-stream',
       'HTTP 400',
       '[Asserts]',
       'jsonpath "$.error" == "Empty upload"',
       '',
-      '# Import maket invalide refusé',
-      `POST ${base}/api/import-maket`,
+      '# Import atelier invalide refusé',
+      `POST ${base}/api/import-atelier`,
       'content-type: application/octet-stream',
       '`not-a-valid-bundle`',
       'HTTP 400',

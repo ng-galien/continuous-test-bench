@@ -96,6 +96,6 @@ test('un fichier mesuré sans détail de blocs par une capture de référence es
 });
 
 test('la réparation d une mesure sans détail suit son côté : relancer l application côté serveur, rejouer côté navigateur', () => {
-  assert.equal(withoutDetailRepair('browser', 'store-communaute@dora', 'token-hub'), 'réparation : ctb replay store-communaute@dora (un rejeu propre mesuré en détail remplace la capture)');
+  assert.equal(withoutDetailRepair('browser', 'panier-groupe@dora', 'boutique'), 'réparation : ctb replay panier-groupe@dora (un rejeu propre mesuré en détail remplace la capture)');
   assert.match(withoutDetailRepair('server', 'j', 'p'), /^réparation : ctb app restart p, puis ctb replay j/);
 });

@@ -20,9 +20,9 @@ const q = (sql: string, params: unknown[] = []) => pool.query(sql, params).then(
 before(async () => {
   db = await startBenchDb('ctb-perf-');
   pool = db.pool;
-  project = await db.seed.project('hub');
+  project = await db.seed.project('boutique');
   other = await db.seed.project('idp');
-  unit = (await db.seed.product('hub', [project, other], { unit: 'hub' })).unit;
+  unit = (await db.seed.product('boutique', [project, other], { unit: 'boutique' })).unit;
 });
 
 after(async () => {
@@ -209,7 +209,7 @@ test('réglages du serveur : mémoire, connexions de la configuration, pg_stat_s
 const coverageOf = (name: string, files: number, seed: number) =>
   Object.fromEntries(Array.from({ length: files }, (_, f) => [`${name}/src/file${(f * 7 + seed) % 1250}.ts`, { hash: 'h1', side: 'server', lines: [1, 2, 3], functions: [{ name: 'fn', start: 1, end: 3 }] }]));
 
-test('couverture par projet à dix fois Token Hub : mêmes pas que la requête d’origine, lus une fois, puis seule la sélection qui change', async () => {
+test('couverture par projet à dix fois Boutique : mêmes pas que la requête d’origine, lus une fois, puis seule la sélection qui change', async () => {
   const journeys = 690;
   const steps = 8;
   const t0 = performance.now();
@@ -220,7 +220,7 @@ test('couverture par projet à dix fois Token Hub : mêmes pas que la requête d
                 select id, name, 'run', 'r1', $1, now() from j returning id, journey_id)
      insert into capture_step (capture_id, ordinal, action, outcome, measures, coverage, trace_id, started_at, duration_ms)
      select c.id, s, '{}', 'done', '{"network": []}',
-            (select jsonb_object_agg('hub/src/file' || ((f * 7 + c.id + s) % 1250) || '.ts',
+            (select jsonb_object_agg('boutique/src/file' || ((f * 7 + c.id + s) % 1250) || '.ts',
                      jsonb_build_object('hash', 'h1', 'side', 'server', 'lines', (select jsonb_agg(l * 3 + f) from generate_series(1, 30) l),
                                         'functions', (select jsonb_agg(jsonb_build_object('name', 'fn' || k, 'start', k * 20, 'end', k * 20 + 15)) from generate_series(0, 4) k)))
                from generate_series(1, 40) f),
@@ -238,7 +238,7 @@ test('couverture par projet à dix fois Token Hub : mêmes pas que la requête d
   );
   const idpJourney = await journey('idp-login', other);
   const idpCapture = await capture(idpJourney, 'idp-login', 'run', true, other);
-  await step(idpCapture, 1, coverageOf('hub', 2, 1), 't-idp');
+  await step(idpCapture, 1, coverageOf('boutique', 2, 1), 't-idp');
   await reference(idpJourney, idpCapture, 'idp-login', other);
   const idpOnly = await journey('idp-only', other);
   const idpOnlyCapture = await capture(idpOnly, 'idp-only', 'run', true, other);
@@ -246,7 +246,7 @@ test('couverture par projet à dix fois Token Hub : mêmes pas que la requête d
   await reference(idpOnly, idpOnlyCapture, 'idp-only', other);
   await pool.query('analyze');
   const populated = performance.now() - t0;
-  const ownPaths = Array.from({ length: 1250 }, (_, i) => `hub/src/file${i}.ts`);
+  const ownPaths = Array.from({ length: 1250 }, (_, i) => `boutique/src/file${i}.ts`);
 
   const t1 = performance.now();
   const legacy = await pool.query<{ name: string; coverage: object }>(

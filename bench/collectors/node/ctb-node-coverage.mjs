@@ -3,7 +3,7 @@
 //
 // Activation :
 //   NODE_OPTIONS="--import /opt/ctb-coverage/ctb-node-coverage.mjs"
-//   CTB_COVERAGE_URL="http://sf-lab-ctb:4471/v1/coverage"
+//   CTB_COVERAGE_URL="http://banc-distant:4471/v1/coverage"
 //   CTB_COVERAGE_SERVICE="budget-client"             (optionnel, repli sur OTEL_SERVICE_NAME)
 //   CTB_COVERAGE_ROOT="/app"                         (optionnel, repli sur process.cwd())
 //   CTB_COVERAGE_INCLUDE="budget/**,web-commun/**"   (optionnel, wildcards *, **, ? ou /regex/, ! pour exclure)

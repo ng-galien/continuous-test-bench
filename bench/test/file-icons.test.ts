@@ -8,8 +8,8 @@ import { fileIconName, folderIconName, themedFileIcon } from '../screen/file-ico
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 test('icône d un fichier : son nom, puis l extension la plus longue, sinon l icône commune', () => {
-  assert.equal(fileIconName('token-hub/src/server.ts'), 'typescript');
-  assert.equal(fileIconName('token-hub/src/server.test.ts'), 'test-ts');
+  assert.equal(fileIconName('boutique/src/server.ts'), 'typescript');
+  assert.equal(fileIconName('boutique/src/server.test.ts'), 'test-ts');
   assert.equal(fileIconName('a/b.mjs'), 'javascript');
   assert.equal(fileIconName('db/0001-initial.sql'), 'database');
   assert.equal(fileIconName('screen/index.html'), 'html');
@@ -19,8 +19,8 @@ test('icône d un fichier : son nom, puis l extension la plus longue, sinon l ic
   assert.equal(fileIconName('tsconfig.json'), 'tsconfig');
   assert.equal(fileIconName('schemas/x.json'), 'json');
   assert.equal(fileIconName('a/sans-type'), 'file');
-  assert.equal(folderIconName('token-hub/src', false), 'folder-src');
-  assert.equal(folderIconName('token-hub/src', true), 'folder-src-open');
+  assert.equal(folderIconName('boutique/src', false), 'folder-src');
+  assert.equal(folderIconName('boutique/src', true), 'folder-src-open');
   assert.equal(folderIconName('a/quelconque', true), 'folder-open');
   assert.match(themedFileIcon('x.ts'), /^<span class="fi " data-icon="typescript"><svg aria-hidden="true"/);
 });

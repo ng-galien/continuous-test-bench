@@ -109,9 +109,9 @@ test('page HTML autonome et résumé en texte portent tous les constats', () => 
 });
 
 test('rapport du lecteur : autonome, chaque défaut avec sa mesure, chaque capture une seule fois', () => {
-  const claim = { theme: 'Mer', where: 'Écran <mer>', seen: 'vu', why: 'raison', expected: 'attendu' };
+  const claim = { theme: 'Stock', where: 'Écran <stock>', seen: 'vu', why: 'raison', expected: 'attendu' };
   const size = { width: 390, height: 844, touch: true };
-  const reading = { value: 2, note: 'relevé', size, scene: 'mer', held: false, shot: 0, box: { x: 10, y: 10, w: 50, h: 20 } };
+  const reading = { value: 2, note: 'relevé', size, scene: 'stock', held: false, shot: 0, box: { x: 10, y: 10, w: 50, h: 20 } };
   const html = readerHtml({
     report: built(),
     images: new Map(),
@@ -127,7 +127,7 @@ test('rapport du lecteur : autonome, chaque défaut avec sa mesure, chaque captu
     },
     story: { site: 'Essai', verdict: ['Bon.'], method: [], strengths: [], visits: [], visitsNote: '', elsewhere: [], proposals: [], unverified: ['Le large'] },
   });
-  assert.doesNotMatch(html, /<link|src="http|Écran <mer>/);
+  assert.doesNotMatch(html, /<link|src="http|Écran <stock>/);
   assert.equal(html.split('QUJD').length, 2);
   assert.match(html, /id="d-p1-1"[^]*Vague fausse[^]*au plus 1 m[^]*id="d-p3-2"[^]*demande une personne/);
   assert.match(html, /Texte lisible[^]*scène perdue/);
@@ -162,12 +162,12 @@ test('référence d’un site aux écrans en défaut : validée par un autre que
 
 test('exécution recomparée : la règle écrite depuis vaut, l’écart réel et l’invariant restent', () => {
   const taken = (aria: string[]) => [{ ordinal: 1, measures: { url: '/', aria, text: [], network: [], console: [], pageHeight: 1, durationMs: 1 }, variables: {} }];
-  const step = { ...stepOf(1, '/', { goto: '/' } as never, []), deviations: [{ measure: 'aria', class: 'strict', kind: 'changed', reference: 'vent 11', observed: 'vent 10' }] };
+  const step = { ...stepOf(1, '/', { goto: '/' } as never, []), deviations: [{ measure: 'aria', class: 'strict', kind: 'changed', reference: 'total 11', observed: 'total 10' }] };
   const played: SiteJourney = { ...journey(), outcome: 'deviations', steps: [step] };
-  const rules = { ...loadRules(contractOf()), volatile: [{ name: 'vent', pattern: 'vent \\d+', measures: ['aria'] }] };
-  const calm = reread(played, taken(['- text: vent 11']), taken(['- text: vent 10']), rules);
+  const rules = { ...loadRules(contractOf()), volatile: [{ name: 'total', pattern: 'total \\d+', measures: ['aria'] }] };
+  const calm = reread(played, taken(['- text: total 11']), taken(['- text: total 10']), rules);
   assert.deepEqual([calm.outcome, calm.reread, calm.steps[0]?.deviations.length], ['clean', true, 0]);
   assert.equal(reread(played, taken(['- text: Belle-Île']), taken(['- text: Groix']), rules).outcome, 'deviations');
   const broken = { ...played, steps: [{ ...step, deviations: [...step.deviations, { measure: 'console', class: 'invariant', kind: 'console', reference: 'aucune erreur', observed: ['panne'] }] }] };
-  assert.equal(reread(broken, taken(['- text: vent 11']), taken(['- text: vent 10']), rules).outcome, 'deviations');
+  assert.equal(reread(broken, taken(['- text: total 11']), taken(['- text: total 10']), rules).outcome, 'deviations');
 });

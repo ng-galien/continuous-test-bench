@@ -2156,7 +2156,7 @@ async function queryCompare() {
   });
   if (positionals.length !== 2) throw new UsageError("Usage : ctb query-compare <avant.sql> <après.sql> [--params '<json>'] [--runs <n>] [--ordered] [--json]");
   const params = values.params ? JSON.parse(values.params) : [];
-  if (!Array.isArray(params)) throw new UsageError('--params attend un tableau JSON : \'[1, "maket"]\'.');
+  if (!Array.isArray(params)) throw new UsageError('--params attend un tableau JSON : \'[1, "atelier"]\'.');
   const runs = values.runs ? Number(values.runs) : 3;
   if (!Number.isInteger(runs) || runs < 1 || runs > 20) throw new UsageError('--runs : de 1 à 20.');
   const [before, after] = positionals.map((f) => fs.readFileSync(f, 'utf8'));

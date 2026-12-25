@@ -108,22 +108,22 @@ test('arrivée du code : attributs du span, sinon de l ancêtre le plus proche, 
 test('l endroit déclaré par le span prime, même hors des fichiers exécutés du pas', async () => {
   const { arrivalOf, declaredPath } = await import('../screen/trace-model.ts');
   const files = [
-    { path: 'token-hub/store/lib/mcp/protocol.ts', side: 'server', lines: [5] },
-    { path: 'token-hub/store/lib/routes/agent-access.ts', side: 'server', lines: [67] },
+    { path: 'boutique/store/lib/mcp/protocol.ts', side: 'server', lines: [5] },
+    { path: 'boutique/store/lib/routes/access.ts', side: 'server', lines: [67] },
   ];
-  assert.equal(declaredPath(files, 'store/lib/mcp/tools-artifacts.ts', 'token-hub'), 'token-hub/store/lib/mcp/tools-artifacts.ts');
-  assert.equal(declaredPath(files, 'autre/x.ts', 'token-hub'), 'token-hub/autre/x.ts');
-  const tool = node({ spanId: 'c', name: 'tools/call publish_artifact', attributes: { 'code.file.path': 'store/lib/mcp/tools-artifacts.ts', 'code.line.number': 309, 'code.function.name': 'publishArtifactTool' } });
-  const route = node({ spanId: 'r', name: 'POST /mcp', attributes: { 'code.file.path': 'store/lib/routes/agent-access.ts', 'code.line.number': 67, 'code.function.name': 'handleMcpEndpoint' }, children: [tool] });
-  const made = (p: string) => ({ path: declaredPath(files, p, 'token-hub'), side: 'server', lines: [] as number[] });
+  assert.equal(declaredPath(files, 'store/lib/mcp/tools-documents.ts', 'boutique'), 'boutique/store/lib/mcp/tools-documents.ts');
+  assert.equal(declaredPath(files, 'autre/x.ts', 'boutique'), 'boutique/autre/x.ts');
+  const tool = node({ spanId: 'c', name: 'tools/call publish_document', attributes: { 'code.file.path': 'store/lib/mcp/tools-documents.ts', 'code.line.number': 309, 'code.function.name': 'publishDocumentTool' } });
+  const route = node({ spanId: 'r', name: 'POST /mcp', attributes: { 'code.file.path': 'store/lib/routes/access.ts', 'code.line.number': 67, 'code.function.name': 'handleMcpEndpoint' }, children: [tool] });
+  const made = (p: string) => ({ path: declaredPath(files, p, 'boutique'), side: 'server', lines: [] as number[] });
   const a = arrivalOf({ tree: [route], after: [], files }, 't/c', made);
-  assert.deepEqual(a, { file: { path: 'token-hub/store/lib/mcp/tools-artifacts.ts', side: 'server', lines: [] }, line: 309, fn: 'publishArtifactTool', source: 'span', executed: false });
+  assert.deepEqual(a, { file: { path: 'boutique/store/lib/mcp/tools-documents.ts', side: 'server', lines: [] }, line: 309, fn: 'publishDocumentTool', source: 'span', executed: false });
   assert.equal(arrivalOf({ tree: [route], after: [], files }, 't/r', made)?.executed, true);
 });
 
 test('un fichier déclaré par le span s ouvre à la version relevée au rejeu et le bandeau le dit', () => {
-  const span = node({ spanId: 'p', name: 'tools/call publish_artifact', attributes: { 'code.file.path': 'store/lib/mcp/tools-artifacts.ts', 'code.line.number': 309 } });
-  const declared = [{ path: 'token-hub/store/lib/mcp/tools-artifacts.ts', version: 'c12165ad3a40a36f', side: 'server' as const, lines: [], ranges: '' }];
+  const span = node({ spanId: 'p', name: 'tools/call publish_document', attributes: { 'code.file.path': 'store/lib/mcp/tools-documents.ts', 'code.line.number': 309 } });
+  const declared = [{ path: 'boutique/store/lib/mcp/tools-documents.ts', version: 'c12165ad3a40a36f', side: 'server' as const, lines: [], ranges: '' }];
   const s = step(5, { tree: [span], declared });
   // Même recherche que l'écran : la version relevée, retrouvée par la fin du chemin.
   const declaredFile = (p: string) => {

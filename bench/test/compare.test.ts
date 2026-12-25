@@ -184,7 +184,7 @@ test("écran attendu d'un pas : adresse, arbre et texte conformes, règles volat
 });
 
 test('une requête partie avec la page et la même requête répondue se valent, dans les deux sens ; un échec reste un écart', () => {
-  const beacon = { method: 'POST', path: '/api/games/balltrap/events', type: 'fetch', durationMs: 5 };
+  const beacon = { method: 'POST', path: '/api/games/quiz/events', type: 'fetch', durationMs: 5 };
   const answered = measures({ network: [...measures().network, { ...beacon, status: 202 }] });
   const departed = measures({ network: [...measures().network, { ...beacon, status: 0, departed: true as const }] });
   const failed = measures({ network: [...measures().network, { ...beacon, status: 0, failure: 'net::ERR_ABORTED' }] });

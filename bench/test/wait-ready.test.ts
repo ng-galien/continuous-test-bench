@@ -6,11 +6,11 @@ test('ctb status --wait-ready attend une application en redémarrage même si sa
   const since = new Date(2026, 11, 21, 18, 5, 43).toISOString();
   assert.deepEqual(
     appsNotReady([
-      { project: 'maket', phase: 'au repos', app: { reachable: true } },
-      { project: 'token-hub', phase: appRestartPhase, since, app: { reachable: true } },
-      { project: 'hall', phase: 'au repos', app: { reachable: false } },
+      { project: 'atelier', phase: 'au repos', app: { reachable: true } },
+      { project: 'boutique', phase: appRestartPhase, since, app: { reachable: true } },
+      { project: 'guichet', phase: 'au repos', app: { reachable: false } },
     ]),
-    ["token-hub : redémarrage de l'application en cours depuis 18:05:43", 'hall : application injoignable pour le banc'],
+    ["boutique : redémarrage de l'application en cours depuis 18:05:43", 'guichet : application injoignable pour le banc'],
   );
   assert.deepEqual(appsNotReady([]), []);
 });
@@ -18,9 +18,9 @@ test('ctb status --wait-ready attend une application en redémarrage même si sa
 test('une santé qui répond en erreur est une construction cassée : publiée avec son texte, nommée par --wait-ready, réparée dès qu elle répond', async () => {
   const http = await import('node:http');
   const { brokenText, appDownError, monitorApp, waitRepaired } = await import('../src/replay.ts');
-  assert.equal(brokenText(500, 'Token Hub hot reload error\n\nbrowser build failed:\n  x.ts:3 Unexpected token\n'), 'HTTP 500 · Token Hub hot reload error · browser build failed: · x.ts:3 Unexpected token');
+  assert.equal(brokenText(500, 'Boutique hot reload error\n\nbrowser build failed:\n  x.ts:3 Unexpected token\n'), 'HTTP 500 · Boutique hot reload error · browser build failed: · x.ts:3 Unexpected token');
   assert.equal(brokenText(503, ''), 'HTTP 503');
-  assert.deepEqual(appsNotReady([{ project: 'token-hub', app: { reachable: false, broken: 'HTTP 503 · browser build failed' } }]), ['token-hub : application en construction cassée : HTTP 503 · browser build failed']);
+  assert.deepEqual(appsNotReady([{ project: 'boutique', app: { reachable: false, broken: 'HTTP 503 · browser build failed' } }]), ['boutique : application en construction cassée : HTTP 503 · browser build failed']);
 
   let failure: string | null = 'browser build failed: x.ts:3';
   const server = http.createServer((_req, res) => {

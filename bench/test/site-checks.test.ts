@@ -18,9 +18,9 @@ body{margin:0;background:#fff;color:#111;font:16px sans-serif}
 #coupe{position:absolute;top:160px;width:120px;height:18px;overflow:hidden}
 #liste{position:absolute;top:260px;height:200px;overflow:auto;width:200px}#liste p{margin:0;height:50px}
 </style></head><body><p id="pale">Alerte</p><p id="net">Lisible</p><div id="cadre"><span>1,65 m</span></div>
-<div id="coupe">Basse mer à vingt-trois heures quarante-cinq, coefficient</div>
+<div id="coupe">Dernière séance à vingt-trois heures quarante-cinq, complet</div>
 <div id="liste"><p>un</p><p>deux</p><p>trois</p><p>quatre</p><p>cinq</p></div><p id="etat">attente</p>
-<script>fetch('/api').then(r=>r.json()).then(d=>{document.getElementById('etat').textContent='houle '+d.houle}).catch(()=>{document.getElementById('etat').textContent='panne'})</script></body></html>`;
+<script>fetch('/api').then(r=>r.json()).then(d=>{document.getElementById('etat').textContent='stock '+d.stock}).catch(()=>{document.getElementById('etat').textContent='panne'})</script></body></html>`;
 
 const claim = { priority: 1 as const, theme: 'Essai', title: 'titre', where: 'écran', seen: 'vu', why: 'raison', expected: 'attendu' };
 const check = (id: string, limit: Check['limit'], unit = 'px'): Check => ({ ...claim, id, limit, unit });
@@ -64,7 +64,7 @@ before(async () => {
   server = http.createServer((req, res) => {
     const json = req.url === '/api';
     res.setHeader('content-type', json ? 'application/json' : 'text/html; charset=utf-8');
-    res.end(json ? '{"houle":2}' : req.url === '/' ? page : '');
+    res.end(json ? '{"stock":2}' : req.url === '/' ? page : '');
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const address = server.address();

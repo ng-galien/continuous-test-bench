@@ -289,8 +289,8 @@ test('runByAccount sérialise les parcours partageant un même compte tout en ga
 });
 
 test('validateVariables et openSession refusent un préfixe invalide dès l ouverture', async () => {
-  assert.equal(validateVariables({ cercle: { kind: 'unique', prefix: 'cercle-test' } }), true);
-  assert.equal(validateVariables({ cercle: { kind: 'unique', prefix: 'Cercle' } }), false);
+  assert.equal(validateVariables({ groupe: { kind: 'unique', prefix: 'groupe-test' } }), true);
+  assert.equal(validateVariables({ groupe: { kind: 'unique', prefix: 'Groupe' } }), false);
   const project = {
     id: 1,
     name: 'demo',
@@ -298,7 +298,7 @@ test('validateVariables et openSession refusent un préfixe invalide dès l ouve
     shared: { projects: new Map() },
   } as unknown as Project;
   await assert.rejects(
-    openSession(project, { journey: 'demo-parcours', agent: 'tester', title: 'Test', variables: { cercle: { kind: 'unique', prefix: 'Cercle' } } }),
+    openSession(project, { journey: 'demo-parcours', agent: 'tester', title: 'Test', variables: { groupe: { kind: 'unique', prefix: 'Groupe' } } }),
     /Variables invalides/,
   );
 });

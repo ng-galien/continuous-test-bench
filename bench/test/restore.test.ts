@@ -45,11 +45,11 @@ test('la pose vérifie le nombre de pas et garde le reste de la définition', as
       return { rows: [] };
     },
   } as unknown as pg.Pool;
-  const set = await setRestore(pool, { id: 1, name: 'maket' }, 'x', 2, 'agent');
+  const set = await setRestore(pool, { id: 1, name: 'atelier' }, 'x', 2, 'agent');
   assert.equal(set.text, 'remise en état : pas 3 à 4, toujours joués');
   assert.equal(saved.restore, 2);
   assert.equal(saved.actions.length, 4);
-  await assert.rejects(setRestore(pool, { id: 1, name: 'maket' }, 'x', 4, 'agent'), /au moins un pas doit la précéder/);
+  await assert.rejects(setRestore(pool, { id: 1, name: 'atelier' }, 'x', 4, 'agent'), /au moins un pas doit la précéder/);
 });
 
 test('la projection Playwright joue la remise en état après un échec, puis rend cet échec', async (t) => {

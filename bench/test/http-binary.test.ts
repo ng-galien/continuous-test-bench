@@ -35,7 +35,7 @@ const server = http.createServer((req, res) => {
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
     if (req.url!.startsWith('/api/export-pdf')) res.writeHead(200, { 'content-type': 'application/pdf' }).end(pdf());
-    else if (req.url!.startsWith('/api/export-maket')) res.writeHead(200, { 'content-type': 'application/zip' }).end(zip);
+    else if (req.url!.startsWith('/api/export-atelier')) res.writeHead(200, { 'content-type': 'application/zip' }).end(zip);
     else if (req.url!.startsWith('/api/nul-text')) res.writeHead(200, { 'content-type': 'text/plain' }).end(Buffer.from('a\0b'));
     else if (req.url!.startsWith('/api/nul-json')) res.writeHead(200, { 'content-type': 'application/json' }).end('{"a":"x\\u0000y","b":1}');
     else if (req.url!.startsWith('/api/echo')) {
@@ -55,7 +55,7 @@ GET ${base}/api/export-pdf?name=doc
 HTTP 200
 ${text}
 # Exporter l archive
-GET ${base}/api/export-maket?name=doc
+GET ${base}/api/export-atelier?name=doc
 HTTP 200
 
 # Lire un texte à octet nul
@@ -73,7 +73,7 @@ before(async () => {
   pool = new pg.Pool({ host: dir, port, user: 'bench', database: 'bench', max: 4 });
   for (const m of listMigrations()) await pool.query(fs.readFileSync(m.file, 'utf8'));
   await pool.query("insert into ruleset (hash, kind, content) values ('r1', 'rules', '{}')");
-  const project = (await pool.query("insert into project (name, dir, registered_at) values ('maket', '/srv/maket', now()) returning id")).rows[0].id;
+  const project = (await pool.query("insert into project (name, dir, registered_at) values ('atelier', '/srv/atelier', now()) returning id")).rows[0].id;
   captureId = (await pool.query("insert into capture (journey_name, origin, rules_hash, project_id) values ('export', 'session', 'r1', $1) returning id", [project])).rows[0].id;
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;

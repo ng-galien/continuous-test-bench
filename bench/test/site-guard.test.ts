@@ -103,7 +103,7 @@ test('dans la page : écriture, formulaire et page fermée par robots.txt n’at
 const rules: Rules = {
   version: 1,
   volatile: [
-    { name: 'navires', pattern: 'button "Navire', measures: ['aria'], whole: true },
+    { name: 'repères', pattern: 'button "Repère', measures: ['aria'], whole: true },
     { name: 'tuiles', pattern: '^/tuiles/', measures: ['network'], whole: true },
   ],
   budgets: { requests: { ratio: 0, absolute: 0 }, latencyMs: { ratio: 9, absolute: 9000 }, pageHeight: { ratio: 1, absolute: 100 } },
@@ -112,12 +112,12 @@ const measures = (over: Partial<Measures>): Measures => ({ url: '/', aria: [], t
 const request = (path: string, status = 200) => ({ method: 'GET', path, status, type: 'image', durationMs: 1 });
 
 test('une règle whole écarte la ligne et ses descendants, la requête, et le dit', () => {
-  assert.deepEqual(withoutLiving(['- main:', '  - button "Navire A":', '    - img', '  - text: fin'], 'aria', rules).kept, ['- main:', '  - text: fin']);
-  const reference = measures({ aria: ['- main:', '  - button "Navire A"'], network: [request('/tuiles/1')] });
+  assert.deepEqual(withoutLiving(['- main:', '  - button "Repère A":', '    - img', '  - text: fin'], 'aria', rules).kept, ['- main:', '  - text: fin']);
+  const reference = measures({ aria: ['- main:', '  - button "Repère A"'], network: [request('/tuiles/1')] });
   const observed = measures({ aria: ['- main:'], network: [request('/tuiles/2', 404), request('/tuiles/3')] });
   const compared = compareStep(reference, observed, rules, {}, {});
   assert.deepEqual(compared.deviations, []);
-  assert.deepEqual(compared.volatileIgnored.map((v) => v.rules[0]), ['navires']);
+  assert.deepEqual(compared.volatileIgnored.map((v) => v.rules[0]), ['repères']);
 });
 
 test('une requête en échec hors d’une règle reste une faute', () => {
