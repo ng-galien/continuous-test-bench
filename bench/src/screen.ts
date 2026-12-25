@@ -27,7 +27,8 @@ import { coverageTree, fileCoverage, type CoverageMapView } from './source-cover
 import { BenchSourceProvider, type SourceFile, type SourceProvider } from './source-provider.ts';
 import { cachedCodeStates, standingOf } from './project-status.ts';
 import { readRunTrace } from './run-trace.ts';
-import { shownTrace, type TraceView } from './trace-view.ts';
+import type { TraceView } from '../shapes/trace.ts';
+import { shownTrace } from './trace-view.ts';
 
 /** Projet inscrit tel que l'écran le lit : son contrat, ses règles, ses sources. */
 type ScreenProject = { id: number; name: string; dir: string; contract: Contract; rules: Rules; sources: BenchSourceProvider };

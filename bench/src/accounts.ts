@@ -138,15 +138,6 @@ export function accountOf(b: Pick<Project, 'contract'>, name: string): Account {
   return accounts[name];
 }
 
-/** Nom du couple parcours et compte : notes-suppression@lecteur ; le parcours seul sans compte. */
-export const coupleName = (journey: string, account?: string | null) => (account ? `${journey}@${account}` : journey);
-
-/** Parcours et compte d'un nom de couple. */
-export function splitCouple(name: string): { journey: string; account: string | null } {
-  const at = name.indexOf('@');
-  return at < 0 ? { journey: name, account: null } : { journey: name.slice(0, at), account: name.slice(at + 1) };
-}
-
 /** Erreur de connexion d'un compte : panne du fournisseur ou refus ; l'exécution se termine en erreur, sans écart. */
 export class AccountError extends BenchError {
   name = 'AccountError';

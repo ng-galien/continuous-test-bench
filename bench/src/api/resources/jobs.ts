@@ -1,4 +1,4 @@
-import { coupleName } from '../../accounts.ts';
+import { coupleName } from '../../couple.ts';
 import { enqueueJob, jobKinds, jobSelect, jobStates, readJob, type JobKind, type JobRow, type JobState } from '../../jobs.ts';
 import { iso, isoOf, type ApiDb } from '../db.ts';
 import { ApiError, conflict, invalidParameter, notFound } from '../errors.ts';

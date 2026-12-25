@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assembleRunTrace, lineRanges, runTraceText, shownAttributes, type TraceNode } from '../src/run-trace.ts';
+import { assembleRunTrace, lineRanges, runTraceText, shownAttributes } from '../src/run-trace.ts';
+import type { TraceNode } from '../shapes/trace.ts';
 import type { StoredSpan } from '../src/trace-read.ts';
 
 const T = 'a'.repeat(32);

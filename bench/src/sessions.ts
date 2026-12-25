@@ -22,7 +22,8 @@ import { checkSessionOpen } from './limits.ts';
 import { drawsOnGpu, pageScriptsOf, loadDisplay, runTimeoutMs, sessionRestartWaitMs } from './config.ts';
 import { concurrencyOf, locksOf, parallel, placeIn, placeText, type Place } from './concurrency.ts';
 import { httpStepView, plumbing, plumbingShare, responseOf, serverFunctions } from './thread.ts';
-import { accountOf, accountSession, accountVariableNames, accountVariables, coupleName, splitCouple, withAccount, type AccountSession } from './accounts.ts';
+import { accountOf, accountSession, accountVariableNames, accountVariables, withAccount, type AccountSession } from './accounts.ts';
+import { coupleName, splitCouple } from './couple.ts';
 import { accountOfText } from './hurl.ts';
 import { nameState } from './states.ts';
 

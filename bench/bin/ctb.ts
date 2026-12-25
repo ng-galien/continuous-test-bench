@@ -30,9 +30,9 @@ import {
   type Contract,
   runTimeoutMs,
 } from '../src/config.ts';
-import { splitCouple } from '../src/accounts.ts';
+import { splitCouple } from '../src/couple.ts';
 import { resolveJourneyName, type JourneyDefinition } from '../src/common.ts';
-import { runByAccount } from '../src/selection.ts';
+import { runByAccount } from '../src/account-batch.ts';
 import { accountLine } from '../src/account-view.ts';
 import { doctor, type Check } from '../src/doctor.ts';
 import { lastPresence, notePresence, presenceDue } from '../src/site/presence.ts';

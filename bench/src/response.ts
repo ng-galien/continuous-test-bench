@@ -1,5 +1,5 @@
 import { groupDeviations } from './compare.ts';
-import { splitCouple } from './accounts.ts';
+import { splitCouple } from './couple.ts';
 import type { Rules } from './config.ts';
 import { one } from './db.ts';
 import { BenchError, type ChangedFile } from './common.ts';

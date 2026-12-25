@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { coupleName } from './accounts.ts';
+import { coupleName } from './couple.ts';
 import { baseline } from './baseline.ts';
 import { BenchError, insertEvent } from './common.ts';
 import { jobConcurrency, jobPollMs } from './config.ts';

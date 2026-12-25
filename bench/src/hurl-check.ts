@@ -1,6 +1,7 @@
 import type { Project } from './project.ts';
 import { journeyByName, type JourneyDefinition } from './common.ts';
-import { accountOf, accountVariableNames, coupleName, splitCouple } from './accounts.ts';
+import { accountOf, accountVariableNames } from './accounts.ts';
+import { coupleName, splitCouple } from './couple.ts';
 import { accountOfText, hurlFaults, literalBraces, parseHurl, stripExportedLogin } from './hurl.ts';
 import { loadSecrets } from './http.ts';
 import { requestVariables, sameJourney } from './sessions.ts';

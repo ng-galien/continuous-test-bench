@@ -8,7 +8,7 @@ import pg from 'pg';
 import { pgBin } from '../src/cluster.ts';
 import { applyConcurrency, checkConcurrency, conflicts, JourneyLocks, readConcurrency, type Concurrency, type Place } from '../src/concurrency.ts';
 import { listMigrations } from '../src/db.ts';
-import { runByAccount } from '../src/selection.ts';
+import { runByAccount } from '../src/account-batch.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const P: Concurrency = { exclusive: false, group: null };

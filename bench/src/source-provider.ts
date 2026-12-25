@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import type pg from 'pg';
+import type { FileKind } from '../shapes/trace.ts';
 import { fileOf, relOf, type Contract } from './config.ts';
 import { all, one } from './db.ts';
 import { hashOf, sourceDirOf } from './sources.ts';
@@ -60,9 +61,6 @@ export function languageOf(path: string): string {
   const dot = path.lastIndexOf('.');
   return (dot >= 0 && languages[path.slice(dot).toLowerCase()]) || 'plaintext';
 }
-
-/** Type de fichier montré à l'écran : son icône dans l'arbre des sources. */
-export type FileKind = 'ts' | 'js' | 'sql' | 'html' | 'css' | 'json' | 'md' | 'test' | 'config' | 'other';
 
 const kindOfLanguage: Record<string, FileKind> = { typescript: 'ts', javascript: 'js', sql: 'sql', html: 'html', css: 'css', json: 'json', markdown: 'md' };
 const configFile = /(^|\/)(package\.json|tsconfig[^/]*\.json|jsconfig\.json|\.[^/]*rc(\.[a-z]+)?|[^/]+\.config\.[a-z]+|dockerfile|makefile|[^/]+\.(ya?ml|toml|ini|env))$/i;

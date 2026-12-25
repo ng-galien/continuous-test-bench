@@ -1,13 +1,6 @@
-import { shownAttributes, type RunTrace, type TraceFile, type TraceNode, type TraceStep } from './run-trace.ts';
-import { fileKindOf, languageOf, type FileKind } from './source-provider.ts';
-
-/** Trace d'un rejeu servie à l'écran : fichiers typés, en-têtes sans secret. */
-export type ShownFile = TraceFile & { kind: FileKind; language: string };
-export type ShownStep = Omit<TraceStep, 'files'> & { files: ShownFile[] };
-export type ShownTrace = Omit<RunTrace, 'steps'> & { steps: ShownStep[] };
-
-export type TraceRun = { id: number; journey: string; project: string | null; outcome: string | null; startedAt: string; finishedAt: string | null; trigger: string | null; change: number | null };
-export type TraceView = { trace: ShownTrace; run: TraceRun; history: { id: number; at: string; outcome: string | null }[] };
+import type { RunTrace, ShownTrace, TraceNode } from '../shapes/trace.ts';
+import { shownAttributes } from './run-trace.ts';
+import { fileKindOf, languageOf } from './source-provider.ts';
 
 function shownNode(node: TraceNode): TraceNode {
   const headers = node.http?.response.headers;

@@ -34,7 +34,7 @@ import * as review from './review.ts';
 import { agentReplay } from './selection.ts';
 import { actAll, act, actHurl, actionVocabulary, closeSession, observe, openSession, session, sessionTargets, undo } from './sessions.ts';
 import { state } from './state.ts';
-import { coupleName } from './accounts.ts';
+import { coupleName } from './couple.ts';
 import { markRow, parseDuration } from './missions.ts';
 import {
   brief, callerOf, checkDeclaredName, declared, end, missionIdOf, missionOf, missionToolShapes, missionToolTexts, ownSession, projectFor, startKeeper, type Caller,

@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import type { RunTrace, TraceError, TraceHttp, TraceNode, TraceFile, TraceStep } from '../shapes/trace.ts';
 import type { HttpExchange, NetworkEntry } from './compare.ts';
 import type { StepCoverage } from './coverage.ts';
 import { describeAction } from './driver.ts';
@@ -13,70 +14,8 @@ import { readStepTraces, type StoredSpan } from './trace-read.ts';
 /** Plafond des spans lus par pas : au-delà, la sortie dit combien sont omis. */
 export const traceSpansPerStepMax = 5000;
 
-export type TraceError = { message: string; type?: string };
-
-export type TraceHttp = {
-  request: { method: string; path: string };
-  response: { status: number; headers?: Record<string, string>; body?: unknown; failure?: string; durationMs?: number };
-};
-
-export type TraceNode = {
-  traceId: string;
-  spanId: string;
-  service: string;
-  source: StoredSpan['source'];
-  name: string;
-  kind: number | null;
-  /** Début par rapport au début du pas. */
-  offsetMs: number;
-  durationMs: number;
-  status: 'ok' | 'error' | 'unset';
-  error?: TraceError;
-  /** Exceptions enregistrées par le span, même sans statut d'erreur. */
-  exceptions: TraceError[];
-  attributes: Record<string, unknown>;
-  http?: TraceHttp;
-  /** Tête de la branche « après la réponse » : délai entre la fin du pas et le début du span. */
-  afterMs?: number;
-  /** Tête de branche rattachée à la trace du pas par un lien, et non par sa filiation. */
-  linked?: true;
-  children: TraceNode[];
-};
-
 /** Clé des versions des fichiers déclarés par les spans, dans les mesures d'un pas : chemin enregistré → empreinte. */
 export const declaredKey = 'declaredFiles';
-
-export type TraceFile = { path: string; version: string; side: 'server' | 'browser'; lines: number[]; ranges: string };
-
-export type TraceStep = {
-  step: number;
-  action: string;
-  outcome: 'done' | 'failed';
-  error?: string;
-  durationMs: number;
-  traceId: string | null;
-  services: string[];
-  spans: number;
-  /** Spans de la trace au-delà du plafond, non montrés. */
-  omittedSpans?: number;
-  tree: TraceNode[];
-  after: TraceNode[];
-  /** Requêtes du pas sans span correspondant. */
-  network: NetworkEntry[];
-  files: TraceFile[];
-  /** Fichiers nommés par les spans du pas (`code.file.path`) hors des fichiers exécutés, à leur version du rejeu. */
-  declared?: TraceFile[];
-};
-
-export type RunTrace = {
-  run: number;
-  journey: string;
-  project: string | null;
-  spans: number;
-  services: string[];
-  errors: number;
-  steps: TraceStep[];
-};
 
 export type TraceStepInput = {
   ordinal: number;

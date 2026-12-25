@@ -2,8 +2,7 @@
  chronologie de chaque pas, et panneau posé par-dessus à droite au choix d'une ligne : requête SQL, échange HTTP,
  attributs, code exécuté par le pas dans l'arbre des sources et l'éditeur. L'élément est créé une fois. */
 
-import type { TraceNode } from '../src/run-trace.ts';
-import type { ShownFile, ShownStep, TraceView } from '../src/trace-view.ts';
+import type { ShownFile, ShownStep, TraceNode, TraceView } from '../shapes/trace.ts';
 import { applyTheme, cssVar, editorOptions, executedDecorations, flashLine, fontsReady, loadMonaco, modelFor, quietLanguages, repaintWhenTokenized, setDecorations, setLenses, type CodeEditor, type Monaco } from './code-editor.ts';
 import { buildModel, parentRow, visibleRows, type Model, type Row, type TreeFile, type TreeSettings } from './source-tree.ts';
 import { arrivalOf, arrivalOrigin, barOf, declaredPath, defaultClosed, languageOfPath, formatSql, httpStatusOf, msText, NATURE_LABEL, natureOf, nodeFailed, statementOf, stepKey, stepRange, traceRows, type Nature, type Arrival, type TraceRow } from './trace-model.ts';

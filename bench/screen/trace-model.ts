@@ -1,8 +1,7 @@
 /* Modèle de la vue Trace : nature de chaque span, lignes visibles de l'arbre du rejeu (pas → requête → service → SQL,
  branche après la réponse), place sur la chronologie du pas, texte SQL mis en forme. Fonctions pures, sans page. */
 
-import type { TraceNode } from '../src/run-trace.ts';
-import type { ShownStep, ShownTrace } from '../src/trace-view.ts';
+import type { ShownStep, ShownTrace, TraceNode } from '../shapes/trace.ts';
 
 export type Nature = 'bench' | 'browser' | 'server' | 'sql';
 export const NATURE_LABEL: Record<Nature, string> = { bench: 'banc', browser: 'navigateur', server: 'serveur', sql: 'SQL' };

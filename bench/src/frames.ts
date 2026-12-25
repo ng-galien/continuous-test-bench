@@ -1,4 +1,4 @@
-import type { Frame, Locator, Page } from 'playwright';
+import type { Frame, Locator, Page } from './browser.ts';
 
 /**
  * Cadres d'une page : arbre d'accessibilité avec le contenu des iframes imbriqué à leur place, et cible d'une action

@@ -5,7 +5,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { accountSession, accountVariables, coupleName, operatorHurl, parseAccounts, splitCouple, stillValid, withAccount, type AccountSession } from '../src/accounts.ts';
+import { accountSession, accountVariables, operatorHurl, parseAccounts, stillValid, withAccount, type AccountSession } from '../src/accounts.ts';
+import { coupleName, splitCouple } from '../src/couple.ts';
 import { accountOfText, parseHurl, renderHurl } from '../src/hurl.ts';
 import type { Project } from '../src/project.ts';
 

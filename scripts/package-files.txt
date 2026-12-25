@@ -95,6 +95,7 @@ dist/screen/view-synthese.css
 dist/screen/view-synthese.ts
 dist/screen/view-trace.css
 dist/screen/view-trace.ts
+dist/shapes/trace.js
 dist/sql/migrations/0001-initial.sql
 dist/sql/migrations/0010-baseline.sql
 dist/sql/migrations/0020-api.sql
@@ -115,6 +116,7 @@ dist/sql/migrations/0095-capture-step-started.sql
 dist/sql/migrations/0096-span-detail.sql
 dist/sql/migrations/0097-judgment.sql
 dist/sql/migrations/0098-judgment-screen.sql
+dist/src/account-batch.js
 dist/src/account-view.js
 dist/src/accounts.js
 dist/src/api/auth.js
@@ -158,6 +160,7 @@ dist/src/compared-values.js
 dist/src/concurrency-file.js
 dist/src/concurrency.js
 dist/src/config.js
+dist/src/couple.js
 dist/src/coverage-holder.js
 dist/src/coverage-lines.js
 dist/src/coverage.js

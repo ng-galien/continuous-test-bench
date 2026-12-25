@@ -7,6 +7,7 @@ components = [
   "application",
   "server",
   "page",
+  "shape",
   "engine",
   "assembly",
   "mcp",
@@ -23,6 +24,8 @@ imports = "(kind = 'imports_symbol' OR kind = 'imports_module')"
 bench_source = "source ~ '**/dir:bench/**'"
 bench_target = "target ~ '**/dir:bench/**'"
 application_target = "target ~ '**/dir:sample-app/**'"
+shape_source = "source ~ '**/dir:bench/dir:shapes/**'"
+shape_target = "target ~ '**/dir:bench/dir:shapes/**'"
 page_source = "source ~ '**/dir:bench/dir:screen/**'"
 server_source = "source ~ '**/dir:bench/dir:src/**'"
 server_target = "target ~ '**/dir:bench/dir:src/**'"
@@ -60,6 +63,12 @@ id        = "page-dependency-avoids-server"
 expr      = "$page_source AND $imports => NOT $server_target"
 message   = "La page de l'écran n'importe aucun module du serveur."
 rationale = "La page tourne dans le navigateur de l'humain et ne parle au banc que par l'API de l'écran."
+
+[[refs.where]]
+id        = "shape-dependency-stays-in-shapes"
+expr      = "$shape_source AND $imports => $shape_target"
+message   = "Un type commun au serveur et à la page importe un module hors de bench/shapes."
+rationale = "bench/shapes porte la forme des données que l'API de l'écran sert ; la page et le serveur l'importent, elle ne dépend d'aucun des deux."
 
 [[refs.where]]
 id        = "server-dependency-avoids-mcp"

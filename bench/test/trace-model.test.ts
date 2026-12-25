@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { TraceNode } from '../src/run-trace.ts';
-import { shownTrace, type ShownStep, type ShownTrace } from '../src/trace-view.ts';
+import type { ShownStep, ShownTrace, TraceNode } from '../shapes/trace.ts';
+import { shownTrace } from '../src/trace-view.ts';
 import { arrivalOf, arrivalOrigin, barOf, defaultClosed, formatSql, msText, natureOf, nodeFailed, statementOf, stepRange, traceRows } from '../screen/trace-model.ts';
 
 function node(p: Partial<TraceNode> & Pick<TraceNode, 'spanId' | 'name'>): TraceNode {
