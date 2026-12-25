@@ -213,7 +213,7 @@ Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s
 - Une image composée dans la page (`blob:`) porte son origine dans son chemin (`https://site.example/<uuid>`) : le motif `network` la prévoit.
 - Écrivez la règle avant de rejouer. Après coup, `ctb site report <projet>` recompare les mesures gardées, sans appeler le site.
 - Un autre que le proposant valide la référence : `ctb proposal <id> --full`, puis `ctb validate <id> --by "<nom>" --reason "<raison>"`.
-- Le banc ne clique pas par coordonnées, ne rejoue pas de réponses enregistrées et ne fixe pas la date de la page ; `browser.clock: "stepped"` tient seulement le rythme du temps.
+- Le banc ne clique pas par coordonnées, ne rejoue pas de réponses enregistrées et ne fixe pas la date de la page ; `browser.clock: "stepped"` tient seulement le rythme du temps. Un script de `browser.initScripts` peut doubler `fetch`, `EventSource` ou `Date` dans la page, avec des données inventées, jamais copiées du site.
 
 ## Rappel — Pas HTTP sous un autre compte dans un parcours de navigateur
 
