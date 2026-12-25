@@ -282,6 +282,21 @@ export async function measureDisplay(
       const snapshot = await surface.evaluate(collectSnapshot, options);
       if (sizeRule) snapshots.push({ width, touch, snapshot });
       const found = findingsOf(snapshot, config, width, touch);
+      for (const element of snapshot.closedModals ?? []) {
+        if (result.findings.some((f) => f.rule === displayMeasureRule && f.element === element)) continue;
+        result.findings.push({
+          rule: displayMeasureRule,
+          title: 'Fenêtre fermée encore marquée modale',
+          width,
+          touch,
+          element,
+          label: 'aria-modal',
+          value: 'aria-modal="true" sur un élément caché',
+          expected: 'aria-modal retiré à la fermeture',
+          detail: 'la page derrière lui est mesurée',
+          severity: 'indicator',
+        });
+      }
       await surface.checkpoint?.({ width, touch, step: order.indexOf(width) + 1, of: order.length });
 
       if (pageRules.length && evaluators.conformance) {

@@ -38,6 +38,8 @@ export type Measures = {
   durationMs: number;
   /** Attente de stabilisation du pas, sommée sur ses attentes : calme du réseau, puis rendu ; capped quand un plafond a été atteint. */
   settle?: SettleTime;
+  /** Temps de page joué par le pas, en ms, quand le banc tient l'horloge ; le rejeu joue la même durée. */
+  playedMs?: number;
   /** Fichiers déposés par une action `upload` : chemin relatif au dossier bench/, taille en octets, type. */
   uploaded?: { file: string; size: number; type: string }[];
   /** Chargement et réactivité de la page d'un site externe, cumulés depuis son ouverture. */
@@ -491,6 +493,13 @@ export function screenMatches(ref: Pick<Measures, 'url' | 'aria' | 'text'>, obs:
 function statedStatus(action: unknown): number | undefined {
   const status = action && typeof action === 'object' && 'request' in action ? (action as { status?: unknown }).status : undefined;
   return typeof status === 'number' ? status : undefined;
+}
+
+/** Invariants d'un pas : un pas qui laisse passer le temps suit le budget que le contrat lui donne. */
+export function stepInvariants(inv: Invariants, contract: { steps?: { budgetMs?: number } }, action: unknown): Invariants {
+  const max = contract.steps?.budgetMs;
+  const waits = typeof action === 'object' && action !== null && ['wait', 'hold', 'state'].some((key) => key in action);
+  return max !== undefined && waits ? { ...inv, latencyPerStepMs: { max } } : inv;
 }
 
 /**

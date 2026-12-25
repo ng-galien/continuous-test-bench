@@ -58,7 +58,7 @@ function uncoveredOf(audit: SiteAudit, coverage: FunctionalCoverage): string[] {
 export function siteReport(settings: Settings, audit: SiteAudit, journeys: SiteJourney[]): SiteReport {
   const coverage = functionalCoverage(audit, journeys, settings.contract.site);
   return {
-    site: { name: settings.contract.name, origin: audit.origin },
+    site: { name: settings.contract.label ?? settings.contract.name, origin: audit.origin },
     audit,
     journeys,
     coverage,

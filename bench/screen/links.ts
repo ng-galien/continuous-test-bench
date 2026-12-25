@@ -8,6 +8,7 @@ export const views = [
   { id: 'direct', name: 'Exécutions en direct', group: 'projet' },
   { id: 'boucle', name: 'Changements & rejeux', group: 'projet' },
   { id: 'parcours', name: 'Parcours de test', group: 'projet' },
+  { id: 'jugements', name: 'Jugements', group: 'projet' },
   { id: 'couverture', name: 'Couverture du code', group: 'projet' },
   { id: 'agents', name: 'Agents connectés', group: 'banc' },
   { id: 'retours', name: 'Retours sur le banc', group: 'banc' },

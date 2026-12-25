@@ -79,3 +79,14 @@ test('ctb concurrency : options dans n importe quel ordre, --by obligatoire pour
   assert.throws(() => concurrencyArgs(['--exclusive', '--parallel', 'x', '--by', 'e']), /Une seule de --exclusive, --group, --parallel/);
   assert.throws(() => concurrencyArgs(['--by', 'e']), /Parcours manquant/);
 });
+
+test('restart-bench nomme les commandes ouvertes restées sur le code d avant', async () => {
+  const { commandOf, oldCodeLine } = await import('../bin/ctb.ts');
+  const dir = '/opt/banc';
+  assert.equal(commandOf(`/usr/bin/node ${dir}/dist/bin/ctb.js mcp --project catalogue`, dir), 'mcp');
+  assert.equal(commandOf(`/usr/bin/node ${dir}/bench/bin/ctb.ts replay chercher`, dir), 'replay');
+  assert.equal(commandOf(`/usr/bin/node ${dir}/dist/bin/ctb.js screen`, dir), null, 'l écran est relancé');
+  assert.equal(commandOf(`/usr/bin/node ${dir}/dist/src/daemon.js`, dir), null);
+  assert.equal(commandOf('/usr/bin/node /ailleurs/dist/bin/ctb.js mcp', dir), null);
+  assert.equal(oldCodeLine([]), '');
+});

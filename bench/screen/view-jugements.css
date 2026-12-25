@@ -1,0 +1,86 @@
+/* Jugements : image jugée et ses zones, partagées par les pages d'un parcours et d'un rejeu ; puis la rubrique. */
+.jg-shot { position: relative; width: 100%; margin: 0 auto; background: var(--surface-2); overflow: hidden; }
+.jg-shot img { display: block; width: 100%; height: 100%; }
+.jg-zone { position: absolute; border: 2px solid var(--blue); background: color-mix(in srgb, var(--blue) 10%, transparent); text-decoration: none; }
+.jg-zone.bloquant, .jg-zone.majeur { border-color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
+.jg-zone > span { position: absolute; top: 0; left: 0; padding: 0 4px; font: 500 11px/16px var(--sans); color: #fff; background: #2560c4; }
+.jg-zone.bloquant > span, .jg-zone.majeur > span { background: #bd3237; }
+.jg-zone.above > span { top: auto; bottom: 100%; left: -2px; }
+.jg-zone:hover, .jg-zone:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+
+/* Vignette de l'écran jugé, zone encadrée ; elle vit dans une ligne qui est déjà un lien. */
+.jg-thumb { position: relative; display: block; width: 100%; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-s); overflow: hidden; }
+.jg-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.jg-thumb .jg-zone { border-width: 1.5px; pointer-events: none; }
+.jg-thumb-n { position: absolute; right: 0; bottom: 0; padding: 0 4px; font: 500 11px/16px var(--sans); color: #fff; background: #3a4350; }
+a:hover > .jg-thumb { border-color: var(--blue); }
+
+.jg-sev { background: var(--surface-2); color: var(--ink-2); }
+.jg-sev.majeur { background: var(--red-soft); color: var(--red); border-color: transparent; }
+.jg-sev.bloquant { background: #bd3237; color: #fff; border-color: transparent; }
+.jg-id { font-weight: 600; color: var(--ink); text-decoration: none; }
+a.jg-id:hover { color: var(--blue); text-decoration: underline; }
+.jg-open { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); font-size: 12.5px; text-decoration: none; white-space: nowrap; }
+.jg-open:hover { color: var(--blue); }
+.jg-open svg { width: 14px; height: 14px; flex: none; }
+.jg-open svg, .jg-open svg * { fill: none; stroke: currentColor; stroke-width: 1.5; }
+
+.jg-note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 7px; padding: 6px 9px; border-top: 1px solid var(--line); color: inherit; text-decoration: none; font-size: 12.5px; }
+.jg-note:hover { background: var(--surface-2); }
+.jg-note-text { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.jg-notes { border: 1px solid var(--line); border-top: 0; border-radius: var(--radius-s); }
+
+.jg-screens { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 12px; align-items: start; margin: 6px 0 14px; }
+.jg-fig { margin: 0; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--surface); overflow: hidden; min-width: 0; }
+.jg-fig.judged { border-color: var(--line-strong); }
+.jg-fig figcaption { padding: 6px 9px; font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; }
+
+.jg-view { display: grid; grid-template-columns: minmax(200px, 260px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.jg-criteria { min-width: 0; }
+.jg-family { margin-bottom: 14px; }
+.jg-family h2, .jg-project { margin: 0 0 4px; font-size: 12.5px; font-weight: 600; color: var(--ink-3); }
+.jg-project { color: var(--ink); margin-top: 6px; }
+.jg-criterion { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding: 6px 8px; border-left: 2px solid transparent; color: inherit; text-decoration: none; }
+.jg-criterion:hover { background: var(--surface-2); }
+.jg-criterion[aria-current] { border-left-color: var(--blue); background: var(--blue-soft); }
+.jg-cname { font-weight: 500; }
+
+.jg-main { min-width: 0; }
+.jg-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 10px; font-size: 13px; }
+.jg-picked { font-weight: 500; }
+.jg { scroll-margin-top: 84px; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 16px; padding: 12px; margin-bottom: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.jg.no-shot { grid-template-columns: minmax(0, 1fr); }
+.jg.open { grid-template-columns: minmax(0, 1fr); border-color: var(--blue); }
+.jg-image { min-width: 0; }
+/* Plusieurs écrans : le même défaut vu ailleurs, chaque image avec ce qu'elle montre. */
+.jg.many { grid-template-columns: minmax(0, 1fr); }
+.jg-many { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 10px; align-items: start; }
+.jg.open .jg-many { grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); }
+.jg-many .jg-fig figcaption { display: flex; flex-wrap: wrap; gap: 0 6px; }
+.jg-fig-note { flex-basis: 100%; color: var(--ink); }
+.jg-fig.no-shot { background: var(--surface-2); }
+.jg-text { min-width: 0; }
+.jg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; }
+.jg-crit { color: var(--ink-2); }
+.jg-obs { margin: 8px 0; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+.jg-words { margin: 8px 0; padding: 2px 0 2px 10px; border-left: 2px solid var(--blue); color: var(--ink-2); overflow-wrap: anywhere; }
+.jg-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; margin: 0; font-size: 12.5px; }
+.jg-facts dt { color: var(--ink-3); }
+.jg-facts dd { margin: 0; display: flex; flex-wrap: wrap; gap: 0 6px; overflow-wrap: anywhere; min-width: 0; }
+.jg-history { margin-top: 10px; padding-left: 8px; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--ink-2); }
+.jg-step { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.jg-step-note { flex-basis: 100%; overflow-wrap: anywhere; }
+
+@container content (max-width: 940px) {
+  .jg-view { grid-template-columns: minmax(0, 1fr); }
+  .jg-criteria { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: 0 14px; }
+}
+@container content (max-width: 640px) {
+  .jg-main { order: -1; }
+  .jg { grid-template-columns: minmax(0, 1fr); }
+  .jg-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .jg-facts dd { margin-bottom: 5px; }
+}
+
+.jg-copy { margin-left: auto; flex: none; }
+.jg-copy.copied { color: var(--green); border-color: var(--green); }

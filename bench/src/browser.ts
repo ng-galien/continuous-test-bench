@@ -1,12 +1,13 @@
 import type pg from 'pg';
 import type { Browser, BrowserContext, CDPSession, Frame, Locator, Page, Request, Response, WebSocketRoute } from 'playwright';
-import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, doubledResponses, browserMinWaitMs, browserQuietMs, browserRenderingWaitMs, browserScreenWaitMs, headlessSessions, traceLateMs, loadDisplay, stepTimeoutMs, type Contract, type Rules } from './config.ts';
+import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, doubledResponses, browserMinWaitMs, browserQuietMs, browserRenderingWaitMs, browserScreenWaitMs, drawsOnGpu, headlessSessions, traceLateMs, loadDisplay, stateCalls, waitLimitMs, type Contract, type Rules } from './config.ts';
 import { mask, signature, type Measures, type NetworkEntry, type SettleTime, type Variables } from './compare.ts';
 import { livingRule, withoutLiving } from './living.ts';
 import type { V8Script } from './coverage.ts';
 import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspector.ts';
 import type { Runner, StepOptions, StepResult } from './driver.ts';
 import type { StepCoverage } from './coverage.ts';
+import type { StateCall } from './settings/states.ts';
 import { insertSpans, type SpanRow } from './otlp.ts';
 import { urlToSource } from './sources.ts';
 import { extractSourceMapUrl, inlineSourceMap } from './sourcemap.ts';
@@ -28,6 +29,7 @@ import { displayMeasureRule, measureDisplay, type DisplayResult, type DisplaySur
 import type { DisplayConfig } from './display/config.ts';
 import { correlate, rewrite, type IdPairs } from './ws-correlation.ts';
 import { hrNs } from './clock.ts';
+import { clockScript, PageClock } from './page-clock.ts';
 import { sceneReady, useDate, useDoubles } from './page-conditions.ts';
 import { describeScreen, screenSchema, type Screen } from './screen-format.ts';
 import { describePointer, playPointer, pointerSchema, type PointerGesture } from './pointer.ts';
@@ -43,8 +45,6 @@ const chromiumOf = async () => (await import('playwright')).chromium;
 
 /** Pilote de navigateur : Chromium par Playwright, seul module du banc qui l'importe. */
 
-export type { CDPSession, Locator, Page };
-
 export type BrowserAction =
   | { goto: string }
   | { click: { role: string; name: string; frame?: FrameDesignation } & TargetPick }
@@ -57,6 +57,7 @@ export type BrowserAction =
   | { back: true }
   | { forward: true }
   | { revisit: number }
+  | { state: string }
   | { viewport: Screen }
   | { pointer: PointerGesture }
   | { double: string | null }
@@ -199,6 +200,7 @@ export const browserActionSchema = {
     { required: ['reload'], properties: { reload: { const: true } }, additionalProperties: false },
     { required: ['back'], properties: { back: { const: true } }, additionalProperties: false },
     { required: ['forward'], properties: { forward: { const: true } }, additionalProperties: false },
+    { required: ['state'], properties: { state: { type: 'string', minLength: 3, maxLength: 80 } }, additionalProperties: false },
     { required: ['viewport'], properties: { viewport: screenSchema }, additionalProperties: false },
     { required: ['pointer'], properties: { pointer: pointerSchema }, additionalProperties: false },
     { required: ['double'], properties: { double: { oneOf: [{ type: 'string', minLength: 3, maxLength: 80 }, { type: 'null' }] } }, additionalProperties: false },
@@ -247,6 +249,7 @@ export function describeBrowserAction(action: BrowserAction): string {
   if ('back' in action) return 'revenir en arrière (navigateur)';
   if ('forward' in action) return 'avancer (navigateur)';
   if ('revisit' in action) return `revenir à l'adresse du pas ${action.revisit}`;
+  if ('state' in action) return `mettre la page dans l'état « ${action.state} »`;
   if ('viewport' in action) return describeScreen(action.viewport);
   if ('pointer' in action) return describePointer(action.pointer);
   if ('double' in action) return action.double === null ? 'rendre les vraies réponses' : `doubler les réponses : « ${action.double} »`;
@@ -287,7 +290,7 @@ async function targetVisible(page: Page, t: WaitTarget, rules: Pick<Rules, 'vola
  * de la page de même méthode et chemin (règles volatiles appliquées) a reçu sa réponse pendant le pas. En échec, nomme
  * les critères manquants.
  */
-async function waitState(page: Page, w: WaitFor, maxMs: number, rules: Pick<Rules, 'volatile'> | undefined, answered?: (r: NonNullable<WaitFor['request']>) => boolean): Promise<void> {
+async function waitState(page: Page, w: WaitFor, maxMs: number, rules: Pick<Rules, 'volatile'> | undefined, answered?: (r: NonNullable<WaitFor['request']>) => boolean, elapse: Elapse = (ms) => page.waitForTimeout(ms)): Promise<void> {
   const deadline = Date.now() + maxMs;
   for (;;) {
     const missing: string[] = [];
@@ -296,7 +299,7 @@ async function waitState(page: Page, w: WaitFor, maxMs: number, rules: Pick<Rule
     if (w.gone && (await targetVisible(page, w.gone, rules))) missing.push(`${waitTargetText(w.gone)} disparu`);
     if (!missing.length) return;
     if (Date.now() >= deadline) throw new Error(`attente non satisfaite après ${maxMs} ms : ${missing.join(', ')}`);
-    await page.waitForTimeout(Math.min(50, Math.max(1, deadline - Date.now())));
+    await elapse(Math.min(50, Math.max(1, deadline - Date.now())));
   }
 }
 
@@ -375,8 +378,8 @@ async function backToFullscreen(cdp: CDPSession): Promise<void> {
   await cdp.send('Runtime.evaluate', { expression, userGesture: true, awaitPromise: true }).catch(() => null);
 }
 
-/** Plafond d'une attente : `maxMs` (10 s par défaut), au plus le délai d'un pas moins 3 s laissées à la mesure du pas. */
-export const waitCapMs = (w: WaitFor) => Math.min(w.maxMs ?? waitDefaultMs, Math.max(100, stepTimeoutMs() - 3000));
+/** Plafond d'une attente : `maxMs` (10 s par défaut), au plus celui du projet (`steps.waitMs`) ou le délai d'un pas moins 3 s laissées à sa mesure. */
+export const waitCapMs = (w: WaitFor, contract: Pick<Contract, 'steps'> = {}) => Math.min(w.maxMs ?? waitDefaultMs, waitLimitMs(contract));
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const quietMs = browserQuietMs();
@@ -386,6 +389,9 @@ export const actionTimeoutDefaultMs = 5000;
 const siteActionTimeoutMs = 12000;
 /** Durée sans changement d'écran qui clôt un pas enregistré. */
 const stableScreenMs = 400;
+/** Horloge tenue : temps de page joué d'un trait entre deux regards sur le réseau, et après un geste sans durée de référence. */
+const clockSliceMs = 100;
+const clockAfterGestureMs = 300;
 export const actionTimeoutAfterCauseMs = actionTimeoutAfterCauseSetting();
 
 /** Requête de la page ; `answered` : réponse reçue (en-têtes au moins), terminée ou flux encore ouvert. */
@@ -801,20 +807,20 @@ async function chosen(locator: Locator, p: TargetPick): Promise<Locator> {
   throw new Error(`${n} cibles de ce nom : précisez "nth" (1 à ${n}, ordre du document) ou "within" {"role", "name"} du conteneur ; session_targets donne le rang de chacune`);
 }
 
-/** Écran tactile (pointer: coarse, hover: none), ou souris. */
-export async function emulateTouch(cdp: CDPSession, on: boolean): Promise<void> {
-  // Chromium refuse 0 point de contact, même pour couper l'émulation : 1 hors tactile.
-  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: on, maxTouchPoints: on ? 5 : 1 });
-  const [pointer, hover] = on ? ['coarse', 'none'] : ['fine', 'hover'];
-  await cdp.send('Emulation.setEmulatedMedia', {
-    features: [
-      { name: 'pointer', value: pointer },
-      { name: 'any-pointer', value: pointer },
-      { name: 'hover', value: hover },
-      { name: 'any-hover', value: hover },
-    ],
-  });
+/** Appelle dans l'ordre des fonctions de la page, chacune sur son propriétaire ; s'exécute seule dans la page. */
+export async function callInPage(calls: StateCall[]): Promise<void> {
+  for (const { call, with: given = [] } of calls) {
+    const names = call.split('.');
+    const last = names.pop() ?? '';
+    const owner = names.reduce<unknown>((value, key) => (value === undefined || value === null ? undefined : Reflect.get(Object(value), key)), window);
+    const run: unknown = owner === undefined || owner === null ? undefined : Reflect.get(Object(owner), last);
+    if (typeof run !== 'function') throw new Error(`fonction absente de la page : ${call}`);
+    await Reflect.apply(run, owner, given);
+  }
 }
+
+/** Laisse passer `ms` : temps de la machine, ou temps de la page quand le banc tient son horloge. */
+type Elapse = (ms: number) => Promise<void>;
 
 /** Pages qu'un parcours a mises au doigt : la mesure d'affichage les y ramène. */
 const touchScreens = new WeakSet<Page>();
@@ -828,9 +834,15 @@ async function setScreen(page: Page, cdp: CDPSession, { width, height, touch = f
 }
 
 /** Action d'un pas ; une cible introuvable est dite avec les trois cibles de la page aux noms les plus proches. */
-async function perform(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir = '', rules?: Pick<Rules, 'volatile'>, answered?: (r: NonNullable<WaitFor['request']>) => boolean, contract?: Contract): Promise<void> {
+async function perform(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir = '', rules?: Pick<Rules, 'volatile'>, answered?: (r: NonNullable<WaitFor['request']>) => boolean, clock?: PageClock, contract?: Contract): Promise<void> {
   try {
-    await performAction(page, action, baseUrl, timeout, visited, uploadDir, rules, answered, contract);
+    const elapse = clock && ((ms: number) => clock.run(ms));
+    const gesture = performAction(page, action, baseUrl, timeout, visited, uploadDir, rules, answered, elapse, contract);
+    // Une attente et un appui maintenu font tourner la page eux-mêmes ; les autres gestes se jouent page arrêtée.
+    if (!clock || 'wait' in action || 'hold' in action) await gesture;
+    // Une mise en état peut attendre les images de la page.
+    else if ('state' in action) await clock.during(gesture, 0);
+    else await clock.during(gesture, ['goto', 'reload', 'back', 'forward', 'revisit'].some((key) => key in action) ? 4000 : 2000);
   } catch (e) {
     const message = String((e as Error).message || e);
     const wanted = wantedOf(action);
@@ -854,15 +866,29 @@ function wantedOf(action: BrowserAction): { role?: string; name: string } | null
   return null;
 }
 
-async function performAction(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir: string, rules: Pick<Rules, 'volatile'> | undefined, answered?: (r: NonNullable<WaitFor['request']>) => boolean, contract?: Contract): Promise<void> {
-  if ('wait' in action) return waitState(page, action.wait, waitCapMs(action.wait), rules, answered);
+async function performAction(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir: string, rules: Pick<Rules, 'volatile'> | undefined, answered?: (r: NonNullable<WaitFor['request']>) => boolean, elapse?: Elapse, contract?: Contract): Promise<void> {
+  if ('wait' in action) return waitState(page, action.wait, waitCapMs(action.wait, contract), rules, answered, elapse);
+  if ('state' in action) {
+    if (!contract) throw new Error(`état « ${action.state} » : sans projet`);
+    const limit = waitLimitMs(contract);
+    // État inconnu refusé avant d'armer le délai : un rejet sans course arrêterait le banc.
+    const calls = stateCalls(contract, action.state);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, refuse) => {
+      timer = setTimeout(() => refuse(new Error(`état « ${action.state} » non établi après ${limit} ms`)), limit);
+    });
+    return Promise.race([page.evaluate(callInPage, calls), late]).finally(() => clearTimeout(timer));
+  }
   if ('viewport' in action) throw new Error("format d'écran : un pas de parcours seulement, pas une connexion");
   if ('pointer' in action) return playPointer(page, action.pointer, ({ role, name }) => byRole(page.mainFrame(), role, name, rules), timeout);
   if ('double' in action) {
     if (!contract) throw new Error('réponses doublées : sans projet');
     return useDoubles(page, action.double === null ? [] : doubledResponses(contract, action.double));
   }
-  if ('date' in action) return useDate(page, action.date);
+  if ('date' in action) {
+    if (contract?.browser?.clock) throw new Error("date : l'horloge de la page est tenue par le banc (browser.clock)");
+    return useDate(page, action.date);
+  }
   if ('goto' in action) await page.goto(baseUrl + action.goto, { timeout });
   else if ('reload' in action) await page.reload({ timeout });
   else if ('back' in action) {
@@ -882,7 +908,7 @@ async function performAction(page: Page, action: BrowserAction, baseUrl: string,
   } else if ('hold' in action) {
     const { role, name, ms, frame } = action.hold;
     const found = await locate(page, (root) => byRole(scopeOf(root, action.hold.within), role, name, rules), frame, timeout);
-    await hold(page, await chosen(found.locator, action.hold), ms, found.timeout);
+    await hold(page, await chosen(found.locator, action.hold), ms, found.timeout, elapse);
   } else if ('upload' in action) {
     const { files, label, role, name, frame } = action.upload;
     const payload = readUploads(uploadDir, files);
@@ -957,6 +983,66 @@ export async function browserLogin(browser: Browser, baseUrl: string, actions: B
 /** Ni cache de compilation de V8 ni cache de code de Chromium : un script chargé depuis l'un d'eux perd le détail de ses blocs. */
 export const measuredChromiumArgs = ['--js-flags=--no-compilation-cache', '--v8-cache-options=none'];
 
+/** Chromium sans son, sur la carte graphique : le navigateur ordinaire du banc dessine en WebGL 2 logiciel, sans WebGPU. */
+export const gpuChromiumArgs = [
+  '--mute-audio',
+  '--enable-gpu',
+  '--ignore-gpu-blocklist',
+  ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--enable-unsafe-webgpu', '--enable-features=Vulkan']),
+];
+
+/** Écran tactile (pointer: coarse, hover: none), ou souris. */
+export async function emulateTouch(cdp: CDPSession, on: boolean): Promise<void> {
+  // Chromium refuse 0 point de contact, même pour couper l'émulation : 1 hors tactile.
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: on, maxTouchPoints: on ? 5 : 1 });
+  const [pointer, hover] = on ? ['coarse', 'none'] : ['fine', 'hover'];
+  await cdp.send('Emulation.setEmulatedMedia', {
+    features: [
+      { name: 'pointer', value: pointer },
+      { name: 'any-pointer', value: pointer },
+      { name: 'hover', value: hover },
+      { name: 'any-hover', value: hover },
+    ],
+  });
+}
+
+/** Types du pilote, pour les modules qui conduisent une page sans dépendre de playwright. */
+export type { Browser, BrowserContext, CDPSession, Frame, Locator, Page } from 'playwright';
+
+/** Navigateur d'un jeu, sans fenêtre ni son. */
+export const launchGameBrowser = async (): Promise<Browser> => (await chromiumOf()).launch({ headless: true, args: gpuChromiumArgs });
+
+/** Image entière d'une page HTML autonome, sans fenêtre ni son. */
+export async function pictureOfHtml(html: string, width: number): Promise<Buffer> {
+  const browser = await (await chromiumOf()).launch({ headless: true, args: ['--mute-audio'] });
+  try {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    await page.setContent(html, { waitUntil: 'load' });
+    return await page.screenshot({ fullPage: true });
+  } finally {
+    await browser.close();
+  }
+}
+
+export type GamePage = { page: Page; faults: string[]; close: () => Promise<void> };
+
+/** Page neuve pour un jeu : scripts posés avant les siens, adresses refusées, erreurs relevées. */
+export async function openGamePage(options: { viewport: { width: number; height: number }; initScripts: string[]; blocked: readonly string[] }): Promise<GamePage> {
+  const browser = await launchGameBrowser();
+  try {
+    const context = await browser.newContext({ viewport: options.viewport, deviceScaleFactor: 1, locale: 'fr-FR' });
+    const page = await context.newPage();
+    const faults: string[] = [];
+    page.on('pageerror', (error) => faults.push(error.message));
+    for (const url of options.blocked) await page.route(url, (route) => route.abort());
+    for (const content of options.initScripts) await page.addInitScript({ content });
+    return { page, faults, close: () => browser.close() };
+  } catch (error) {
+    await browser.close();
+    throw error;
+  }
+}
+
 /** Empreinte de l'état d'une page indépendante de la mise en page : adresse, titre, focus, états ARIA, valeurs des champs. */
 type StatePrint = [string, string, string, string, string];
 const stateParts = ['adresse', 'titre', 'focus', 'états ARIA', 'valeurs des champs'];
@@ -988,28 +1074,34 @@ export function firstChange(start: StatePrint | null, marks: { at: { width: numb
   return null;
 }
 
-/** Navigateurs du banc : un sans fenêtre pour les rejeux, un visible pour les sessions ; lancés au premier usage. */
+/**
+ * Navigateurs du banc : un sans fenêtre pour les rejeux, un visible pour les sessions, et les mêmes sur la carte graphique
+ * pour les projets qui la déclarent (`browser.gpu`) ; lancés au premier usage, avec la même mesure de couverture.
+ */
 export class Browsers {
-  private headless: Browser | undefined;
-  private headed: Browser | undefined;
+  private open = new Map<string, Promise<Browser>>();
 
-  async get(visible: boolean): Promise<Browser> {
-    if (visible) {
-      if (!this.headed || !this.headed.isConnected()) this.headed = await (await chromiumOf()).launch({ headless: headlessSessions(), args: measuredChromiumArgs });
-      return this.headed;
-    }
-    if (!this.headless || !this.headless.isConnected()) this.headless = await (await chromiumOf()).launch({ headless: true, args: measuredChromiumArgs });
-    return this.headless;
+  async get(visible: boolean, gpu = false): Promise<Browser> {
+    const key = `${visible ? 'visible' : 'sans fenêtre'}${gpu ? ', carte graphique' : ''}`;
+    const known = this.open.get(key);
+    if (known && (await known.then((b) => b.isConnected(), () => false))) return known;
+    // Une autre demande a pu relancer ce navigateur pendant l'attente.
+    const current = this.open.get(key);
+    if (current && current !== known) return current;
+    const launched = chromiumOf().then((chromium) =>
+      chromium.launch({ headless: visible ? headlessSessions() : true, args: gpu ? [...measuredChromiumArgs, ...gpuChromiumArgs] : measuredChromiumArgs }),
+    );
+    this.open.set(key, launched);
+    return launched;
   }
 
   async close(): Promise<void> {
-    await this.headless?.close().catch(() => {});
-    await this.headed?.close().catch(() => {});
+    await Promise.all([...this.open.values()].map((launched) => launched.then((b) => b.close()).catch(() => {})));
   }
 }
 
-/** Geste joué sur la page du parcours, rejoué tel quel par la page de mesure ; `restore` : rechargement d'une adresse. */
-type JourneyEntry = { action: BrowserAction; baseUrl: string; uploadDir: string; visited: string[]; failed: boolean } | { restore: string | null };
+/** Geste joué sur la page du parcours, rejoué tel quel par la page de mesure ; `playedMs` : temps de page du pas, horloge tenue ; `restore` : rechargement d'une adresse. */
+type JourneyEntry = { action: BrowserAction; baseUrl: string; uploadDir: string; contract: Contract; visited: string[]; failed: boolean; playedMs?: number } | { restore: string | null };
 
 /** Réponse reçue par la page du parcours, rendue à la page de mesure à la même requête. */
 type Observed = { status: number; headers: Record<string, string>; body: Buffer };
@@ -1024,6 +1116,7 @@ const observedTypes = new Set(['document', 'fetch', 'xhr']);
 type Mirror = {
   context: BrowserContext;
   page: Page;
+  clock: PageClock | undefined;
   cdp: CDPSession;
   /** Pas du parcours déjà rejoués. */
   done: number;
@@ -1076,6 +1169,9 @@ export function renamedOnly(before: string[], after: string[]): string[] {
   return renamed;
 }
 
+/** Texte dont chaque nombre est ramené au même : deux images d'une page animée ne diffèrent plus par leurs compteurs. */
+const sameNumbers = (text: string): string => text.replace(/\d+/g, '0');
+
 export class Tab implements Runner {
   readonly kind = 'browser';
   context: BrowserContext;
@@ -1115,6 +1211,10 @@ export class Tab implements Runner {
   private transient = { selectors: [] as string[], waitMs: transientWaitDefaultMs, from: null as string | null, installed: '' };
   /** Textes des notifications apparues depuis le début du pas en cours. */
   private transientSeen: string[] = [];
+  /** Page dessinée sur la carte graphique, redessinée sans fin : ses nombres (chronomètre, vitesse) changent à chaque image. */
+  private animated = false;
+  /** Horloge de la page quand le contrat la fait tenir par le banc (clockScript parmi les scripts initiaux). */
+  private clock: PageClock | undefined;
   /** Normalise un arbre avant la comparaison d'avant et d'après la mesure d'affichage : règles volatiles du projet. */
   private sameAria: (lines: string[]) => string[] = (lines) => lines;
 
@@ -1145,6 +1245,7 @@ export class Tab implements Runner {
     });
     const tab = new Tab(context, page, cdp);
     tab.initScripts = initScripts;
+    if (initScripts.includes(clockScript)) tab.clock = new PageClock(page);
     tab.cookies = cookies;
     page.on('response', (response) => tab.retain(response));
     await tab.collect(cdp, '');
@@ -1387,6 +1488,7 @@ export class Tab implements Runner {
       const mirror: Mirror = {
         context,
         page,
+        clock: this.clock && new PageClock(page),
         cdp,
         done: 0,
         used,
@@ -1476,10 +1578,11 @@ export class Tab implements Runner {
     while (mirror.done < upTo) {
       if (generation !== this.mirrorGeneration) return 'page de mesure fermée';
       const entry = this.journey[mirror.done]!;
+      const from = mirror.clock?.played ?? 0;
       try {
         if ('restore' in entry) await mirror.page.goto(entry.restore ?? 'about:blank', { timeout: 5000 });
         else if ('viewport' in entry.action) await setScreen(mirror.page, mirror.cdp, entry.action.viewport);
-        else await perform(mirror.page, entry.action, entry.baseUrl, actionTimeoutDefaultMs, entry.visited, entry.uploadDir, this.nameRules);
+        else await perform(mirror.page, entry.action, entry.baseUrl, actionTimeoutDefaultMs, entry.visited, entry.uploadDir, this.nameRules, undefined, mirror.clock, entry.contract);
       } catch (e) {
         if (!('restore' in entry) && !entry.failed) {
           return `pas ${mirror.done + 1} (${describeBrowserAction(entry.action)}) impossible sur la page de mesure : ${String((e as Error).message || e).split('\n')[0]}`;
@@ -1489,6 +1592,12 @@ export class Tab implements Runner {
       stats.replayed++;
       this.pushFrames(mirror);
       await this.settleMirror(mirror);
+      if (mirror.clock && 'playedMs' in entry && entry.playedMs !== undefined) {
+        while (mirror.clock.played - from < entry.playedMs) {
+          await mirror.clock.run(Math.min(clockSliceMs, entry.playedMs - (mirror.clock.played - from)));
+          await this.settleMirror(mirror);
+        }
+      }
       // Écriture que la page de mesure n'a pas refaite : les trames qui la suivaient partent quand même.
       if (this.pushFrames(mirror, true)) await this.settleMirror(mirror);
     }
@@ -1552,6 +1661,8 @@ export class Tab implements Runner {
   private async transientGone(page: Page): Promise<{ ms: number; capped: boolean } | null> {
     const selectors = this.transient.selectors;
     if (!selectors.length) return null;
+    // Horloge tenue : rien ne disparaît entre deux pas ; la notification est masquée pendant la mesure.
+    if (this.clock) return { ms: 0, capped: false };
     const started = Date.now();
     const capped = await page
       .waitForFunction(transientEmpty, selectors, { timeout: Math.max(1, this.transient.waitMs), polling: 50 })
@@ -1635,11 +1746,12 @@ export class Tab implements Runner {
     return this.inflight === 0 && !awaitingReply && quiet >= quietMs;
   }
 
-  private async settle(): Promise<void> {
+  /** `until` : temps de page à atteindre avant le calme, horloge tenue. */
+  private async settle(until = 0): Promise<void> {
     const started = Date.now();
     let rendering = 0;
     try {
-      await this.settleWithin(started + (this.ready?.maxMs ?? 10000), (ms, capped) => {
+      await this.settleWithin(started + (this.ready?.maxMs ?? 10000), until, (ms, capped) => {
         rendering += ms;
         if (capped) this.settleTime.capped = true;
       });
@@ -1649,7 +1761,7 @@ export class Tab implements Runner {
     }
   }
 
-  private async settleWithin(deadline: number, rendered: (ms: number, capped: boolean) => void): Promise<void> {
+  private async settleWithin(deadline: number, until: number, rendered: (ms: number, capped: boolean) => void): Promise<void> {
     const actionEnd = Date.now();
     await this.page.waitForLoadState('load', { timeout: 10000 }).catch(() => {});
     while (Date.now() < deadline) {
@@ -1657,6 +1769,10 @@ export class Tab implements Runner {
         // Le calme du réseau ne suffit pas : une tâche encore en file dans la page (minuterie, rendu, page occupée) peut
         // lancer une requête, une transition peut montrer un élément qui s'en va. Calme seulement si rien n'a bougé depuis.
         const activity = Math.max(this.lastActivity, this.requests.admittedAt);
+        if (this.clock && this.clock.played < until) {
+          await this.clock.run(Math.min(clockSliceMs, until - this.clock.played));
+          continue;
+        }
         const limit = Math.min(renderingWaitMs, Math.max(0, deadline - Date.now()));
         const renderStart = Date.now();
         const { capped } = await settleRendering(this.page, limit);
@@ -1794,7 +1910,10 @@ export class Tab implements Runner {
    * l'état du parcours. Dans tous les cas l'arbre d'accessibilité de la page du parcours doit être celui d'avant la mesure.
    */
   async display(config: DisplayConfig, rules?: Rules): Promise<DisplayResult> {
-    this.sameAria = rules ? (lines) => withoutLiving(lines, 'aria', rules).kept.map((line) => mask(line, 'aria', rules, {}).masked) : (lines) => lines;
+    this.sameAria = (lines) => {
+      const masked = rules ? withoutLiving(lines, 'aria', rules).kept.map((line) => mask(line, 'aria', rules, {}).masked) : lines;
+      return this.animated ? masked.map(sameNumbers) : masked;
+    };
     const zones = config.transientSelectors ?? [];
     if (zones.length) {
       this.transient.selectors = zones;
@@ -1846,11 +1965,13 @@ export class Tab implements Runner {
       // Empreinte d'état prise après chaque largeur : dit à quel pas de la mesure la page a changé, si elle change.
       const start = await statePrint(this.page);
       const marks: { at: Parameters<NonNullable<DisplaySurface['checkpoint']>>[0]; print: StatePrint | null }[] = [];
+      const masked = this.clock !== undefined && zones.length > 0 && (await this.page.evaluate(maskTransientContent, zones).then(() => true, () => false));
       const surface: DisplaySurface = { ...this.surface(), checkpoint: async (at) => void marks.push({ at, print: await statePrint(this.page) }) };
       try {
         result = await measureDisplay(surface, config);
       } finally {
         await backToFullscreen(this.cdp);
+        if (masked) await this.page.evaluate(unmaskTransientContent).catch(() => {});
       }
       this.changedAt = firstChange(start, marks);
     }
@@ -1912,7 +2033,7 @@ export class Tab implements Runner {
         const call = `(async () => { const f = window.__ctbDisplay?.[${JSON.stringify(fn.name)}]; if (!f) return '\u0000'; return JSON.stringify(await f(${JSON.stringify(arg ?? null)})); })()`;
         let text = (await page.evaluate(call)) as string | undefined;
         if (text === '\u0000') {
-          await page.evaluate(`window.__ctbDisplay = Object.assign(window.__ctbDisplay || {}, { ${JSON.stringify(fn.name)}: (${fn.toString()}) })`);
+          await page.evaluate(`window.__ctbDisplay = Object.assign(window.__ctbDisplay || {}, { ${JSON.stringify(fn.name)}: (({ setTimeout, requestAnimationFrame }) => (${fn.toString()}))(window.__ctbClock?.native ?? window) })`);
           text = (await page.evaluate(call)) as string | undefined;
         }
         return text === undefined ? (undefined as any) : JSON.parse(text);
@@ -1947,30 +2068,40 @@ export class Tab implements Runner {
       const measured = await this.measure();
       if (expected(measured)) return { matched: true, waitedMs: Date.now() - start, measured };
       if (Date.now() >= deadline) return { matched: false, waitedMs: Date.now() - start, measured };
-      await sleep(Math.min(100, Math.max(0, deadline - Date.now())));
+      await this.elapse(Math.min(100, Math.max(0, deadline - Date.now())));
       await this.settle();
     }
+  }
+
+  /** Temps qui passe pour la page : celui de son horloge quand le banc la tient. */
+  private elapse(ms: number): Promise<unknown> {
+    return this.clock ? this.clock.run(ms) : sleep(ms);
   }
 
   /**
    * Sans écran attendu (enregistrement) : attend, au plus `waitMs`, que l'écran ne change plus pendant `stableScreenMs`.
    * Un écran de chargement suivi d'une requête que l'application n'a pas encore envoyée n'est pas pris pour l'écran du pas.
+   * Les nombres d'une page animée ne comptent pas.
    */
   private async awaitStableScreen(waitMs: number): Promise<Omit<Measures, 'network' | 'console' | 'durationMs'>> {
     const deadline = Date.now() + waitMs;
-    const still = (lines: string[], measure: string) => withoutLiving(lines, measure, this.nameRules).kept;
+    const still = (lines: string[], measure: string) => {
+      const { kept } = withoutLiving(lines, measure, this.nameRules);
+      return this.animated ? kept.map(sameNumbers) : kept;
+    };
     const key = (m: { url: string; aria: string[]; text: string[] }) => JSON.stringify([m.url, still(m.aria, 'aria'), still(m.text, 'text')]);
     let measured = await this.measure();
     let last = key(measured);
-    let since = Date.now();
-    while (Date.now() < deadline && Date.now() - since < stableScreenMs) {
-      await sleep(Math.min(100, Math.max(0, deadline - Date.now())));
+    const time = () => this.clock?.played ?? Date.now();
+    let since = time();
+    while (Date.now() < deadline && time() - since < stableScreenMs) {
+      await this.elapse(this.clock ? clockSliceMs : Math.min(100, Math.max(0, deadline - Date.now())));
       await this.settle();
       measured = await this.measure();
       const now = key(measured);
       if (now !== last) {
         last = now;
-        since = Date.now();
+        since = time();
       }
     }
     return measured;
@@ -2026,6 +2157,7 @@ export class Tab implements Runner {
     this.departed = [];
     this.coverageContract = contract;
     this.nameRules = options.rules;
+    this.animated = drawsOnGpu(contract);
     const holder = this.requests.begin(traceId, actionSpanId);
     this.lastActivity = Date.now();
     // Une requête restée en vol à la clôture du pas précédent est rangée au pas où elle se termine.
@@ -2044,20 +2176,23 @@ export class Tab implements Runner {
     let uploaded: UploadedFile[] | null = null;
     // Inscrit avant le geste : une trame WebSocket reçue pendant le pas est rendue à la page de mesure après ce geste.
     const uploadDir = uploadDirOf(contract.dir);
-    const entry = { action, baseUrl: contract.baseUrl, uploadDir, visited: [...visited], failed: false };
+    const entry: Exclude<JourneyEntry, { restore: string | null }> = { action, baseUrl: contract.baseUrl, uploadDir, contract, visited: [...visited], failed: false };
     this.journey.push(entry);
+    const playedBefore = this.clock?.played ?? 0;
     try {
       if ('upload' in action) uploaded = describeUploads(uploadDir, action.upload.files);
       this.acting = action;
       if ('viewport' in action) await setScreen(this.page, this.cdp, action.viewport);
-      else await perform(this.page, action, contract.baseUrl, actionTimeoutMs, visited, uploadDir, this.nameRules, (want) => this.answeredDuringStep(want), contract);
+      else await perform(this.page, action, contract.baseUrl, actionTimeoutMs, visited, uploadDir, this.nameRules, (want) => this.answeredDuringStep(want), this.clock, contract);
     } catch (e) {
       error = String((e as Error).message || e).split('\n')[0];
       entry.failed = true;
     } finally {
       this.acting = null;
     }
-    await this.settle();
+    // Horloge tenue : la page joue la durée que la référence a gardée, sinon une durée fixe après le geste.
+    if (this.clock) await this.settle(options.playedMs === undefined ? this.clock.played + clockAfterGestureMs : playedBefore + options.playedMs);
+    else await this.settle();
     const t1 = performance.now();
     const durationMs = Math.round(t1 - t0);
     let screen: StepResult['screen'];
@@ -2066,7 +2201,7 @@ export class Tab implements Runner {
       const awaited = await this.awaitScreen(expectScreen, screenWaitMs);
       screen = { matched: awaited.matched, waitedMs: awaited.waitedMs };
       lastMeasure = awaited.measured;
-    } else if (!error && screenWaitMs > 0) {
+    } else if (!error && screenWaitMs > 0 && options.playedMs === undefined) {
       lastMeasure = await this.awaitStableScreen(screenWaitMs);
     }
     await this.finishRequests(inflightAtCloseMs);
@@ -2100,6 +2235,7 @@ export class Tab implements Runner {
     const baseMeasure = lastMeasure && lastMeasure.url === this.page.url() ? lastMeasure : await this.measure();
     // Une notification encore affichée disparaîtrait pendant la mesure d'affichage ou entre deux pas : le pas attend qu'elle parte.
     const gone = await this.transientGone(this.page);
+    if (this.clock) entry.playedMs = this.clock.played - playedBefore;
     if (gone) {
       this.settleTime.transientMs = gone.ms;
       if (gone.capped) this.settleTime.transientCapped = true;
@@ -2110,6 +2246,7 @@ export class Tab implements Runner {
       console: [...this.consoleErrors],
       durationMs,
       settle: { ...this.settleTime },
+      ...(entry.playedMs === undefined ? {} : { playedMs: entry.playedMs }),
       ...(uploaded ? { uploaded } : {}),
       ...(vitals ? { vitals } : {}),
       ...(gone ? { transient: [...this.transientSeen] } : {}),

@@ -4,6 +4,8 @@ import type { Contract } from './config.ts';
 import { all } from './db.ts';
 import { describeAction } from './driver.ts';
 import * as repository from './repository.ts';
+import { listJudgments, openJudgments, pendingStates, type OpenJudgments } from './judgment.ts';
+import { openText } from './judgment-text.ts';
 import { commitState, layoutOf, workingState } from './states.ts';
 
 /**
@@ -107,6 +109,8 @@ export type ProjectStatus = {
   watch?: PauseState;
   /** Causes communes à plusieurs parcours ; `alike` : autres causes communes aux mêmes parcours. */
   shared: { cause: string; journeys: string[]; alike: number }[];
+  /** Jugements qualitatifs ouverts sur le produit, par gravité, et le plus grave. */
+  judgments?: OpenJudgments;
 };
 
 /** Bilan à partir des derniers rejeux, de leurs écarts et pas en échec. */
@@ -227,7 +231,8 @@ export async function projectStatus(
   const status = buildStatus(project.name, last, deviations, failedSteps, await codeStates(project.contract).catch(() => ({ head: null, working: null })), display);
   const interrupted = await interruptedRuns(pool, project.id, appPid);
   const watch = pauseState(project);
-  return { ...status, ...(interrupted.length ? { interrupted } : {}), ...(watch.paused ? { watch } : {}) };
+  const judgments = openJudgments(await listJudgments(pool, { project: project.id, states: pendingStates }));
+  return { ...status, judgments, ...(interrupted.length ? { interrupted } : {}), ...(watch.paused ? { watch } : {}) };
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
@@ -239,6 +244,10 @@ export function statusText(s: ProjectStatus): string[] {
     `${s.project} · ${plural(c.active, 'parcours actif', 'parcours actifs')} : ${c.clean} propre${c.clean > 1 ? 's' : ''}, ${c.deviations} en écart, ${c.failed} en échec, ${c.error} en erreur, ${c.never} jamais rejoué${c.never > 1 ? 's' : ''}` +
       (s.uncommitted ? ` ; ${s.uncommitted} non propre${s.uncommitted > 1 ? 's' : ''} sur l'arbre non commité` : ''),
   ];
+  if (s.judgments) {
+    const { worst } = s.judgments;
+    lines.push(`${s.project} · ${openText(s.judgments)}${worst ? ` ; le plus grave : jugement ${worst.id}, ${worst.criterion}, ${worst.observation}` : ''}`);
+  }
   if (s.watch?.paused) lines.push(pauseText(s.project, s.watch));
   if (s.failing.length) lines.push('', 'Non propres (dernier rejeu contre la référence active) :');
   const label: Record<string, string> = { deviations: 'écart', failed: 'échec', error: 'erreur' };

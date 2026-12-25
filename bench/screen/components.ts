@@ -1,4 +1,5 @@
 // Composants communs aux rubriques : détail d'une exécution, écarts groupés, compte, filtre de sorte, fil et direct.
+import { openLink, runScreensHtml } from './judged.ts';
 import { createLive } from './live.ts';
 import { createThread } from './thread.ts';
 import { defectsHtml, type Defect } from './display.ts';
@@ -81,7 +82,8 @@ export function runDetailHtml(runId: any) {
   if (d.groups.length) {
     html += `<div class="block-title">${plural(d.groups.length, "groupe d'écarts", "groupes d'écarts")}<span>${plural(d.groups.reduce((n: any, g: any) => n + g.ids.length, 0), 'écart', 'écarts')}</span></div>`;
     html += d.groups.map((g: any) => groupHtml(g, hasExplain ? explain.get(g.ids[0]) ?? null : undefined, Number(runId))).join('');
-  } else if (d.run.outcome === 'clean') html += `<div class="block-title">Aucun écart, ${plural(d.run.steps, 'pas rejoué', 'pas rejoués')}${traceLink(String(runId))}</div>`;
+  } else if (d.run.outcome === 'clean') html += `<div class="block-title">Aucun écart, ${plural(d.run.steps, 'pas rejoué', 'pas rejoués')}${openLink(d.run.project ?? null)}${traceLink(String(runId))}</div>`;
+  html += runScreensHtml({ id: Number(runId), project: d.run.project ?? null, journey: d.run.journey }, d.screens || []);
   if (d.volatileIgnored.length) {
     html += `<div class="block-title">Valeurs ignorées au rejeu ${info('Valeurs désignées par les règles volatiles : remplacées avant la comparaison, présence de l\'élément vérifiée.')}</div>
       <ul class="plain-list">${d.volatileIgnored.slice(0, 12).map((v: any) => `<li class="ignored">pas ${v.step}, ${esc(MEASURE[v.measure] || v.measure)} : ${esc(v.reference)} → ${esc(v.observed)} <span class="faint">${esc((v.rules || []).join(', '))}</span></li>`).join('')}${d.volatileIgnored.length > 12 ? `<li class="faint">et ${d.volatileIgnored.length - 12} autres</li>` : ''}</ul>`;

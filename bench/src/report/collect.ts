@@ -9,7 +9,8 @@ import { describeAction, type Action } from '../driver.ts';
 import { BenchSourceProvider } from '../source-provider.ts';
 import { repositoryView } from '../states.ts';
 import { cumulatedCoverage, type ReportContext } from './coverage.ts';
-import { changeLink, deviationLink, journeyLink, productLink, runLink } from './links.ts';
+import { listJudgments, pendingStates } from '../judgment.ts';
+import { changeLink, deviationLink, journeyLink, judgmentLink, productLink, runLink } from './links.ts';
 import {
   reportFormat,
   type Cause,
@@ -22,6 +23,7 @@ import {
   type ReportIdentity,
   type ReportRepository,
   type ReportJourney,
+  type ReportJudgment,
   type ReportSubject,
   type ReportSummary,
 } from './model.ts';
@@ -280,6 +282,19 @@ async function describeAll(ctx: ReportContext, journeys: ReportJourney[]) {
   }
 }
 
+/** Jugements ouverts à porter au rapport : ceux de ses parcours pour une exécution ou un changement, tous ceux de ses projets sinon. */
+async function judgmentsFor(ctx: ReportContext, subject: ReportSubject, journeys: ReportJourney[], projects: string[]): Promise<ReportJudgment[]> {
+  const { rows } = await ctx.pool.query<{ id: number }>('select id from project where name = any($1::text[])', [projects]);
+  const judged = await listJudgments(ctx.pool, { projects: rows.map((row) => row.id), states: pendingStates });
+  const whole = subject.kind === 'product' || subject.kind === 'baseline';
+  const inReport = new Set(journeys.map((j) => `${j.project}/${j.name}`));
+  return judged
+    .filter((g) => whole || inReport.has(`${g.project}/${g.journey}`))
+    .map(({ id, project, criterion, severity, priority, status, observation, evidence, ownerWords, author, role, journey, run, step, measuredBy }) => ({
+      id, project, criterion, severity, priority, status, observation, evidence, ownerWords, author, role, journey, run, step, measuredBy, link: judgmentLink(ctx.publicUrl, project, id),
+    }));
+}
+
 async function assemble(
   ctx: ReportContext,
   subject: ReportSubject,
@@ -294,6 +309,7 @@ async function assemble(
   const journeys = entries.map((e) => e.journey);
   await describeAll(ctx, journeys);
   const captures = journeys.map((j) => j.capture).filter((c): c is number => c !== null);
+  const judgments = await judgmentsFor(ctx, subject, journeys, projects);
   return {
     format: reportFormat,
     subject,
@@ -303,6 +319,7 @@ async function assemble(
     ...(baseline ? { baseline } : {}),
     journeys,
     causes,
+    ...(judgments.length ? { judgments } : {}),
     coverage: coverage ?? (await cumulatedCoverage(ctx, captures)),
     links: { screen, publicUrl: ctx.publicUrl },
   };

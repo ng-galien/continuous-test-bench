@@ -1,9 +1,9 @@
-import type { Report, ReportJourney } from './model.ts';
+import type { Report, ReportJourney, ReportJudgment } from './model.ts';
 import { xml } from './xml.ts';
 
 const seconds = (ms: number) => (ms / 1000).toFixed(3);
 
-function testcase(j: ReportJourney): string {
+function testcase(j: ReportJourney, judgments: ReportJudgment[]): string {
   const head = `    <testcase classname="${xml(j.project)}" name="${xml(j.name)}" time="${seconds(j.durationMs)}">`;
   const body: string[] = [];
   if (j.outcome === 'failed' || j.outcome === 'error' || j.outcome === 'interrupted') {
@@ -22,11 +22,12 @@ function testcase(j: ReportJourney): string {
     body.push(`      <failure type="cause" message="${xml(`${j.fromCause.deviationCount} écarts d'une cause commune · ${j.fromCause.files.join(', ')}`)}"/>`);
   }
   if (j.outcome === 'notReplayed') body.push('      <skipped message="non rejoué"/>');
-  body.push(`      <system-out>${xml(j.link)}</system-out>`);
+  const judged = judgments.filter((g) => g.project === j.project && g.journey === j.name).map((g) => `Jugement ${g.id} · ${g.severity ?? ''} · ${g.status ?? ''} · ${g.observation}`);
+  body.push(`      <system-out>${xml([j.link, ...judged].join('\n'))}</system-out>`);
   return [head, ...body, '    </testcase>'].join('\n');
 }
 
-/** JUnit XML : une suite par unité du produit (ou par projet sans unité), un cas par parcours, un échec par groupe d'écarts et pour les défauts d'affichage. */
+/** JUnit XML : une suite par unité du produit (ou par projet sans unité), un cas par parcours, un échec par groupe d'écarts et pour les défauts d'affichage ; les jugements ouverts d'un parcours sont dans sa sortie. */
 export function toJUnit(report: Report): string {
   const suites = new Map<string, { name: string; journeys: ReportJourney[] }>();
   for (const j of report.journeys) {
@@ -46,7 +47,7 @@ export function toJUnit(report: Report): string {
     ...[...suites.values()].map((s) =>
       [
         `  <testsuite name="${xml(s.name)}" tests="${s.journeys.length}" failures="${failures(s.journeys)}" errors="${errors(s.journeys)}" skipped="${skipped(s.journeys)}" time="${time(s.journeys)}">`,
-        ...s.journeys.map(testcase),
+        ...s.journeys.map((j) => testcase(j, report.judgments ?? [])),
         '  </testsuite>',
       ].join('\n'),
     ),

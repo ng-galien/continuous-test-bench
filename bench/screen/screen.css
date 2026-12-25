@@ -20,6 +20,7 @@
   --green-soft: #e2f2e9;
   --red: #bd3237;
   --red-soft: #fae7e7;
+  --gap: #6248b8;
   --slate-mark: #8a97a6;
   --radius: 4px;
   --radius-s: 3px;
@@ -43,6 +44,7 @@
     --green-soft: #15311f;
     --red: #ec6a6e;
     --red-soft: #3a1c1f;
+    --gap: #a898ee;
     --slate-mark: #6d7a89;
     color-scheme: dark;
   }
@@ -62,6 +64,7 @@
   --green-soft: #15311f;
   --red: #ec6a6e;
   --red-soft: #3a1c1f;
+  --gap: #a898ee;
   --slate-mark: #6d7a89;
   color-scheme: dark;
 }
@@ -163,11 +166,16 @@ html[data-menu='gouttière'] .side-foot { justify-content: center; padding: 14px
 a.bd-item:hover { color: var(--ink); }
 .bd-item b { font-weight: 500; color: var(--ink); }
 .bd-bench.bad b { color: var(--red); }
-.bd-insts { gap: 12px; }
-.bd-inst { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
+/* Applications : elles passent à la ligne dans la largeur du bandeau, quel que soit leur nombre. */
+.bd-insts { gap: 3px 14px; flex: 0 1 auto; flex-wrap: wrap; white-space: normal; }
+.bd-inst { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; white-space: nowrap; min-width: 0; }
+.bd-inst.many .bd-inst-name { overflow: hidden; text-overflow: ellipsis; max-width: 16ch; }
 .bd-inst-label { color: var(--ink-3); }
 .bd-inst.bad { color: var(--red); }
 .bd-inst-state { color: var(--ink-3); }
+.bd-open { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 12.5px; color: var(--blue); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 2px 7px; margin-left: -4px; }
+.bd-open:hover { border-color: var(--blue); background: var(--blue-soft); }
+.bd-open svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .bd-inst.bad .bd-inst-state { color: var(--red); font-weight: 500; }
 .bd-run { flex: 0 1 auto; position: relative; min-width: 0; overflow: hidden; padding: 2px 0; }
 .bd-run .kd svg { width: 15px; height: 15px; }
@@ -191,7 +199,8 @@ a.bd-item:hover { color: var(--ink); }
 @container content (max-width: 760px) {
   .bd-change .bd-file { display: none; }
   .bd-inst-name { display: none; }
-  .bd-insts { gap: 6px; }
+  .bd-insts { gap: 3px 10px; }
+  .bd-inst.many .bd-inst-state { display: none; }
 }
 @container content (max-width: 560px) {
   .band-row { gap: 4px 12px; padding: 0 12px; }
@@ -294,7 +303,7 @@ tr.click:hover td { background: var(--surface-2); }
 .strip { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; }
 .strip i { width: 9px; height: 16px; border-radius: 1px; background: var(--line-strong); display: inline-block; }
 .strip i.clean { background: var(--green); }
-.strip i.deviations { background: var(--amber, #d97706); }
+.strip i.deviations { background: var(--gap); }
 .strip i.failed, .strip i.error { background: var(--red); }
 .strip i.interrupted { background: var(--slate-mark); opacity: .55; }
 .strip i.running { background: var(--blue); }
@@ -555,15 +564,15 @@ tr.click[data-source] td:first-child { color: var(--blue); }
 .http-meth { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: var(--radius-s); font-family: var(--mono); font-size: 11px; font-weight: 700; letter-spacing: .02em; line-height: 1.4; flex: none; background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--line); }
 .http-meth.m-get { background: color-mix(in srgb, var(--blue) 12%, var(--surface)); color: var(--blue); border-color: color-mix(in srgb, var(--blue) 28%, var(--line)); }
 .http-meth.m-post { background: color-mix(in srgb, var(--green) 13%, var(--surface)); color: var(--green); border-color: color-mix(in srgb, var(--green) 30%, var(--line)); }
-.http-meth.m-put { background: color-mix(in srgb, #d97706 14%, var(--surface)); color: #b45309; border-color: color-mix(in srgb, #d97706 32%, var(--line)); }
+.http-meth.m-put { background: color-mix(in srgb, var(--gap) 14%, var(--surface)); color: var(--gap); border-color: color-mix(in srgb, var(--gap) 32%, var(--line)); }
 .http-meth.m-delete { background: color-mix(in srgb, var(--red) 12%, var(--surface)); color: var(--red); border-color: color-mix(in srgb, var(--red) 30%, var(--line)); }
 .http-status { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: var(--radius-s); font-family: var(--mono); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.4; flex: none; background: var(--surface-2); color: var(--ink); border: 1px solid var(--line); }
 .http-status.s2xx { background: color-mix(in srgb, var(--green) 14%, var(--surface)); color: var(--green); border-color: color-mix(in srgb, var(--green) 32%, var(--line)); }
 .http-status.s3xx { background: color-mix(in srgb, var(--blue) 13%, var(--surface)); color: var(--blue); border-color: color-mix(in srgb, var(--blue) 30%, var(--line)); }
-.http-status.s4xx { background: color-mix(in srgb, #d97706 15%, var(--surface)); color: #b45309; border-color: color-mix(in srgb, #d97706 34%, var(--line)); }
+.http-status.s4xx { background: color-mix(in srgb, var(--gap) 15%, var(--surface)); color: var(--gap); border-color: color-mix(in srgb, var(--gap) 34%, var(--line)); }
 .http-status.s5xx { background: color-mix(in srgb, var(--red) 14%, var(--surface)); color: var(--red); border-color: color-mix(in srgb, var(--red) 34%, var(--line)); }
 @media (prefers-color-scheme: dark) {
-  .http-meth.m-put, .http-status.s4xx { color: #fbbf24; }
+  .http-meth.m-put, .http-status.s4xx { color: var(--gap); }
 }
 .th-var { font-family: var(--mono); background: var(--blue-soft); color: var(--blue); border-radius: var(--radius-s); padding: 0 4px; }
 .th-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin: 8px 0 4px; max-width: 1100px; }
@@ -643,6 +652,8 @@ tr.click[data-source] td:first-child { color: var(--blue); }
 .nav-group { display: flex; flex-direction: column; gap: 2px; }
 .nav-group.banc { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
 .nav-title { font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); padding: 4px 8px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-group { font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); padding: 6px 8px 2px; margin-top: 4px; border-top: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-menu='gouttière'] .np-group { font-size: 0; padding: 0; margin: 4px 0; }
 html[data-menu='gouttière'] .np-name, html[data-menu='gouttière'] .nav-title, html[data-menu='gouttière'] .np-check { display: none; }
 html[data-menu='gouttière'] .nav-projects { padding: 4px 2px; }
 html[data-menu='gouttière'] .nav a.np { grid-template-columns: 22px; justify-content: center; padding: 6px 0; }
@@ -770,6 +781,8 @@ a.bd-inst:hover .bd-inst-name, a.bd-inst:hover .bd-inst-init { color: var(--blue
 .bd-inst-init { display: none; font-size: 11px; text-transform: uppercase; color: var(--ink-2); }
 @container content (max-width: 760px) {
   .bd-inst-init { display: inline; }
+  .bd-inst.one .bd-inst-name { display: inline; }
+  .bd-inst.one .bd-inst-init { display: none; }
 }
 
 /* Barre du téléphone */
@@ -828,11 +841,11 @@ a.bd-inst:hover .bd-inst-name, a.bd-inst:hover .bd-inst-init { color: var(--blue
 .mid-end { flex: 0 0 auto; white-space: nowrap; }
 @keyframes ctb-spin { to { transform: rotate(360deg); } }
 .jr-filmstrip, .lv-filmstrip { display: flex; gap: 6px; overflow-x: auto; padding: 4px 2px; }
-.tag.amber { background: color-mix(in srgb, #d97706 14%, var(--surface)); color: #b45309; border-color: color-mix(in srgb, #d97706 34%, var(--line)); }
-.count.amber { background: color-mix(in srgb, #d97706 14%, var(--surface)); color: #b45309; border-color: color-mix(in srgb, #d97706 32%, transparent); }
-.dot.amber { background: #d97706; }
+.tag.gap { background: color-mix(in srgb, var(--gap) 14%, var(--surface)); color: var(--gap); border-color: color-mix(in srgb, var(--gap) 34%, var(--line)); }
+.count.gap { background: color-mix(in srgb, var(--gap) 14%, var(--surface)); color: var(--gap); border-color: color-mix(in srgb, var(--gap) 32%, transparent); }
+.dot.gap { background: var(--gap); }
 @media (prefers-color-scheme: dark) {
-  .tag.amber { color: #fbbf24; }
+  .tag.gap { color: var(--gap); }
 }
 .tag.reprise { background: var(--surface-2); border: 1px solid var(--line); color: var(--ink-2); }
 

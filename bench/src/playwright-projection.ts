@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type pg from 'pg';
 import { loadAccounts } from './accounts.ts';
-import type { BrowserAction } from './browser.ts';
+import { callInPage, type BrowserAction } from './browser.ts';
+import type { StateCall } from './settings/states.ts';
 import { BenchError, validateAction, type JourneyDefinition } from './common.ts';
 import { mask, type Measures, type Variables } from './compare.ts';
-import { initScriptsOf, loadRules, type Contract } from './config.ts';
+import { initScriptsOf, loadRules, stateCalls, type Contract } from './config.ts';
 import { loadSecrets, requestBody } from './http.ts';
 import { parseHurl, toHurl, type HurlEntry } from './hurl.ts';
 import { readUploads, uploadDirOf, type UploadPayload } from './upload.ts';
@@ -27,7 +28,7 @@ const filesSource = (files: UploadPayload[]) =>
   '[' + files.map((f) => '{ name: ' + JSON.stringify(f.name) + ', mimeType: ' + JSON.stringify(f.mimeType) + ', buffer: Buffer.from(' + JSON.stringify(f.buffer.toString('base64')) + ", 'base64') }").join(', ') + ']';
 
 /** Source d'un geste ; `resolver` est `value` pour un pas du parcours, `secret` pour la connexion ; `uploads` : fichiers lus d'un pas upload. */
-export function sourceOfAction(action: BrowserAction, baseUrl: string, resolver: 'value' | 'secret', uploads: UploadPayload[] = []) {
+export function sourceOfAction(action: BrowserAction, baseUrl: string, resolver: 'value' | 'secret', uploads: UploadPayload[] = [], calls: StateCall[] = []) {
   if ('viewport' in action || 'pointer' in action || 'double' in action || 'date' in action) throw new Error('Format d’écran, geste au pointeur, réponse doublée ou date non projetés');
   const value = (input: string) => 'runner.' + resolver + '(' + JSON.stringify(input) + ')';
   // Comme au banc : la cible est cherchée dans la page et ses cadres, ou dans le cadre désigné.
@@ -46,6 +47,7 @@ export function sourceOfAction(action: BrowserAction, baseUrl: string, resolver:
   if ('reload' in action) return 'page.reload()';
   if ('back' in action) return "page.goBack({ waitUntil: 'commit' })";
   if ('forward' in action) return "page.goForward({ waitUntil: 'commit' })";
+  if ('state' in action) return 'page.evaluate(' + callInPage.toString() + ', ' + JSON.stringify(calls) + ')';
   if ('revisit' in action) return 'page.goto(runner.visited(' + action.revisit + '))';
   if ('upload' in action) {
     // Comme au banc : champ de fichier désigné par son étiquette, ou bouton qui ouvre le sélecteur de fichiers.
@@ -142,6 +144,7 @@ export async function projectBrowser(
     if (!validateAction(action)) fail('Geste navigateur inconnu');
     if ('revisit' in action) fail('Adresse d’un pas précédent indisponible');
     if ('upload' in action) fail('Dépôt de fichier non projeté');
+    if ('state' in action) fail('État déclaré non projeté');
     for (const [, name] of JSON.stringify(action).matchAll(secretPattern)) {
       if (!Object.hasOwn(declared, name)) fail('Secret non déclaré · ' + name);
       secrets.add(name);
@@ -153,7 +156,14 @@ export async function projectBrowser(
     if ('viewport' in action || 'pointer' in action || 'double' in action || 'date' in action) fail('Format d’écran, geste au pointeur, réponse doublée ou date non projetés');
     if ('revisit' in action && action.revisit > priorSteps) fail('Adresse d’un pas précédent indisponible');
     for (const [, name] of JSON.stringify(action).matchAll(/\$\{(\w+)\}/g)) if (!Object.hasOwn(spec, name)) fail('Variable inconnue · ' + name);
-    return sourceOfAction(action, contract.baseUrl, 'value', 'upload' in action ? uploadsOf(action.upload.files) : []);
+    return sourceOfAction(action, contract.baseUrl, 'value', 'upload' in action ? uploadsOf(action.upload.files) : [], 'state' in action ? callsOf(action.state) : []);
+  }
+  function callsOf(name: string): StateCall[] {
+    try {
+      return stateCalls(contract, name);
+    } catch (e) {
+      return fail((e as Error).message);
+    }
   }
   function uploadsOf(files: string[]): UploadPayload[] {
     let payloads: UploadPayload[] = [];

@@ -2,7 +2,8 @@
 import { state, render } from './state.ts';
 import { byId, svg, severityTone, plural, esc, initials } from './format.ts';
 import { route, traceOrigin, href, projectHref, views } from './links.ts';
-import { scoped, projectsOf, chosen, projectIssues, probeState, liveStatus } from './scope.ts';
+import { scoped, projectsOf, chosen, projectIssues, probeState, liveStatus, projectLabel } from './scope.ts';
+import { familiesOf, fixedText, openSummary } from './judged.ts';
 import { live, currentRuns } from './components.ts';
 
 const menu: { [k: string]: any } = { mode: 'étendu', width: 232 };
@@ -99,6 +100,29 @@ export function initMenu() {
   });
 }
 
+/** Rubriques d'un projet jugé sur critères : ses jugements et ses parcours d'abord, la couverture du code en dernier. */
+const JUDGED_ORDER = ['synthese', 'jugements', 'parcours', 'direct', 'boucle', 'couverture'];
+
+/** Projets sans groupe d'abord ; puis, pour chaque produit qui en regroupe plusieurs, ses projets à la suite, son libellé en tête du premier. */
+function byProduct<P extends { name: string }>(list: P[]): { project: P; product: string }[] {
+  const groups: { label: string; members: string[] }[] = (state.snap?.products || [])
+    .map((p: { label: string; projects: string[] }) => ({ label: p.label, members: p.projects.filter((name) => list.some((x) => x.name === name)) }))
+    .filter((g: { members: string[] }) => g.members.length > 1);
+  const groupOf = (name: string) => groups.find((g) => g.members.includes(name));
+  const placed = new Set<string>();
+  const out: { project: P; product: string }[] = [];
+  for (const project of [...list.filter((p) => !groupOf(p.name)), ...list.filter((p) => groupOf(p.name))]) {
+    if (placed.has(project.name)) continue;
+    const group = groupOf(project.name);
+    const members = group ? list.filter((x) => group.members.includes(x.name)) : [project];
+    members.forEach((member, i) => {
+      placed.add(member.name);
+      out.push({ project: member, product: group && i === 0 ? group.label : '' });
+    });
+  }
+  return out;
+}
+
 export function renderNav() {
   const r = route();
   const current = r.view === 'trace' ? traceOrigin(r) : r.view;
@@ -114,7 +138,11 @@ export function renderNav() {
     hardFails ? plural(hardFails, 'échec ou erreur', 'échecs ou erreurs') : '',
     softDevs ? plural(softDevs, 'écart à vérifier', 'écarts à vérifier') : '',
   ].filter(Boolean).join(' · ');
+  const judged = openSummary(chosen() || null);
   const counts: Record<string, string> = {
+    jugements: judged.open
+      ? `<span class="count ${judged.worst?.severity === 'mineur' ? '' : 'red'}" data-tip="${esc(`${judged.text}, le plus grave : ${judged.worst?.severity || ''}${judged.fixed ? ` · ${fixedText(judged.fixed)}` : ''}`)}">${judged.open}</span>`
+      : judged.fixed ? `<span class="count blue" data-tip="${esc(fixedText(judged.fixed))}">${judged.fixed}</span>` : '',
     direct: runningNow ? `<span class="count blue">${runningNow}</span>` : '',
     boucle: pending ? `<span class="count blue" data-tip="${plural(pending, 'proposition en attente', 'propositions en attente')}">${pending}</span>` : '',
     parcours: issueTotal ? `<span class="count ${issueTone}" data-tip="${esc(issueTip)}">${issueTotal}</span>` : '',
@@ -124,9 +152,8 @@ export function renderNav() {
   const link = (v: any) => `<a href="${esc(href(v.id))}" ${v.id === current ? 'aria-current="page"' : ''} ${gutter ? `data-tip="${v.name}"` : ''}>${svg(v.id)}<span>${v.name}</span>${counts[v.id] || ''}</a>`;
   const list = projectsOf(state.snap);
   const pick = r.banc ? null : chosen();
-  const projectEntries = list.length > 1
-    ? [{ name: '', label: 'Vue multi-projets' }, ...list.map((p) => ({ name: p.name, label: p.name }))]
-    : list.map((p) => ({ name: p.name, label: p.name }));
+  const grouped = byProduct(list).map(({ project, product }) => ({ name: project.name, label: project.label || project.name, named: Boolean(project.label), product }));
+  const projectEntries = list.length > 1 ? [{ name: '', label: 'Vue multi-projets', named: true, product: '' }, ...grouped] : grouped;
   const projects =
     projectEntries.length
       ? `<div class="nav-projects" aria-label="Espace / Projet"><div class="nav-title">Espace / Projet</div>${projectEntries
@@ -141,20 +168,22 @@ export function renderNav() {
             const dot = p.name ? `<span class="dot ${st === 'en marche' ? 'ok' : st ? 'bad' : 'hollow'}"></span>` : '';
             const ico = p.name ? `<span class="np-ico"><span class="np-init">${esc(initials(p.name))}</span>${dot}</span>` : `<span class="np-ico">${svg('tous')}</span>`;
             const right = `${iss.total ? `<span class="count ${iss.tone}" data-tip="${esc(tip)}">${iss.total}</span>` : ''}${active ? '<span class="np-check" aria-hidden="true">✓</span>' : ''}`;
-            return `<a class="np" href="${esc(projectHref(p.name))}" ${active ? 'aria-current="true"' : ''} ${p.name ? `data-card="projet|${esc(p.name)}"` : 'data-tip="Vue multi-projets"'}>${ico}<span class="np-name ${p.name ? 'mono' : ''}">${esc(p.label)}</span><span class="np-right">${right}</span></a>`;
+            return `${p.product ? `<div class="np-group">${esc(p.product)}</div>` : ''}<a class="np" href="${esc(projectHref(p.name))}" ${active ? 'aria-current="true"' : ''} ${p.name ? `data-card="projet|${esc(p.name)}"` : 'data-tip="Vue multi-projets"'}>${ico}<span class="np-name ${p.named ? '' : 'mono'}">${esc(p.label)}</span><span class="np-right">${right}</span></a>`;
           })
           .join('')}</div>`
       : '';
   const activeScope = pick || (list.length === 1 ? list[0].name : '');
-  const scopeTitle = activeScope ? `Suivi — ${activeScope}` : 'Suivi global';
-  const html = `${projects}<div class="nav-group views"><div class="nav-title">${esc(scopeTitle)}</div>${views.filter((v) => v.group === 'projet').map(link).join('')}</div><div class="nav-group banc"><div class="nav-title">Supervision du banc</div>${views.filter((v) => v.group === 'banc').map(link).join('')}</div>`;
+  const scopeTitle = activeScope ? `Suivi — ${projectLabel(activeScope)}` : 'Suivi global';
+  const own = views.filter((v) => v.group === 'projet');
+  const ordered = activeScope && familiesOf(activeScope).length ? [...own].sort((a, b) => JUDGED_ORDER.indexOf(a.id) - JUDGED_ORDER.indexOf(b.id)) : own;
+  const html = `${projects}<div class="nav-group views"><div class="nav-title">${esc(scopeTitle)}</div>${ordered.map(link).join('')}</div><div class="nav-group banc"><div class="nav-title">Supervision du banc</div>${views.filter((v) => v.group === 'banc').map(link).join('')}</div>`;
   const nav = byId('nav');
   if (nav.innerHTML !== html) nav.innerHTML = html;
   const name = views.find((v) => v.id === r.view)!.name;
   const title = byId('topbar-title');
   if (title.textContent !== name) title.textContent = name;
   const pb = byId('topbar-project');
-  const pt = list.length < 2 ? '' : r.banc ? '<span>Supervision</span>' : pick ? `<span class="np-init">${esc(initials(pick))}</span><span class="mono">${esc(pick)}</span>` : '<span>Vue multi-projets</span>';
+  const pt = list.length < 2 ? '' : r.banc ? '<span>Supervision</span>' : pick ? `<span class="np-init">${esc(initials(pick))}</span><span class="${projectLabel(pick) === pick ? 'mono' : ''}">${esc(projectLabel(pick))}</span>` : '<span>Vue multi-projets</span>';
   pb.hidden = !pt;
   if (pb.innerHTML !== pt) pb.innerHTML = pt;
 }

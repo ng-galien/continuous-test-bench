@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "finish-answers.schema.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "answers": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "present",
+              "absent",
+              "defective"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "by": {
+            "type": "string",
+            "minLength": 1
+          },
+          "capture": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Empreinte des captures jugées"
+          }
+        },
+        "required": [
+          "verdict",
+          "reason",
+          "by",
+          "capture"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "version",
+    "answers"
+  ],
+  "additionalProperties": false,
+  "title": "Réponses d’un relecteur",
+  "description": "verdict et raison de chaque point jugé d’un contrat de finition"
+}

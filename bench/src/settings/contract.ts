@@ -45,13 +45,20 @@ const source = z.strictObject({
   urlPrefix: z.string().optional(),
 });
 
+/** Bornes des durées qu'un projet se donne : sous les 60 s sans pas terminé qui coupent un rejeu. */
+export const maxWaitMs = 50000;
+export const maxStepBudgetMs = 55000;
+
 export const contractSchema = z
   .strictObject({
     $schema: schemaField,
     version: versionField('contract', false),
     name: slug,
+    label: z.string().trim().min(1).max(40).optional().describe("Libellé du projet à l'écran de suivi ; son nom par défaut"),
     baseUrl: z.string().regex(/^https?:\/\/[^/\s]+$/, { error: 'adresse http(s)://hôte:port sans chemin attendue' }),
     health: z.string().regex(/^\/\S*$/, { error: 'chemin commençant par / attendu' }),
+    /** Page d'entrée de l'application, que l'écran ouvre : chemin sous baseUrl. */
+    home: z.string().regex(/^\/\S*$/, { error: 'chemin commençant par / attendu' }).optional(),
     start: z
       .strictObject({
         cwd: relPath,
@@ -85,12 +92,35 @@ export const contractSchema = z
           .array(z.string().regex(/\.js$/, { error: 'fichier JavaScript .js attendu' }))
           .describe('Scripts du projet installés dans chaque page avant ses propres scripts (addInitScript), chemins relatifs au dossier du projet')
           .optional(),
+        gpu: z
+          .boolean()
+          .optional()
+          .describe('Pages dessinées sur la carte graphique (WebGPU, WebGL matériel), sans son ; d’office pour un site externe ; ailleurs false par défaut : WebGL 2 logiciel, sans WebGPU'),
+        clock: z
+          .enum(['stepped'])
+          .optional()
+          .describe("stepped : le temps de la page n'avance que pendant les pas, par images de durée fixe ; elle est immobile pendant la mesure d'affichage et entre les pas"),
         doubles: relPath.optional().describe('Réponses doublées, que nomme un pas { "double": "<nom>" } pour la suite de son seul parcours'),
+        states: relPath.optional().describe('États déclarés, que nomme un pas { "state": "<nom>" }'),
+      })
+      .optional(),
+    steps: z
+      .strictObject({
+        waitMs: z.number().int().min(1000).max(maxWaitMs).optional().describe("Plafond d'une attente (wait) et d'une mise en état (state), en ms ; celui du banc moins 3 s par défaut"),
+        budgetMs: z
+          .number()
+          .int()
+          .min(1000)
+          .max(maxStepBudgetMs)
+          .optional()
+          .describe("Durée admise d'un pas qui laisse passer le temps (wait, hold, state), en ms ; les autres gardent latencyPerStepMs des invariants"),
       })
       .optional(),
     rules: relPath,
     invariants: relPath,
     display: relPath.optional(),
+    criteria: relPath.optional().describe('Critères qualitatifs au regard desquels le produit est jugé'),
+    finish: relPath.optional().describe('Fiche ou contrat de finition du produit (ctb finish), relatif au dossier du projet ; il peut se trouver ailleurs dans le dépôt'),
     secrets: relPath.optional(),
     ciSecrets: z.array(secretName).optional(),
     accounts: relPath.optional(),
@@ -230,8 +260,11 @@ export function checkContract(dir: string, shown = path.basename(dir)): Contract
   named('rules', c.rules, 'file');
   named('invariants', c.invariants, 'file');
   if (c.display) named('display', c.display, 'file');
+  if (c.criteria) named('criteria', c.criteria, 'file');
+  if (c.finish && !fs.statSync(path.resolve(dir, c.finish), { throwIfNoEntry: false })?.isFile()) faults.push({ file, key: 'finish', message: `fichier absent : ${c.finish}` });
   if (c.accounts) named('accounts', c.accounts, 'file');
   c.browser?.initScripts?.forEach((rel, i) => named(`browser.initScripts[${i}]`, rel, 'file'));
+  if (c.browser?.states) named('browser.states', c.browser.states, 'file');
   if (c.browser?.doubles) named('browser.doubles', c.browser.doubles, 'file');
   if (c.site?.checks) named('site.checks', c.site.checks, 'file');
   if (c.secrets) named('secrets', c.secrets, 'any');

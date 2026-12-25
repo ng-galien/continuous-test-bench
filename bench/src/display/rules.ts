@@ -303,7 +303,8 @@ const clippedContent: DisplayRule = {
       if (e.clippedBy < 0 || !(e.text || e.interactive)) return [];
       const owner = s.elements[e.clippedBy];
       if (owner.textOverflow === 'ellipsis' || owner.lineClamp) return [];
-      const hidden = Math.max(e.rect.w - e.visibleRect.w, e.rect.h - e.visibleRect.h);
+      const kept = e.uncutRect ?? e.visibleRect;
+      const hidden = Math.max(e.rect.w - kept.w, e.rect.h - kept.h);
       if (hidden <= num(p.tolerance)) return [];
       const parent = e.parent >= 0 ? s.elements[e.parent] : null;
       if (parent && parent.clippedBy === e.clippedBy && (parent.text || parent.interactive)) return [];
@@ -449,7 +450,7 @@ const hiddenName: DisplayRule = {
       }
       const title = e.titleAttr ?? '';
       if (e.textOverflow === 'ellipsis' && title.includes(e.text.trim())) return [];
-      const shownWidth = e.visibleTextRect.w;
+      const shownWidth = (e.uncutTextRect ?? e.visibleTextRect).w;
       const clipped = shownWidth + 1 < e.textRect.w;
       if (e.rect.w < 1 || (clipped && shownWidth < e.fontSize * factor)) {
         return [{ index, value: `${px(shownWidth)} visibles`, expected: `au moins ${px(e.fontSize * factor)} ou points de suspension avec title`, detail: `« ${e.text.slice(0, 40)} »` }];
@@ -622,17 +623,24 @@ export function contentStart(s: Snapshot, fullWidthRow: number): number | null {
   return start;
 }
 
+/** Haut de l'écran, ou d'une fenêtre modale ouverte : son premier texte ou sa première commande, où qu'elle soit posée. */
+function screenTop(s: Snapshot): number {
+  if (!s.modal) return 0;
+  const tops = s.elements.filter((e) => (e.text || e.interactive) && e.visibleRect.h >= 1).map((e) => e.visibleRect.y);
+  return Math.max(0, tops.length ? Math.min(...tops) : 0);
+}
+
 const chromeHeight: DisplayRule = {
   id: 'chrome-height',
   title: 'Hauteur avant le contenu',
-  statement: "Les en-têtes, titres et barres au-dessus du premier contenu occupent au plus la part maximale de la hauteur de l'écran.",
+  statement: "Les en-têtes, titres et barres au-dessus du premier contenu occupent au plus la part maximale de la hauteur de l'écran ; dans une fenêtre modale, comptés depuis son premier élément.",
   input: 'all',
   family: 'sizing',
   params: { maximum: 25, fullWidthRow: 0.6, content: 'p, ul, ol, table, img, dl, form' },
   evaluate(s, p) {
     const start = contentStart(s, num(p.fullWidthRow));
     if (start === null) return [];
-    const share = Math.round((start / s.viewport.height) * 100);
+    const share = Math.round(((start - screenTop(s)) / s.viewport.height) * 100);
     return share > num(p.maximum) ? [{ index: -1, value: `${share} %`, expected: `au plus ${p.maximum} %` }] : [];
   },
 };

@@ -1,6 +1,6 @@
 import { Ajv } from 'ajv';
 import { toCoverageSummary, type CoverageSummaryEntry } from './coverage-summary.ts';
-import type { Cause, Report, ReportIdentity, ReportJourney, ReportSubject } from './model.ts';
+import type { Cause, Report, ReportIdentity, ReportJourney, ReportJudgment, ReportSubject } from './model.ts';
 
 /** Version de la spécification CTRF (Common Test Report Format) produite par CTB. */
 export const ctrfSpecVersion = '0.0.4';
@@ -49,6 +49,7 @@ export type CtrfReport = {
       identity: ReportIdentity;
       coverage: CoverageSummaryEntry;
       causes: Cause[];
+      judgments?: ReportJudgment[];
       links: { screen: string; publicUrl: string };
     };
   };
@@ -152,6 +153,7 @@ export function toCtrf(report: Report): CtrfReport {
         identity: report.identity,
         coverage: toCoverageSummary(report.coverage).total,
         causes: report.causes,
+        ...(report.judgments ? { judgments: report.judgments } : {}),
         links: report.links,
       },
     },

@@ -4,7 +4,10 @@ import { state } from './state.ts';
 import { esc, severityTone, runBad, tag, reprise, okMark, deviant } from './format.ts';
 import { route } from './links.ts';
 
-export const projectsOf = (s: any): { name: string; url: string; app: any }[] => s?.projects || [];
+export const projectsOf = (s: any): { name: string; label?: string; url: string; home?: string; app: any }[] => s?.projects || [];
+/** Libellé d'un projet : celui que son contrat déclare, sinon son nom. */
+export const projectLabel = (name: string): string => projectsOf(state.snap).find((p) => p.name === name)?.label || name;
+
 /** Projet choisi, s'il est inscrit ; '' : tous. */
 export const chosen = () => {
   const p = route().project;
@@ -59,6 +62,7 @@ export function scoped(s: any) {
     ...s,
     loop: (s.loop || []).filter(own),
     journeys: (s.journeys || []).filter(own),
+    judgments: (s.judgments || []).filter(own),
     pending: (s.pending || []).filter(own),
     decisions: (s.decisions || []).filter(own),
     feedback: (s.feedback || []).filter((f: any) => !f.project || own(f)),
@@ -152,7 +156,7 @@ export function balance(runs: any[], rec?: { all: boolean; label: string }) {
   if (!done.length) return tag(runs.some((r) => !r.outcome) ? 'rejeu en cours' : 'interrompu', runs.some((r) => !r.outcome) ? 'blue' : '');
   if (bad && rec?.all) return reprise(rec.label);
   if (broken) return tag(`${broken} en échec${devs ? ` · ${devs} écart${devs > 1 ? 's' : ''}` : ''} sur ${done.length}`, 'red');
-  if (devs) return tag(`${devs} en écart sur ${done.length}`, 'amber');
+  if (devs) return tag(`${devs} en écart sur ${done.length}`, 'gap');
   return okMark(`${done.length} ${done.length > 1 ? 'conformes' : 'conforme'}`);
 }
 

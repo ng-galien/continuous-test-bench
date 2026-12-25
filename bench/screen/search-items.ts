@@ -1,4 +1,5 @@
 // Recherche générale : objets proposés par la page, objets ouverts récemment.
+import { judgmentsOf } from './judged.ts';
 import { sharePercent } from './explorer.ts';
 import { kindGlyph } from './kind.ts';
 import { type SearchItem } from './search.ts';
@@ -52,6 +53,8 @@ export function searchItems(all: boolean): SearchItem[] {
   for (const a of snap.agents || []) items.push({ group: 'Agents', glyph: icon('agents'), title: agentName(a.agent), detail: `<span>${time(a.last)}</span>`, href: href('agents'), text: a.agent });
   for (const f of (snap.feedback || []).filter((x: any) => !p || !x.project || x.project === p))
     items.push({ group: 'Retours', glyph: icon('retours'), title: `Retour ${f.id}`, detail: `<span>${esc(f.nature)}</span><span class="sr-clip">${esc(String(f.text).slice(0, 90))}</span>`, num: fbStatusOf(f), href: href('retours', String(f.id)), text: `${f.id} retour ${f.text} ${f.agent}` });
+  for (const g of judgmentsOf(p || null))
+    items.push({ group: 'Jugements', glyph: icon('jugements'), title: `Jugement ${g.id}`, detail: `<span>${esc(g.status || g.verdict)}</span><span class="sr-clip">${esc(g.observation.slice(0, 90))}</span>`, href: href('jugements', String(g.id), g.project), text: `${g.id} ${g.observation}` });
   for (const v of views.filter((x) => x.group !== 'objet')) items.push({ group: 'Rubriques', glyph: icon(v.id), title: v.name, href: href(v.id), text: v.name });
   return items;
 }

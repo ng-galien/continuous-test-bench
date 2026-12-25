@@ -136,7 +136,20 @@ ctb mcp session_propose '{"session":"<id>","agent":"dev","unit":"catalogue","rea
 - `session_observe` renvoie l'arbre d'accessibilité complet sans enregistrer de pas ; `session_undo` retire le dernier pas ; `rehearse` rejoue la session à blanc avec des variables neuves sans rien écrire en base.
 - `session_propose` **active automatiquement la référence** dès qu'il y a **0 défaut d'affichage** (sauf `proposeOnly: true`). Si un défaut d'affichage est présent, l'activation est refusée et la proposition reste bloquée.
 
-### 3. Recalibrer rapidement après une évolution légitime
+### 3. Finition d'un jeu (`ctb finish`)
+
+Un contrat de finition déclare les points attendus d'un jeu fini, chacun avec sa situation, sa capture ciblée et sa vérification, mesurée ou jugée. Le pilote de jeu pose chaque situation, en tire les captures et rend un verdict par point :
+
+```sh
+ctb finish <jeu>.game.json --sheet <dossier>         # règles communes et contrat du genre, un rapport
+ctb finish <contrat.json> --sheet <dossier>          # rapport à côté du contrat, planche dans le dossier
+ctb finish <contrat.json> --point <id> --sheet <dossier>   # un point seul, le temps de régler son cadrage
+ctb finish <contrat.json> --answer <id> --verdict present|absent|defective --reason "<phrase>" --by "<nom>"
+```
+
+La fiche d'un jeu (`<jeu>.game.json`) le juge aussi sur le référentiel commun du projet : messages avec la page hôte, commandes à plusieurs doigts, pause et reprise, rotation, langues, thèmes, cibles tactiles, erreurs, poids. Elle ne demande que la page. La commande ne demande ni la base ni le banc en marche. Un verdict ne la fait jamais échouer. Fichiers et mesures : [docs/configuration.md](docs/configuration.md#finition-dun-jeu-benchfinish).
+
+### 4. Recalibrer rapidement après une évolution légitime
 
 Quand une évolution volontaire produit des écarts sur un ou plusieurs parcours (sans erreur ni défaut d'affichage), acceptez les exécutions en lot :
 
@@ -147,7 +160,7 @@ ctb accept --journey <parcours...> --project <projet> --by "<acteur>" --reason "
 
 En MCP, l'outil **`accept_runs`** fait exactement la même opération. Cette commande applique la porte dure **0 défaut d'affichage** et refuse toute exécution `failed` ou `error`.
 
-### 4. Rejeu, affichage et baseline
+### 5. Rejeu, affichage et baseline
 
 ```sh
 ctb replay <parcours[@compte]> [--project <projet>]   # rejoue un parcours contre sa référence active
@@ -187,7 +200,7 @@ ctb retire <parcours[@compte]> [--project <projet>] --by "<acteur>" --reason "<r
 
 Le même retrait existe en MCP via l'outil **`journey_retire`**. La référence active du parcours cesse d'être active. L'auteur et la raison sont consignés, et les références, exécutions et propositions restent en base. Le parcours ne figure plus dans `ctb journeys`, l'écran, `ctb replay --product` ni la baseline. Un nom inconnu est refusé, avec la liste des parcours actifs. Une nouvelle référence validée remet le parcours en service.
 
-### 5. Validation manuelle optionnelle (`--propose-only`)
+### 6. Validation manuelle optionnelle (`--propose-only`)
 
 Si une équipe souhaite séparer proposition et validation (mode `--propose-only` / `proposeOnly: true` ou mission avec rôles), les commandes de revue restent disponibles :
 
@@ -273,6 +286,7 @@ Lancé par `ctb up` sur `http://127.0.0.1:4472/` (ou au premier plan via `ctb sc
 - **Vue d'ensemble** : indicateurs clés, santé des instances, points ouverts, activité récente et exécution en cours.
 - **Exécutions en direct** : flux temps réel des rejeux et sessions, vignettes des exécutions simultanées, tiroir latéral d'inspection des pas, traces serveur/SQL et **comparateur d'écarts**.
 - **Changements & rejeux** : historique des modifications de code détectées, délais de réponse, bilans par changement et propositions éventuelles.
+- **Jugements** : critères qualitatifs du projet et jugements du produit par priorité, chacun à côté de l'écran jugé et de sa zone, avec sa suite ; filtre par critère et par état.
 - **Parcours de test** : liste par produit et unité fonctionnelle, bouton « Rejouer », et **explorateur visuel pas-à-pas** affichant les captures (`step_screen`) du dernier rejeu propre.
 - **Couverture du code** : arborescence des fichiers avec couverture en trois classes (*par un pas*, *au démarrage seulement*, *sans exécution attestée*), **curseur de seuil** et **tri des points faibles**, éditeur Monaco annoté ligne par ligne avec diff contre la version vue par la référence.
 

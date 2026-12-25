@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/view-direct.css">
 <link rel="stylesheet" href="/view-boucle.css">
 <link rel="stylesheet" href="/view-parcours.css">
+<link rel="stylesheet" href="/view-jugements.css">
 <link rel="stylesheet" href="/view-couverture.css">
 <link rel="stylesheet" href="/view-trace.css">
 <link rel="stylesheet" href="/view-agents.css">
@@ -21,6 +22,10 @@
     if (m.mode === 'gouttière') document.documentElement.dataset.menu = 'gouttière';
     if (m.width) document.documentElement.style.setProperty('--menu-w', m.width + 'px');
   } catch {}
+  try {
+    const t = localStorage.getItem('ctb.theme');
+    if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+  } catch {}
 </script>
 </head>
 <body>
@@ -29,6 +34,7 @@
     <div class="side-head">
       <span class="mark" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M3 15.5V4.5h3v11zM8.5 15.5V8h3v7.5zM14 15.5V11h3v4.5z"/></svg></span>
       <span class="side-name"><span class="brand-name">Banc de test continu</span></span>
+      <button type="button" class="icon-btn theme-toggle" id="theme-toggle"></button>
       <button type="button" class="icon-btn menu-toggle" id="menu-toggle"></button>
     </div>
     <button type="button" class="nav-search" data-search-open aria-label="Rechercher" aria-keyshortcuts="Control+K Meta+K"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5"/><path d="m12.3 12.3 4.2 4.2"/></svg><span>Rechercher</span><kbd id="search-keys">Ctrl K</kbd></button>

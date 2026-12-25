@@ -8,8 +8,10 @@ Un projet observé par le banc porte ses fichiers dans `<projet>/bench/`. Chaque
 | règles | `rules` | `bench/schemas/rules.schema.json` | 1, obligatoire |
 | invariants | `invariants` | `bench/schemas/invariants.schema.json` | 1, obligatoire |
 | affichage | `display` (facultatif) | `bench/schemas/display.schema.json` | 1, obligatoire |
+| critères qualitatifs | `criteria` (facultatif) | `bench/schemas/criteria.schema.json` | 1, obligatoire |
 | comptes | `accounts` (facultatif) | `bench/schemas/accounts.schema.json` | 1, facultative |
 | secrets | `secrets` (facultatif) | — | — |
+| finition d'un jeu | `ctb finish` | `bench/schemas/finish.schema.json`, `finish-genre.schema.json`, `finish-answers.schema.json`, `finish-rules.schema.json`, `finish-game.schema.json` | 1, obligatoire |
 | déclaration d'un produit | `--product` | `bench/schemas/product.schema.json` | selon `bench/src/product-spec.ts` |
 
 Un fichier désigne son schéma par la clé `$schema`, sans effet sur la lecture. Les schémas se produisent depuis le code :
@@ -18,7 +20,7 @@ Un fichier désigne son schéma par la clé `$schema`, sans effet sur la lecture
 ## Contrat
 
 Chemins relatifs au dossier du projet, sans en sortir. Les fichiers et dossiers nommés existent : `start.cwd` (lorsque `start`
-est présent), `sources[].dir`, `rules`, `invariants`, `display`, `accounts`, `browser.initScripts[]`. Les gabarits `${NOM}` de `start.env` se limitent
+est présent), `sources[].dir`, `rules`, `invariants`, `display`, `criteria`, `accounts`, `browser.initScripts[]`. Les gabarits `${NOM}` de `start.env` se limitent
 aux noms que fournit le banc : `PGHOST`, `PGPORT`, `PGUSER`, `CTB_PG_PORT`, `OTLP_TRACES_ENDPOINT`.
 
 ### Fichiers écartés d'une source
@@ -57,6 +59,58 @@ pas le contenu du script : le comportement d'une doublure se choisit dans le par
 d'adresse, valeur de la page). `ctb config check` refuse un fichier absent, un chemin hors du projet, un fichier non
 `.js` et une entrée qui n'est pas une liste de chemins.
 
+### Pages dessinées sur la carte graphique
+
+`browser.gpu` (vrai d'office pour un site externe, faux ailleurs) déclare que les pages du projet se dessinent sur la carte graphique : jeu ou scène 3D.
+
+```json
+"browser": { "gpu": true }
+```
+
+Sessions d'enregistrement, rejeux, rejeux d'essai, mesures d'affichage et connexions de navigateur d'un compte ouvrent
+alors un Chromium à part, sans son, avec les mêmes arguments que `ctb finish` (WebGPU et WebGL matériel) et la même
+mesure de couverture. Les autres projets gardent le navigateur ordinaire, en WebGL 2 logiciel et sans WebGPU.
+
+Pour ces projets, deux comparaisons ne comptent pas les nombres affichés, qu'un chronomètre ou une vitesse change à
+chaque image : l'attente d'un écran stable à l'enregistrement, qui irait sinon jusqu'à `browser.screenWaitMs`, et l'arbre
+d'accessibilité d'avant et d'après la mesure d'affichage. Un texte qui apparaît ou disparaît compte toujours. Au rejeu, l'écran attendu est
+celui de la référence : un nombre qui varie d'une exécution à l'autre se déclare dans les règles volatiles.
+
+### Horloge tenue par le banc
+
+`"browser": { "clock": "stepped" }` remet au banc le temps des pages : `requestAnimationFrame`, `performance.now`, `Date`,
+`setTimeout` et `setInterval` n'avancent que pendant un geste et l'attente qui le suit, par images de 1/60 s. Entre deux pas
+et pendant la mesure d'affichage, la page est immobile.
+
+- La référence garde le temps de page joué par chaque pas (`playedMs`) et le rejeu joue le même : une session, où l'auteur
+  réfléchit entre deux gestes, et un rejeu, qui les enchaîne, ont le même rythme. Aucun premier rejeu à accepter pour caler
+  la référence.
+- Une référence enregistrée avant ce réglage n'a pas de `playedMs` : réenregistrez le parcours.
+- Les animations CSS, la Web Audio, les Workers, les iframes d'une autre origine et le réseau gardent leur temps ; le hasard
+  de la page reste le sien : semez-le par un script initial ou par l'adresse.
+- Les connexions de compte et la projection Playwright gardent le temps ordinaire.
+
+### États déclarés
+
+`"browser": { "states": "bench/states.json" }` nomme les états où un pas peut mettre la page (`states.schema.json`) :
+
+```json
+{
+  "version": 1,
+  "states": {
+    "près de l'arrivée": {
+      "description": "Coureur lancé à dix mètres de la ligne",
+      "calls": [{ "call": "sonde.poser", "with": [{ "at": 1590 }] }, { "call": "sonde.relancer" }]
+    }
+  }
+}
+```
+
+Le pas `{"state": "près de l'arrivée"}` appelle ces fonctions de la page dans l'ordre, chacune attendue, au plus
+`steps.waitMs`. `call` est un chemin depuis `window`, `with` des valeurs JSON : ni expression ni code. Un nom inconnu et une
+fonction absente de la page arrêtent le pas. Le parcours ne garde que le nom : une modification du fichier s'applique au
+rejeu suivant.
+
 `browser.doubles` nomme le fichier des réponses doublées du projet (schéma `doubles`) : des jeux nommés, chacun avec sa situation et ses réponses, reconnues par une expression régulière sur l'adresse. Un jeu ne vaut que pour le parcours qui le pose.
 
 ```json
@@ -66,6 +120,20 @@ d'adresse, valeur de la page). `ctb config check` refuse un fichier absent, un c
 `failure` (`refused`, `offline`, `timeout`, `pending`) remplace la réponse par une panne.
 
 `site.ready` dit à quoi se voit une scène prête : `{ "gone": ["#attente"], "maxMs": 20000 }`. Le banc n'attend plus le silence du réseau, qu'un flux ouvert ne donne jamais.
+
+### Durées d'un pas
+
+```json
+"steps": { "waitMs": 45000, "budgetMs": 50000 }
+```
+
+| Clé | Sans elle | Bornes |
+| --- | --- | --- |
+| `waitMs` | 17 s : `replay.stepTimeoutMs` moins 3 s | 1 000 à 50 000 |
+| `budgetMs` | `latencyPerStepMs` des invariants | 1 000 à 55 000 |
+
+`waitMs` est le plafond d'une attente (`wait`) et d'une mise en état (`state`) ; le délai d'un pas du projet s'allonge
+d'autant. `budgetMs` ne vaut que pour `wait`, `hold` et `state` : les autres pas gardent `latencyPerStepMs`.
 
 ### Cible gérée et cible externe
 
@@ -169,6 +237,12 @@ Le fichier désigné par `display` définit les largeurs vérifiées, les seuils
 défaut d'affichage bloque l'auto-activation d'une référence (`session_propose`), l'acceptation en lot (`ctb accept` /
 `accept_runs`) et la génération de baseline (`ctb baseline`).
 
+Une zone défilante ne donne à mesurer que ce qu'elle montre : un élément entièrement sorti de sa vue n'est pas relevé. Pour
+mesurer la suite, le parcours la fait défiler. La page elle-même se mesure en entier. Une fenêtre modale ouverte est mesurée
+seule, et `chrome-height` part de son premier texte ou de sa première commande. Une
+fenêtre fermée qui garde `aria-modal="true"` sans `aria-hidden` ni `inert` ne compte pas : la page est mesurée, et un
+indicateur `display-measure` nomme l'élément.
+
 Les règles de placement (`overlap`, `off-screen`, `edge-margin`, `hidden-name`) mesurent la partie affichée d'un texte :
 un texte rogné par son propre `overflow: hidden` ou `clip` (points de suspension compris) ou par un ancêtre compte pour sa
 boîte visible, pas pour l'étendue de son texte entier. Un texte tronqué voisin d'un bouton n'est donc pas un
@@ -223,6 +297,101 @@ CORS préalables restent ceux du navigateur et des serveurs ; le serveur d'une o
 
 L'instrumentation de l'application (SDK OpenTelemetry du runtime, attributs exploités, propagation, export) est décrite
 dans [Instrumenter une application pour le banc](instrumentation.md).
+
+## Critères qualitatifs (`bench/criteria.json`)
+
+Clé facultative `criteria` du contrat : ce au regard de quoi le produit est jugé, par familles. Chaque critère porte un identifiant, un libellé et une phrase de ce qu'on regarde ; un identifiant de famille ou de critère en double est refusé. Schéma `criteria.schema.json`.
+
+```json
+{
+  "version": 1,
+  "families": [
+    {
+      "id": "qualite-percue",
+      "label": "Qualité perçue",
+      "criteria": [{ "id": "images", "label": "Images et pictogrammes", "look": "Chaque image représente son sujet avec soin." }]
+    }
+  ]
+}
+```
+
+Les jugements s'y rattachent : voir « Juger un produit » dans [comment-ecrire-les-tests.md](comment-ecrire-les-tests.md).
+
+## Finition (`finish`)
+
+Clé facultative `finish` du contrat : la fiche ou le contrat de finition que joue `ctb finish`, relatif au dossier du projet ; le fichier peut se trouver ailleurs dans le dépôt. La vue d'ensemble du projet à l'écran lit le rapport rangé à côté (`<fiche>.report.json`).
+
+## Finition d'un jeu (`bench/finish/`)
+
+| Fichier | Contenu | Schéma |
+| --- | --- | --- |
+| `<jeu>.json` | contrat : page, prise de mise au point, points, entrées sans objet | `finish.schema.json` |
+| `<genre>.json` | référentiel : ce que contient un jeu fini de ce genre | `finish-genre.schema.json` |
+| `<jeu>.answers.json` | réponses aux points jugés, écrites par `ctb finish --answer` | `finish-answers.schema.json` |
+| `<jeu>.report.json` | dernier rapport, comparé au suivant, avec l'empreinte de la page, du contrat et du référentiel | |
+
+**Prise.** Le jeu expose sous le nom `page.probe`, quand son adresse le demande : `pose(args)`, `step(n, secondes)`, `draw()`, `look({from, to, fov})`, `only(parties, gris, sauf)`, `spot(point)` et `read()` ; `render()`, facultatif, rend ses compteurs de dessin. L'état lu porte `engine`, comparé à `page.engine`. Les points et la caméra sont en mètres dans le repère de l'objet suivi : droite, haut, arrière.
+
+**Vue.** `pose` place le jeu ; `play` tient des touches et avance la simulation, jusqu'à un état avec `until` ; `expect` refuse une situation non établie ; `look` place la caméra ; `only` ou `without` choisit les parties dessinées ; `zone` délimite la mesure ; `burst` prend une rafale ; `screen` capture un élément de la page à la place du canvas ; `control` rejoue la vue sans l'élément attendu ; `control.poseFrom` y pose le jeu d'après l'état atteint par la vue, pour comparer une zone avec et sans passage (trace au sol) ; `present` et `absent` portent un seuil propre à la vue ; `inverse` décrit la situation contraire.
+
+| Mesure | Valeur |
+| --- | --- |
+| `gap` | part de la zone où le fond se voit à travers les parties seules |
+| `change` | part de la zone qui s'écarte du témoin : `any`, `lighter`, `darker`, `redder` |
+| `motion` | part de la zone qui change au long d'une rafale |
+| `state` | valeur de l'état lu, ou son écart avec le témoin |
+| `distance` | distance entre deux points de l'état lu, `from` et `to` |
+| `render` | `calls`, `triangles` ou `frame-ms` rendus par `render()` ; non établi si la prise ne les donne pas |
+| `sound` | son que la page envoie à sa sortie : `level` et `peak` en dB, `centroid` en Hz, `band` en part de l'énergie |
+| `text` | taille en pixels du texte visible, 0 s'il manque |
+| `contrast` | contraste du texte avec ce qu'il recouvre |
+
+Un point est présent quand toutes ses vues sont dans `present`, absent quand toutes sont dans `absent`, défectueux sinon. Un point jugé porte une `question` ; sa réponse vaut tant qu'aucune des 144 cases de clarté de ses captures ne bouge de plus de 2 niveaux sur 255, puis le point redevient « à juger ». Le niveau de finition est la part acquise des points et des entrées non couvertes, un point essentiel pesant 3, attendu 2, finition 1.
+
+Un point dont une situation n'est pas établie, ou dont une mesure manque, est « non établi » avec sa raison ; les points suivants sont joués.
+
+**Verdict.** `ctb finish` sort avec 0 quand tous les points et règles exigés sont respectés et établis, 1 quand l'un ne l'est pas, 2 quand le rapport n'a pas pu être produit. Sont exigés les niveaux essentiel et attendu ; `--require essential|expected|polish` change le niveau, `--report-only` sort avec 0 dès que le rapport est produit. Une règle déclarée non mesurée ne compte pas.
+
+**Contre-épreuve.** `--inverse` joue la situation `inverse` des points qui en déclarent une et dit si les seuils séparent « présent » d'« absent » ; une situation contraire qui ne tombe pas dans `absent` est un seuil aveugle, code 1.
+
+**Son.** Le niveau et le spectre se lisent dans la page, sur un nœud d'analyse branché devant la sortie de chaque `AudioContext` ; Chromium est ouvert sans son. `during` prend le son pendant une suite de commandes, `against` le compare au témoin. Un contexte resté en pause rend la mesure non établie, pas un silence. Un son joué par un élément `<audio>` hors Web Audio n'est pas entendu.
+
+**Planche.** `--sheet <dossier>` écrit `finition.html` et ses pages `finition-1.png`, `finition-2.png`…
+
+**Répétabilité.** Le hasard repart de `seed` à la pose et à chaque pas ; une image est prise quand deux dessins successifs, simulation figée, sont égaux à `tolerance` près. Ce pilote ouvre Chromium sans son sur la carte graphique, où WebGPU est disponible ; le navigateur des parcours dessine en WebGL 2 logiciel, sauf pour un projet qui déclare `browser.gpu`. Un moteur différent de `page.engine` est refusé.
+
+### Contrat commun à tous les jeux d'un projet
+
+| Fichier | Contenu | Schéma |
+| --- | --- | --- |
+| `<commun>.json` | référentiel commun : règles, scènes, écrans, page hôte, mesures et bornes | `finish-rules.schema.json` |
+| `<jeu>.game.json` | fiche : page, éléments et suites de commandes du jeu, natures, contrat de finition du genre (`finish`) | `finish-game.schema.json` |
+| `<jeu>.game.report.json` | rapport : part `common`, part `genre` | |
+
+`ctb finish <jeu>.game.json` juge le jeu sur les deux contrats. Le référentiel commun ne demande que la page : aucune prise de mise au point. `--only common` ou `--only genre` joue une part et reprend l'autre du dernier rapport ; `--point <règle>` ne joue que les scènes de cette règle et n'écrit pas de rapport ; `--sheet <dossier>` garde une image par scène.
+
+**Page hôte.** Le jeu tourne dans un cadre au `sandbox` déclaré par `host`. L'hôte garde les messages reçus, envoie `onLoad` au chargement du cadre et répond selon `replies` ; `"$saved"` y vaut l'état rendu au jeu. `host.save` désigne le message de sauvegarde et le chemin de l'état. `"framed": false` ouvre la page seule.
+
+**Scène.** Une scène ouvre la page sur un `screen`, avec `query`, `saved` (dernière sauvegarde d'une scène, ou état de la fiche s'il existe), `reducedMotion` et `safeArea` ; avec `after`, elle suit une autre scène sur la même page. Ses commandes : `do` (suite nommée), `tap`, `down` et `up`, `finger` et `lift` (plusieurs doigts), `run`, `until`, `send`, `resize`, `hidden`, `note`, `forget`, `call`. Le jeu tourne en temps réel.
+
+| Mesure | Valeur |
+| --- | --- |
+| `count`, `present` | éléments visibles, éléments de la page ; `pattern` filtre leur texte |
+| `box` | place au pire des éléments visibles : `side`, `height`, `height-share`, `aside`, `above`, `outside`, `cover`, `gap`, `stretch` (déformation d'un canvas), `alpha` |
+| `style` | éléments dont le style calculé s'écarte du motif |
+| `scroll` | pixels du document hors de la fenêtre |
+| `number`, `moves` | nombre affiché ou son écart avec une valeur notée ; changements du texte pendant une durée |
+| `words`, `same-words` | textes affichés qui suivent un motif ; part des textes affichés aussi dans une autre scène |
+| `unnamed`, `contrast`, `brightness`, `animated` | commandes sans nom, plus faible contraste, clarté à l'image, éléments animés |
+| `message` | messages reçus par l'hôte : nombre, octets du plus gros, valeurs hors d'un motif |
+| `storage` | entrées du stockage local qui suivent un motif |
+| `unblocked`, `reach` | part des glissements laissés au navigateur, écart entre un doigt et un élément |
+| `display` | défauts d'affichage des règles nommées, aux largeurs du fichier `display` du référentiel |
+| `faults` | erreurs, requêtes en échec, requêtes vers une autre origine, sur toutes les scènes ; sans `scene` |
+| `sound` | son de la page, comme pour la finition ; `peak` garde le plus fort depuis `forget` |
+| `weight`, `source` | octets compressés (gzip 9), passages du texte de `page.file` ; sans `scene` |
+
+Une règle est respectée quand toutes ses vérifications tombent dans `expected`, non respectée dès qu'une mesure en sort, non établie quand une scène ou une mesure n'a pas pu se prendre : la raison nomme la commande. `traits` réserve une règle aux jeux de cette nature ; `notApplicable` en écarte une avec sa raison ; `unmeasured` dit pourquoi une règle n'a pas de mesure. La part respectée pèse les niveaux comme la finition, règles sans objet et non mesurées exclues.
 
 ## Mesure du démarrage
 

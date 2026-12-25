@@ -3,7 +3,7 @@
 /** Outils sans effet de bord : une requête perdue pendant une relance se rejoue telle quelle. */
 const readTools = new Set([
   'journeys', 'deviation_read', 'run_read', 'step_screen', 'run_trace', 'project_status', 'proposal_read', 'proposal_wait', 'change_response', 'coverage_read', 'coverage_lines',
-  'journey_search', 'journey_texts', 'display_rules', 'query', 'report', 'tx_status', 'rehearse', 'perf',
+  'journey_search', 'journey_texts', 'display_rules', 'query', 'report', 'tx_status', 'rehearse', 'perf', 'criteria', 'judgments',
 ]);
 
 /** Vrai pour un outil qui ne change rien : lecture, ou concurrence d'un parcours lue sans exclusive ni group. */

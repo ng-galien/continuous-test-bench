@@ -148,6 +148,13 @@ export const reportSchema = {
       }),
       journeys: { type: 'array', items: journey },
       causes: { type: 'array', items: obj({ file: str, fact: str, lines: ints, pageErrors: strs, journeys: strs }, ['file', 'fact', 'lines', 'journeys']) },
+      judgments: {
+        type: 'array',
+        items: obj({
+          id: int, project: str, criterion: str, severity: nullable(str), priority: nullable(int), status: nullable(str), observation: str, evidence: nullable(str), ownerWords: nullable(str),
+          author: str, role: str, journey: nullable(str), run: nullable(int), step: nullable(int), measuredBy: nullable(str), link: str,
+        }),
+      },
       coverage: obj({
         captures: ints,
         totals: obj({ ...counts, exercisedShare: num, byStepShare: num }),

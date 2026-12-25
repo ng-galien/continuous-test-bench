@@ -9,6 +9,7 @@ export type SnapshotElement = {
   tag: string;
   role: string;
   rect: Box;
+  /** Partie que laissent voir les ancêtres qui coupent ou font défiler leur contenu. */
   visibleRect: Box;
   touchRect: Box;
   interactive: boolean;
@@ -17,6 +18,9 @@ export type SnapshotElement = {
   text: string;
   textRect: (Box & { lines: number }) | null;
   visibleTextRect: Box | null;
+  /** Parties gardées par les seuls ancêtres qui coupent, défilement non compté ; absentes, celles qui se voient. */
+  uncutRect?: Box;
+  uncutTextRect?: Box | null;
   /** Lignes de texte distinctes d'une commande, descendants compris. */
   lines: number;
   fontSize: number;
@@ -98,6 +102,10 @@ export type Snapshot = {
   design: DesignMeasure[];
   mainScroller?: number;
   rowSelector?: string;
+  /** Éléments marqués aria-modal="true" alors qu'ils sont fermés, encore dans la mise en page : cachés, transparents ou hors de l'écran, sans aria-hidden ni inert. */
+  closedModals?: string[];
+  /** Fenêtre modale ouverte : seule relevée. */
+  modal?: boolean;
 };
 
 export type DesignCollectEntry = {
@@ -153,7 +161,7 @@ export type StressTextOptions = {
 
 /**
  * Relevé de la page. Passée à l'évaluation dans la page : elle n'emploie rien hors de son corps. Un débordement masqué
- * coupe son contenu, un axe qui défile le garde atteignable ; une fenêtre modale ouverte rend le reste inerte, seule
+ * coupe son contenu ; une zone défilante n'en laisse voir qu'une partie, seule relevée ; une fenêtre modale ouverte rend le reste inerte, seule
  * elle est relevée.
  */
 export function collectSnapshot(options: CollectOptions): Snapshot {
@@ -348,12 +356,15 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
   const coverOf = (element: Element, visible: Box): string => {
     const shown = intersect(visible, { x: 0, y: 0, w: viewportWidth, h: viewportHeight });
     if (shown.w < 6 || shown.h < 6) return '';
+    // Le point d'un coin arrondi se prend dans l'arrondi : hors de lui, le doigt ne touche pas la commande.
+    const radius = parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0;
+    const inset = Math.min(2 + radius * 0.3, shown.w / 2, shown.h / 2);
     const points = [
       [shown.x + shown.w / 2, shown.y + shown.h / 2],
-      [shown.x + 2, shown.y + 2],
-      [shown.x + shown.w - 2, shown.y + 2],
-      [shown.x + 2, shown.y + shown.h - 2],
-      [shown.x + shown.w - 2, shown.y + shown.h - 2],
+      [shown.x + inset, shown.y + inset],
+      [shown.x + shown.w - inset, shown.y + inset],
+      [shown.x + inset, shown.y + shown.h - inset],
+      [shown.x + shown.w - inset, shown.y + shown.h - inset],
     ];
     for (const [x, y] of points) {
       const hit = document.elementFromPoint(x, y);
@@ -387,7 +398,9 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
   let mainScroller = -1;
   let mainScrollerArea = 0;
 
-  const visit = (element: Element, parentIndex: number, clip: Box, clipOwner: number, interactiveAncestor: boolean) => {
+  /** Zones visibles d'un descendant selon sa position : dans le flux, absolue (depuis l'ancêtre positionné), fixe. */
+  type Views = { flow: Box; absolute: Box; fixed: Box };
+  const visit = (element: Element, parentIndex: number, clip: Box, clipOwner: number, interactiveAncestor: boolean, views: Views) => {
     if (isIgnored(element)) return;
     const style = getComputedStyle(element);
     if (style.display === 'none') return;
@@ -396,7 +409,9 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
     const screenReaderOnly =
       (domRect.width <= 1 && domRect.height <= 1) || (style.position === 'absolute' && style.clip.startsWith('rect(0')) || /^inset\(50%/.test(style.clipPath);
     const geometry = box(domRect);
-    const visibleBox = intersect(geometry, clip);
+    const view = style.position === 'fixed' ? views.fixed : style.position === 'absolute' ? views.absolute : views.flow;
+    const uncutBox = intersect(geometry, clip);
+    const visibleBox = intersect(uncutBox, view);
     const tag = element.tagName.toLowerCase();
     const isSvg = tag === 'svg';
     let index = parentIndex;
@@ -409,6 +424,9 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
       cutsX || cutsY
         ? intersect(clip, { x: cutsX ? geometry.x : page.x, y: cutsY ? geometry.y : page.y, w: cutsX ? geometry.w : page.w, h: cutsY ? geometry.h : page.h })
         : clip;
+    const bounded = ['auto', 'scroll', 'hidden', 'clip'];
+    const [boundsX, boundsY] = [bounded.includes(style.overflowX), bounded.includes(style.overflowY)];
+    const ownView = boundsX || boundsY ? intersect(view, { x: boundsX ? geometry.x : page.x, y: boundsY ? geometry.y : page.y, w: boundsX ? geometry.w : page.w, h: boundsY ? geometry.h : page.h }) : view;
     if (visible) {
       const text = isSvg ? '' : ownText(element);
       const checkable = tag === 'input' && ['checkbox', 'radio'].includes((element as HTMLInputElement).type);
@@ -454,7 +472,9 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
         insideInteractive: interactiveAncestor,
         text: text.slice(0, 300),
         textRect: own,
-        visibleTextRect: own ? box(intersect(own, ownClip)) : null,
+        visibleTextRect: own ? box(intersect(intersect(own, ownClip), ownView)) : null,
+        uncutRect: box(uncutBox),
+        uncutTextRect: own ? box(intersect(own, ownClip)) : null,
         lines: interactive ? lineCount(element, secondarySelector || undefined) : 0,
         fontSize: Number.parseFloat(style.fontSize),
         lineHeight: Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2,
@@ -519,11 +539,22 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
       nextClip = page;
       nextOwner = -1;
     }
+    const holdsFixed = style.transform !== 'none' || style.filter !== 'none' || style.perspective !== 'none';
+    const nextViews: Views = { flow: ownView, absolute: holdsFixed || style.position !== 'static' ? ownView : views.absolute, fixed: holdsFixed ? ownView : views.fixed };
     const children = tag === 'details' && !(element as HTMLDetailsElement).open ? [...element.children].filter((child) => child.tagName === 'SUMMARY') : [...element.children];
-    for (const child of children) visit(child, index, nextClip, nextOwner, interactiveAncestor || (visible && interactive));
+    for (const child of children) visit(child, index, nextClip, nextOwner, interactiveAncestor || (visible && interactive), nextViews);
   };
-  const modals = [...document.querySelectorAll('[aria-modal="true"], dialog[open], [role="dialog"], [role="alertdialog"]')].filter((element) => element.getClientRects().length > 0);
-  for (const root of modals.length ? modals : [...document.body.children]) visit(root, -1, page, -1, false);
+  /** Fenêtre ouverte : peinte, offerte aux aides techniques, et dans l'écran quand elle y est fixée. */
+  const opened = (element: Element): boolean => {
+    if (!element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || element.closest('[inert], [aria-hidden="true"]')) return false;
+    const box = element.getBoundingClientRect();
+    const away = box.right <= 0 || box.bottom <= 0 || box.left >= viewportWidth || box.top >= viewportHeight;
+    return !(away && box.width > 0 && box.height > 0 && getComputedStyle(element).position === 'fixed');
+  };
+  const modals = [...document.querySelectorAll('[aria-modal="true"], dialog[open], [role="dialog"], [role="alertdialog"]')].filter((element) => element.getClientRects().length > 0 && opened(element));
+  // Attribut resté sur un panneau fermé, que ni aria-hidden ni inert n'annule : la page derrière lui est mesurée.
+  const closedModals = [...document.querySelectorAll('[aria-modal="true"]')].filter((element) => element.getClientRects().length > 0 && !isIgnored(element) && !modals.includes(element) && !element.closest('[inert], [aria-hidden="true"]')).map(keyOf);
+  for (const root of modals.length ? modals : [...document.body.children]) visit(root, -1, page, -1, false, { flow: page, absolute: page, fixed: page });
 
   const hex = (value: string) => {
     const numbers = (value.match(/[\d.]+/g) ?? []).map(Number);
@@ -604,6 +635,8 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
   });
 
   return {
+    ...(closedModals.length ? { closedModals } : {}),
+    ...(modals.length ? { modal: true } : {}),
     viewport: { width: viewportWidth, height: viewportHeight },
     document: {
       scrollWidth: scrolling.scrollWidth,

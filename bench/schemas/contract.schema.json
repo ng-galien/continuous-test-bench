@@ -14,11 +14,21 @@
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9-]*$"
     },
+    "label": {
+      "description": "Libellé du projet à l'écran de suivi ; son nom par défaut",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
     "baseUrl": {
       "type": "string",
       "pattern": "^https?:\\/\\/[^/\\s]+$"
     },
     "health": {
+      "type": "string",
+      "pattern": "^\\/\\S*$"
+    },
+    "home": {
       "type": "string",
       "pattern": "^\\/\\S*$"
     },
@@ -306,10 +316,44 @@
           },
           "description": "Scripts du projet installés dans chaque page avant ses propres scripts (addInitScript), chemins relatifs au dossier du projet"
         },
+        "gpu": {
+          "description": "Pages dessinées sur la carte graphique (WebGPU, WebGL matériel), sans son ; d’office pour un site externe ; ailleurs false par défaut : WebGL 2 logiciel, sans WebGPU",
+          "type": "boolean"
+        },
+        "clock": {
+          "description": "stepped : le temps de la page n'avance que pendant les pas, par images de durée fixe ; elle est immobile pendant la mesure d'affichage et entre les pas",
+          "type": "string",
+          "enum": [
+            "stepped"
+          ]
+        },
         "doubles": {
           "description": "Réponses doublées, que nomme un pas { \"double\": \"<nom>\" } pour la suite de son seul parcours",
           "type": "string",
           "minLength": 1
+        },
+        "states": {
+          "description": "États déclarés, que nomme un pas { \"state\": \"<nom>\" }",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "steps": {
+      "type": "object",
+      "properties": {
+        "waitMs": {
+          "description": "Plafond d'une attente (wait) et d'une mise en état (state), en ms ; celui du banc moins 3 s par défaut",
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 50000
+        },
+        "budgetMs": {
+          "description": "Durée admise d'un pas qui laisse passer le temps (wait, hold, state), en ms ; les autres gardent latencyPerStepMs des invariants",
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 55000
         }
       },
       "additionalProperties": false
@@ -323,6 +367,16 @@
       "minLength": 1
     },
     "display": {
+      "type": "string",
+      "minLength": 1
+    },
+    "criteria": {
+      "description": "Critères qualitatifs au regard desquels le produit est jugé",
+      "type": "string",
+      "minLength": 1
+    },
+    "finish": {
+      "description": "Fiche ou contrat de finition du produit (ctb finish), relatif au dossier du projet ; il peut se trouver ailleurs dans le dépôt",
       "type": "string",
       "minLength": 1
     },

@@ -35,7 +35,7 @@ function changeSummaryTags(runs: any[], rec: ReturnType<typeof recovery>) {
   const errs = runs.filter((r) => r.outcome === 'error').length;
   const parts: string[] = [];
   if (clean) parts.push(`<span class="ch-stat ok"><span class="dot ok"></span>${plural(clean, 'conforme', 'conformes')}</span>`);
-  if (devs) parts.push(tag(plural(devs, 'écart', 'écarts'), rec.all ? '' : 'amber'));
+  if (devs) parts.push(tag(plural(devs, 'écart', 'écarts'), rec.all ? '' : 'gap'));
   if (failed) parts.push(tag(plural(failed, 'échec', 'échecs'), rec.all ? '' : 'red'));
   if (errs) parts.push(tag(plural(errs, 'erreur', 'erreurs'), rec.all ? '' : 'red'));
   if (!parts.length) return tag(runs.some((r) => !r.outcome) ? 'rejeu en cours' : 'interrompu', runs.some((r) => !r.outcome) ? 'blue' : '');

@@ -4,10 +4,14 @@ import { fileURLToPath } from 'node:url';
 import * as z from 'zod';
 import { browserInputSchema } from '../driver.ts';
 import { displayRules } from '../display/rules.ts';
+import { answersSchema, finishSchema, genreSchema } from '../finish/contract.ts';
+import { gameSchema, rulesSchema as finishRulesSchema } from '../finish/rules.ts';
 import { productSpecSchema } from '../product-spec.ts';
 import { contractSchema } from './contract.ts';
-import { invariantsSchema, rulesSchema } from './rules.ts';
+import { criteriaSchema } from './criteria.ts';
 import { doublesSchema } from './doubles.ts';
+import { invariantsSchema, rulesSchema } from './rules.ts';
+import { statesSchema } from './states.ts';
 import { schemaField, settingVersions } from './versions.ts';
 
 /**
@@ -181,10 +185,17 @@ export function publishedShapes(): Record<string, z.ZodType> {
     'contract.schema.json': contractSchema,
     'rules.schema.json': rulesSchema,
     'invariants.schema.json': invariantsSchema,
+    'states.schema.json': statesSchema,
     'doubles.schema.json': doublesSchema,
+    'criteria.schema.json': criteriaSchema,
     'display.schema.json': displayShape,
     'accounts.schema.json': accountsShape,
     'product.schema.json': productSpecSchema,
+    'finish.schema.json': finishSchema,
+    'finish-genre.schema.json': genreSchema,
+    'finish-answers.schema.json': answersSchema,
+    'finish-rules.schema.json': finishRulesSchema,
+    'finish-game.schema.json': gameSchema,
   };
 }
 

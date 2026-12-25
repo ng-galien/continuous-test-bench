@@ -166,7 +166,7 @@
 .ex-sort-seg { width: 100%; display: flex; }
 .ex-sort-seg button { flex: 1 1 auto; font-size: 11px; padding: 3px 5px; white-space: nowrap; }
 .ex-flat-miss { font-size: 11px; color: var(--red); flex: none; margin-left: 4px; }
-.ex-bar.mid b { background: #d97706; }
+.ex-bar.mid b { background: var(--gap); }
 .miss-nav { display: inline-flex; align-items: center; gap: 4px; margin-right: 6px; }
 .miss-nav [aria-pressed='true'] { background: var(--surface-2); border-color: var(--ink-3); color: var(--ink); font-weight: 600; }
 /* Icônes de fichiers et dossiers du thème : leurs couleurs propres, 16 px. */

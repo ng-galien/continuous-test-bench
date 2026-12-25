@@ -1,5 +1,5 @@
 import { Tab, type Browsers } from '../browser.ts';
-import { initScriptsOf, loadRules } from '../config.ts';
+import { drawsOnGpu, initScriptsOf, loadRules } from '../config.ts';
 import { sceneReady } from '../page-conditions.ts';
 import { SiteGuard, type SiteContract } from './guard.ts';
 import { awaitVisit } from './pace.ts';
@@ -26,7 +26,7 @@ function contentSteady(forMs: number): boolean {
 
 /** Page neuve à cette taille, gardée et observée, encore vide. */
 export async function blankPage({ contract, policy, browsers }: SiteStage, size: { width: number; height: number }, touch: boolean): Promise<Opened> {
-  const tab = await Tab.open(await browsers.get(false), [], initScriptsOf(contract));
+  const tab = await Tab.open(await browsers.get(false, drawsOnGpu(contract)), [], initScriptsOf(contract));
   const cdp = await tab.context.newCDPSession(tab.page);
   const guard = await SiteGuard.on(cdp, policy);
   const traffic = await Traffic.on(cdp, loadRules(contract));

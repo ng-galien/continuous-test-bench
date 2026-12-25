@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Browsers, describeBrowserAction, Tab, type BrowserAction } from '../src/browser.ts';
 import { validateAction } from '../src/common.ts';
-import type { Contract } from '../src/config.ts';
+import { drawsOnGpu, type Contract } from '../src/config.ts';
 import { parseDisplayConfig } from '../src/display/config.ts';
 import type { ServerCoverage } from '../src/inspector.ts';
 
@@ -60,6 +60,12 @@ test('les gestes sont validés et décrits', () => {
   assert.equal(validateAction({ date: '2026-07-14T10:00:00+02:00' }), true);
   assert.equal(validateAction({ date: 'demain' }), false);
   assert.equal(describeBrowserAction({ pointer: { at: [0.5, 0.25], to: [0.1, 0.2], on: { role: 'region', name: 'Carte' } } }), 'glisser de 50 % × 25 % à 10 % × 20 % de region « Carte »');
+});
+
+test('un site externe dessine sur la carte graphique sans le demander, et peut y renoncer', () => {
+  assert.equal(drawsOnGpu(contract), true);
+  assert.equal(drawsOnGpu({ site: {}, browser: { gpu: false } }), false);
+  assert.equal(drawsOnGpu({}), false);
 });
 
 test('réponses doublées, date, geste sur la carte et scène prête', async () => {

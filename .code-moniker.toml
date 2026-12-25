@@ -39,7 +39,9 @@ playwright_target = "target ~ '**/external_pkg:playwright/**'"
 display_source = "source ~ '**/dir:src/dir:display/**'"
 display_target = "target ~ '**/dir:src/dir:display/**'"
 protocol_sdk_target = "target ~ '**/external_pkg:@modelcontextprotocol/**'"
-page_common_source = "(source ~ '**/dir:screen/module:state/**' OR source ~ '**/dir:screen/module:format/**' OR source ~ '**/dir:screen/module:links/**' OR source ~ '**/dir:screen/module:scope/**' OR source ~ '**/dir:screen/module:source/**' OR source ~ '**/dir:screen/module:outage/**' OR source ~ '**/dir:screen/module:components/**')"
+page_common_source = "(source ~ '**/dir:screen/module:state/**' OR source ~ '**/dir:screen/module:format/**' OR source ~ '**/dir:screen/module:links/**' OR source ~ '**/dir:screen/module:scope/**' OR source ~ '**/dir:screen/module:source/**' OR source ~ '**/dir:screen/module:outage/**' OR source ~ '**/dir:screen/module:components/**' OR source ~ '**/dir:screen/module:judged/**')"
+judgment_source = "(source ~ '**/dir:src/module:judgment/**' OR source ~ '**/dir:src/module:judgment-text/**')"
+judgment_target = "(target ~ '**/dir:src/module:judgment/**' OR target ~ '**/dir:src/module:judgment-text/**' OR target ~ '**/dir:src/module:common/**' OR target ~ '**/dir:src/module:driver/**' OR target ~ '**/dir:src/module:image-size/**' OR target ~ '**/dir:src/module:journey-description/**' OR target ~ '**/dir:src/dir:settings/module:criteria/**')"
 page_assembly_target = "target ~ '**/dir:screen/module:screen/**'"
 page_frame_source = "(source ~ '**/dir:screen/module:menu/**' OR source ~ '**/dir:screen/module:band/**' OR source ~ '**/dir:screen/module:cards/**' OR source ~ '**/dir:screen/module:search-items/**')"
 page_frame_target = "(target ~ '**/dir:screen/module:menu/**' OR target ~ '**/dir:screen/module:band/**' OR target ~ '**/dir:screen/module:cards/**' OR target ~ '**/dir:screen/module:search-items/**')"
@@ -75,7 +77,7 @@ rationale = "L'écran est un processus à part, lancé par la commande."
 id        = "screen-dependency-avoids-engine"
 expr      = "$screen_source AND $imports => NOT $engine_target"
 message   = "Le serveur de l'écran importe un module du moteur."
-rationale = "L'écran est un processus qui lit la base : il emploie les lectures (readings.ts, source-coverage.ts), la validation (review.ts) et les retours (feedback.ts), jamais le moteur."
+rationale = "L'écran est un processus qui lit la base : il emploie les lectures (readings.ts, source-coverage.ts), la validation (review.ts), les retours (feedback.ts) et les jugements (judgment.ts), jamais le moteur."
 
 [[refs.where]]
 id        = "command-dependency-avoids-engine"
@@ -108,10 +110,16 @@ message   = "Le moteur d'affichage importe un module hors de bench/src/display."
 rationale = "Le moteur d'affichage reçoit la configuration du projet et une page à mesurer ; il ne dépend d'aucun projet, ni du contrat, ni du navigateur, ni du reste du banc."
 
 [[refs.where]]
+id        = "judgment-dependency-stays-on-record"
+expr      = "$judgment_source AND $imports AND $server_target => $judgment_target"
+message   = "L'enregistrement des jugements importe autre chose que les critères, l'écran d'un pas et le socle commun."
+rationale = "Un jugement qualitatif est une donnée du banc : enregistrée, suivie et lue par la commande, le serveur MCP, l'écran et les rapports. judgment.ts et judgment-text.ts ne connaissent ni le moteur, ni ces surfaces, ni les retours sur le banc."
+
+[[refs.where]]
 id        = "page-common-dependency-avoids-assembly"
 expr      = "$page_common_source AND $imports => NOT ($page_assembly_target OR $page_frame_target OR $page_view_target)"
-message   = "Un module commun de la page (état, formatage, liens, projet choisi, source ouverte, panne simulée, composants) importe screen.ts, le cadre ou une rubrique."
-rationale = "screen.ts assemble la page : démarrage, adresse, montage des rubriques. Les modules communs (state.ts, format.ts, links.ts, scope.ts, source.ts, outage.ts, components.ts) sont importés par lui et par les rubriques ; le rendu leur parvient par setRender de state.ts."
+message   = "Un module commun de la page (état, formatage, liens, projet choisi, source ouverte, panne simulée, composants, jugements) importe screen.ts, le cadre ou une rubrique."
+rationale = "screen.ts assemble la page : démarrage, adresse, montage des rubriques. Les modules communs (state.ts, format.ts, links.ts, scope.ts, source.ts, outage.ts, components.ts, judged.ts) sont importés par lui et par les rubriques ; le rendu leur parvient par setRender de state.ts."
 
 [[refs.where]]
 id        = "page-frame-dependency-avoids-assembly"

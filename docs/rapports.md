@@ -44,6 +44,7 @@ validateCtrf(document): string[]    // erreurs ; vide pour un document CTRF vali
 | `journeys[]` | Projet, nom, titre, unité du produit, issue, exécution (`run`) ou `null`, référence, capture, durée, pas (action décrite, issue, durée, erreur, valeurs volatiles ignorées, `displayDefects`), écarts, `fromCause`, `display` (`defects`, `steps` : défauts d'affichage de l'exécution, absent sans défaut), `link`, et la description du parcours : `nature` (`nominal` ou `other`), `intent` (action de l'utilisateur en une phrase, ou `null`) et `walkthrough` (`ordinal`, `label`, `action`, `screen`), décrits dans [api.md](api.md#parcours-nominaux-et-description-dun-parcours). |
 | `journeys[].deviations[]` | Écarts identiques regroupés : `ids`, `steps`, `measure`, `class` (`strict`, `budget`, `invariant`), `kind`, `reference`, `observed`, `changedFunctions`, `summary` et `link`. |
 | `causes[]` | Causes communes à plusieurs écarts (fichier supprimé, script chargé sans s'exécuter) et parcours touchés. |
+| `judgments[]` | Jugements qualitatifs ouverts, du plus prioritaire au moins prioritaire ; ceux des parcours d'une exécution ou d'un changement, tous ceux des projets d'un produit ou d'une baseline ; absent sans jugement ouvert. `id`, `project`, `criterion`, `severity`, `priority`, `status`, `observation`, `evidence`, `ownerWords`, `author`, `role`, `journey`, `run`, `step`, `measuredBy`, `link`. Repris dans `extra` de CTRF et dans la sortie des cas JUnit ; ils ne changent pas l'issue. |
 | `coverage` | Couverture cumulée des captures du rapport (voir plus bas). Pour un produit, celle des références actives de ses projets (`productCoverage`), la même que `coverage_read` et l'écran, quelle que soit la dernière exécution de chaque parcours. |
 | `links` | `screen`, adresse du rapport à l'écran, et `publicUrl`. |
 
@@ -83,6 +84,7 @@ Chaque ligne significative d'un script entre dans une des trois classes suivante
 | Changement | `<publicUrl>/#/<projet>/boucle/changement-<n>` |
 | Produit | `<publicUrl>/#/tous/synthese` |
 | Parcours | `<publicUrl>/#/<projet>/parcours/<parcours>` |
+| Jugement | `<publicUrl>/#/<projet>/jugements/<n>` |
 | Écart | adresse de son exécution suivie de `?ecart=<id>` |
 | Fichier | `<publicUrl>/#/<projet>/couverture/<chemin sans le projet>` |
 

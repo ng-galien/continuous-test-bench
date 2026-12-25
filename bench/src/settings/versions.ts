@@ -1,7 +1,7 @@
 import * as z from 'zod';
 
-/** Version prise en charge de chaque fichier de configuration d'un projet et d'un produit. */
-export const settingVersions = { contract: 1, rules: 1, invariants: 1, display: 1, accounts: 1, product: 1, doubles: 1 } as const;
+/** Version prise en charge de chaque fichier de configuration d'un projet, d'un produit et d'un contrat de finition. */
+export const settingVersions = { contract: 1, rules: 1, invariants: 1, display: 1, accounts: 1, product: 1, finish: 1, genre: 1, answers: 1, finishRules: 1, finishGame: 1, states: 1, criteria: 1, doubles: 1 } as const;
 
 export type SettingKind = keyof typeof settingVersions;
 

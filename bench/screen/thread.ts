@@ -212,7 +212,7 @@ export function createThread(h: ThreadHelpers) {
       <div class="th-rail"><span class="dot ${DOT[s.state] || ''}" data-tip="${esc(s.state)}"></span><span class="th-n num">${s.step}</span><span class="th-bar"></span></div>
       <div class="th-bd">
         <div class="th-head" role="button" tabindex="0" data-thread-step="${esc(key(scope, s))}" aria-expanded="${open}" aria-label="Pas ${s.step} : ${esc(v.alias)}">
-          <div class="th-nh"><span class="th-chev">${CHEVRON_SVG}</span><span class="th-al">${esc(v.alias)}</span>${captured}${bad && measures.length ? tag(`écart sur ${measures.join(', ')}`, 'amber') : ''}
+          <div class="th-nh"><span class="th-chev">${CHEVRON_SVG}</span><span class="th-al">${esc(v.alias)}</span>${captured}${bad && measures.length ? tag(`écart sur ${measures.join(', ')}`, 'gap') : ''}
             <span class="th-nr">${statusBadge}<span class="num">${s.durationMs === null ? '' : esc(dur(s.durationMs))}</span></span></div>
           <div class="th-sub"><span class="http-meth ${methodClass(v.method)}">${esc(v.method)}</span><span>${pathHtml(v.path)}</span></div>
         </div>

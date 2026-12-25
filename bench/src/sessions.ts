@@ -4,7 +4,7 @@ import { dropDecidedScreens } from './proposal-screens.ts';
 import { appDrainFile, draining, restartFile } from './drain.ts';
 import crypto from 'node:crypto';
 import { filterTargets, parseTargets } from './targets.ts';
-import { checkInvariants, lineChanges, type Deviation, type Variables } from './compare.ts';
+import { checkInvariants, lineChanges, stepInvariants, type Deviation, type Variables } from './compare.ts';
 import type pg from 'pg';
 import { all, one } from './db.ts';
 import { asAccountOf, besidePage, describeAction, kindOf, openRunner, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
@@ -19,7 +19,7 @@ import type { Project } from './project.ts';
 import { event, publishState } from './state.ts';
 import { placeOf } from './live.ts';
 import { checkSessionOpen } from './limits.ts';
-import { initScriptsOf, loadDisplay, runTimeoutMs, sessionRestartWaitMs } from './config.ts';
+import { drawsOnGpu, pageScriptsOf, loadDisplay, runTimeoutMs, sessionRestartWaitMs } from './config.ts';
 import { concurrencyOf, locksOf, parallel, placeIn, placeText, type Place } from './concurrency.ts';
 import { httpStepView, plumbing, plumbingShare, responseOf, serverFunctions } from './thread.ts';
 import { accountOf, accountSession, accountVariableNames, accountVariables, coupleName, splitCouple, withAccount, type AccountSession } from './accounts.ts';
@@ -76,6 +76,7 @@ export const actionVocabulary =
   'deux cibles de même nom : celle du dialogue modal ouvert, sinon "nth": 2 (rang, ordre du document) ou "within": {"role": "article", "name": "Note de Bob"} dans click, hold, fill, select ; ' +
   'back {"back": true} et forward {"forward": true} (retour et avance du navigateur, popstate compris) ; ' +
   'revisit {"revisit": 3} (revient à l\'adresse du pas 3 de l\'exécution, page créée pendant le parcours comprise) ; ' +
+  'state {"state": "près de l\'arrivée"} (met la page dans un état déclaré par le projet, fichier browser.states du contrat, qui dit les fonctions appelées ; un nom inconnu rend la liste) ; ' +
   'wait {"wait": {"visible": {"role": "button", "name": "Rejouer"}}} ou {"wait": {"gone": {"text": "Chargement"}}} ou {"wait": {"request": {"method": "GET", "path": "/api/apps/2048/state", "status": 200}, "visible": {"text": "Partie enregistrée"}, "maxMs": 8000}} ' +
   '(attend, sans durée fixe, que tous les critères donnés soient remplis : élément visible, élément disparu, requête répondue pendant le pas ; au plus maxMs, 10 s par défaut ; en échec, nomme le critère manquant ; les requêtes observées pendant ce pas lui appartiennent) ; ' +
   'cible dans un iframe : cherchée dans la page et tous ses cadres ; présente dans plusieurs, précisez le cadre par "frame" (titre, nom ou rang, 0 pour la page) : {"click": {"role": "button", "name": "Dicter", "frame": "Jeu"}} ; ' +
@@ -337,7 +338,7 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
   const acc = await accountValues(b, asAccount ?? s.account, kind);
   if (asAccount) s.aside ??= s.tab?.kind === 'browser' ? besidePage(new HttpClient(), s.tab) : new HttpClient();
   else if (!s.tab) {
-    s.tab = await openRunner(kind, b.browsers, Boolean(s.headed), acc.session?.cookies, kind === 'browser' ? initScriptsOf(b.contract) : []);
+    s.tab = await openRunner(kind, b.browsers, Boolean(s.headed), acc.session?.cookies, kind === 'browser' ? pageScriptsOf(b.contract) : [], drawsOnGpu(b.contract));
     s.kind = kind;
     // Parcours de navigateur ouvert par des pas sous un autre compte : leur client passe à côté de la page qui s'ouvre.
     if (kind === 'browser' && s.aside) {
@@ -385,7 +386,7 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     b.live.stepEnd(s.live, ordinal, { state: 'non enregistré', error: unreachable, durationMs: step.durationMs });
     return refuseDuringRestart(b, s, step, unreachable);
   }
-  const breaches = checkInvariants(step.measures, b.invariants, httpAction);
+  const breaches = checkInvariants(step.measures, stepInvariants(b.invariants, b.contract, recorded), httpAction);
   b.live.stepEnd(s.live, ordinal, {
     state: step.outcome === 'failed' ? 'impossible' : breaches.length ? 'écarts' : 'fait',
     error: step.error,

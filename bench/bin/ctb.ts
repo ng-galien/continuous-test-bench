@@ -36,6 +36,8 @@ import { runByAccount } from '../src/selection.ts';
 import { accountLine } from '../src/account-view.ts';
 import { doctor, type Check } from '../src/doctor.ts';
 import { lastPresence, notePresence, presenceDue } from '../src/site/presence.ts';
+import { listJudgments, openJudgments, pendingStates } from '../src/judgment.ts';
+import { openText } from '../src/judgment-text.ts';
 import { probeBench } from '../src/health.ts';
 import { describeConfig, flatConfig, isLoopback, urlHost } from '../src/settings/bench-config.ts';
 import { portCollisions } from '../src/settings/ports.ts';
@@ -611,6 +613,7 @@ async function restartBenchDrained(force: boolean, idleMs: number) {
   const stoppedAt = new Date();
   const before = alive('bench');
   const screenBefore = alive('screen');
+  const downBefore = await appsDown();
   // Un banc qui se joint à une application déjà en marche ne mesure plus ses lignes : elle redémarre avec lui, sauf quand
   // son porteur de mesure tient la session et que ni son lancement ni le code du porteur n'ont changé.
   const running = (await registered()).flatMap((p) => (p.contract && measuredFromStart(p.contract) && alive(appRunName(p.name)) ? [p.contract] : []));
@@ -632,19 +635,85 @@ async function restartBenchDrained(force: boolean, idleMs: number) {
   for (const c of [...measured, ...dirtied]) await startApp(c);
   launch('screen', process.execPath, [here, 'screen'], root, serviceEnv());
   if (!(await waitFor(screenUrl, undefined, 10000))) throw new Error(`l'écran de suivi ne répond pas : voir ${logOf('screen')}`);
+  // L'API d'intégration tourne sur le code d'avant la relance : elle repart avec le banc.
+  const apiBefore = alive('api');
+  if (apiBefore) {
+    await stopProcess('api');
+    await startApi(serviceEnv());
+  }
   const apps = [
     measured.length ? `applications relancées pour la mesure à la ligne : ${measured.map((c) => c.name).join(', ')}` : '',
     kept.length ? `gardées en marche, mesure tenue par leur porteur : ${kept.map((c) => c.name).join(', ')}` : '',
   ].filter(Boolean).join(' ; ') || 'applications inchangées';
   console.log(
-    `banc relancé (processus ${before ?? 'absent'} → ${alive('bench')}), écran relancé (processus ${screenBefore ?? 'absent'} → ${alive('screen')}), ${Date.now() - t0} ms ; base inchangée, ${apps}`,
+    `banc relancé (processus ${before ?? 'absent'} → ${alive('bench')}), écran relancé (processus ${screenBefore ?? 'absent'} → ${alive('screen')}), ` +
+      `${apiBefore ? `API relancée (processus ${apiBefore} → ${alive('api')})` : 'API arrêtée, non lancée'}, ${Date.now() - t0} ms ; base inchangée, ${apps}`,
   );
+  const old = oldCodeLine(openCommands());
+  if (old) console.log(old);
+  // La commande rend la main quand le banc, les applications et l'écran répondent : rien à attendre après elle.
+  const missing = await untilAnswering(restartAnswerMs, new Set(downBefore));
+  if (downBefore.length) console.log(`déjà sans réponse avant la relance, non attendu : ${downBefore.join(', ')}`);
+  if (missing.length) {
+    console.log(`relance faite, pas encore prêt après ${Math.round(restartAnswerMs / 1000)} s : ${missing.join(' ; ')}`);
+    process.exitCode = 2;
+  } else console.log('banc prêt, applications et écran répondent');
   for (const c of dirtied) {
     // Application dont l'état vit dans le processus, qu'un rejeu coupé a pu modifier : relancée avec le banc.
     console.log(`${c.name} : état dans le processus, modifié par un rejeu coupé : relancée avec le banc`);
     for (const r of cut) if (r.project === c.name) r.line = interruptedLine(r, true);
   }
   for (const r of cut) console.log(r.line);
+}
+
+/** Attente bornée, après une relance, de ce qui doit répondre. */
+const restartAnswerMs = 120000;
+
+/** Applications qui ne répondent pas : celles déjà arrêtées avant une relance ne sont pas attendues après elle. */
+async function appsDown(): Promise<string[]> {
+  const down: string[] = [];
+  for (const p of await registered()) if (p.contract && !(await appAnswers(p.contract))) down.push(p.name);
+  return down;
+}
+
+/** Ce qui ne répond pas encore : banc, applications hors de `apart`, données de l'écran ; vide dès que tout répond, au plus timeoutMs. */
+async function untilAnswering(timeoutMs: number, apart: ReadonlySet<string>): Promise<string[]> {
+  let missing: string[] = [];
+  await awaitBenchBack(async () => {
+    missing = await notReady(apart);
+    if (!(await responds(`${screenUrl}api/snapshot`))) missing.push("écran sans données");
+    return !missing.length;
+  }, timeoutMs, 300);
+  return missing;
+}
+
+/** Commandes du banc ouvertes avant la relance (serveurs « ctb mcp » des agents, commandes en cours) : la relance ne les touche pas. */
+function openCommands(): { pid: number; command: string }[] {
+  try {
+    return execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' })
+      .split('\n')
+      .map((line) => line.trim().match(/^(\d+)\s+(.*)$/))
+      .flatMap((m) => (m ? [{ pid: Number(m[1]), command: m[2] ?? '' }] : []))
+      .filter((p) => p.pid !== process.pid && p.pid !== process.ppid && commandOf(p.command, root) !== null);
+  } catch {
+    return [];
+  }
+}
+
+/** Nom de la commande du banc que porte une ligne de processus (« mcp », « replay »…) ; null pour un autre processus ou un service relancé. */
+export function commandOf(command: string, packageDir: string): string | null {
+  const at = command.indexOf(packageDir + path.sep);
+  if (at < 0) return null;
+  const [file = '', name = ''] = command.slice(at + packageDir.length + 1).split(/\s+/);
+  if (!/^(dist|bench)\/bin\/ctb\.(js|ts)$/.test(file)) return null;
+  return name && name !== 'screen' && name !== 'restart-bench' ? name : null;
+}
+
+/** Ce que la relance laisse sur le code d'avant, nommé. */
+export function oldCodeLine(open: { pid: number; command: string }[]): string {
+  if (!open.length) return '';
+  const named = open.map((p) => `${commandOf(p.command, root) ?? 'ctb'} (processus ${p.pid})`);
+  return `non relancé, sur le code d'avant jusqu'à sa fermeture : ${named.join(', ')}`;
 }
 
 /** Applications gardées en marche à relancer : état dans le processus et rejeu coupé sans remise en état complète. */
@@ -708,17 +777,17 @@ async function appAnswers(contract: Contract): Promise<boolean> {
 const siteAnswerMs = 10_000;
 
 /** Ce qui manque pour que le banc et les applications soient prêts ; vide quand tout répond. */
-async function notReady(): Promise<string[]> {
+async function notReady(apart: ReadonlySet<string> = new Set()): Promise<string[]> {
   if (!clusterRunning()) return ['base arrêtée'];
   const probe = await probeBench(benchUrl);
   const out: string[] = [];
   if (probe.state === 'down') out.push('banc sans réponse');
   else if (probe.state === 'up' && !probe.readiness.ready) out.push(`banc pas prêt : ${probe.readiness.reason}`);
   for (const p of await registered()) {
-    if (p.contract && !(await appAnswers(p.contract))) out.push(`${p.name} ne répond pas sur ${p.contract.health}`);
+    if (p.contract && !apart.has(p.name) && !(await appAnswers(p.contract))) out.push(`${p.name} ne répond pas sur ${p.contract.health}`);
   }
   // Une application qui répond encore peut être en plein redémarrage côté banc : l'état publié par le banc le dit.
-  if (probe.state === 'up') out.push(...appsNotReady(await publishedProjects()).filter((line) => !out.some((o) => o.startsWith(line.split(' : ')[0] + ' '))));
+  if (probe.state === 'up') out.push(...appsNotReady((await publishedProjects()).filter((p) => !apart.has(p.project))).filter((line) => !out.some((o) => o.startsWith(line.split(' : ')[0] + ' '))));
   return out;
 }
 
@@ -792,7 +861,7 @@ async function status() {
       continue;
     }
     const appUp = p.contract.start ? Boolean(alive(appRunName(p.name))) : false;
-    const appResponds = await responds(p.contract.baseUrl + p.contract.health);
+    const appResponds = await appAnswers(p.contract);
     const { line, unhealthy } = projectStatus(p.contract, appUp, appResponds);
     console.log(line);
     const held = holderLine(p.contract, appUp, holderRun(p.name), holderPrint());
@@ -827,6 +896,8 @@ async function status() {
         }
         for (const r of st.active_runs) console.log(`rejeu        ${r.run} ${r.project ? `${r.project} ` : ''}${r.journey} (${r.trigger}), pas ${r.step}, depuis ${Math.round((Date.now() - new Date(r.startedAt).getTime()) / 1000)} s`);
       }
+      const judged = await listJudgments(pool, { states: pendingStates });
+      for (const name of new Set(judged.map((g) => g.project))) console.log(`jugements    ${name} : ${openText(openJudgments(judged.filter((g) => g.project === name)))}`);
       const open = await pool.query("select id, journey_id, started_at from run where finished_at is null order by id");
       if (open.rows.length && !(st?.active_runs || []).length) {
         console.log(`exécutions ouvertes en base sans rejeu actif : ${open.rows.map((r: any) => r.id).join(', ')}`);
@@ -996,6 +1067,7 @@ async function journeysCommand() {
   if (!products.length) return console.log('Aucun produit inscrit');
   for (const product of products) {
     console.log(product.label);
+    if (!product.units.length) console.log('  aucun parcours');
     for (const unit of product.units) {
       console.log(`\n  ${unit.label}`);
       const nominal = unit.journeys.filter((j: any) => j.nature === 'nominal');
@@ -2012,9 +2084,10 @@ async function runCommand() {
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
-    options: { json: { type: 'boolean' }, all: { type: 'boolean' }, trace: { type: 'boolean' }, screen: { type: 'string' }, out: { type: 'string' }, width: { type: 'string' } },
+    options: { json: { type: 'boolean' }, all: { type: 'boolean' }, trace: { type: 'boolean' }, sheet: { type: 'boolean' }, screen: { type: 'string' }, out: { type: 'string' }, width: { type: 'string' } },
   });
-  if (positionals.length !== 1 || !/^\d+$/.test(positionals[0])) throw new UsageError('Usage : ctb run <rejeu> [--json] [--all] [--trace] | ctb run <rejeu> --screen <pas> [--width <px>] [--out <fichier>]');
+  if (positionals.length !== 1 || !/^\d+$/.test(positionals[0])) throw new UsageError('Usage : ctb run <rejeu> [--json] [--all] [--trace] | ctb run <rejeu> --screen <pas> [--width <px>] [--out <fichier>] | ctb run <rejeu> --sheet [--out <fichier.png>]');
+  if (values.sheet) return delegate('run-sheet', [positionals[0], ...(values.out ? ['--out', values.out] : [])]);
   if ((values.out !== undefined || values.width !== undefined) && values.screen === undefined) throw new UsageError('--out et --width vont avec --screen <pas>.');
   if (values.width !== undefined && !/^\d+$/.test(values.width)) throw new UsageError(`--width <px> : largeur en pixels attendue, reçu ${values.width}.`);
   if (values.screen !== undefined) {
@@ -2200,6 +2273,7 @@ ctb ws attach <projet> --url <http://…> --token <jeton> --dir <dossier> [--sta
 ctb ws sh <projet> --url <http://…> --token <jeton> [--state <S>] -- <commande>   commande shell réelle à distance sur le pod CTB
 ctb report …                rapports d'exécution (ctb report pour l'aide)
 ctb site audit|report <projet>   site public externe : relevé des pages et des liens, puis rapport complet ; rapport seul, sans appeler le site
+ctb finish <contrat.json> …   rapport de finition d'un jeu et sa planche de captures (ctb finish --help)
 ctb perf …                  performance de la base, purge de rétention, maintenance (ctb perf --help)
 ctb product add <fichier> | remove <nom>
 ctb journeys [--product <nom>] [--project <nom>] [--json]   parcours par unité : nominaux (action de l'utilisateur, pas lisibles), puis autres
@@ -2214,7 +2288,7 @@ ctb replay --product <produit> [--json]   rejoue chaque parcours à référence 
 ctb commit <projet | produit> <commit> [--json]   ce que le banc sait de l'état que livre ce commit ; lecture seule
 ctb state <projet> [état [autre état]] [--json]   état courant, fichiers d'un état, ou fichiers qui diffèrent entre deux états
 ctb app restart <projet> [--force]   relit le contrat, annonce la relance, attend les rejeux et sessions du projet (sauf --force), relance l'application lancée par le banc et attend qu'elle réponde
-ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend d'abord la fin des sessions d'enregistrement actives (action depuis moins de 5 min) sans en laisser s'ouvrir, les rejeux continuant, puis la fin des rejeux en cours sans en laisser démarrer, sauf --force ; un rejeu coupé joue sa remise en état avant l'arrêt du banc ; une application mesurée dès son démarrage reste en marche quand son porteur de mesure tient sa session
+ctb restart-bench [--force] relance le banc, l'écran et l'API (base et application restent en marche), rend la main quand le banc, les applications et l'écran répondent, et nomme les commandes ouvertes restées sur le code d'avant ; attend d'abord la fin des sessions d'enregistrement actives (action depuis moins de 5 min) sans en laisser s'ouvrir, les rejeux continuant, puis la fin des rejeux en cours sans en laisser démarrer, sauf --force ; un rejeu coupé joue sa remise en état avant l'arrêt du banc ; une application mesurée dès son démarrage reste en marche quand son porteur de mesure tient sa session
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
 ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>] | proposal <id> --screen <pas> [--out <fichier.jpg>] | proposal <id> --screens <dossier>
 ctb validate <id> --by "<nom>" --reason "<raison>" [--nature nominal|other] [--intent "…"] [--step "<n>=<libellé>"]…
@@ -2224,6 +2298,15 @@ ctb retire <parcours[@compte]> [--project <nom>] --by "<nom>" --reason "<raison>
 ctb feedbacks [--all] [--json]   retours ouverts (--all : tous, avec leur suite)
 ctb follow-up <retour> (--fixed <commit> | --dismissed "<raison>" | --reopen) --by "<nom>"
 ctb feedback-withdraw <retour> --by "<nom de son auteur>"   retire un retour d'essai et ses événements"
+ctb criteria <projet> [--json]   critères qualitatifs au regard desquels le produit est jugé
+ctb judge <projet> --criterion <critère> --verdict … --says "<constat>" --by "<nom>" --role …   enregistre un jugement sur un écran, une image ou une unité (ctb judge --help)
+ctb judge <projet> --recheck <jugement> …   revérifie un jugement corrigé : autre auteur que la correction, rejeu ou image postérieurs à elle
+ctb judgments [<projet>] [--all] [--criterion <critère>] [--state <état>] [--json]   jugements ouverts puis corrigés à revérifier, comptés à part, du plus prioritaire au moins prioritaire
+ctb judgment <jugement> [--image <fichier> [--screen <écran>]] [--json]   un jugement, ses écrans, sa preuve et sa suite ; --image écrit l'image jugée
+ctb judgment-screen <jugement> (--run <rejeu> --step <pas> | --journey <parcours> --step <pas> | --image <fichier>) [--zone …] [--note "…"] --by "<nom>"   rattache un écran de plus : un défaut vu sur plusieurs écrans est un seul jugement
+ctb judgment-merge <jugement gardé> <jugement>… [--says "<constat commun>"] --by "<nom>"   réunit des jugements du même défaut en un seul, écrans et suite compris
+ctb judgment-follow-up <jugement> [--started | --fixed "<commit ou changement>" | --dismissed "<raison>" | --reopen "<raison>"] [--measured-by <mesure>] --by "<nom>"
+ctb judgment-withdraw <jugement> --by "<nom de son auteur>"   retire un jugement d'essai et ses événements
 ctb mcp [--list | <outil> '<arguments JSON>' [--time]]   sortie : le JSON seul ; durée sur la sortie d'erreur au terminal ou avec --time
 ctb mcp <outil> - <<'JSON' … JSON   arguments lus sur l'entrée standard (libellés avec apostrophe)
 ctb display-check [--project <nom>] [parcours…]   rejoue les parcours de navigateur nommés, ou tous, et résume leurs défauts d'affichage
@@ -2233,7 +2316,8 @@ ctb hurl [<parcours[@compte]>] --check <fichier.hurl | -> [--project <nom>] [--v
 ctb hurl <parcours[@compte]> --apply [<fichier.hurl | ->] [--project <nom>] [--unit <unité>] [--title <titre>] [--vars '<json>'] [--nature nominal|other] [--intent "…"] [--exclusive | --group <nom>] [--restore <n>] [--by <acteur>] [--reason "..."] [--propose-only]   injecte et active un parcours Hurl en 1 étape ; --unit : unité d'un nouveau parcours
 ctb accept <run_id...> [--journey <parcours...>] [--project <nom>] --by "<acteur>" --reason "<raison>"   accepte en lot les runs en écart sans défaut d'affichage
 ctb run <rejeu> [--json] [--all]   détail d'un rejeu : pas, échec et son arbre, écarts par pas, temps de mesure d'affichage, défauts d'affichage (trois éléments par groupe, tous avec --all ou --json)
-ctb run <rejeu> --screen <pas> [--width <px>] [--out <fichier>] [--json]   écrit l'écran du pas (JPEG) et affiche son chemin ; le banc garde les écrans du dernier rejeu propre ; --width : image de la mesure d'affichage à cette largeur, gardée aux largeurs en défaut
+ctb run <rejeu> --screen <pas> [--width <px>] [--out <fichier>] [--json]   écrit l'écran du pas (JPEG) et affiche son chemin ; le banc garde les écrans du dernier rejeu propre et des trois derniers rejeux non propres de chaque parcours ; --width : image de la mesure d'affichage à cette largeur, gardée aux largeurs en défaut
+ctb run <rejeu> --sheet [--out <fichier.png>]   tous les écrans du rejeu en une planche, avec le libellé de chaque pas et ses jugements
 ctb coverage [<fichier>] [--project <nom>] [--lines <n | a-b>] [--json]   sans fichier : résumé du projet ; avec : lignes non couvertes par fonction ; --lines : parcours qui les exécutent
 ctb search "<texte>" [--project <nom>] [--json]   lignes des pas des parcours actifs qui contiennent le texte, puis valeurs observées par les dernières exécutions (variables, arbre, textes, HTTP) : parcours, rejeu, pas
 ctb texts [--project <nom>] [--out <dossier>] [--json]   texte de tous les parcours actifs ; --out : un fichier par parcours
@@ -2245,8 +2329,8 @@ Un parcours se nomme sans son @compte quand un seul parcours porte ce nom ; sino
 
 /** Commandes de ctb, celles que l'aiguillage ci-dessous reconnaît. */
 export const commandNames = [
-  'accept', 'api', 'app', 'baseline', 'commit', 'concurrency', 'config', 'coverage', 'describe', 'display-check', 'display-rules', 'doctor', 'down', 'feedback-withdraw', 'feedbacks',
-  'follow-up', 'hurl', 'journey', 'journeys', 'mcp', 'mission', 'perf', 'product', 'project', 'proposal', 'proposals', 'query', 'query-compare', 'reject', 'replay', 'report', 'restart-bench', 'restore', 'retire', 'run', 'screen',
+  'accept', 'api', 'app', 'baseline', 'commit', 'concurrency', 'config', 'coverage', 'criteria', 'describe', 'display-check', 'display-rules', 'doctor', 'down', 'feedback-withdraw', 'feedbacks',
+  'finish', 'follow-up', 'hurl', 'journey', 'journeys', 'judge', 'judgment', 'judgment-follow-up', 'judgment-merge', 'judgment-screen', 'judgment-withdraw', 'judgments', 'mcp', 'mission', 'perf', 'product', 'project', 'proposal', 'proposals', 'query', 'query-compare', 'reject', 'replay', 'report', 'restart-bench', 'restore', 'retire', 'run', 'screen',
   'search', 'site', 'sql', 'state', 'status', 'texts', 'up', 'validate', 'version', 'watch', 'withdraw', 'ws',
 ] as const;
 
@@ -2256,7 +2340,7 @@ export function unknownCommandText(name: string): string {
   return `Commande inconnue : ${name}.${near.length ? ` Commandes proches : ${near.join(', ')}.` : ''} ctb sans argument donne l'aide.`;
 }
 
-const withoutConfig = new Set(['--version', 'version', 'config', 'doctor', undefined, 'help', '--help']);
+const withoutConfig = new Set(['--version', 'version', 'config', 'doctor', 'finish', undefined, 'help', '--help']);
 if (import.meta.main) {
   try {
     if (configFault && !withoutConfig.has(command) && !(command === 'project' && rest[0] === 'init') && !(command === 'ws' && (rest[0] === 'attach' || rest[0] === 'sh'))) throw new UsageError(configFault.message);
@@ -2266,8 +2350,17 @@ if (import.meta.main) {
     else if (command === 'api') await delegate('api-token', rest);
     else if (command === 'ws') await delegate('ws', rest);
     else if (command === 'report') await delegate('report', rest);
+    else if (command === 'finish') await delegate('finish', rest);
     else if (command === 'site') await delegate('site', rest);
     else if (command === 'perf') await delegate('perf', rest);
+    else if (command === 'criteria') await delegate('judgment', process.argv.slice(2));
+    else if (command === 'judge') await delegate('judgment', process.argv.slice(2));
+    else if (command === 'judgment') await delegate('judgment', process.argv.slice(2));
+    else if (command === 'judgment-follow-up') await delegate('judgment', process.argv.slice(2));
+    else if (command === 'judgment-withdraw') await delegate('judgment', process.argv.slice(2));
+    else if (command === 'judgment-screen') await delegate('judgment', process.argv.slice(2));
+    else if (command === 'judgment-merge') await delegate('judgment', process.argv.slice(2));
+    else if (command === 'judgments') await delegate('judgment', process.argv.slice(2));
     else if (command === 'doctor') await doctorCommand();
     else if (command === 'up') await up();
     else if (command === 'down') await down();

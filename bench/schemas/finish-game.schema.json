@@ -1,0 +1,1231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "finish-game.schema.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "game": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1
+    },
+    "rules": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Référentiel commun, chemin relatif à la fiche"
+    },
+    "finish": {
+      "description": "Contrat de finition du genre, chemin relatif à la fiche",
+      "type": "string",
+      "minLength": 1
+    },
+    "page": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "file": {
+          "description": "Fichier de la page, pesé à la place de la réponse du serveur",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    "traits": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]*$"
+      }
+    },
+    "elements": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][A-Za-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Sélecteur CSS de chaque élément nommé"
+    },
+    "moves": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][A-Za-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "do": {
+                  "type": "string",
+                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "additionalProperties": false,
+              "description": "Suite de commandes nommée"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "tap": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[a-z][A-Za-z0-9-]*$"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "element": {
+                          "type": "string",
+                          "pattern": "^[a-z][A-Za-z0-9-]*$"
+                        },
+                        "with": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                        }
+                      },
+                      "required": [
+                        "element",
+                        "with"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ],
+                  "description": "Élément nommé par la fiche ou le référentiel"
+                }
+              },
+              "required": [
+                "tap"
+              ],
+              "additionalProperties": false,
+              "description": "Toucher ou clic"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "down": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "down"
+              ],
+              "additionalProperties": false,
+              "description": "Touches enfoncées"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "up": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "up"
+              ],
+              "additionalProperties": false,
+              "description": "Touches relâchées"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "finger": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 5
+                },
+                "at": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "prefixItems": [
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      ],
+                      "items": false,
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "description": "Parts de la largeur et de la hauteur de l’écran"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "on": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-z][A-Za-z0-9-]*$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "element": {
+                                  "type": "string",
+                                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                },
+                                "with": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                                }
+                              },
+                              "required": [
+                                "element",
+                                "with"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "description": "Élément nommé par la fiche ou le référentiel"
+                        }
+                      },
+                      "required": [
+                        "on"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "finger",
+                "at"
+              ],
+              "additionalProperties": false,
+              "description": "Doigt posé, ou glissé s’il l’est déjà"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "lift": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 5
+                }
+              },
+              "required": [
+                "lift"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "run": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 120000
+                }
+              },
+              "required": [
+                "run"
+              ],
+              "additionalProperties": false,
+              "description": "Temps de jeu laissé à la page"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "until": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "count"
+                        },
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-z][A-Za-z0-9-]*$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "element": {
+                                  "type": "string",
+                                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                },
+                                "with": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                                }
+                              },
+                              "required": [
+                                "element",
+                                "with"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "description": "Élément nommé par la fiche ou le référentiel"
+                        },
+                        "pattern": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "target"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Éléments visibles, dont le texte suit pattern"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "present"
+                        },
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-z][A-Za-z0-9-]*$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "element": {
+                                  "type": "string",
+                                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                },
+                                "with": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                                }
+                              },
+                              "required": [
+                                "element",
+                                "with"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "description": "Élément nommé par la fiche ou le référentiel"
+                        },
+                        "pattern": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "target"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Éléments de la page, visibles ou non, dont le texte suit pattern"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "style"
+                        },
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-z][A-Za-z0-9-]*$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "element": {
+                                  "type": "string",
+                                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                },
+                                "with": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                                }
+                              },
+                              "required": [
+                                "element",
+                                "with"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "description": "Élément nommé par la fiche ou le référentiel"
+                        },
+                        "property": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "pattern": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "target",
+                        "property",
+                        "pattern"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Éléments dont le style calculé s’écarte de pattern"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "box"
+                        },
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-z][A-Za-z0-9-]*$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "element": {
+                                  "type": "string",
+                                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                },
+                                "with": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                                }
+                              },
+                              "required": [
+                                "element",
+                                "with"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "description": "Élément nommé par la fiche ou le référentiel"
+                        },
+                        "read": {
+                          "type": "string",
+                          "enum": [
+                            "side",
+                            "height",
+                            "height-share",
+                            "aside",
+                            "above",
+                            "outside",
+                            "cover",
+                            "gap",
+                            "stretch",
+                            "alpha"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "target",
+                        "read"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Place des éléments visibles, au pire d’entre eux : petit côté, hauteur, marge des bords, débord, part de l’écran, écart entre voisins, déformation d’un canvas, opacité du fond"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "scroll"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Pixels du document hors de la fenêtre"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "number"
+                        },
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-z][A-Za-z0-9-]*$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "element": {
+                                  "type": "string",
+                                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                },
+                                "with": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                                }
+                              },
+                              "required": [
+                                "element",
+                                "with"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "description": "Élément nommé par la fiche ou le référentiel"
+                        },
+                        "minus": {
+                          "type": "string",
+                          "pattern": "^[a-z][A-Za-z0-9-]*$"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "target"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Nombre écrit dans un élément, ou son écart avec une valeur notée ; une durée en secondes"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "moves"
+                        },
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-z][A-Za-z0-9-]*$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "element": {
+                                  "type": "string",
+                                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                },
+                                "with": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                                }
+                              },
+                              "required": [
+                                "element",
+                                "with"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "description": "Élément nommé par la fiche ou le référentiel"
+                        },
+                        "during": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 120000
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "target",
+                        "during"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Changements du texte affiché pendant cette durée"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "words"
+                        },
+                        "pattern": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "pattern"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Textes et noms affichés qui suivent pattern"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "same-words"
+                        },
+                        "as": {
+                          "type": "string",
+                          "pattern": "^[a-z][A-Za-z0-9-]*$"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "as"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Part des textes affichés aussi à la fin de cette scène"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "unnamed"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Commandes sans nom accessible"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "brightness"
+                        },
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-z][A-Za-z0-9-]*$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "element": {
+                                  "type": "string",
+                                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                },
+                                "with": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                                }
+                              },
+                              "required": [
+                                "element",
+                                "with"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "description": "Élément nommé par la fiche ou le référentiel"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "target"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Clarté moyenne d’un élément à l’image, de 0 à 1"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "contrast"
+                        },
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-z][A-Za-z0-9-]*$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "element": {
+                                  "type": "string",
+                                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                },
+                                "with": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                                }
+                              },
+                              "required": [
+                                "element",
+                                "with"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "description": "Élément nommé par la fiche ou le référentiel"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "target"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Plus faible contraste des textes, tels qu’affichés"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "animated"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Éléments visibles qui portent une animation ou une transition"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "message"
+                        },
+                        "match": {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {
+                            "$ref": "#/$defs/__schema0"
+                          }
+                        },
+                        "read": {
+                          "type": "string",
+                          "enum": [
+                            "count",
+                            "bytes",
+                            "odd"
+                          ]
+                        },
+                        "path": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "pattern": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "match",
+                        "read"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Messages reçus par la page hôte : nombre, plus gros en octets, ou nombre dont la valeur à path s’écarte de pattern"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "storage"
+                        },
+                        "pattern": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "pattern"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Entrées du stockage local dont la valeur suit pattern"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "unblocked"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Part des glissements du doigt que la page laisse au navigateur"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "reach"
+                        },
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-z][A-Za-z0-9-]*$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "element": {
+                                  "type": "string",
+                                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                },
+                                "with": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                                }
+                              },
+                              "required": [
+                                "element",
+                                "with"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "description": "Élément nommé par la fiche ou le référentiel"
+                        },
+                        "finger": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 5
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "target",
+                        "finger"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Pixels entre un doigt posé et le centre de l’élément"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "sound"
+                        },
+                        "read": {
+                          "type": "string",
+                          "enum": [
+                            "level",
+                            "peak",
+                            "centroid",
+                            "band"
+                          ],
+                          "description": "Niveau moyen ou plus fort depuis la pose (dB sous la pleine échelle), fréquence moyenne (Hz), part de la puissance dans band"
+                        },
+                        "band": {
+                          "description": "Fréquences basse et haute, en Hz",
+                          "type": "array",
+                          "prefixItems": [
+                            {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            {
+                              "type": "number",
+                              "minimum": 0
+                            }
+                          ],
+                          "items": false,
+                          "minItems": 2,
+                          "maxItems": 2
+                        },
+                        "during": {
+                          "description": "Durée écoutée en ms ; 600 par défaut",
+                          "type": "integer",
+                          "minimum": 100,
+                          "maximum": 10000
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "read"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Son du jeu relevé dans la page ; peak : depuis l’ouverture ou la commande forget"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "display"
+                        },
+                        "rules": {
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "rules"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Défauts d’affichage de ces règles, à toutes les largeurs du projet"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "faults"
+                        },
+                        "of": {
+                          "type": "string",
+                          "enum": [
+                            "console",
+                            "network",
+                            "foreign"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "of"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Erreurs, requêtes en échec ou requêtes vers une autre origine, sur toutes les scènes jouées"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "weight"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Octets de la page compressée (gzip 9)"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "source"
+                        },
+                        "pattern": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "pattern"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Passages du texte de la page qui suivent pattern"
+                    }
+                  ]
+                },
+                "expected": {
+                  "type": "object",
+                  "properties": {
+                    "atLeast": {
+                      "type": "number"
+                    },
+                    "atMost": {
+                      "type": "number"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "within": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 120000
+                }
+              },
+              "required": [
+                "until",
+                "expected",
+                "within"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "send": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/__schema0"
+                  }
+                }
+              },
+              "required": [
+                "send"
+              ],
+              "additionalProperties": false,
+              "description": "Message de la page hôte au jeu"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "resize": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 4000
+                    },
+                    {
+                      "type": "integer",
+                      "minimum": 200,
+                      "maximum": 4000
+                    }
+                  ],
+                  "items": false,
+                  "minItems": 2,
+                  "maxItems": 2
+                }
+              },
+              "required": [
+                "resize"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "hidden": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "hidden"
+              ],
+              "additionalProperties": false,
+              "description": "Onglet masqué, sans image, ou repris"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "note": {
+                  "type": "string",
+                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                },
+                "of": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[a-z][A-Za-z0-9-]*$"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "element": {
+                          "type": "string",
+                          "pattern": "^[a-z][A-Za-z0-9-]*$"
+                        },
+                        "with": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                        }
+                      },
+                      "required": [
+                        "element",
+                        "with"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ],
+                  "description": "Élément nommé par la fiche ou le référentiel"
+                }
+              },
+              "required": [
+                "note",
+                "of"
+              ],
+              "additionalProperties": false,
+              "description": "Garde le nombre affiché"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "forget": {
+                  "type": "boolean",
+                  "const": true
+                }
+              },
+              "required": [
+                "forget"
+              ],
+              "additionalProperties": false,
+              "description": "Oublie messages et gestes relevés"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "call": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_$][\\w$]*(\\.[A-Za-z_$][\\w$]*)*$"
+                },
+                "with": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/__schema0"
+                  }
+                }
+              },
+              "required": [
+                "call"
+              ],
+              "additionalProperties": false,
+              "description": "Fonction de la page, par son chemin"
+            }
+          ]
+        }
+      }
+    },
+    "states": {
+      "description": "Sauvegardes préparées",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][A-Za-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/__schema0"
+      }
+    },
+    "notApplicable": {
+      "description": "Règles sans objet, avec leur raison",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "version",
+    "game",
+    "label",
+    "rules",
+    "page",
+    "traits",
+    "elements",
+    "moves"
+  ],
+  "additionalProperties": false,
+  "title": "Fiche d'un jeu",
+  "description": "page, éléments et commandes d’un jeu pour le référentiel commun, contrat de son genre",
+  "$defs": {
+    "__schema0": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema0"
+          }
+        }
+      ]
+    }
+  }
+}

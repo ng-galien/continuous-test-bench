@@ -12,6 +12,7 @@ import { one, queryLimit } from './db.ts';
 import { rulesInForce } from './display/config.ts';
 import type { Bench } from './engine.ts';
 import { feedback, settleFeedback } from './feedback.ts';
+import { judgmentTools, judgmentToolShapes, judgmentToolTexts } from './judgment-tools.ts';
 import * as proposals from './proposals.ts';
 import * as concurrency from './concurrency.ts';
 import { fileView } from './concurrency-file.ts';
@@ -59,7 +60,7 @@ const action = z
   .describe(
     'Une action sémantique, une seule clé : {"goto": "/chemin"}, {"click": {"role": "button", "name": "Enregistrer"}}, ' +
       '{"fill": {"label": "Titre", "value": "Dune"}}, {"select": {"label": "…", "option": "…"}}, {"press": {"key": "Enter", "label": "…"}}, {"hold": {"role": "button", "name": "…", "ms": 1500}}, ' +
-      '{"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} ou {"upload": {"files": ["…"], "role": "button", "name": "…"}} (fichiers relatifs au dossier bench/ du projet), {"reload": true}, {"back": true}, {"forward": true}, {"revisit": 3}, {"wait": {"request": {"method": "GET", "path": "/api/state"}, "visible": {"text": "Enregistré"}, "maxMs": 8000}}. Aucune coordonnée.',
+      '{"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} ou {"upload": {"files": ["…"], "role": "button", "name": "…"}} (fichiers relatifs au dossier bench/ du projet), {"reload": true}, {"back": true}, {"forward": true}, {"revisit": 3}, {"state": "près de l’arrivée"} (état déclaré par le projet), {"wait": {"request": {"method": "GET", "path": "/api/state"}, "visible": {"text": "Enregistré"}, "maxMs": 8000}}. Aucune coordonnée.',
   );
 
 /** Action, ou texte Hurl passé par erreur : refusé par session_act avec la forme qui marche (champ hurl). */
@@ -211,7 +212,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
             name: u.name, label: u.label, ci: u.ci,
             journeys: journeys.filter((j) => j.unit_id === u.id).map(({ unit_id, ...j }) => j),
             pendingProposals: pending.filter((j) => j.unit_id === u.id).map(({ unit_id, ...j }) => j),
-          })),
+          })).filter((u) => !project || p.projects.length < 2 || u.journeys.length || u.pendingProposals.length),
         };
       }));
       return { products: groups };
@@ -684,7 +685,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
       description:
         'Bilan des parcours actifs d\'après leur dernier rejeu contre la référence active : nombres propres, en écart, en échec, en erreur, jamais rejoués ; ' +
         'pour chaque parcours non propre, rejeu, premier pas fautif, cause en une ligne, demandeur et code rejoué (standing : commit, uncommitted pour l\'arbre non commité, stale, unknown) ; ' +
-        'causes communes à plusieurs parcours. Aucun argument.',
+        'causes communes à plusieurs parcours ; jugements qualitatifs ouverts par gravité, et le plus grave (judgments). Aucun argument.',
       inputSchema: {},
     },
     guarded((a: any) => {
@@ -918,7 +919,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     {
       title: 'Interroger la base',
       description:
-        'Requête SQL en lecture seule sur la base du banc, tous projets (tables project, journey, reference, proposal, validation, capture, capture_step, run, run_step, deviation, span, code_change, response, loop_event, feedback, chacune avec project_id ; vue reference_seen_source : version de chaque script vue par chaque référence active). ' +
+        'Requête SQL en lecture seule sur la base du banc, tous projets (tables project, journey, reference, proposal, validation, capture, capture_step, run, run_step, deviation, span, code_change, response, loop_event, feedback, judgment, chacune avec project_id ; vue reference_seen_source : version de chaque script vue par chaque référence active). ' +
         `limit lignes (${queryLimit.default} par défaut, ${queryLimit.max} au plus) à partir de offset ; total et next disent la coupe. Arguments : sql, limit, offset.`,
       inputSchema: { sql: z.string(), limit: z.number().int().optional(), offset: z.number().int().optional() },
     },
@@ -964,6 +965,17 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
     },
     guarded((a: any) => settleFeedback(bench.shared.pool, a)),
   );
+
+  type Named = { project?: string };
+  const judged = (tool: keyof typeof judgmentTools) => ({ ...judgmentToolTexts[tool], inputSchema: judgmentToolShapes[tool] });
+  register('criteria', judged('criteria'), guarded(({ project: name }: Named) => judgmentTools.criteria(bench.pick(name))));
+  register('judgments', judged('judgments'), guarded(({ project: name, ...a }: Named & Parameters<typeof judgmentTools.judgments>[1]) => judgmentTools.judgments(bench.pick(name), a)));
+  register(
+    'judge',
+    judged('judge'),
+    guarded(async ({ project: name, ...a }: Named & Parameters<typeof judgmentTools.judge>[1]) => judgmentTools.judge(a.run === undefined ? bench.pick(name) : await bench.owner('run', a.run, name), a, mission)),
+  );
+  register('judgment_follow_up', judged('judgment_follow_up'), guarded(({ project: name, ...a }: Named & Parameters<typeof judgmentTools.judgment_follow_up>[1]) => judgmentTools.judgment_follow_up(bench.pick(name), a, mission)));
 
   register(
     'tx_open',

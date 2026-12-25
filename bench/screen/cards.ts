@@ -121,7 +121,7 @@ export function cardFor(kind: string, key: string): Card | null {
     return {
       glyph: svg('change'),
       title: `Changement ${id}`,
-      status: c ? (c.appDown && !rec!.all ? tag('application en panne', 'red') : !c.responded ? tag('rejeu en cours', 'blue') : balance(c.runs, rec!)) : d.deviations ? tag('écarts', 'amber') : okMark('conforme'),
+      status: c ? (c.appDown && !rec!.all ? tag('application en panne', 'red') : !c.responded ? tag('rejeu en cours', 'blue') : balance(c.runs, rec!)) : d.deviations ? tag('écarts', 'gap') : okMark('conforme'),
       rows: [
         ['Heure', time(c?.at ?? d.at)],
         ['Projet', projectsOf(s).length > 1 ? esc(c?.project ?? d.project) : ''],

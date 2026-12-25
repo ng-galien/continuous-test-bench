@@ -4,16 +4,18 @@ import { createRequire, stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
-import { describeAction, kindOf } from './driver.ts';
+import { describeAction, kindOf, type Action } from './driver.ts';
 import type { HttpAction } from './http.ts';
 import { toSpan } from './live.ts';
 import { httpStepView, plumbing, serverFunctions } from './thread.ts';
 import { deviationKey, groupDeviations } from './compare.ts';
-import { appRunName, createRulesLoader, listen, loadProject, ports, runDir, type Contract, type Rules } from './config.ts';
+import { appRunName, createRulesLoader, listen, loadCriteria, loadProject, ports, runDir, type Contract, type Rules } from './config.ts';
 import { accountView, type AccountView } from './account-view.ts';
 import { all, connect, one } from './db.ts';
 import { BenchError, withTimeout } from './common.ts';
 import { feedback, settleFeedback } from './feedback.ts';
+import { judgmentImage, listJudgments } from './judgment.ts';
+import { finishSummary } from './finish/summary.ts';
 import { enqueueJob } from './job-queue.ts';
 import { coverageMap, projectSelections } from './readings.ts';
 import { products } from './products.ts';
@@ -268,6 +270,7 @@ export class Screen {
         this.reader,
         `select (select coalesce(max(id), 0) from loop_event) as e, (select updated_at from bench_state where id = 1) as s,
                 (select coalesce(max(id), 0) || '/' || count(*) || '/' || coalesce(max(settled_at)::text, '') || '/' || count(*) filter (where status = 'ouvert') from feedback) as f,
+                (select coalesce(max(id), 0) || '/' || count(*) from judgment) as g,
                 (select coalesce(max(id), 0) || '/' || coalesce((select string_agg(o.id || ':' || (select count(*) from capture_step s where s.capture_id = o.id), ',' order by o.id)
                    from capture o where o.finished_at is null), '') from capture) as c,
                 (select coalesce(string_agg(id || ':' || dir || ':' || coalesce(retired_at::text, ''), ',' order by id), '') from project) as p,
@@ -282,7 +285,7 @@ export class Screen {
       this.readingSince = null;
       this.setBase('en marche');
       this.agentKey = `${row.e}|${row.c}|${row.p}`;
-      return `${probes}|${row.e}|${row.s?.toISOString?.() ?? ''}|${row.f}|${row.c}|${row.p}|${row.j}|${row.products}`;
+      return `${probes}|${row.e}|${row.s?.toISOString?.() ?? ''}|${row.f}|${row.g}|${row.c}|${row.p}|${row.j}|${row.products}`;
     } catch (error) {
       this.readingSince = null;
       this.setBase(baseStateOf(error));
@@ -558,6 +561,7 @@ export class Screen {
       } as any);
     }
 
+    const judgments = await listJudgments(this.reader, { projects: this.projects.map((p) => p.id) });
     const pending = await this.pendingDetails(proposals.filter((p) => p.status === 'pending').map((p) => p.id));
     for (const id of [...this.pendingCache.keys()]) if (!proposals.some((p) => p.id === id && p.status === 'pending')) this.pendingCache.delete(id);
 
@@ -577,7 +581,7 @@ export class Screen {
       dataAt: this.verifiedAt,
       probes: this.allProbes(),
       refresh: this.loop,
-      projects: this.projects.map((p) => ({ name: p.name, url: p.contract.baseUrl, app: (bench?.projects || []).find((x: any) => x.project === p.name)?.app ?? null })),
+      projects: this.projects.map((p) => ({ name: p.name, ...(p.contract.label ? { label: p.contract.label } : {}), url: p.contract.baseUrl, home: p.contract.home ?? '', app: (bench?.projects || []).find((x: any) => x.project === p.name)?.app ?? null })),
       bench,
       activeRuns: activeRuns.map((r) => ({ ...r, runningMs: Date.now() - new Date(r.startedAt).getTime() })),
       lastChanges: Object.fromEntries(
@@ -595,6 +599,9 @@ export class Screen {
         units: p.units.map(({ id, name, label, ci }) => ({ id, name, label, ci })),
       })),
       journeys: journeyItems,
+      judgments,
+      criteria: Object.fromEntries(this.projects.map((p) => [p.name, familiesOf(p.contract)])),
+      finish: Object.fromEntries(this.projects.flatMap((p) => (p.contract.finish ? [[p.name, finishSummary(p.contract.finish)]] : []))),
       sites: Object.fromEntries(this.projects.flatMap((p) => (p.contract.site ? [[p.name, keptSummary(p.name)]] : []))),
       pending,
       decisions,
@@ -967,10 +974,17 @@ export class Screen {
          from proposal p left join validation v on v.proposal_id = p.id where p.run_id = $1 order by p.id`,
       [id],
     );
+    const screens = await all<{ ordinal: number; width: number; height: number; action: Action; label: string | null }>(
+      this.reader,
+      `select s.ordinal, s.width, s.height, c.action, j.step_labels->>(s.ordinal - 1) as label
+         from step_screen s join capture_step c on c.capture_id = s.capture_id and c.ordinal = s.ordinal join journey j on j.id = $2 where s.capture_id = $1 order by s.ordinal`,
+      [run.capture_id, run.journey_id],
+    );
     const steps = await one<any>(this.reader, 'select count(*)::int as n from capture_step where capture_id = $1', [run.capture_id]);
     return {
       run: { id: run.id, journey: run.journey, outcome: run.outcome, error: run.error, trigger: run.trigger, by: run.requested_by, change: run.change_id, reference: run.reference_id, startedAt: run.started_at, finishedAt: run.finished_at, steps: steps?.n ?? 0 },
       groups: groupDeviations(deviations as any, this.rulesOf(run.project)),
+      screens: screens.map((s) => ({ step: s.ordinal, label: s.label ?? describeAction(s.action), url: `/api/step-screen/${run.capture_id}/${s.ordinal}`, width: s.width, height: s.height })),
       volatileIgnored: volatile.flatMap((v) => (v.volatile_ignored || []).map((x: any) => ({ step: v.ordinal, ...x }))),
       proposals: proposals.map((p) => ({ ...slimProposal({ ...p, journey_name: run.journey, run_id: id }), explanations: p.explanations })),
     };
@@ -1059,6 +1073,13 @@ export class Screen {
         res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'max-age=31536000, immutable' });
         return res.end(row.jpeg);
       }
+      const judged = url.pathname.match(/^\/api\/judgment\/(\d+)\/(?:image|screen\/(\d+))$/);
+      if (req.method === 'GET' && judged) {
+        const row = await judgmentImage(this.reader, Number(judged[1]), Number(judged[2] ?? 0));
+        if (!row) return json(res, 404, { error: 'Image inconnue.' });
+        res.writeHead(200, { 'content-type': row.mime, 'cache-control': 'max-age=31536000, immutable' });
+        return res.end(row.content);
+      }
       const stepScreen = url.pathname.match(/^\/api\/step-screen\/(\d+)\/(\d+)$/);
       if (req.method === 'GET' && stepScreen) {
         const row = await one<{ jpeg: Buffer }>(this.reader, 'select jpeg from step_screen where capture_id = $1 and ordinal = $2', [Number(stepScreen[1]), Number(stepScreen[2])]);
@@ -1122,6 +1143,16 @@ export class Screen {
       json(res, error instanceof BenchError ? 400 : 500, { error: (error as Error).message });
     }
   };
+}
+
+/** Familles de critères du projet ; aucune quand il n'en déclare pas ou que son fichier est illisible. */
+function familiesOf(contract: Contract) {
+  try {
+    return loadCriteria(contract)?.families ?? [];
+  } catch (error) {
+    console.error(`critères illisibles : ${(error as Error).message}`);
+    return [];
+  }
 }
 
 /** Corps de réponse sans les images d'affichage des rejeux, que l'écran ne lit pas ici. */

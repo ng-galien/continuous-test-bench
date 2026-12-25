@@ -2,6 +2,7 @@
 import { state } from './state.ts';
 import { esc, nf, outcomeTag, plural, tag, time } from './format.ts';
 import { href } from './links.ts';
+import { projectLabel } from './scope.ts';
 
 type Severity = 'bloquant' | 'majeur' | 'mineur';
 type SiteSummary = {
@@ -33,7 +34,7 @@ export function siteOverview(journeys: readonly JourneyRow[], project: string): 
     const outcome = journey.lastRun ? outcomeTag(journey.lastRun.outcome) : journey.running ? tag('en cours', 'blue') : '<span class="faint">jamais rejoué</span>';
     return `<a class="st-row" href="${esc(href('parcours', journey.name, project))}"><span class="st-text">${esc(journey.title || journey.name)}</span>${outcome}<span class="num faint">${journey.lastRun ? time(journey.lastRun.at) : ''}</span></a>`;
   });
-  return `<div class="view-head"><h1>${esc(project)}</h1>${tag('site externe', '')}</div>
+  return `<div class="view-head"><h1>${esc(projectLabel(project))}</h1>${tag('site externe', '')}</div>
     <div class="st">
       ${block('Constats', `<span class="st-counts">${counts.join('')}</span>`, findings, 'aucun rapport')}
       ${block('Parcours', `<a class="sy-more-link" href="${esc(href('parcours'))}">${plural(journeys.length, 'parcours', 'parcours')}</a>`, rows, 'aucun parcours')}

@@ -14,6 +14,8 @@ export const changeLink = (publicUrl: string, project: string, change: number) =
 
 export const journeyLink = (publicUrl: string, project: string, journey: string) => at(publicUrl, project, `parcours/${segment(journey)}`);
 
+export const judgmentLink = (publicUrl: string, project: string, judgment: number) => at(publicUrl, project, `jugements/${judgment}`);
+
 /** Écart : l'exécution qui le porte, l'écart nommé en paramètre. */
 export const deviationLink = (publicUrl: string, project: string, run: number, deviation: number) => `${runLink(publicUrl, project, run)}?ecart=${deviation}`;
 

@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { appLogOf, browserScreenWaitMs, stateDir, initScriptsOf, loadDisplay, restartWaitMs as restartWaitSetting, runTimeoutMs as runTimeoutSetting, stepTimeoutMs as stepTimeoutSetting } from './config.ts';
-import { checkInvariants, compareStep, screenMatches, type Deviation, type Measures, type NetworkEntry, type Variables } from './compare.ts';
+import { appLogOf, browserScreenWaitMs, stateDir, drawsOnGpu, pageScriptsOf, loadDisplay, restartWaitMs as restartWaitSetting, runTimeoutMs as runTimeoutSetting, stepTimeoutOf } from './config.ts';
+import { checkInvariants, compareStep, screenMatches, stepInvariants, type Deviation, type Measures, type NetworkEntry, type Variables } from './compare.ts';
 import { undetailedNote, type StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { actionTimeoutAfterCauseMs, handOverToWait } from './browser.ts';
@@ -136,7 +136,6 @@ const runTimeoutMs = runTimeoutSetting();
 export const restartWaitMs = restartWaitSetting();
 /** Début de l'avertissement d'un pas dont la couverture serveur n'a pas été prise. */
 const coverageMissingWarning = 'couverture serveur absente';
-const stepTimeoutMs = stepTimeoutSetting();
 
 /**
  * Pilote et variables de compte d'un pas : la page du parcours, ou, pour un pas joué sous un autre compte (`as`), un
@@ -173,6 +172,7 @@ export async function playRestore(
   hidden: Record<string, string>,
   visited: string[] = [],
 ): Promise<Restored[]> {
+  const stepTimeoutMs = stepTimeoutOf(b.contract);
   const restored: Restored[] = [];
   for (const ref of steps) {
     const step = await drivers
@@ -293,6 +293,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     b.active.set(run!.id, { journey: journeyName, trigger, startedAt: new Date(), step: 0, steps: refSteps.length, by: options.by ?? null });
     await publishState(b);
     const live = b.live.begin({ project: b.name, kind: trigger, journey: journeyName, by: options.by, change: options.change?.id, run: run!.id, total: refSteps.length });
+    const stepTimeoutMs = stepTimeoutOf(b.contract);
     const initialAbort = options.shouldAbort?.();
     let startError: string | null = null;
     const kind = journeyKind(refSteps.map((r) => r.action));
@@ -326,7 +327,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     const common = refSteps.some((r) => kindOf(r.action) === 'http') ? await plumbing(b.pool, b.id) : new Set<string>();
     const opened = startError || initialAbort
       ? null
-      : await openRunner(kind, b.browsers, false, accountState?.cookies, kind === 'browser' ? initScriptsOf(b.contract) : []).catch((e: Error) => {
+      : await openRunner(kind, b.browsers, false, accountState?.cookies, kind === 'browser' ? pageScriptsOf(b.contract) : [], drawsOnGpu(b.contract)).catch((e: Error) => {
           startError = `navigateur impossible à démarrer : ${String(e.message || e).split('\n')[0]}`;
           return null;
         });
@@ -416,7 +417,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
               hidden: { ...hiddenNow(), ...drivers.hidden() },
               handedOver,
               onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
-              ...(kindOf(ref.action) === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, refCapture!.variables, values), screenWaitMs: screenWait.left() } : {}),
+              ...(kindOf(ref.action) === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, refCapture!.variables, values), screenWaitMs: screenWait.left(), playedMs: ref.measures.playedMs } : {}),
               ...(earlierChanged.some((e) => e.function === designation.notExecutedLabel || e.function === designation.deletedRequestedLabel)
                 ? { actionTimeoutMs: actionTimeoutAfterCauseMs }
                 : {}),
@@ -463,7 +464,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
         const stepFacts = { durationMs: step.durationMs, place: placeOf(step.measures.url) };
         step.action = ref.action;
         handedOver = handOverToNextWait(refSteps, ref, step, b.rules, refCapture!.variables, values);
-        const breaches = checkInvariants(step.measures, b.invariants, ref.action);
+        const breaches = checkInvariants(step.measures, stepInvariants(b.invariants, b.contract, ref.action), ref.action);
         const hidden = hiddenNow(step.measures.http?.captured);
         await saveStep(b.pool, capture!.id, ref.ordinal, step, breaches, hidden);
         visited.push(step.measures.url);
@@ -503,8 +504,9 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
         }
         if (kind === 'browser' && tab.shot) {
           // Une copie ou une écriture d'écran manquée laisse le rejeu aller à son résultat ; l'INSERT Postgres tourne en pipeline.
-          const shot = await withTimeout(tab.shot(), 8000).catch(() => null);
-          if (shot) pendingScreens.push(saveScreen(b.pool, capture!.id, ref.ordinal, shot).catch(() => {}));
+          const missed = (e: Error) => console.error(`${b.name} : écran du pas ${ref.ordinal} non gardé (rejeu ${run!.id}) : ${e.message}`);
+          const shot = await withTimeout(tab.shot(), 8000).catch((e: Error) => (missed(e), null));
+          if (shot) pendingScreens.push(saveScreen(b.pool, capture!.id, ref.ordinal, shot).catch(missed));
         }
         const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured, ref.action as HttpAction);
         compared++;
@@ -703,7 +705,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
     observe('ctb_run_seconds', "Durée d'un rejeu fini.", ended.rows[0]?.s ?? NaN);
     await b.pool.query('update capture set finished_at = now(), variables = $2 where id = $1', [capture!.id, hideIn(values, hiddenNow())]);
     if (pendingScreens.length) await Promise.allSettled(pendingScreens);
-    if (kind === 'browser') await keepScreens(b.pool, journey.id, capture!.id, outcome === 'clean').catch(() => {});
+    if (kind === 'browser') await keepScreens(b.pool, journey.id, capture!.id, outcome === 'clean').catch((e: Error) => console.error(`${b.name} : écrans du rejeu ${run!.id} non triés : ${e.message}`));
     // Un rejeu propre devient la mesure de sélection : le lien parcours → sources suit les sources en service. Mesuré en
     // partie (couverture serveur absente à un pas, script sans détail de blocs), il reprend de la mesure précédente les
     // entrées des seuls fichiers inchangés depuis, et le dit.
@@ -1044,6 +1046,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   const recordedVars = (await one<{ variables: Variables }>(b.pool, 'select variables from capture where id = $1', [captureId]))?.variables ?? {};
   const ownKind = journeyKind(recorded.map((r) => r.action));
   const accountState = account ? await accountSession(b, account, ownKind) : null;
+  const stepTimeoutMs = stepTimeoutOf(b.contract);
   const accountVars = accountVariables(accountState, b.contract.baseUrl);
   const values = generateValues(spec);
   const t0 = Date.now();
@@ -1052,7 +1055,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
   const captured = capturedNames(recorded.map((r) => r.action));
   const sensitive = sensitiveNames(recorded.map((r) => r.action), loadSecrets(b.contract));
   const common = recorded.some((r) => kindOf(r.action) === 'http') ? await plumbing(b.pool, b.id) : new Set<string>();
-  const tab = await openRunner(ownKind, b.browsers, false, accountState?.cookies, ownKind === 'browser' ? initScriptsOf(b.contract) : []).catch((e: Error) => {
+  const tab = await openRunner(ownKind, b.browsers, false, accountState?.cookies, ownKind === 'browser' ? pageScriptsOf(b.contract) : [], drawsOnGpu(b.contract)).catch((e: Error) => {
     b.live.end(live, { outcome: 'error', error: e.message });
     throw e;
   });
@@ -1095,7 +1098,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
           hidden: { ...hiddenValues(sensitive, values), ...accountVars, ...drivers.hidden() },
           handedOver,
           onTrace: (traceId) => b.live.trace(live, ref.ordinal, traceId),
-          ...(kindOf(ref.action) === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, recordedVars, values), screenWaitMs: screenWait.left() } : {}),
+          ...(kindOf(ref.action) === 'browser' ? { expectScreen: (screen) => screenMatches(ref.measures, screen, b.rules, recordedVars, values), screenWaitMs: screenWait.left(), playedMs: ref.measures.playedMs } : {}),
         }),
         stepTimeoutMs,
       ).catch((e: Error) => {
@@ -1125,7 +1128,7 @@ export async function rehearse(b: Project, input: { session?: string; proposal?:
       }
       if (step.measures.http) Object.assign(values, step.measures.http.captured);
       const comparison = compareStep(ref.measures, step.measures, b.rules, recordedVars, values, captured, ref.action as HttpAction);
-      const found = [...comparison.deviations, ...checkInvariants(step.measures, b.invariants, ref.action)];
+      const found = [...comparison.deviations, ...checkInvariants(step.measures, stepInvariants(b.invariants, b.contract, ref.action), ref.action)];
       const hidden = { ...hiddenValues(sensitive, { ...values }), ...accountVars };
       for (const d of hideIn(found, hidden)) deviations.push({ ...base, ...d });
       for (const v of comparison.volatileIgnored) for (const rule of v.rules) volatile[rule] = (volatile[rule] || 0) + 1;

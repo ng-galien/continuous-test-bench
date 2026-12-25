@@ -1,0 +1,1913 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "finish.schema.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "game": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1
+    },
+    "genre": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Référentiel du genre, chemin relatif au contrat"
+    },
+    "page": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "viewport": {
+          "type": "object",
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 200,
+              "maximum": 9007199254740991
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 200,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "width",
+            "height"
+          ],
+          "additionalProperties": false
+        },
+        "canvas": {
+          "type": "string",
+          "minLength": 1
+        },
+        "probe": {
+          "type": "string",
+          "pattern": "^[A-Za-z_$][\\w$]*$",
+          "description": "Nom global de la prise de mise au point"
+        },
+        "engine": {
+          "description": "Moteur d’image attendu, tel que la prise le dit",
+          "type": "string",
+          "minLength": 1
+        },
+        "storage": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "blocked": {
+          "description": "Adresses refusées à la page (motifs glob)",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "url",
+        "viewport",
+        "canvas",
+        "probe"
+      ],
+      "additionalProperties": false
+    },
+    "seed": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Graine du hasard, reprise après chaque pose"
+    },
+    "stepsPerSecond": {
+      "type": "integer",
+      "minimum": 10,
+      "maximum": 1000
+    },
+    "pose": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {},
+      "description": "Arguments de pose par défaut"
+    },
+    "tolerance": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "share": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "level",
+        "share"
+      ],
+      "additionalProperties": false,
+      "description": "Écart admis entre deux captures de la même situation"
+    },
+    "points": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]*$"
+              },
+              "label": {
+                "type": "string"
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "essential",
+                  "expected",
+                  "polish"
+                ]
+              },
+              "covers": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9-]*$"
+                },
+                "description": "Entrées du référentiel couvertes"
+              },
+              "views": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "pose": {
+                      "description": "Arguments de pose de la prise, posés sur ceux du contrat",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    },
+                    "play": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "release": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "press": {
+                            "description": "Touches tenues jusqu’à release ou la fin de la vue",
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "step": {
+                            "description": "Pas de simulation",
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 3600
+                          },
+                          "until": {
+                            "description": "Arrête step dès que l’état lu la satisfait",
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Chemin dans l'état lu du jeu : vehicle.up.1"
+                              },
+                              "equals": {
+                                "type": [
+                                  "string",
+                                  "number",
+                                  "boolean"
+                                ]
+                              },
+                              "atLeast": {
+                                "type": "number"
+                              },
+                              "atMost": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "path"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "look": {
+                      "type": "object",
+                      "properties": {
+                        "from": {
+                          "type": "array",
+                          "prefixItems": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "number"
+                            }
+                          ],
+                          "items": false,
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "description": "Mètres dans le repère de l’objet suivi : droite, haut, arrière"
+                        },
+                        "to": {
+                          "type": "array",
+                          "prefixItems": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "number"
+                            }
+                          ],
+                          "items": false,
+                          "minItems": 3,
+                          "maxItems": 3
+                        },
+                        "fov": {
+                          "type": "number",
+                          "minimum": 5,
+                          "maximum": 120
+                        }
+                      },
+                      "required": [
+                        "from",
+                        "to",
+                        "fov"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "only": {
+                      "description": "Parties dessinées seules",
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "without": {
+                      "description": "Parties retirées de l’image",
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "expect": {
+                      "description": "État qui dit la situation établie",
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Chemin dans l'état lu du jeu : vehicle.up.1"
+                          },
+                          "equals": {
+                            "type": [
+                              "string",
+                              "number",
+                              "boolean"
+                            ]
+                          },
+                          "atLeast": {
+                            "type": "number"
+                          },
+                          "atMost": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "zone": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "rect": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 1
+                                },
+                                {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 1
+                                },
+                                {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 1
+                                },
+                                {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 1
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 4,
+                              "maxItems": 4,
+                              "description": "Gauche, haut, droite, bas, en parts de l’image"
+                            }
+                          },
+                          "required": [
+                            "rect"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "around": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 3,
+                              "maxItems": 3
+                            },
+                            "radius": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1,
+                              "description": "Part de la hauteur de l’image"
+                            }
+                          },
+                          "required": [
+                            "around",
+                            "radius"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "outline": {
+                              "minItems": 3,
+                              "type": "array",
+                              "items": {
+                                "type": "array",
+                                "prefixItems": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "number"
+                                  }
+                                ],
+                                "items": false,
+                                "minItems": 3,
+                                "maxItems": 3
+                              },
+                              "description": "Contour en points du repère de l’objet suivi"
+                            }
+                          },
+                          "required": [
+                            "outline"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "screen": {
+                      "description": "Élément de la page capturé à la place du canvas (sélecteur CSS)",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "margin": {
+                      "description": "Contexte montré autour de la zone, en parts de sa taille",
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 10
+                    },
+                    "burst": {
+                      "type": "object",
+                      "properties": {
+                        "frames": {
+                          "type": "integer",
+                          "minimum": 2,
+                          "maximum": 60
+                        },
+                        "every": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 120
+                        }
+                      },
+                      "required": [
+                        "frames",
+                        "every"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "control": {
+                      "description": "Témoin : la même vue sans l’élément attendu",
+                      "type": "object",
+                      "properties": {
+                        "pose": {
+                          "description": "Arguments de pose de la prise, posés sur ceux du contrat",
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {}
+                        },
+                        "play": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "release": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "press": {
+                                "description": "Touches tenues jusqu’à release ou la fin de la vue",
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "step": {
+                                "description": "Pas de simulation",
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 3600
+                              },
+                              "until": {
+                                "description": "Arrête step dès que l’état lu la satisfait",
+                                "type": "object",
+                                "properties": {
+                                  "path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "Chemin dans l'état lu du jeu : vehicle.up.1"
+                                  },
+                                  "equals": {
+                                    "type": [
+                                      "string",
+                                      "number",
+                                      "boolean"
+                                    ]
+                                  },
+                                  "atLeast": {
+                                    "type": "number"
+                                  },
+                                  "atMost": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "path"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "look": {
+                          "type": "object",
+                          "properties": {
+                            "from": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 3,
+                              "maxItems": 3,
+                              "description": "Mètres dans le repère de l’objet suivi : droite, haut, arrière"
+                            },
+                            "to": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 3,
+                              "maxItems": 3
+                            },
+                            "fov": {
+                              "type": "number",
+                              "minimum": 5,
+                              "maximum": 120
+                            }
+                          },
+                          "required": [
+                            "from",
+                            "to",
+                            "fov"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "only": {
+                          "description": "Parties dessinées seules",
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "without": {
+                          "description": "Parties retirées de l’image",
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "expect": {
+                          "description": "État qui dit la situation établie",
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Chemin dans l'état lu du jeu : vehicle.up.1"
+                              },
+                              "equals": {
+                                "type": [
+                                  "string",
+                                  "number",
+                                  "boolean"
+                                ]
+                              },
+                              "atLeast": {
+                                "type": "number"
+                              },
+                              "atMost": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "path"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "poseFrom": {
+                          "description": "Arguments de pose lus dans l’état atteint par la capture : même place, sans le passage",
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "inverse": {
+                      "description": "Contre-épreuve : la même vue, élément retiré ou état contraire ; jouée par --inverse",
+                      "type": "object",
+                      "properties": {
+                        "pose": {
+                          "description": "Arguments de pose de la prise, posés sur ceux du contrat",
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {}
+                        },
+                        "play": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "release": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "press": {
+                                "description": "Touches tenues jusqu’à release ou la fin de la vue",
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "step": {
+                                "description": "Pas de simulation",
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 3600
+                              },
+                              "until": {
+                                "description": "Arrête step dès que l’état lu la satisfait",
+                                "type": "object",
+                                "properties": {
+                                  "path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "Chemin dans l'état lu du jeu : vehicle.up.1"
+                                  },
+                                  "equals": {
+                                    "type": [
+                                      "string",
+                                      "number",
+                                      "boolean"
+                                    ]
+                                  },
+                                  "atLeast": {
+                                    "type": "number"
+                                  },
+                                  "atMost": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "path"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "look": {
+                          "type": "object",
+                          "properties": {
+                            "from": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 3,
+                              "maxItems": 3,
+                              "description": "Mètres dans le repère de l’objet suivi : droite, haut, arrière"
+                            },
+                            "to": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 3,
+                              "maxItems": 3
+                            },
+                            "fov": {
+                              "type": "number",
+                              "minimum": 5,
+                              "maximum": 120
+                            }
+                          },
+                          "required": [
+                            "from",
+                            "to",
+                            "fov"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "only": {
+                          "description": "Parties dessinées seules",
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "without": {
+                          "description": "Parties retirées de l’image",
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "expect": {
+                          "description": "État qui dit la situation établie",
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Chemin dans l'état lu du jeu : vehicle.up.1"
+                              },
+                              "equals": {
+                                "type": [
+                                  "string",
+                                  "number",
+                                  "boolean"
+                                ]
+                              },
+                              "atLeast": {
+                                "type": "number"
+                              },
+                              "atMost": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "path"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "present": {
+                      "description": "Seuil de cette vue, à la place de celui du point",
+                      "type": "object",
+                      "properties": {
+                        "atLeast": {
+                          "type": "number"
+                        },
+                        "atMost": {
+                          "type": "number"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "absent": {
+                      "type": "object",
+                      "properties": {
+                        "atLeast": {
+                          "type": "number"
+                        },
+                        "atMost": {
+                          "type": "number"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "measure": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "gap"
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Part de la zone où rien n’est dessiné : fond visible à travers les parties seules"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "change"
+                      },
+                      "toward": {
+                        "type": "string",
+                        "enum": [
+                          "any",
+                          "lighter",
+                          "darker",
+                          "redder"
+                        ]
+                      },
+                      "delta": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 255
+                      },
+                      "over": {
+                        "description": "Image retenue d’une rafale ; max par défaut",
+                        "type": "string",
+                        "enum": [
+                          "max",
+                          "min",
+                          "mean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "toward",
+                      "delta"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Part de la zone qui diffère du témoin"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "motion"
+                      },
+                      "delta": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 255
+                      },
+                      "over": {
+                        "description": "Image retenue d’une rafale ; max par défaut",
+                        "type": "string",
+                        "enum": [
+                          "max",
+                          "min",
+                          "mean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "delta"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Part de la zone qui change entre la première image d’une rafale et les suivantes"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "state"
+                      },
+                      "path": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "against": {
+                        "type": "string",
+                        "const": "control"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Valeur de l’état lu, ou son écart avec le témoin"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "distance"
+                      },
+                      "from": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "to": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "from",
+                      "to"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Distance entre deux points de l’état lu, donnés par leur chemin"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "render"
+                      },
+                      "read": {
+                        "type": "string",
+                        "enum": [
+                          "calls",
+                          "triangles",
+                          "frame-ms"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "read"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Compteur de rendu que donne la prise : appels de dessin, triangles, temps d’une image"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "sound"
+                      },
+                      "read": {
+                        "type": "string",
+                        "enum": [
+                          "level",
+                          "peak",
+                          "centroid",
+                          "band"
+                        ],
+                        "description": "Niveau moyen ou plus fort depuis la pose (dB sous la pleine échelle), fréquence moyenne (Hz), part de la puissance dans band"
+                      },
+                      "band": {
+                        "description": "Fréquences basse et haute, en Hz",
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        ],
+                        "items": false,
+                        "minItems": 2,
+                        "maxItems": 2
+                      },
+                      "during": {
+                        "description": "Durée écoutée en ms ; 600 par défaut",
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 10000
+                      },
+                      "against": {
+                        "type": "string",
+                        "const": "control"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "read"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Son du jeu relevé dans la page, ou son écart avec le témoin"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "text"
+                      },
+                      "pattern": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Taille en pixels du texte affiché ; 0 quand il manque"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "contrast"
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Contraste du texte sur son fond, tel qu’affiché"
+                  }
+                ]
+              },
+              "present": {
+                "type": "object",
+                "properties": {
+                  "atLeast": {
+                    "type": "number"
+                  },
+                  "atMost": {
+                    "type": "number"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "absent": {
+                "type": "object",
+                "properties": {
+                  "atLeast": {
+                    "type": "number"
+                  },
+                  "atMost": {
+                    "type": "number"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "level",
+              "covers",
+              "views",
+              "measure",
+              "present",
+              "absent"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]*$"
+              },
+              "label": {
+                "type": "string"
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "essential",
+                  "expected",
+                  "polish"
+                ]
+              },
+              "covers": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9-]*$"
+                },
+                "description": "Entrées du référentiel couvertes"
+              },
+              "views": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "pose": {
+                      "description": "Arguments de pose de la prise, posés sur ceux du contrat",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    },
+                    "play": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "release": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "press": {
+                            "description": "Touches tenues jusqu’à release ou la fin de la vue",
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "step": {
+                            "description": "Pas de simulation",
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 3600
+                          },
+                          "until": {
+                            "description": "Arrête step dès que l’état lu la satisfait",
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Chemin dans l'état lu du jeu : vehicle.up.1"
+                              },
+                              "equals": {
+                                "type": [
+                                  "string",
+                                  "number",
+                                  "boolean"
+                                ]
+                              },
+                              "atLeast": {
+                                "type": "number"
+                              },
+                              "atMost": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "path"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "look": {
+                      "type": "object",
+                      "properties": {
+                        "from": {
+                          "type": "array",
+                          "prefixItems": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "number"
+                            }
+                          ],
+                          "items": false,
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "description": "Mètres dans le repère de l’objet suivi : droite, haut, arrière"
+                        },
+                        "to": {
+                          "type": "array",
+                          "prefixItems": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "number"
+                            }
+                          ],
+                          "items": false,
+                          "minItems": 3,
+                          "maxItems": 3
+                        },
+                        "fov": {
+                          "type": "number",
+                          "minimum": 5,
+                          "maximum": 120
+                        }
+                      },
+                      "required": [
+                        "from",
+                        "to",
+                        "fov"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "only": {
+                      "description": "Parties dessinées seules",
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "without": {
+                      "description": "Parties retirées de l’image",
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "expect": {
+                      "description": "État qui dit la situation établie",
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Chemin dans l'état lu du jeu : vehicle.up.1"
+                          },
+                          "equals": {
+                            "type": [
+                              "string",
+                              "number",
+                              "boolean"
+                            ]
+                          },
+                          "atLeast": {
+                            "type": "number"
+                          },
+                          "atMost": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "zone": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "rect": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 1
+                                },
+                                {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 1
+                                },
+                                {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 1
+                                },
+                                {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 1
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 4,
+                              "maxItems": 4,
+                              "description": "Gauche, haut, droite, bas, en parts de l’image"
+                            }
+                          },
+                          "required": [
+                            "rect"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "around": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 3,
+                              "maxItems": 3
+                            },
+                            "radius": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1,
+                              "description": "Part de la hauteur de l’image"
+                            }
+                          },
+                          "required": [
+                            "around",
+                            "radius"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "outline": {
+                              "minItems": 3,
+                              "type": "array",
+                              "items": {
+                                "type": "array",
+                                "prefixItems": [
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "number"
+                                  }
+                                ],
+                                "items": false,
+                                "minItems": 3,
+                                "maxItems": 3
+                              },
+                              "description": "Contour en points du repère de l’objet suivi"
+                            }
+                          },
+                          "required": [
+                            "outline"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "screen": {
+                      "description": "Élément de la page capturé à la place du canvas (sélecteur CSS)",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "margin": {
+                      "description": "Contexte montré autour de la zone, en parts de sa taille",
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 10
+                    },
+                    "burst": {
+                      "type": "object",
+                      "properties": {
+                        "frames": {
+                          "type": "integer",
+                          "minimum": 2,
+                          "maximum": 60
+                        },
+                        "every": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 120
+                        }
+                      },
+                      "required": [
+                        "frames",
+                        "every"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "control": {
+                      "description": "Témoin : la même vue sans l’élément attendu",
+                      "type": "object",
+                      "properties": {
+                        "pose": {
+                          "description": "Arguments de pose de la prise, posés sur ceux du contrat",
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {}
+                        },
+                        "play": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "release": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "press": {
+                                "description": "Touches tenues jusqu’à release ou la fin de la vue",
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "step": {
+                                "description": "Pas de simulation",
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 3600
+                              },
+                              "until": {
+                                "description": "Arrête step dès que l’état lu la satisfait",
+                                "type": "object",
+                                "properties": {
+                                  "path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "Chemin dans l'état lu du jeu : vehicle.up.1"
+                                  },
+                                  "equals": {
+                                    "type": [
+                                      "string",
+                                      "number",
+                                      "boolean"
+                                    ]
+                                  },
+                                  "atLeast": {
+                                    "type": "number"
+                                  },
+                                  "atMost": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "path"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "look": {
+                          "type": "object",
+                          "properties": {
+                            "from": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 3,
+                              "maxItems": 3,
+                              "description": "Mètres dans le repère de l’objet suivi : droite, haut, arrière"
+                            },
+                            "to": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 3,
+                              "maxItems": 3
+                            },
+                            "fov": {
+                              "type": "number",
+                              "minimum": 5,
+                              "maximum": 120
+                            }
+                          },
+                          "required": [
+                            "from",
+                            "to",
+                            "fov"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "only": {
+                          "description": "Parties dessinées seules",
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "without": {
+                          "description": "Parties retirées de l’image",
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "expect": {
+                          "description": "État qui dit la situation établie",
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Chemin dans l'état lu du jeu : vehicle.up.1"
+                              },
+                              "equals": {
+                                "type": [
+                                  "string",
+                                  "number",
+                                  "boolean"
+                                ]
+                              },
+                              "atLeast": {
+                                "type": "number"
+                              },
+                              "atMost": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "path"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "poseFrom": {
+                          "description": "Arguments de pose lus dans l’état atteint par la capture : même place, sans le passage",
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "inverse": {
+                      "description": "Contre-épreuve : la même vue, élément retiré ou état contraire ; jouée par --inverse",
+                      "type": "object",
+                      "properties": {
+                        "pose": {
+                          "description": "Arguments de pose de la prise, posés sur ceux du contrat",
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {}
+                        },
+                        "play": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "release": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "press": {
+                                "description": "Touches tenues jusqu’à release ou la fin de la vue",
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "step": {
+                                "description": "Pas de simulation",
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 3600
+                              },
+                              "until": {
+                                "description": "Arrête step dès que l’état lu la satisfait",
+                                "type": "object",
+                                "properties": {
+                                  "path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "Chemin dans l'état lu du jeu : vehicle.up.1"
+                                  },
+                                  "equals": {
+                                    "type": [
+                                      "string",
+                                      "number",
+                                      "boolean"
+                                    ]
+                                  },
+                                  "atLeast": {
+                                    "type": "number"
+                                  },
+                                  "atMost": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "path"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "look": {
+                          "type": "object",
+                          "properties": {
+                            "from": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 3,
+                              "maxItems": 3,
+                              "description": "Mètres dans le repère de l’objet suivi : droite, haut, arrière"
+                            },
+                            "to": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "number"
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 3,
+                              "maxItems": 3
+                            },
+                            "fov": {
+                              "type": "number",
+                              "minimum": 5,
+                              "maximum": 120
+                            }
+                          },
+                          "required": [
+                            "from",
+                            "to",
+                            "fov"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "only": {
+                          "description": "Parties dessinées seules",
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "without": {
+                          "description": "Parties retirées de l’image",
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "expect": {
+                          "description": "État qui dit la situation établie",
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Chemin dans l'état lu du jeu : vehicle.up.1"
+                              },
+                              "equals": {
+                                "type": [
+                                  "string",
+                                  "number",
+                                  "boolean"
+                                ]
+                              },
+                              "atLeast": {
+                                "type": "number"
+                              },
+                              "atMost": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "path"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "present": {
+                      "description": "Seuil de cette vue, à la place de celui du point",
+                      "type": "object",
+                      "properties": {
+                        "atLeast": {
+                          "type": "number"
+                        },
+                        "atMost": {
+                          "type": "number"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "absent": {
+                      "type": "object",
+                      "properties": {
+                        "atLeast": {
+                          "type": "number"
+                        },
+                        "atMost": {
+                          "type": "number"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "question": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "level",
+              "covers",
+              "views",
+              "question"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "notApplicable": {
+      "description": "Entrées du référentiel sans objet, avec leur raison",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "version",
+    "game",
+    "label",
+    "genre",
+    "page",
+    "seed",
+    "stepsPerSecond",
+    "pose",
+    "tolerance",
+    "points"
+  ],
+  "additionalProperties": false,
+  "title": "Contrat de finition d'un jeu",
+  "description": "points attendus, situations, captures ciblées et vérifications"
+}

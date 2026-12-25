@@ -4,7 +4,7 @@ export const byId = (id: string) => document.getElementById(id) as HTMLElement;
 
 export const OUTCOME: Record<string, any> = {
   clean: ['Conforme', 'green'],
-  deviations: ['Écart', 'amber'],
+  deviations: ['Écart', 'gap'],
   failed: ['Échec', 'red'],
   interrupted: ['Interrompu', ''],
   error: ['Erreur', 'red'],
@@ -62,6 +62,7 @@ export const ICON: Record<string, any> = {
   propositions: '<rect x="3" y="3" width="14" height="14" rx="2"/><path d="m6.5 10.2 2.4 2.4 4.6-5"/>',
   direct: '<rect x="2.5" y="3.5" width="15" height="10.5" rx="1.5"/><path d="M7 17h6M10 14v3"/><path d="m8.6 6.4 3.6 2.35-3.6 2.35z"/>',
   boucle: '<path d="M4 10a6 6 0 0 1 10.2-4.3L16 7.5"/><path d="M16 3.5v4h-4"/><path d="M16 10a6 6 0 0 1-10.2 4.3L4 12.5"/><path d="M4 16.5v-4h4"/>',
+  jugements: '<rect x="2.5" y="3.5" width="15" height="13" rx="1"/><rect x="9" y="8.5" width="5.5" height="4.5"/><path d="M5 6.5h4"/>',
   parcours: '<circle cx="5" cy="5" r="1.8"/><circle cx="15" cy="15" r="1.8"/><path d="M6.8 5H13a2.5 2.5 0 0 1 0 5H7a2.5 2.5 0 0 0 0 5h6.2"/>',
   couverture: '<circle cx="10" cy="10" r="7"/><path d="M10 3v7l5 5"/>',
   agents: '<circle cx="7.5" cy="7" r="2.6"/><path d="M2.8 16.5a4.8 4.8 0 0 1 9.4 0"/><circle cx="14" cy="7.8" r="2.1"/><path d="M13.6 12.1a4 4 0 0 1 3.9 4.4"/>',
@@ -78,9 +79,9 @@ export const ICON: Record<string, any> = {
 };
 export const svg = (name: any) => `<svg viewBox="0 0 20 20" aria-hidden="true">${ICON[name]}</svg>`;
 
-/** Teinte unique de gravité sur tout l'écran : rouge pour un vrai échec/erreur, ambre pour de simples écarts. */
-export const severityTone = (hardFailures: number, deviations: number): 'red' | 'amber' | '' =>
-  hardFailures > 0 ? 'red' : deviations > 0 ? 'amber' : '';
+/** Teinte unique de gravité sur tout l'écran : rouge pour un vrai échec/erreur, violet pour de simples écarts. */
+export const severityTone = (hardFailures: number, deviations: number): 'red' | 'gap' | '' =>
+  hardFailures > 0 ? 'red' : deviations > 0 ? 'gap' : '';
 export const initials = (name: string) =>
   name
     .split(/[-_ ]+/)

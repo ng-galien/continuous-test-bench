@@ -156,7 +156,7 @@ test('seuls les écrans du dernier rejeu propre de la référence active se mont
   const deviating = await replay(id, 'ecrans', r1);
   await deviating.finish('deviations');
   assert.deepEqual(await shown(id), [a.capture, a.capture], 'un rejeu en écart ne remplace pas les écrans');
-  assert.equal((await q('select count(*)::int as n from step_screen where capture_id = $1', [deviating.capture])).n, 0);
+  assert.equal((await q('select count(*)::int as n from step_screen where capture_id = $1', [deviating.capture])).n, 2, 'les écrans d\'un rejeu en écart restent, pour être regardés');
 
   const later = await replay(id, 'ecrans', r1);
   await later.finish('clean');

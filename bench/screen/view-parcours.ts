@@ -1,4 +1,5 @@
 // Rubrique Parcours de test : parcours inscrits, fil de la dernière exécution, rejeu demandé, explorateur pas à pas.
+import { isPending, judgedAt, judgedShot, judgmentsOf, noteHtml, screensOn, shotHtml, zonesOn, type Judgment } from './judged.ts';
 import { type ThreadStep } from './thread.ts';
 import { defectsHtml, mergeSteps } from './display.ts';
 import { accountTag, baseName, kindGlyph, kindTag } from './kind.ts';
@@ -45,7 +46,7 @@ function threadSection(j: any) {
     src.kind === 'run' ? (src.trigger === 'change' && src.change ? `Changement ${src.change}` : 'Rejeu demandé') : src.kind === 'reference' ? 'Référence' : 'Proposition';
   const bad = x.steps.reduce((n: number, s: ThreadStep) => n + s.http.diffs.length, 0);
   const head = `<div class="block-title th-line"><span>${esc(title)}</span>${accountTag(j.name, j.account)}<span>${plural(x.steps.length, 'pas', 'pas')}</span><span class="num">${esc(dur(x.durationMs))}</span>${
-    src.kind === 'run' ? (bad ? tag(plural(bad, 'écart', 'écarts'), 'amber') : outcomeTag(src.outcome)) : ''
+    src.kind === 'run' ? (bad ? tag(plural(bad, 'écart', 'écarts'), 'gap') : outcomeTag(src.outcome)) : ''
   }${x.designated ? `<span class="mono">${esc(short(x.designated.file))}${x.designated.line ? ` · ligne ${x.designated.line}` : ''}</span>` : ''}</div>`;
   return `${head}${src.error ? `<div class="warn">${esc(clean(src.error))}</div>` : ''}${thread.html(`journey-${j.name}`, x.steps, src.kind === 'run' && src.run ? (n: number) => traceLink(String(src.run), j.project ?? null, n) : undefined)}`;
 }
@@ -162,7 +163,7 @@ function journeyLivePanel(j: any) {
 const ACTION_ICON: Record<string, string> = { goto: '↗', click: '◎', fill: '✎', select: '▾', press: '⏎', action: '•' };
 
 /** Explorateur visuel pas-à-pas d'un parcours Playwright : liste des étapes à gauche, capture + pellicule à droite. */
-function browserExplorer(j: any, liveSteps: Map<number, string> | null) {
+function browserExplorer(j: any, liveSteps: Map<number, string> | null, judgments: Judgment[]) {
   const d = threadData(j);
   if (d.error) return `<div class="warn">${esc(d.error)}</div>`;
   if (!d.data) return '<div class="loading">Chargement des étapes et captures…</div>';
@@ -176,6 +177,8 @@ function browserExplorer(j: any, liveSteps: Map<number, string> | null) {
   const cur = steps[curIdx] ?? steps[0];
   const prevStep = curIdx > 0 ? steps[curIdx - 1].step : null;
   const nextStep = curIdx < steps.length - 1 ? steps[curIdx + 1].step : null;
+  const onStep = (step: number) => judgedAt(judgments, j.name, step);
+  const curJudged = zonesOn(judgments, j.name, cur.step);
   const listHtml = steps
     .map((s) => {
       const liveSt = liveSteps?.get(s.step);
@@ -188,15 +191,15 @@ function browserExplorer(j: any, liveSteps: Map<number, string> | null) {
         <span class="jr-vs-num num">${s.step}</span>
         <span class="jr-vs-ico" aria-hidden="true">${ACTION_ICON[s.actionKind] || '•'}</span>
         <span class="jr-vs-text" title="${esc(s.action)}">${esc(title)}</span>
-        <span class="jr-vs-meta">${s.screen ? '<span class="jr-vs-cam" title="Capture disponible" aria-label="Capture disponible">📷</span>' : ''}${s.durationMs !== null ? `<span class="num faint">${esc(dur(s.durationMs))}</span>` : ''}</span>
+        <span class="jr-vs-meta">${onStep(s.step).length ? `<span class="count red" data-tip="${plural(onStep(s.step).length, 'jugement', 'jugements')}">${onStep(s.step).length}</span>` : ''}${s.screen ? '<span class="jr-vs-cam" title="Capture disponible" aria-label="Capture disponible">📷</span>' : ''}${s.durationMs !== null ? `<span class="num faint">${esc(dur(s.durationMs))}</span>` : ''}</span>
       </button>`;
     })
     .join('');
   const stageBody = cur.screen
-    ? `<div class="jr-vimg-wrap"><img src="${esc(cur.screen.url)}" alt="Capture de l'étape ${cur.step} : ${esc(cur.label || cur.action)}" loading="lazy"></div>`
+    ? `<div class="jr-vimg-wrap">${shotHtml(cur.screen, curJudged, `Capture de l'étape ${cur.step} : ${cur.label || cur.action}`)}</div>`
     : withScreens.length
       ? `<div class="jr-vempty"><p>Aucune capture enregistrée sur cette étape précise.</p><button type="button" class="btn sm" data-vstep="${esc(j.name)}|${withScreens[0].step}">Voir l’étape ${withScreens[0].step} avec capture</button></div>`
-      : `<div class="jr-vempty"><p>Aucune capture d’écran enregistrée pour ce parcours pour l’instant.</p><p class="faint">Les captures sont conservées automatiquement pour la dernière exécution propre de chaque parcours Navigateur.</p><button type="button" class="btn sm" data-replay="${esc(j.name)}" data-project="${esc(j.project || '')}">▶ Rejouer pour capturer les écrans</button></div>`;
+      : `<div class="jr-vempty"><p>Aucune capture d’écran enregistrée pour ce parcours pour l’instant.</p><p class="faint">Captures conservées : dernière exécution propre et trois dernières exécutions en écart.</p><button type="button" class="btn sm" data-replay="${esc(j.name)}" data-project="${esc(j.project || '')}">▶ Rejouer pour capturer les écrans</button></div>`;
   const filmstrip = withScreens.length
     ? `<div class="jr-filmstrip" aria-label="Pellicule des captures">${withScreens.map((s) => `<button type="button" class="lv-thumb ${s.step === cur.step ? 'on' : ''}" data-vstep="${esc(j.name)}|${s.step}" aria-label="Étape ${s.step} : ${esc(s.label || s.action)}"><img src="${esc(s.screen.url)}" alt="" loading="lazy"><span>${s.step}</span></button>`).join('')}</div>`
     : '';
@@ -217,6 +220,7 @@ function browserExplorer(j: any, liveSteps: Map<number, string> | null) {
         </div>
       </div>
       ${stageBody}
+      ${onStep(cur.step).length ? `<div class="jg-notes">${onStep(cur.step).map(noteHtml).join('')}</div>` : ''}
       ${filmstrip}
     </div>
   </div>`;
@@ -248,7 +252,7 @@ function journeyRow(j: any, scope: string | null) {
       : outcome === 'clean'
         ? tag('✓ Conforme', 'green')
         : outcome === 'deviations'
-          ? tag(`⚠ ${devCount ? plural(devCount, 'écart', 'écarts') : 'Écart'}`, 'amber')
+          ? tag(`⚠ ${devCount ? plural(devCount, 'écart', 'écarts') : 'Écart'}`, 'gap')
           : outcome === 'failed'
             ? tag('✕ Échec', 'red')
             : outcome === 'error'
@@ -262,6 +266,8 @@ function journeyRow(j: any, scope: string | null) {
   const shortTitle = j.title || (j.intent ? j.intent.replace(/^Pour\s+[^,]+,\s*/i, '') : '');
   const stepsCol = j.steps ? plural(j.steps, 'pas', 'pas') : '—';
   const durCol = lastDurMs !== null ? dur(lastDurMs) : '—';
+  const judgments = judgmentsOf(j.project || null).filter((g) => isPending(g) && screensOn(g, j.name).length);
+  if (judgments.length) marks.push(tag(plural(judgments.length, 'jugement', 'jugements'), judgments.some((g) => g.severity !== 'mineur') ? 'red' : ''));
   let body = '';
   if (open) {
     const livePanel = journeyLivePanel(j);
@@ -324,7 +330,7 @@ function journeyRow(j: any, scope: string | null) {
           curDev ? plural(curDev, 'écart', 'écarts') : '',
           curFail ? `${curFail} en échec` : '',
         ].filter(Boolean);
-        return `<div class="jr-stability"><span class="dot ${curFail ? 'bad' : curDev ? 'amber' : 'ok'}"></span><span>Sur la ${esc(refLbl)} (${currentRuns.length} exéc.) : ${esc(bits.join(' · '))}</span></div>`;
+        return `<div class="jr-stability"><span class="dot ${curFail ? 'bad' : curDev ? 'gap' : 'ok'}"></span><span>Sur la ${esc(refLbl)} (${currentRuns.length} exéc.) : ${esc(bits.join(' · '))}</span></div>`;
       }
       return '';
     })();
@@ -347,11 +353,13 @@ function journeyRow(j: any, scope: string | null) {
     if (j.lastRun && deviant(j.lastRun.outcome)) {
       body += `<section class="jr-deviations-box" aria-label="Écarts de la dernière exécution"><div class="lv-dev-head"><h3>Écarts constatés (exécution #${j.lastRun.id})</h3></div>${runDetailHtml(j.lastRun.id)}</section>`;
     }
+    const whole = judgments.filter((g) => !screensOn(g, j.name).some((s) => s.step !== null));
+    if (whole.length) body += `<div class="block-title">Jugements du parcours</div><div class="jg-screens">${whole.map((g) => `<figure class="jg-fig judged">${judgedShot(g, 320)}${noteHtml(g)}</figure>`).join('')}</div>`;
     if (isHttp) {
       body += threadSection(j);
     } else {
       body += displaySection(j);
-      body += browserExplorer(j, liveSteps);
+      body += browserExplorer(j, liveSteps, judgments);
     }
     const acctHtml = !isHttp ? accountLine(threadData(j).data?.account, j.name, j.account) : '';
     const refsHtml = j.references.length
@@ -411,12 +419,13 @@ export function viewParcours(s: any) {
   const requested = showProductPicker ? (q.get('produit') || '') : '';
   const selected = showProductPicker ? scopedProducts.find((p) => p.name === requested) : (scopedProducts.length === 1 ? scopedProducts[0] : undefined);
   const selection = selected ? [selected] : (scopedProducts.length ? scopedProducts : products);
-  const allUnits = selection.flatMap((p) => p.units);
-  const unitParam = q.get('unite') || '';
-  const selectedUnit = allUnits.find((u) => String(u.id) === unitParam);
   const productItems = (s.journeys || []).filter((j: any) =>
     selection.some((p) => p.projects.includes(j.project) && p.units.some((unit) => unit.id === j.unit)),
   );
+  const own = (p: JourneyProduct) => (project && p.projects.length > 1 ? p.units.filter((u) => productItems.some((j: any) => j.unit === u.id)) : p.units);
+  const allUnits = selection.flatMap(own);
+  const unitParam = q.get('unite') || '';
+  const selectedUnit = allUnits.find((u) => String(u.id) === unitParam);
   const productSelector = showProductPicker ? choice({
     id: 'journeys-product',
     label: 'Produit',
@@ -453,7 +462,7 @@ export function viewParcours(s: any) {
   const shown = items.filter((j: any) => (!sorte || j.kind === sorte) && (!voir || VOIR[voir][1](j)));
   const order = (a: any, b: any) => Number(watched(b)) - Number(watched(a)) || a.name.localeCompare(b.name);
   const list = selection.map((product) => {
-    const units = product.units
+    const units = own(product)
       .filter((u) => !selectedUnit || u.id === selectedUnit.id)
       .map((unit) => {
         const rows = shown.filter((j: any) => j.unit === unit.id).sort(order);

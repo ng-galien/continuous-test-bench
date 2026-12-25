@@ -8,6 +8,49 @@ Un parcours CTB valide un **comportement métier** sur **sa propre ressource iso
 
 ---
 
+## À quoi sert le banc : challenger la qualité
+
+Le banc est un outil d'amélioration continue, pas un tampon de conformité.
+
+- Un parcours **propre** prouve que les écrans n'ont pas changé par rapport à leur référence. Un contrat de finition **tenu** prouve les points qui y sont écrits. Aucun des deux ne dit que le produit est bon : un rapport précise toujours ce que la mesure couvre.
+- À chaque livraison, un relecteur distinct de l'exécutant utilise le produit comme un utilisateur exigeant et juge les **critères qualitatifs** : l'intérêt d'usage (pour un jeu : variété, difficulté, réalisme, enjeu) et la qualité perçue (images, pictogrammes, son, sensations, rythme, tout ce qui paraît pauvre).
+- Il classe ce qui ne va pas par priorité, et les corrections partent aussitôt, sans attendre qu'un défaut soit signalé.
+- Les critères sont déclarés par le projet (`bench/criteria.json`, `ctb criteria <projet>`) et chaque constat s'enregistre dans le banc : `ctb judge <projet> …`. L'écran du banc les montre sous « Jugements », et sur les écrans du parcours et du rejeu jugés.
+- Chaque défaut qualitatif trouvé devient un **point mesuré** du contrat, avec sa contre-épreuve, pour que le banc l'attrape seul la fois suivante.
+- Une référence est acceptée par un relecteur distinct de l'exécutant, après lecture des écrans : une référence fausse rend un défaut invisible.
+
+### Méthode de jugement
+
+La méthode se corrige à chaque défaut manqué : elle est écrite ici et dans les critères du projet, et les deux changent ensemble.
+
+1. **La scène d'abord, sans liste.** Le relecteur ouvre chaque écran comme quelqu'un qui découvre le produit et dit ce qui saute aux yeux : absurde, à la mauvaise échelle, mal placé, flottant, coupé, traversé, vide, bâclé. Les critères de la famille « Cohérence de la scène » nomment ces regards. Une liste de points à confirmer ne se lit qu'après.
+2. **Puis l'usage** (pour un jeu : gameplay) **et la qualité perçue**, critère par critère. Un critère non regardé se dit « non regardé », jamais « bon ».
+3. **Un second regard indépendant** repasse sur les mêmes écrans et cherche ce que le premier a manqué.
+4. **Rien n'est acquis.** Un critère jugé bon vaut pour la version jugée ; à chaque livraison il se rejuge sur les écrans du jour. Un point mesuré qui passe ne clôt pas le critère.
+5. **Un défaut manqué corrige la méthode.** Quand le propriétaire ou un utilisateur trouve un défaut qu'aucun relecteur n'avait vu, on écrit pourquoi il a été manqué, puis on ajoute ou on précise le critère (son champ `look`) pour que le regard suivant le trouve. Le défaut devient aussi un point mesuré quand il se mesure.
+6. **Le défaut part en correction** sans attendre, et se revérifie sur l'écran corrigé par un autre que celui qui a corrigé.
+
+### Juger un produit
+
+1. `ctb criteria <projet>` : ce qu'il faut regarder.
+2. `ctb run <rejeu> --sheet --out planche.png` : tous les écrans d'un rejeu en une image, avec le libellé de chaque pas ; le banc garde les écrans du dernier rejeu propre et des trois derniers rejeux non propres de chaque parcours. Un rejeu joué par un banc d'avant cette règle n'a pas d'écran : `ctb judge --journey <parcours> --step <pas>` prend l'écran du dernier rejeu du parcours et refuse quand il n'en a pas, sans retomber sur un rejeu plus ancien.
+3. `ctb judgments <projet>` : ce qui est déjà connu, les ouverts d'abord, puis les corrigés à revérifier, comptés à part. Un défaut déjà enregistré vu sur un autre écran ne fait pas un autre jugement : `ctb judgment-screen <jugement> --run <rejeu> --step <pas> [--zone …] [--note "…"] --by "<nom>"` lui rattache l'écran. `ctb judge` accepte plusieurs écrans d'emblée (`--step` répété sur un même rejeu ou un même parcours, `--run`, `--journey` ou `--image` répétés, chaque `--zone` après l'écran qu'elle désigne). Des jugements déjà enregistrés pour un même défaut se réunissent : `ctb judgment-merge <jugement gardé> <jugement>… --by "<nom>"`, écrans et suite compris.
+4. `ctb judge <projet> --criterion <critère> --verdict défaut --severity majeur --priority 1 --says "<ce que l'utilisateur constate>" --run <rejeu> --step <pas> --zone x,y,largeur,hauteur --evidence "<preuve>" --measure "<mesure proposée>" --by "<nom>" --role critique`. Sans parcours : `--image <fichier>` ou `--unit <unité>`. Les mots du propriétaire vont tels quels dans `--owner-words`.
+
+La suite d'un jugement :
+
+| État | Commande |
+|---|---|
+| ouvert | `ctb judge`, ou `ctb judgment-follow-up <jugement> --reopen "<raison>" --by "<nom>"` |
+| correction lancée | `ctb judgment-follow-up <jugement> --started --by "<nom>"` |
+| corrigé | `ctb judgment-follow-up <jugement> --fixed "<commit ou changement>" --measured-by point:<jeu>/<point> --by "<nom>"` |
+| revérifié | `ctb judge <projet> --recheck <jugement> --verdict satisfaisant --says "…" --run <rejeu> --step <pas> --by "<autre nom>" --role relecteur` ; le rejeu a commencé après la correction, ou l'image jointe date d'après elle, sinon la revérification est refusée |
+| non retenu | `ctb judgment-follow-up <jugement> --dismissed "<raison>" --by "<nom>"` |
+
+Un jugement corrigé se revérifie par un autre auteur que celui de la correction ; un défaut encore là le rouvre. L'image jugée est copiée avec le jugement : elle reste quand le rejeu perd ses écrans.
+
+---
+
 ## Les 8 pièges (gotchas) qui rendent un test flaky
 
 ### Gotcha 1 — Effet de bord non restauré sur l'état du compte

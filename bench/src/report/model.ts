@@ -1,3 +1,4 @@
+import type { Judgment } from '../judgment.ts';
 import type { Nature, WalkthroughStep } from '../journey-description.ts';
 /** Contrat du rapport de test et de couverture du banc, format « ctb-report/1 ». */
 
@@ -143,6 +144,9 @@ export type ReportBaseline = {
   versions: unknown[];
 };
 
+/** Jugement qualitatif ouvert sur un produit du rapport. */
+export type ReportJudgment = Pick<Judgment, 'id' | 'project' | 'criterion' | 'severity' | 'priority' | 'status' | 'observation' | 'evidence' | 'ownerWords' | 'author' | 'role' | 'journey' | 'run' | 'step' | 'measuredBy'> & { link: string };
+
 export type Report = {
   format: typeof reportFormat;
   subject: ReportSubject;
@@ -152,6 +156,8 @@ export type Report = {
   baseline?: ReportBaseline;
   journeys: ReportJourney[];
   causes: Cause[];
+  /** Jugements ouverts, du plus prioritaire au moins prioritaire : ceux des parcours d'une exécution ou d'un changement, tous ceux d'un produit ; absent sans jugement ouvert. */
+  judgments?: ReportJudgment[];
   coverage: ReportCoverage;
   links: { screen: string; publicUrl: string };
 };

@@ -516,6 +516,19 @@
                 },
                 {
                   "required": [
+                    "state"
+                  ],
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "minLength": 3,
+                      "maxLength": 80
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "required": [
                     "viewport"
                   ],
                   "properties": {

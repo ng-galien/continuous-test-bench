@@ -1,5 +1,5 @@
 import { Browsers, type Tab } from '../browser.ts';
-import { loadDisplay, loadRules } from '../config.ts';
+import { drawsOnGpu, loadDisplay, loadRules } from '../config.ts';
 import { withoutLiving } from '../living.ts';
 import { parseTargets } from '../targets.ts';
 import { readAccessibility } from './accessibility.ts';
@@ -139,7 +139,7 @@ export async function auditSite(contract: SiteContract, { userLinks, sheet, prog
       }
     }
     for (const [href, from] of userLinks) for (const journey of from) note(href, journey);
-    const browser = await browsers.get(false);
+    const browser = await browsers.get(false, drawsOnGpu(contract));
     const context = await browser.newContext();
     const userAgent = await (await context.newPage()).evaluate(() => navigator.userAgent);
     await context.close();

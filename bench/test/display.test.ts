@@ -5,6 +5,7 @@ import { designMatches, designWhenApplies } from '../src/display/rules.ts';
 import type { Snapshot, SnapshotElement } from '../src/display/snapshot.ts';
 import { findingsOf, measureDisplay, type DisplaySurface } from '../src/display/sweep.ts';
 import { evaluateComponentSizeConsistency, evaluateComponentUnity } from '../src/display/unity.ts';
+import { Browsers, Tab } from '../src/browser.ts';
 import { groupDefects } from '../src/response.ts';
 import { defectsHtml } from '../screen/display.ts';
 
@@ -380,4 +381,54 @@ test('la hauteur avant le contenu ne se mesure que sur le premier écran : une p
   const scrolled = snap([header, content]);
   scrolled.document.scrollY = 600;
   assert.deepEqual(findingsOf(scrolled, parseDisplayConfig(base), 390, true).filter((f) => f.rule === 'chrome-height' || f.rule === 'chrome-rows'), []);
+});
+
+test('une zone défilante ne laisse mesurer que ce qu elle montre ; un contenu coupé par un débordement masqué reste signalé', async (t) => {
+  const browser = await new Browsers().get(false);
+  t.after(() => browser.close());
+  const tab = await Tab.open(browser);
+  const line = (n: number) => `<button style="display:block;width:200px;height:48px;font-size:16px">Choix ${n}</button>`;
+  await tab.page.setContent(`<header style="height:60px;font-size:16px">Titre</header>
+    <div id="list" style="height:120px;overflow:auto">${[1, 2, 3, 4, 5, 6].map(line).join('')}<div id="cut" style="width:60px;height:20px;overflow:hidden"><span style="white-space:nowrap;font-size:16px">Texte bien trop long</span></div></div>
+    <footer><button id="main" style="width:300px;height:96px;font-size:16px">Commencer</button></footer>`);
+  const config = parseDisplayConfig({ ...base, widths: [390, 1100], rules: { 'under-header': { params: { selector: 'header' } } } });
+  const found = async () => (await measureDisplay(tab.surface(), config)).findings.filter((f) => ['overlap', 'covered-target', 'under-header', 'clipped-content', 'display-measure'].includes(f.rule));
+  const scroll = (to: number) => tab.page.evaluate((top) => document.querySelector('#list')?.scrollTo(0, top), to);
+  assert.deepEqual(await found(), []);
+  await scroll(100);
+  assert.deepEqual(await found(), []);
+  await scroll(1000);
+  assert.ok((await found()).length > 0 && (await found()).every((f) => f.label.startsWith('Texte bien')), JSON.stringify(await found()));
+});
+
+test('la hauteur avant le contenu d une fenêtre modale se compte depuis son premier élément', () => {
+  const at = (key: string, y: number, h: number, more: Partial<SnapshotElement>) => el({ key, rect: { x: 0, y, w: 390, h }, visibleRect: { x: 0, y, w: 390, h }, ...more });
+  const shares = (modal: boolean, form: number) =>
+    findingsOf({ ...snap([at('back', 0, 844, {}), at('h2', 420, 30, { tag: 'h2', text: 'Réglages' }), at('form', form, 200, { tag: 'form', content: true })]), ...(modal ? { modal } : {}) }, parseDisplayConfig(base), 390, true)
+      .filter((f) => f.rule === 'chrome-height')
+      .map((f) => f.value);
+  assert.deepEqual(shares(true, 470), []);
+  assert.deepEqual(shares(true, 700), ['33 %']);
+  assert.deepEqual(shares(false, 470), ['56 %']);
+});
+
+test('une fenêtre fermée encore marquée modale laisse mesurer la page et se signale ; ouverte, elle est mesurée seule', async (t) => {
+  const browser = await new Browsers().get(false);
+  t.after(() => browser.close());
+  const tab = await Tab.open(browser);
+  const style = 'position:fixed;inset:0;background:#fff';
+  const measured = async (panel: string) => {
+    await tab.page.setContent(`<button style="position:absolute;left:20px;top:20px;width:10px;height:10px" id="tiny">x</button><div id="panel" aria-modal="true" role="dialog" style="${style};${panel}"><p>Réglages</p></div>`);
+    const { findings } = await measureDisplay(tab.surface(), parseDisplayConfig({ ...base, widths: [390, 1100] }));
+    return { tiny: findings.some((f) => /tiny/.test(f.element)), told: findings.filter((f) => f.rule === 'display-measure').map((f) => [f.element, f.severity]) };
+  };
+  for (const closed of ['opacity:0', 'visibility:hidden', 'transform:translateX(100%)']) {
+    const { tiny, told } = await measured(closed);
+    assert.equal(tiny, true, closed);
+    assert.equal(told.length, 1, closed);
+    assert.equal(told[0]?.[1], 'indicator');
+  }
+  assert.deepEqual(await measured('display:none'), { tiny: true, told: [] });
+  assert.deepEqual(await measured('opacity:0" aria-hidden="true'), { tiny: true, told: [] });
+  assert.deepEqual(await measured(''), { tiny: false, told: [] });
 });

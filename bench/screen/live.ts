@@ -48,7 +48,7 @@ export type LiveView = { benchDown: string | null; project: string | null; named
 const TRIGGER: Record<Execution['kind'], string> = { change: 'changement', agent: 'demandé', session: 'enregistrement', rehearsal: 'essai' };
 const OUTCOME: Record<string, [string, string]> = {
   clean: ['Conforme', 'green'],
-  deviations: ['Écart', 'amber'],
+  deviations: ['Écart', 'gap'],
   failed: ['Échec', 'red'],
   interrupted: ['Interrompu', ''],
   error: ['Erreur', 'red'],
@@ -244,7 +244,7 @@ export function createLive(h: LiveHelpers) {
     const kind = kindOf(e);
     const isHttp = kind === 'http' || e.steps.some((s) => s.http);
     const kindBadge = kindTag(isHttp ? 'http' : 'browser');
-    const doneDot = e.outcome === 'clean' ? 'ok' : e.outcome === 'deviations' ? 'amber' : e.outcome === 'interrupted' ? '' : 'bad';
+    const doneDot = e.outcome === 'clean' ? 'ok' : e.outcome === 'deviations' ? 'gap' : e.outcome === 'interrupted' ? '' : 'bad';
     const finishedMsg = e.finishedAt
       ? `<div class="lv-frame-done"><span class="dot ${doneDot}"></span><strong>Exécution terminée · ${esc(e.outcome === 'clean' ? 'conforme' : (OUTCOME[e.outcome || '']?.[0] || e.outcome || 'close'))}</strong><span class="faint">${plural(e.steps.length, 'pas', 'pas')} en ${elapsed(e)}</span><span class="faint lv-frame-note">Captures archivées uniquement pour la dernière exécution propre (consultables dans Parcours de test).</span></div>`
       : `<span class="lv-frame-empty faint">En attente de capture du navigateur…</span>`;

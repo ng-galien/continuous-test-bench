@@ -12,11 +12,14 @@ import {
   defaultStateDir,
   type LoadedBenchConfig,
 } from './settings/bench-config.ts';
+import { clockScript } from './page-clock.ts';
 import { checkContract } from './settings/contract.ts';
 import { invariantsSchema, rulesSchema } from './settings/rules.ts';
+import { criteriaSchema, type CriteriaFile } from './settings/criteria.ts';
 import type { SiteSettings } from './settings/site.ts';
-import { zodFaults } from './settings/versions.ts';
 import { doublesSchema, type DoubledResponse, type DoublesSettings } from './settings/doubles.ts';
+import { statesSchema, type StateCall, type StatesSettings } from './settings/states.ts';
+import { zodFaults } from './settings/versions.ts';
 import { vitalsScript } from './site/vitals.ts';
 
 /** Dossier du paquet du banc (le checkout, ou le paquet installé). */
@@ -54,6 +57,12 @@ const c = loaded.config;
 export const parallelReplays = () => c.replay.parallel;
 export const runTimeoutMs = () => c.replay.runTimeoutMs;
 export const stepTimeoutMs = () => c.replay.stepTimeoutMs;
+/** Part d'un pas laissée à sa mesure après une attente. */
+const stepMeasureMs = 3000;
+/** Plafond d'une attente du projet : le sien, sinon celui que laisse le délai d'un pas. */
+export const waitLimitMs = (contract: Pick<Contract, 'steps'>) => contract.steps?.waitMs ?? Math.max(100, stepTimeoutMs() - stepMeasureMs);
+/** Délai d'un pas du projet : celui du banc, prolongé quand le projet attend plus longtemps. */
+export const stepTimeoutOf = (contract: Pick<Contract, 'steps'>) => Math.max(stepTimeoutMs(), (contract.steps?.waitMs ?? 0) + stepMeasureMs);
 export const restartWaitMs = () => c.replay.restartWaitMs;
 export const sessionRestartWaitMs = () => c.sessions.restartWaitMs;
 export const headlessSessions = () => c.sessions.headless;
@@ -95,8 +104,11 @@ export type SourceDir = {
 /** Contrat tel que le projet l'écrit dans bench/contract.json : chemins relatifs au dossier du projet. */
 export type ContractFile = {
   name: string;
+  /** Libellé du projet à l'écran de suivi ; son nom par défaut. */
+  label?: string;
   baseUrl: string;
   health: string;
+  home?: string;
   /** Absent lorsque l'application est gérée hors de CTB (cible externe / sidecar). */
   start?: { cwd: string; command: string[]; env: Record<string, string>; state?: 'process' };
   /** Base de l'application dans la grappe du banc ; aucune sans elle. */
@@ -106,12 +118,20 @@ export type ContractFile = {
   traces?: { protocol: string; propagation: string; serviceName?: string; origins?: string[] };
   coverage: { server?: { adapter: string; address: string }; browser?: { adapter: string } };
   sources: SourceDir[];
-  /** Scripts installés dans chaque page avant les siens ; chemins relatifs au dossier du projet, gardés tels quels. */
-  browser?: { initScripts?: string[]; doubles?: string };
+  /**
+   * `initScripts` : scripts installés dans chaque page avant les siens ; chemins relatifs au dossier du projet, gardés
+   * tels quels. `gpu` : pages dessinées sur la carte graphique.
+   */
+  browser?: { initScripts?: string[]; gpu?: boolean; clock?: 'stepped'; states?: string; doubles?: string };
+  steps?: { waitMs?: number; budgetMs?: number };
   rules: string;
   invariants: string;
   /** Configuration d'affichage du projet ; sans elle, l'affichage n'est pas mesuré. */
   display?: string;
+  /** Critères qualitatifs du projet ; sans eux, aucun jugement ne s'enregistre. */
+  criteria?: string;
+  /** Fiche ou contrat de finition du produit, que joue ctb finish ; son rapport, rangé à côté, se lit à l'écran. */
+  finish?: string;
   /** Fichier JSON des secrets du projet, hors dépôt : {"nom": "valeur"}, employés par {{nom}} dans un parcours HTTP. */
   secrets?: string;
   /** Secrets requis au démarrage de la CI, hors des fichiers Hurl. */
@@ -121,7 +141,7 @@ export type ContractFile = {
 };
 
 /**
- * Contrat résolu : `dir` est le dossier du projet ; `start.cwd`, `rules`, `invariants` et `display` sont absolus ; le
+ * Contrat résolu : `dir` est le dossier du projet ; `start.cwd`, `rules`, `invariants`, `display`, `criteria` et `finish` sont absolus ; le
  * `dir` de chaque source est un chemin enregistré, préfixé par le nom du projet (sample-app/public).
  */
 export type Contract = ContractFile & { dir: string; file: string };
@@ -170,6 +190,8 @@ export function loadProject(dir: string): Contract {
     rules: path.join(abs, inside(raw.rules)),
     invariants: path.join(abs, inside(raw.invariants)),
     ...(raw.display ? { display: path.join(abs, inside(raw.display)) } : {}),
+    ...(raw.criteria ? { criteria: path.join(abs, inside(raw.criteria)) } : {}),
+    ...(raw.finish ? { finish: path.resolve(abs, raw.finish) } : {}),
     ...(raw.secrets ? { secrets: path.join(abs, inside(raw.secrets)) } : {}),
     ...(raw.accounts ? { accounts: path.join(abs, inside(raw.accounts)) } : {}),
   };
@@ -288,6 +310,15 @@ export function initScriptsOf(contract: Pick<Contract, 'dir' | 'browser' | 'site
   return contract.site ? [vitalsScript, ...declared] : declared;
 }
 
+/** Scripts posés dans les pages pilotées : l'horloge tenue par le banc (`browser.clock`), puis les scripts initiaux du projet. */
+export const pageScriptsOf = (contract: Pick<Contract, 'dir' | 'browser'>): string[] => [
+  ...(contract.browser?.clock === 'stepped' ? [clockScript] : []),
+  ...initScriptsOf(contract),
+];
+
+/** Vrai quand les pages du projet se dessinent sur la carte graphique (`browser.gpu` du contrat). */
+export const drawsOnGpu = (contract: Pick<Contract, 'browser' | 'site'>): boolean => contract.browser?.gpu ?? contract.site !== undefined;
+
 /** Réponses d'un jeu déclaré dans `browser.doubles` ; un nom inconnu est refusé avec la liste des jeux. */
 export function doubledResponses(contract: Contract, name: string): DoubledResponse[] {
   const rel = contract.browser?.doubles;
@@ -296,6 +327,21 @@ export function doubledResponses(contract: Contract, name: string): DoubledRespo
   const double = doubles[name];
   if (!double) throw new Error(`réponses « ${name} » non déclarées ; jeux de ${rel} : ${Object.keys(doubles).join(', ') || 'aucun'}`);
   return double.responses;
+}
+
+/** Appels d'un état déclaré du projet, relus à chaque pas ; un nom inconnu est refusé avec les noms du fichier. */
+export function stateCalls(contract: Contract, name: string): StateCall[] {
+  const rel = contract.browser?.states;
+  if (!rel) throw new Error(`état « ${name} » : le contrat ne déclare aucun état (browser.states)`);
+  const { states } = validated<StatesSettings>(contract, path.join(contract.dir, rel), statesSchema, 'États fautifs');
+  const state = states[name];
+  if (!state) throw new Error(`état « ${name} » non déclaré ; états de ${rel} : ${Object.keys(states).join(', ') || 'aucun'}`);
+  return state.calls;
+}
+
+/** Critères qualitatifs du projet, relus à chaque appel ; null quand le contrat n'en déclare pas. */
+export function loadCriteria(contract: Contract): CriteriaFile | null {
+  return contract.criteria ? validated<CriteriaFile>(contract, contract.criteria, criteriaSchema, 'Critères fautifs') : null;
 }
 
 export function loadDisplay(contract: Contract): DisplayConfig | null {

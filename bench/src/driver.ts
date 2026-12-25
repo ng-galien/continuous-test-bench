@@ -49,6 +49,8 @@ export type StepOptions = {
    */
   expectScreen?: (screen: { url: string; aria: string[]; text: string[] }) => boolean;
   screenWaitMs?: number;
+  /** Temps de page que la référence a joué à ce pas (horloge tenue par le banc) : le pilote joue la même durée. */
+  playedMs?: number;
   /** Règles volatiles du projet : une partie variable du nom d'une cible (compteur) ne la fait pas manquer. */
   rules?: Pick<Rules, 'volatile'>;
   /**
@@ -135,9 +137,9 @@ export function describeAction(action: Action): string {
 /**
  * Ouvre le pilote d'une sorte : un onglet de navigateur (visible pour une session) ou un client HTTP. `cookies` : session
  * d'un compte, posée dans le contexte du navigateur ; un pas HTTP reçoit la sienne par ses variables. `initScripts` : textes
- * des scripts initiaux du projet, installés dans chaque page du navigateur.
+ * des scripts initiaux du projet, installés dans chaque page du navigateur. `gpu` : navigateur sur la carte graphique.
  */
-export async function openRunner(kind: DriverKind, browsers: Browsers, visible: boolean, cookies: SessionCookie[] = [], initScripts: string[] = []): Promise<Runner> {
+export async function openRunner(kind: DriverKind, browsers: Browsers, visible: boolean, cookies: SessionCookie[] = [], initScripts: string[] = [], gpu = false): Promise<Runner> {
   if (kind === 'http') return new HttpClient();
-  return Tab.open(await browsers.get(visible), cookies, initScripts);
+  return Tab.open(await browsers.get(visible, gpu), cookies, initScripts);
 }

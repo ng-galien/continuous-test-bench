@@ -109,11 +109,11 @@ export async function locate(page: Page, target: (root: Frame) => Locator, frame
   }
 }
 
-/** Appui maintenu : pointeur posé au centre de la cible, enfoncé pendant `ms`, puis relâché. */
-export async function hold(page: Page, target: Locator, ms: number, timeout: number): Promise<void> {
+/** Appui maintenu : pointeur posé au centre de la cible, enfoncé pendant `ms` (temps écoulé par `elapse`), puis relâché. */
+export async function hold(page: Page, target: Locator, ms: number, timeout: number, elapse: (ms: number) => Promise<unknown> = pause): Promise<void> {
   await target.hover({ timeout });
   await page.mouse.down();
-  await pause(ms);
+  await elapse(ms);
   await page.mouse.up();
 }
 
@@ -130,7 +130,8 @@ export type Rendered = { animations: number; capped: boolean };
  */
 export async function settleRendering(page: Page, timeout: number): Promise<Rendered> {
   const unpaintedMs = 50;
-  const drain = `new Promise((done) => setTimeout(() => {
+  // Une page à l'horloge tenue par le banc garde ses minuteries d'origine dans __ctbClock.
+  const drain = `(({ setTimeout, requestAnimationFrame }) => new Promise((done) => setTimeout(() => {
     const finite = () => {
       const roots = [document];
       for (let i = 0; i < roots.length; i++) for (const el of roots[i].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
@@ -151,7 +152,7 @@ export async function settleRendering(page: Page, timeout: number): Promise<Rend
     };
     requestAnimationFrame(() => after(true));
     setTimeout(() => after(false), ${unpaintedMs});
-  }, 0))`;
+  }, 0)))(window.__ctbClock?.native ?? window)`;
   let capped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const cap = new Promise<number>((resolve) => {

@@ -41,13 +41,18 @@ export function renderBand() {
     );
   }
 
+  // Un seul projet montré : son application en toutes lettres, avec le bouton qui l'ouvre. Plusieurs : une pastille et
+  // un nom par application, qui passent à la ligne dans la largeur ; l'état en toutes lettres pour celles qui ne répondent pas.
   const apps = projectsOf(state.snap)
     .filter((p) => !chosen() || p.name === chosen())
-    .map((p) => {
+    .map((p, _i, shown) => {
       const st = probeState(ls.probes.apps?.[p.name]) || 'inconnue';
       const online = st === 'en marche';
       const label = online ? 'en ligne' : (FEMININE[st] || st);
-      return `<a class="bd-inst ${online ? '' : 'bad'}" tabindex="-1" href="${esc(href('synthese', '', p.name))}" data-card="projet|${esc(p.name)}"><span class="dot ${dc(online)}"></span><span class="bd-inst-label">Application</span><span class="bd-inst-name mono">${esc(p.name)}</span><span class="bd-inst-init mono">${esc(initials(p.name))}</span><span class="bd-inst-state">${esc(label)}</span></a>`;
+      const one = shown.length === 1;
+      const inst = `<a class="bd-inst ${online ? '' : 'bad'} ${one ? 'one' : 'many'}" tabindex="-1" href="${esc(href('synthese', '', p.name))}" data-card="projet|${esc(p.name)}"${one ? '' : ` aria-label="${esc(`${p.label || p.name}, ${label}`)}"`}><span class="dot ${dc(online)}"></span>${one ? '<span class="bd-inst-label">Application</span>' : ''}<span class="bd-inst-name ${p.label ? '' : 'mono'}">${esc(p.label || p.name)}</span><span class="bd-inst-init mono">${esc(initials(p.name))}</span>${one || !online ? `<span class="bd-inst-state">${esc(label)}</span>` : ''}</a>`;
+      if (!one) return inst;
+      return `${inst}${p.url ? `<a class="bd-open" href="${esc(p.url + (p.home || ''))}" target="_blank" rel="noopener" aria-label="Ouvrir ${esc(p.name)}" data-tip="Ouvrir l'application"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11 4h5v5M16 4l-7 7M14 11.5V15a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 15V7.500A1.5 1.5 0 0 1 5 6h3.500"/></svg><span>Ouvrir</span></a>` : ''}`;
     });
   if (apps.length) items.push(`<span class="bd-item bd-insts">${apps.join('')}</span>`);
 

@@ -1,4 +1,6 @@
 import { applyTheme, loadedMonaco, themeApplied, themeName } from './code-editor.ts';
+import './theme.ts';
+import './copy.ts';
 import { initUi, refreshCard, hideCard } from './ui.ts';
 import { createSearch } from './search.ts';
 import { viewSynthese } from './view-synthese.ts';
@@ -6,6 +8,7 @@ import { viewDirect } from './view-direct.ts';
 import { viewBoucle, decide } from './view-boucle.ts';
 import { viewParcours, requestReplay } from './view-parcours.ts';
 import { getExplorer, viewCouverture, explorer, mountExplorer, ed, mountEditor, coverageKey, loadSource, openSource, showDiff, jumpMiss, sectionNarrow, initExplorerSplit } from './view-couverture.ts';
+import { viewJugements } from './view-jugements.ts';
 import { viewTrace, mountTrace } from './view-trace.ts';
 import { viewAgents } from './view-agents.ts';
 import { viewRetours, sendFeedback, settleFeedback } from './view-retours.ts';
@@ -69,7 +72,7 @@ function renderScreen() {
   else {
     const v = currentView();
     const common = v === 'agents' || v === 'retours';
-    html = ({ synthese: viewSynthese, boucle: viewBoucle, direct: viewDirect, parcours: viewParcours, couverture: viewCouverture, agents: viewAgents, retours: viewRetours, trace: viewTrace } as Record<string, (s: any) => string>)[v](common ? state.snap : s);
+    html = ({ synthese: viewSynthese, boucle: viewBoucle, direct: viewDirect, parcours: viewParcours, jugements: viewJugements, couverture: viewCouverture, agents: viewAgents, retours: viewRetours, trace: viewTrace } as Record<string, (s: any) => string>)[v](common ? state.snap : s);
   }
   if (html === state.rendered) {
     if (currentView() === 'couverture' && explorer && !explorer.el.isConnected) mountExplorer();
@@ -404,7 +407,7 @@ function revealObject(r: Route) {
     deviation.scrollIntoView({ block: 'center' });
     return true;
   }
-  const id = r.view === 'parcours' ? `parcours-${r.obj}` : r.view === 'retours' ? `feedback-${r.obj}` : r.view === 'boucle' ? (r.obj.startsWith('carte-') ? `proposal-${r.obj.slice(6)}` : r.obj) : '';
+  const id = r.view === 'parcours' ? `parcours-${r.obj}` : r.view === 'retours' ? `feedback-${r.obj}` : r.view === 'jugements' ? `jugement-${r.obj}` : r.view === 'boucle' ? (r.obj.startsWith('carte-') ? `proposal-${r.obj.slice(6)}` : r.obj) : '';
   const el = id ? document.getElementById(id) : null;
   if (!el) return false;
   const top = el.getBoundingClientRect().top;
