@@ -26,5 +26,5 @@ export function picture({ jpeg, width, height }: Shot, frames: readonly Frame[],
     const [left, top] = [Math.max(0, box.x), Math.max(0, box.y)];
     return `<i style="left:${share(left, width)};top:${share(top, height)};width:${share(Math.min(width, box.x + box.w) - left, width)};height:${share(Math.min(height, box.y + box.h) - top, height)}">${mark ? `<b>${escaped(mark)}</b>` : ''}</i>`;
   });
-  return `<figure class="${width > height ? 'wide' : 'tall'}"><button type="button" class="shot" aria-label="Agrandir : ${escaped(caption)}"><img loading="lazy" width="${width}" height="${height}" alt="${escaped(caption)}" src="data:image/jpeg;base64,${jpeg}">${zones.join('')}</button><figcaption>${escaped(caption)}</figcaption></figure>`;
+  return `<figure class="${width > height ? 'wide' : 'tall'}"><button type="button" class="shot" aria-label="Agrandir : ${escaped(caption)}"><img width="${width}" height="${height}" alt="${escaped(caption)}" src="data:image/jpeg;base64,${jpeg}">${zones.join('')}</button><figcaption>${escaped(caption)}</figcaption></figure>`;
 }

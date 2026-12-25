@@ -14,7 +14,7 @@ export function formatText({ width, height, touch }: Size): string {
 const rankMark = ({ priority }: Pick<Claim, 'priority'>): string => `<span class="rank p${priority}">P${priority}</span>`;
 const anchor = ({ id }: Pick<Claim, 'id'>): string => `d-${id.toLowerCase()}`;
 const figure = (value: number, unit = ''): string => `${value.toLocaleString('fr-FR')}${unit ? ` ${unit}` : ''}`;
-const thresholdText = ({ limit, unit = '' }: CheckResult): string => ('max' in limit && limit.max === 0 ? `0 ${unit} admis` : limitText({ limit, unit }));
+const thresholdText = ({ limit, unit = '' }: CheckResult): string => ('max' in limit && limit.max === 0 ? `0 ${unit} au plus` : limitText({ limit, unit }));
 const definitions = (entries: readonly (readonly [string, string])[]): string => `<dl>${entries.map(([term, body]) => `<dt>${term}</dt><dd>${body}</dd>`).join('')}</dl>`;
 
 const readingText = ({ value, note, size, held }: Reading): string => `<li>${escaped(formatText(size))} : <span class="${held ? 'good' : 'bad'}">${escaped(figure(value))}</span>${note ? `, ${escaped(note)}` : ''}</li>`;

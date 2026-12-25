@@ -72,7 +72,11 @@ export function displayHtml({ audit }: SiteReport, layers?: Layers): string {
   return `<p>Chaque page est mesurée à plusieurs largeurs. Un même élément en défaut compte une fois par page et par largeur. Un cadre numéroté montre chaque défaut sur la capture ; la liste le décrit.</p>${summary}${pages.map((page) => `<h3>${escaped(page.title || page.path)}</h3><p class="meta"><code>${escaped(page.path)}</code></p>${widthsHtml(page.display)}`).join('')}`;
 }
 
-const listed = (lines: Measure['covered'], journeys: readonly SiteJourney[]): string => items(lines.map((entry) => titled([entry.label, entry.detail].filter(Boolean).join(' ; '), journeys)));
+/** Rôles d'accessibilité, dits au lecteur. */
+const roles: Record<string, string> = { button: 'commande', link: 'lien', row: 'ligne', option: 'choix', searchbox: 'recherche', textbox: 'champ', tab: 'onglet', combobox: 'liste' };
+const said = (label: string): string => label.replace(/^[a-z]+(?= «)/, (role) => roles[role] ?? role);
+
+const listed = (lines: Measure['covered'], journeys: readonly SiteJourney[]): string => items(lines.map((entry) => titled([said(entry.label), entry.detail].filter(Boolean).join(' ; '), journeys)));
 const measureHtml = (title: string, measure: Measure, journeys: readonly SiteJourney[]): string =>
   `<h3>${escaped(title)} : ${measure.covered.length} sur ${measure.covered.length + measure.missing.length}, ${share(measure)} %</h3>${measure.covered.length ? fold(`${plural(measure.covered.length, 'couvert', 'couverts')}`, listed(measure.covered, journeys)) : ''}${measure.missing.length ? fold(`${plural(measure.missing.length, 'non couvert', 'non couverts')}`, listed(measure.missing, journeys)) : ''}${measure.leftOut.length ? fold(`${plural(measure.leftOut.length, 'laissé de côté', 'laissés de côté')}, avec le motif`, listed(measure.leftOut, journeys)) : ''}`;
 

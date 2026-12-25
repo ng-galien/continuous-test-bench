@@ -18,7 +18,7 @@ function figuresHtml({ report, checks, story }: ReaderReport): string {
   const faults = [...faultsOf(checks), ...checks.manual];
   const figures = [
     ...priorities.map((priority) => [faults.filter((claim) => claim.priority === priority).length, `défauts P${priority} : ${priorityWords[priority]}`]),
-    [`${heldOf(checks).length} sur ${checks.results.length}`, 'contrôles mesurés tenus'],
+    [`${heldOf(checks).length} sur ${checks.results.length}`, 'contrôles tenus ; chacun guette un défaut déjà vu'],
     [`${story.visits.filter(({ verdict }) => verdict === 'échoué').length} sur ${story.visits.length}`, 'intentions de visiteurs sans réponse'],
     [report.audit.pages.length, 'pages relevées, à toutes les largeurs'],
     [report.journeys.length, report.journeys.length > 1 ? 'scénarios rejoués' : 'scénario rejoué'],
@@ -28,13 +28,13 @@ function figuresHtml({ report, checks, story }: ReaderReport): string {
 }
 
 function methodHtml({ report: { audit }, checks, story }: ReaderReport): string {
-  const limits = ['Un seul navigateur, une seule machine, un seul réseau : ces vitesses ne sont pas celles de tous les visiteurs.', 'Les données vivantes (temps, mer, marée) sont celles du moment du relevé.', 'Les mesures disent si un seuil est tenu ; elles ne disent pas, seules, qu’un écran est bon.', 'Sur papier, les listes et les captures repliées ne s’impriment que si on les ouvre.'];
+  const limits = ['Un seul navigateur, une seule machine, un seul réseau : ces vitesses ne sont pas celles de tous les visiteurs.', 'Les contrôles mesurés ont été écrits à partir de défauts vus à l’écran : leur part tenue suit les corrections, elle ne note pas le site.', 'Les données vivantes (temps, mer, marée) sont celles du moment du relevé.', 'Les mesures disent si un seuil est tenu ; elles ne disent pas, seules, qu’un écran est bon.', 'Sur papier, les listes et les captures repliées ne s’impriment que si on les ouvre.'];
   return `<p>Relevé des pages le ${escaped(day(audit.at))}, contrôles mesurés le ${escaped(day(checks.at))}, avec ${escaped(audit.browser)}.</p>${items(story.method)}<h3>Lire les priorités</h3>${table(['Priorité', 'Sens'], priorities.map((priority) => [`<span class="rank p${priority}">P${priority}</span>`, escaped(priorityWords[priority])]))}<h3>Limites</h3>${items(limits)}`;
 }
 
 function rulesHtml({ report }: ReaderReport): string {
   const admitted = report.findings.filter(({ tolerated }) => tolerated);
-  return `<p>Certains constats automatiques sont admis par une règle écrite, avec sa raison. Ils sont comptés ici, pas parmi les défauts.</p>${table(['Règle', 'Raison'], report.tolerances.map(({ name, kind, reason }) => [escaped(kind.startsWith('règle v') ? name.replaceAll('-', ' ') : name), escaped(reason)]))}${fold(`Constats admis : ${admitted.length}`, table(['Constat', 'Règle', 'Endroits'], admitted.map(({ title, tolerated, where }) => [escaped(title), escaped(tolerated?.replaceAll('-', ' ')), String(where.length)])))}`;
+  return `<p>Certains constats automatiques sont admis par une règle écrite, avec sa raison. Ils sont comptés ici, pas parmi les défauts.</p>${table(['Règle', 'Raison'], report.tolerances.map(({ name, kind, reason }) => [escaped(kind === 'exception d’affichage' ? kind : name.replaceAll('-', ' ')), escaped(reason)]))}${fold(`Constats admis : ${admitted.length}`, table(['Constat', 'Règle', 'Endroits'], admitted.map(({ title, tolerated, where }) => [escaped(title), escaped(tolerated?.replaceAll('-', ' ')), String(where.length)])))}`;
 }
 
 function partsOf(given: ReaderReport): Part[] {
