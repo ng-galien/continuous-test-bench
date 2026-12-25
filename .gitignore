@@ -8,3 +8,5 @@ test-results/
 playwright-report/
 */bench/secrets.json
 ctb.config.json
+.gemini/
+rehearsals/
