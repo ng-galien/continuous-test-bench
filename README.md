@@ -212,6 +212,20 @@ ctb reject <id> --by "<nom>" --reason "<raison>"
 ctb withdraw <id> --by "<nom>"
 ```
 
+### 7. Auditer un site public externe
+
+Un site en ligne s'observe par son adresse, en lecture seule, à un rythme lent et dans le respect de `robots.txt` :
+
+```sh
+ctb project init <dossier> --url https://site.example/   # contrat, règles et largeurs d'un site
+ctb project add <dossier>
+ctb site audit <projet>     # relève les pages, puis écrit le rapport
+ctb site checks <projet>    # joue les contrôles mesurés que déclare le projet
+ctb site report <projet>    # réécrit le rapport sans appeler le site
+```
+
+Réglages : [docs/configuration.md](docs/configuration.md#site-public-externe). Contenu et emplacement du rapport : [docs/rapports.md](docs/rapports.md#site-public-externe).
+
 ## Mesures, affichage et comptes
 
 ### Classes de mesures
