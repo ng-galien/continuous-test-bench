@@ -95,7 +95,7 @@ function staticFile(pathname: string): string | null {
   return fs.existsSync(path.join(staticDir, name)) ? name : null;
 }
 
-const pageFiles = () => fs.readdirSync(staticDir).filter((f) => /\.(ts|css|html)$/.test(f)).sort();
+const pageFiles = () => (fs.existsSync(staticDir) ? fs.readdirSync(staticDir).filter((f) => /\.(ts|css|html)$/.test(f)).sort() : []);
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.ts': 'text/javascript; charset=utf-8' };
 
 /** Le code de la page est en TypeScript : ses types sont retirés à la lecture, sans étape de compilation. */

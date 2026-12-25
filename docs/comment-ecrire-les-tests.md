@@ -206,6 +206,15 @@ Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s
 
 ---
 
+## Rappel — Parcours d'un site public externe
+
+- Attendez un élément visible (`wait`), jamais le silence du réseau : un flux ouvert ne se tait pas.
+- Partez d'une adresse qui réduit le contenu vivant quand le site en offre ; le reste est une règle nommée et justifiée de `rules.json`, sur `aria` **et** `text`.
+- Une image composée dans la page (`blob:`) porte son origine dans son chemin (`https://site.example/<uuid>`) : le motif `network` la prévoit.
+- Écrivez la règle avant de rejouer. Après coup, `ctb site report <projet>` recompare les mesures gardées, sans appeler le site.
+- Un autre que le proposant valide la référence : `ctb proposal <id> --full`, puis `ctb validate <id> --by "<nom>" --reason "<raison>"`.
+- Le banc ne clique pas par coordonnées, ne rejoue pas de réponses enregistrées et ne fixe pas la date de la page ; `browser.clock: "stepped"` tient seulement le rythme du temps.
+
 ## Rappel — Pas HTTP sous un autre compte dans un parcours de navigateur
 
 - Un second compte agit pendant que la page du parcours reste ouverte : l'admin partage un jeu, le spectateur le voit apparaître.
