@@ -5,8 +5,11 @@ import { esc, svg, briefNames, median, nf, dur, time, plural, runBad, tag, midNa
 import { href, propHref } from './links.ts';
 import { liveStatus, projectsOf, probeState, fbStatusOf, watched, FEMININE, journeyKind, agentHtml, recovery, balance, inProject, projTag } from './scope.ts';
 import { live } from './components.ts';
+import { isSiteProject, siteOverview } from './site-overview.ts';
 
 export function viewSynthese(s: any) {
+  const only = projectsOf(s).length === 1 ? projectsOf(s)[0].name : '';
+  if (only && isSiteProject(only)) return siteOverview(s.journeys || [], only);
   const all = state.snap;
   const journeys = s.journeys || [];
   const ls = liveStatus();

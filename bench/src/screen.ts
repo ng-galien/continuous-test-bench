@@ -18,6 +18,7 @@ import { enqueueJob } from './job-queue.ts';
 import { coverageMap, projectSelections } from './readings.ts';
 import { products } from './products.ts';
 import { decide, proposalDetail } from './review.ts';
+import { keptSummary } from './site/store.ts';
 import { notePresence, presenceDue } from './site/presence.ts';
 import { ownName } from './sources.ts';
 import { coverageTree, fileCoverage, type CoverageMapView } from './source-coverage.ts';
@@ -594,6 +595,7 @@ export class Screen {
         units: p.units.map(({ id, name, label, ci }) => ({ id, name, label, ci })),
       })),
       journeys: journeyItems,
+      sites: Object.fromEntries(this.projects.flatMap((p) => (p.contract.site ? [[p.name, keptSummary(p.name)]] : []))),
       pending,
       decisions,
       agents: [...agents.values()].sort((a, b) => (a.last < b.last ? 1 : -1)),

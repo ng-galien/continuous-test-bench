@@ -54,6 +54,7 @@ dist/screen/screen.css
 dist/screen/screen.ts
 dist/screen/search-items.ts
 dist/screen/search.ts
+dist/screen/site-overview.ts
 dist/screen/source-tree.ts
 dist/screen/source.ts
 dist/screen/state.ts
