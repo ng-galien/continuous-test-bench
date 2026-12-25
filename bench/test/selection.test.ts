@@ -294,6 +294,7 @@ test('validateVariables et openSession refusent un préfixe invalide dès l ouve
   const project = {
     id: 1,
     name: 'demo',
+    contract: {},
     sessions: new Map(),
     shared: { projects: new Map() },
   } as unknown as Project;
