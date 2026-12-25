@@ -71,6 +71,19 @@ export async function displayDefectsByRule(pool: Pick<pg.Pool, 'query'>, capture
   return rows;
 }
 
+/** Proposant d'une capture d'un site externe ; null pour un autre projet, dont l'affichage se corrige avant toute référence. */
+async function siteProposer(pool: Pick<pg.Pool, 'query'>, captureId: number): Promise<string | null> {
+  const { rows: [found] } = await pool.query<{ dir: string; proposed_by: string }>('select p.dir, x.proposed_by from proposal x join project p on p.id = x.project_id where x.capture_id = $1 and p.dir is not null order by x.id desc limit 1', [captureId]);
+  return found && loadProject(found.dir).site ? found.proposed_by : null;
+}
+
+/** Sur un site externe, une référence dont l'affichage est en défaut ne s'active que par un autre que son proposant. */
+async function ownReviewRefusal(pool: Pick<pg.Pool, 'query'>, captureId: number, by: string): Promise<string | null> {
+  const defects = await displayDefectsByRule(pool, captureId);
+  if (!defects.length || (await siteProposer(pool, captureId)) !== by.trim()) return null;
+  return `Le site montre des défauts d'affichage (${defects.map((d) => `${d.rule} ${d.n}`).join(', ')}) : la référence se valide par un autre que son proposant, ${by.trim()}, après lecture des écrans.`;
+}
+
 /** Ce qui retient une proposition en attente : invariant global violé, défauts d'affichage, ou validation attendue. */
 export type PendingHold = 'activation' | 'display' | 'validation';
 export type Pending = { hold: PendingHold; reason: string; next: string };
@@ -85,6 +98,14 @@ export async function pendingReason(pool: Pick<pg.Pool, 'query'>, proposal: numb
   const defects = await displayDefectsByRule(pool, captureId);
   if (defects.length) {
     const n = defects.reduce((sum, d) => sum + d.n, 0);
+    const proposer = await siteProposer(pool, captureId);
+    if (proposer !== null) {
+      return {
+        hold: 'validation',
+        reason: `${n} défaut${n > 1 ? 's' : ''} d'affichage du site, constats du rapport : ${defects.map((d) => `${d.rule} ${d.n}`).join(' ; ')} ; un autre que ${proposer} valide après lecture des écrans`,
+        next: `ctb proposal ${proposal}, puis ctb validate ${proposal} --by "<nom>" --reason "<raison>"`,
+      };
+    }
     return {
       hold: 'display',
       reason: `${n} défaut${n > 1 ? 's' : ''} d'affichage, aucun admis pour activer : ${defects.map((d) => `${d.rule} ${d.n} (pas ${d.steps.join(', ')})`).join(' ; ')}`,
@@ -150,7 +171,7 @@ export async function decide(
       }
     }
     if (decision === 'validated' && proposal.kind === 'reference') {
-      const refused = await activationRefusal(client, proposal.capture_id);
+      const refused = (await activationRefusal(client, proposal.capture_id)) ?? (await ownReviewRefusal(client, proposal.capture_id, by));
       if (refused) throw new BenchError(refused);
     }
     if (decision === 'validated') {

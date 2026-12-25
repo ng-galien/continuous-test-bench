@@ -30,11 +30,16 @@ function merged(findings: readonly SiteFinding[]): SiteFinding[] {
   return [...kept.values()];
 }
 
+/** Rejeu conforme à sa référence, que seuls des défauts d'affichage tiennent en écart : chacun est un constat d'affichage. */
+const onlyDisplay = ({ outcome, error, steps }: SiteJourney): boolean => outcome === 'deviations' && !error && steps.some((step) => step.defects.length) && steps.every((step) => step.outcome === 'done' && !step.deviations.length);
+
+export const verdictText = (journey: SiteJourney): string => (onlyDisplay(journey) ? "conforme, avec défauts d'affichage" : outcomeText(journey.outcome));
+
 function journeyFindings(journeys: readonly SiteJourney[]): SiteFinding[] {
   return journeys.flatMap((journey): SiteFinding[] => {
     const at = [`parcours ${journey.name}`];
     if (journey.run === null) return [{ family: 'Parcours', severity: 'mineur', title: `Parcours jamais rejoué : ${journey.title}`, expected: 'un rejeu propre', where: at, details: [] }];
-    if (journey.outcome === 'clean') return [];
+    if (journey.outcome === 'clean' || onlyDisplay(journey)) return [];
     const details = journey.steps.flatMap((step) => [
       ...(step.error ? [`pas ${step.ordinal}, ${step.label} : ${step.error}`] : []),
       ...step.deviations.map((deviation) => `pas ${step.ordinal}, ${step.label} : ${deviation.measure}, ${deviation.kind}, attendu ${short(deviation.reference)}, observé ${short(deviation.observed)}`),

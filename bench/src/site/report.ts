@@ -2,7 +2,7 @@ import type { DisplayConfig } from '../display/config.ts';
 import type { Rules } from '../config.ts';
 import type { SiteAudit } from './audit-model.ts';
 import { functionalCoverage, share, type FunctionalCoverage } from './coverage.ts';
-import { severities, siteFindings, outcomeText, type SiteFinding, type SiteSeverity } from './findings.ts';
+import { severities, siteFindings, verdictText, type SiteFinding, type SiteSeverity } from './findings.ts';
 import type { SiteContract } from './guard.ts';
 import type { SiteJourney } from './runs.ts';
 
@@ -110,7 +110,7 @@ export function siteText(report: SiteReport): string {
     `États atteints : ${summary.states}`,
     '',
     'Parcours',
-    ...list(report.journeys.map((journey) => `${journey.title} (${journey.name}) : ${outcomeText(journey.outcome)}${journey.run ? `, rejeu ${journey.run}` : ''}, ${journey.steps.length} pas`), 'aucun parcours'),
+    ...list(report.journeys.map((journey) => `${journey.title} (${journey.name}) : ${verdictText(journey)}${journey.run ? `, rejeu ${journey.run}` : ''}, ${journey.steps.length} pas`), 'aucun parcours'),
     '',
     'Constats, du plus grave au moins grave',
     ...list(openFindings(report).map(finding), 'aucun constat'),

@@ -8,6 +8,7 @@ import { loadRules, type Contract } from '../src/config.ts';
 import { auditSite } from '../src/site/audit.ts';
 import type { SiteAudit } from '../src/site/audit-model.ts';
 import { isSite } from '../src/site/guard.ts';
+import { decide, pendingReason } from '../src/review.ts';
 import { failureVerdict, statusVerdict } from '../src/site/links.ts';
 import { siteHtml } from '../src/site/report-html.ts';
 import { siteReport, siteSummary, siteText } from '../src/site/report.ts';
@@ -112,4 +113,22 @@ test('verdict d’un lien : absent, refusé à la vérification, hôte inexistan
   assert.equal(statusVerdict(403).verdict, 'unsure');
   assert.equal(failureVerdict(new Error('x', { cause: Object.assign(new Error(), { code: 'ENOTFOUND' }) })).verdict, 'dead');
   assert.equal(failureVerdict(new DOMException('', 'TimeoutError')).verdict, 'unsure');
+});
+
+test('référence d’un site aux écrans en défaut : validée par un autre que son proposant', async () => {
+  const contract = { version: 1, name: 'essai', baseUrl: origin, health: '/robots.txt', site: {}, coverage: {}, sources: [], rules: 'bench/rules.json', invariants: 'bench/invariants.json' };
+  fs.writeFileSync(path.join(dir, 'bench/contract.json'), JSON.stringify(contract));
+  fs.writeFileSync(path.join(dir, 'bench/invariants.json'), JSON.stringify({ version: 1, consoleErrors: { max: 0 }, failedRequests: { minStatus: 400 }, requestsPerStep: { max: 500 }, latencyPerStepMs: { max: 30000 } }));
+  const query = async (sql: string) => {
+    if (sql.includes('x.proposed_by')) return { rows: [{ dir, proposed_by: 'auteur' }] };
+    if (sql.startsWith('select * from proposal')) return { rows: [{ id: 1, status: 'pending', kind: 'reference', capture_id: 5, project_id: 1, definition: { name: 'ouvrir', title: 'Ouvrir', actions: [] } }] };
+    if (sql.includes("coalesce(d->>'rule'")) return { rows: [{ rule: 'text-size', n: 3, steps: [1] }] };
+    return { rows: sql.startsWith('insert into validation') ? [{ id: 1 }] : [] };
+  };
+  const pool = { query, connect: async () => ({ query, release: () => {} }) } as never;
+  const pending = await pendingReason(pool, 1, 5);
+  assert.equal(pending.hold, 'validation');
+  assert.match(pending.reason, /3 défauts d'affichage du site.*autre que auteur/);
+  await assert.rejects(decide(pool, 1, 'validated', 'auteur', 'vu'), /autre que son proposant/);
+  await assert.rejects(decide(pool, 1, 'validated', 'relecteur', 'vu'), (error: Error) => !/autre que son proposant/.test(error.message));
 });
