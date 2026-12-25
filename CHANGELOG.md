@@ -9,7 +9,7 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 - Site public externe : clé `site` du contrat, `ctb project init --url` ; lecture seule, `robots.txt` et rythme tenus par une garde dans la page.
 - Site public externe : `ctb site audit` et `ctb site report`, relevé des pages (affichage, vitesse, accessibilité, liens, balises, sécurité passive), couverture fonctionnelle et rapport HTML autonome ; constats à la vue d'ensemble de l'écran.
 - Site public externe : contrôles mesurés déclarés par le projet (`site.checks`, un fichier TypeScript : seuil, écran, scène), joués par `ctb site audit` et `ctb site checks [--only]` ; un contrôle qui demande une personne porte sa raison.
-- Site public externe : couches superposées par construction admises par une règle nommée.
+- Site public externe : rapport pour le lecteur, en un seul fichier, toutes les captures dedans ; couches superposées par construction admises par une règle nommée.
 - Pas de navigateur `viewport` : format d'écran du parcours, au doigt ou à la souris, à l'enregistrement et au rejeu.
 - Pas de navigateur `pointer` (clic et glisser au point d'une carte), `double` (réponses doublées du seul parcours, `browser.doubles`, schéma `doubles`) et `date` (date de la page).
 - Site externe : `site.ready`, signal de scène prête à la place du silence du réseau.

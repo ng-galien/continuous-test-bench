@@ -124,10 +124,14 @@ aucun dépôt.
 | `manual` | un défaut qu'aucune mesure ne juge, avec la raison |
 | `scenes` | une visite du site à un format d'écran, et les contrôles qu'elle mesure ou photographie |
 | `layers` | couches que le site superpose par construction : leur recouvrement mutuel est admis, celui de tout autre élément reste un défaut |
+| `story` | le jugement d'ensemble : verdict, méthode, points forts, parcours de visiteurs, propositions, points non vérifiés |
 
 Une scène passe par `Stage` : ouvrir, cliquer, doubler une réponse, ralentir ou couper le réseau, changer la date, mesurer
 (`contrast`, `inset`, `clipped`, `textSize`, `targetSide`, `whole`, `crossed`, `matches`). Un contrôle est « tenu », « en défaut » ou
 « non mesuré » ; une scène qui échoue laisse ses contrôles « non mesurés », avec la raison. La commande refuse un contrôle qu'aucune scène ne mesure.
+
+Avec une `story`, le banc écrit aussi `<projet>-rapport-complet.html` : le rapport d'un lecteur qui n'a rien suivi, en un seul fichier,
+toutes les captures en pleine taille, sans appel au réseau.
 
 ## Lire un rapport
 

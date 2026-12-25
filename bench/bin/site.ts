@@ -5,6 +5,7 @@ import { loadDisplay, loadProject, loadRules } from '../src/config.ts';
 import { connect, one } from '../src/db.ts';
 import { appDrainFile, draining, endDrain, startDrain } from '../src/drain.ts';
 import { auditChecks, auditSite } from '../src/site/audit.ts';
+import { readerHtml } from '../src/site/reader/report.ts';
 import { checkSheet } from '../src/site/checks/run.ts';
 import type { SiteAudit } from '../src/site/audit-model.ts';
 import { isSite, type SiteContract } from '../src/site/guard.ts';
@@ -90,10 +91,14 @@ async function report(pool: Pool, contract: SiteContract): Promise<void> {
   const rules = loadRules(contract);
   const [journeys, sheet] = await Promise.all([siteJourneys(pool, contract.name, rules), checkSheet(contract)]);
   const built = siteReport({ contract, rules, display: loadDisplay(contract), layers: sheet?.layers }, kept, journeys);
+  const images = await defectImages(pool, journeys);
+  const reader = kept.checks && sheet?.story ? readerHtml({ report: built, checks: kept.checks, story: sheet.story, images, layers: sheet.layers }) : undefined;
   const text = siteText(built);
-  keepReport(contract.name, { html: siteHtml(built, await defectImages(pool, journeys)), text, summary: siteSummary(built) });
+  keepReport(contract.name, { html: siteHtml(built, images), ...(reader === undefined ? {} : { reader }), text, summary: siteSummary(built) });
   console.log(text.split('\n\nParcours\n')[0]);
-  console.log(`\nrapport : ${reportFiles(contract.name).html}`);
+  const { html, reader: complete } = reportFiles(contract.name);
+  console.log(`\nrapport : ${html}`);
+  if (reader !== undefined) console.log(`rapport pour le lecteur : ${complete}, ${(Buffer.byteLength(reader) / 1_000_000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Mo`);
 }
 
 async function main(): Promise<void> {

@@ -12,6 +12,7 @@ import { decide, pendingReason } from '../src/review.ts';
 import { failureVerdict, statusVerdict } from '../src/site/links.ts';
 import { siteHtml } from '../src/site/report-html.ts';
 import { siteReport, siteSummary, siteText } from '../src/site/report.ts';
+import { readerHtml } from '../src/site/reader/report.ts';
 import { reread, type SiteJourney, type SiteStep } from '../src/site/runs.ts';
 
 /** Site d'essai : une page à défauts connus, une page juste, un lien mort et un flux qui ne se ferme jamais. */
@@ -105,6 +106,32 @@ test('page HTML autonome et résumé en texte portent tous les constats', () => 
   assert.equal(html.match(/<article class="(bloquant|majeur|mineur)"/g)?.length, report.findings.length);
   assert.deepEqual(siteSummary(report).journeys, { total: 1, clean: 1 });
   assert.match(text, /Non couvert/);
+});
+
+test('rapport du lecteur : autonome, chaque défaut avec sa mesure, chaque capture une seule fois', () => {
+  const claim = { theme: 'Mer', where: 'Écran <mer>', seen: 'vu', why: 'raison', expected: 'attendu' };
+  const size = { width: 390, height: 844, touch: true };
+  const reading = { value: 2, note: 'relevé', size, scene: 'mer', held: false, shot: 0, box: { x: 10, y: 10, w: 50, h: 20 } };
+  const html = readerHtml({
+    report: built(),
+    images: new Map(),
+    checks: {
+      at: new Date(0).toISOString(),
+      shots: [{ jpeg: 'QUJD', width: 390, height: 844 }],
+      results: [
+        { ...claim, id: 'P1-1', priority: 1, title: 'Vague fausse', limit: { max: 1 }, unit: 'm', verdict: 'en défaut', readings: [reading], reason: '' },
+        { ...claim, id: 'P2-1', priority: 2, title: 'Texte pâle', expected: 'Texte lisible', limit: { min: 1 }, verdict: 'tenu', readings: [{ ...reading, held: true }], reason: '' },
+        { ...claim, id: 'P3-1', priority: 3, title: 'Jamais lu', limit: { min: 1 }, verdict: 'non mesuré', readings: [], reason: 'scène perdue' },
+      ] as never,
+      manual: [{ ...claim, id: 'P3-2', priority: 3, title: 'Affaire de goût', reason: 'demande une personne' }],
+    },
+    story: { site: 'Essai', verdict: ['Bon.'], method: [], strengths: [], visits: [], visitsNote: '', elsewhere: [], proposals: [], unverified: ['Le large'] },
+  });
+  assert.doesNotMatch(html, /<link|src="http|Écran <mer>/);
+  assert.equal(html.split('QUJD').length, 2);
+  assert.match(html, /id="d-p1-1"[^]*Vague fausse[^]*au plus 1 m[^]*id="d-p3-2"[^]*demande une personne/);
+  assert.match(html, /Texte lisible[^]*scène perdue/);
+  assert.doesNotMatch(html, /id="d-p2-1"/);
 });
 
 test('verdict d’un lien : absent, refusé à la vérification, hôte inexistant, délai', () => {

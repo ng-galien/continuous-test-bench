@@ -259,6 +259,12 @@ dist/src/site/pace.js
 dist/src/site/page-reading.js
 dist/src/site/policy.js
 dist/src/site/presence.js
+dist/src/site/reader/faults.js
+dist/src/site/reader/html.js
+dist/src/site/reader/readings.js
+dist/src/site/reader/report.js
+dist/src/site/reader/style.js
+dist/src/site/reader/visits.js
 dist/src/site/report-html.js
 dist/src/site/report.js
 dist/src/site/robots.js
