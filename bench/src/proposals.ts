@@ -1,5 +1,6 @@
 import { diffArrays } from 'diff';
-import { bodyEntries, compareStep, deviationKey, mask, variablesIn, type Measures, type Variables } from './compare.ts';
+import { compareStep, deviationKey, type Measures, type Variables } from './compare.ts';
+import { halfWrittenRules, halfWrittenText, treatedValues, type ComparedValue, type HalfWrittenRule } from './compared-values.ts';
 import { captureDisplay } from './display-defects.ts';
 import type { Rules } from './config.ts';
 import { zoneGroups } from './response.ts';
@@ -536,24 +537,20 @@ export async function proposalView(b: Project, id: number, allElements = false) 
   const base = await comparedTo(b, proposal);
   const baseRef = base.reference ? await one<{ capture_id: number; selection_capture_id: number }>(b.pool, 'select capture_id, selection_capture_id from reference where id = $1', [base.reference]) : undefined;
 
-  const ignored = new Map<string, { rule: string; count: number; steps: Set<number>; example: { measure: string; value: string; asCompared: string } }>();
+  const ignored = new Map<string, { rule: string; count: number; steps: Set<number>; example: Omit<ComparedValue, 'rules'> }>();
+  const halfWritten = new Map<string, HalfWrittenRule>();
   const steps = rows.map((r, i) => {
     const m = r.measures as Measures;
-    const note = (measure: string, value: string) => {
-      const masked = mask(value, measure, writtenIn(value, r.action, variables, captured) ? noRules : b.rules, variables, captured);
-      const vars = variablesIn(value, measure, variables, captured).map((k) => '${' + k + '}');
-      for (const rule of [...vars, ...masked.rules]) {
-        const e = ignored.get(rule) ?? { rule, count: 0, steps: new Set<number>(), example: { measure, value: value.trim(), asCompared: masked.masked.trim() } };
+    const { asserts } = r.action as HttpAction;
+    for (const { rules: applied, ...example } of treatedValues(m, (value) => (writtenIn(value, r.action, variables, captured) ? noRules : b.rules), b.rules, variables, captured, !asserts)) {
+      for (const rule of applied) {
+        const e = ignored.get(rule) ?? { rule, count: 0, steps: new Set<number>(), example: { ...example, value: example.value.trim(), asCompared: example.asCompared.trim() } };
         e.count++;
         e.steps.add(r.ordinal);
         ignored.set(rule, e);
       }
-    };
-    note('url', m.url);
-    m.aria.forEach((l) => note('aria', l));
-    m.text.forEach((l) => note('text', l));
-    m.network.forEach((n) => note('network', n.path));
-    if (!(r.action as HttpAction).asserts) bodyEntries(m.http?.body).forEach((e) => note('body', `${e.path}: ${e.value}`));
+    }
+    for (const half of m.http ? [] : halfWrittenRules(m, b.rules)) if (!halfWritten.has(half.rule)) halfWritten.set(half.rule, half);
     if (m.http) return { step: r.ordinal, action: describeAction(r.action), ...(r.breaches.length ? { invariants: r.breaches } : {}), durationMs: r.duration_ms };
     return {
       step: r.ordinal,
@@ -633,6 +630,7 @@ export async function proposalView(b: Project, id: number, allElements = false) 
     ...(origins ? { byOrigin: origins } : {}),
     ...(proposal.run_id ? { deviations: deviations.map((e) => (e.ids.length && e.ids.every((x: number) => foreignIds.has(x)) ? { foreign: true, ...e } : e)) } : baseRef ? { againstReference: { reference: base.reference, deviationCount: computedCount, deviations } } : {}),
     ignoredAtReplay: [...ignored.values()].map((e) => ({ rule: e.rule, count: e.count, steps: [...e.steps], example: e.example })),
+    ...(halfWritten.size ? { ruleWarnings: [...halfWritten.values()].map(halfWrittenText) } : {}),
     // Texte Hurl : parcours HTTP seulement ; un parcours de navigateur aux pas HTTP sous un compte (as) n'en a pas.
     ...(rows.length && rows.every((r) => kindOf(r.action) === 'http') && rows.some((r) => (r.measures as Measures).http)
       ? (() => {

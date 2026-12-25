@@ -11,6 +11,9 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 - Pas de navigateur `pointer` (clic et glisser au point d'une carte), `double` (réponses doublées du seul parcours, `browser.doubles`, schéma `doubles`) et `date` (date de la page).
 - Site externe : `site.ready`, signal de scène prête à la place du silence du réseau.
 - `npm run build` construit à côté de `dist/`, puis échange les deux dossiers.
+- `ctb proposal <id> --screen <pas>` et `--screens <dossier>` : écrans d'un enregistrement gardés jusqu'à la décision ; une ligne écartée n'est plus dite comparée.
+- Règle volatile écrite pour l'arbre seul ou pour le texte seul : signalée au pas et à la proposition avec la ligne qu'elle laisse en écart.
+- `ctb project init` écrit aussi `product.json`.
 - Règles volatiles : `whole`, contenu vivant laissé hors de la comparaison.
 - Iframes : l'arbre d'accessibilité d'un pas, `session_observe`, l'attente d'écran et la projection Playwright imbriquent le contenu des iframes de la page (sandboxée d'origine opaque, autre origine ; 3 niveaux) ; `click`, `fill`, `select` et `press` cherchent leur cible dans la page et tous ses cadres, refusent une cible présente dans plusieurs cadres et acceptent `frame` (titre, nom ou rang) ; la couverture du navigateur compte aussi les iframes que Chromium exécute dans un autre processus.
 - Contrôle d'affichage : une mesure interrompue par une erreur devient le défaut `display-measure` du pas, jamais un contrôle propre ; le retour de l'émulation tactile à la souris n'échoue plus (« Touch points must be between 1 and 16 »).

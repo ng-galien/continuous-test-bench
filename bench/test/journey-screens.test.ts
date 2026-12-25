@@ -8,6 +8,7 @@ import pg from 'pg';
 import { pgBin } from '../src/cluster.ts';
 import { listMigrations } from '../src/db.ts';
 import { keepScreens, readings, saveScreen, screenOf } from '../src/journey-description.ts';
+import { proposalScreens } from '../src/proposal-screens.ts';
 import { decide } from '../src/review.ts';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-screens-'));
@@ -168,4 +169,18 @@ test('seuls les écrans du dernier rejeu propre de la référence active se mont
   await reference(id, 'ecrans');
   assert.deepEqual(await shown(id), [null, null], 'référence remplacée : les écrans de l\'ancienne ne se montrent plus');
   assert.equal(await screenOf(pool, 'journal', 'ecrans', 1), null);
+});
+
+test('les écrans d’un enregistrement se lisent par sa proposition jusqu’à sa décision', async () => {
+  const id = await proposal('ecrans-proposition', 2, { nature: 'nominal', intent, labels });
+  const { capture_id: taken } = await q('update capture k set finished_at = now() from proposal p where p.id = $1 and k.id = p.capture_id returning k.id as capture_id', [id]);
+  for (const [i, action] of [{ goto: '/' }, { click: { role: 'button', name: 'B1' } }].entries()) {
+    await q("insert into capture_step (capture_id, ordinal, action, outcome, measures, breaches, coverage, trace_id, started_at, duration_ms) values ($1, $2, $3, 'done', '{}', '[]', '{}', 't', now(), 1)", [taken, i + 1, action]);
+  }
+  await assert.rejects(proposalScreens(pool, id), /aucun écran/);
+  await saveScreen(pool, taken, 2, { jpeg: Buffer.from('écran'), width: 390, height: 844 });
+  const read = await proposalScreens(pool, id);
+  assert.deepEqual([read.steps, read.screens.map(({ step, label, width }) => [step, label, width])], [2, [[2, labels[1], 390]]]);
+  await decide(pool, id, 'rejected', 'relecteur', 'essai');
+  await assert.rejects(proposalScreens(pool, id), /jusqu’à la décision/);
 });

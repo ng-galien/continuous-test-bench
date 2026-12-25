@@ -137,6 +137,7 @@ dist/src/clock.js
 dist/src/cluster.js
 dist/src/common.js
 dist/src/compare.js
+dist/src/compared-values.js
 dist/src/concurrency-file.js
 dist/src/concurrency.js
 dist/src/config.js
@@ -195,6 +196,7 @@ dist/src/products.js
 dist/src/project-status.js
 dist/src/project.js
 dist/src/projection.js
+dist/src/proposal-screens.js
 dist/src/proposals.js
 dist/src/query-compare.js
 dist/src/readings.js

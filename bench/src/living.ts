@@ -18,23 +18,24 @@ export type Living = { kept: string[]; left: Map<string, number> };
 
 const depthOf = (line: string): number => line.length - line.trimStart().length;
 
-/** Lignes à comparer, et nombre de lignes écartées par règle ; dans un arbre, une ligne vivante emporte ses descendants. */
+/** Pour chaque ligne, la règle qui l'écarte ; dans un arbre, une ligne vivante emporte ses descendants. */
+export function livingRules(lines: string[], measure: string, rules: Volatile | undefined): (string | null)[] {
+  if (!wholeRules(rules, measure).length) return lines.map(() => null);
+  let zone: { depth: number; rule: string } | undefined;
+  return lines.map((line) => {
+    if (zone && (measure !== 'aria' || depthOf(line) <= zone.depth)) zone = undefined;
+    const rule = zone?.rule ?? livingRule(line, measure, rules);
+    if (rule !== null) zone ??= { depth: depthOf(line), rule };
+    return rule;
+  });
+}
+
+/** Lignes à comparer, et nombre de lignes écartées par règle. */
 export function withoutLiving(lines: string[], measure: string, rules: Volatile | undefined): Living {
   const left = new Map<string, number>();
-  if (!wholeRules(rules, measure).length) return { kept: lines, left };
-  const kept: string[] = [];
-  let zone: { depth: number; rule: string } | undefined;
-  for (const line of lines) {
-    if (zone && (measure !== 'aria' || depthOf(line) <= zone.depth)) zone = undefined;
-    const rule: string | null = zone?.rule ?? livingRule(line, measure, rules);
-    if (rule === null) {
-      kept.push(line);
-      continue;
-    }
-    left.set(rule, (left.get(rule) ?? 0) + 1);
-    zone ??= { depth: depthOf(line), rule };
-  }
-  return { kept, left };
+  const applied = livingRules(lines, measure, rules);
+  for (const rule of applied) if (rule !== null) left.set(rule, (left.get(rule) ?? 0) + 1);
+  return { kept: lines.filter((_, i) => applied[i] === null), left };
 }
 
 /** Ce qu'une comparaison a écarté, par règle : lignes de la référence et lignes observées. */

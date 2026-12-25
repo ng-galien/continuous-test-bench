@@ -1,3 +1,6 @@
+import { halfWrittenRules, halfWrittenText } from './compared-values.ts';
+import { saveScreen } from './journey-description.ts';
+import { dropDecidedScreens } from './proposal-screens.ts';
 import { appDrainFile, draining, restartFile } from './drain.ts';
 import crypto from 'node:crypto';
 import { filterTargets, parseTargets } from './targets.ts';
@@ -370,6 +373,7 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     onTrace: (traceId) => b.live.trace(s.live, ordinal, traceId),
   });
   step.action = recorded;
+  if (kind === 'browser') step.warnings = [...(step.warnings ?? []), ...halfWrittenRules(step.measures, b.rules).map(halfWrittenText)];
   const hidden = { ...hiddenValues(sensitive, { ...s.values, ...(step.measures.http?.captured ?? {}) }), ...acc.vars };
   const unmet = step.measures.http?.failed;
   if (step.outcome === 'done' && unmet?.length) {
@@ -404,6 +408,8 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
         await saveDisplay(b.pool, s.captureId, ordinal, measured);
       }
     }
+    const shot = kind === 'browser' ? await s.tab?.shot?.().catch(() => null) : null;
+    if (shot) await saveScreen(b.pool, s.captureId, ordinal, shot);
     if (step.measures.http && Object.keys(step.measures.http.captured).length) {
       Object.assign(s.values, step.measures.http.captured);
       await b.pool.query('update capture set variables = $2 where id = $1', [s.captureId, hideIn(s.values, hidden)]);
@@ -527,6 +533,7 @@ export async function undo(b: Project, sessionId: string) {
   if (!last) throw new BenchError('Aucun pas enregistré dans cette session.');
   const ordinal = s.steps.length + 1;
   await b.pool.query('delete from capture_step where capture_id = $1 and ordinal = $2', [s.captureId, ordinal]);
+  await b.pool.query('delete from step_screen where capture_id = $1 and ordinal = $2', [s.captureId, ordinal]);
   b.live.dropStep(s.live, ordinal);
   s.refused = null;
   s.lastActionAt = new Date();
@@ -644,6 +651,7 @@ export async function closeSession(b: Project, sessionId: string, reason: CloseR
   await s.aside?.close();
   await recordingVersions(b.pool, s.captureId);
   await b.pool.query('update capture set finished_at = now() where id = $1', [s.captureId]);
+  await dropDecidedScreens(b.pool);
   await event(b, 'session-closed', { journey: s.journey, actor: s.agent, mission: s.mission, detail: { session: sessionId, capture: s.captureId, steps: s.steps.length, reason, ...undone } });
   await publishState(b);
   if (reason !== 'arrêt du banc' && b.sessions.size === 0) resumePendingChanges(b);

@@ -95,6 +95,15 @@ const siteFiles = (name: string, url: URL, ref: SchemaRef): Files => ({
   'display.json': { $schema: ref('display.schema.json'), version: settingVersions.display, widths: [320, 390, 568, 768, 844, 1024, 1440], heights: { touch: 844, pointer: 900, at: { 568: 320, 844: 390 } }, touchBelow: 1024 },
 });
 
+/** Produit du projet : un parcours s'inscrit dans une de ses unités. */
+const productFile = (name: string, ref: SchemaRef) => ({
+  $schema: ref('product.schema.json'),
+  version: settingVersions.product,
+  name,
+  projects: [name],
+  units: [{ name: 'parcours', label: 'Parcours', ci: false }],
+});
+
 export function initProject(dir: string, options: InitOptions = {}): InitLine[] {
   const abs = path.resolve(dir);
   const name = options.name ?? nameOf(abs);
@@ -103,7 +112,8 @@ export function initProject(dir: string, options: InitOptions = {}): InitLine[] 
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Port invalide : ${port}.`);
   const benchDir = path.join(abs, 'bench');
   const ref = (file: string) => path.relative(benchDir, path.join(options.schemas ?? schemasDir, file)).split(path.sep).join('/');
-  const files = options.url === undefined ? appFiles(name, port, ref) : siteFiles(name, siteUrl(options.url), ref);
+  const files: Files = options.url === undefined ? appFiles(name, port, ref) : siteFiles(name, siteUrl(options.url), ref);
+  files['product.json'] = productFile(name, ref);
   fs.mkdirSync(benchDir, { recursive: true });
   return Object.entries(files).map(([file, body]) => {
     const target = path.join(benchDir, file);

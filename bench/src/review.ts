@@ -1,5 +1,6 @@
 import type pg from 'pg';
-import { mask, bodyEntries, variablesIn, type Measures, type Variables } from './compare.ts';
+import type { Measures, Variables } from './compare.ts';
+import { treatedValues } from './compared-values.ts';
 import { captureDisplay } from './display-defects.ts';
 import { accountLogin, type AccountLogin } from './account-view.ts';
 import { loadProject, type Rules } from './config.ts';
@@ -9,6 +10,7 @@ import { inheritedRestoreRefusal } from './restore.ts';
 import type { HttpAction } from './http.ts';
 import { BenchError, capturedNames, insertEvent, type JourneyDefinition } from './common.ts';
 import { proposalUnit, unitsOf } from './products.ts';
+import { dropDecidedScreens } from './proposal-screens.ts';
 import { declaredDescription, type Description, type Nature } from './journey-description.ts';
 
 /** Geste de l'autorité et ses lectures : propositions en attente, attente d'une proposition ou d'une décision, validation, retrait. */
@@ -241,6 +243,7 @@ export async function decide(
         'journey-described', proposalId, proposal.journey_name, by, described, proposal.project_id,
       ]);
     }
+    await dropDecidedScreens(client);
     await client.query('commit');
     return { proposal: proposalId, decision, by, reason, reference: referenceId, ...(described ? { nature: described.nature, ...(described.intent ? { intent: described.intent } : {}) } : {}) };
   } catch (error) {
@@ -264,6 +267,7 @@ export async function withdraw(pool: pg.Pool, proposalId: number, by: string) {
     [proposalId, by.trim()],
   );
   if (!row) throw new BenchError(`La proposition ${proposalId} n'est plus en attente.`);
+  await dropDecidedScreens(pool);
   await insertEvent(pool, proposal.project_id, 'proposal-withdrawn', { proposal: proposalId, run: proposal.run_id ?? undefined, journey: proposal.journey_name, actor: by.trim() });
   return { proposal: proposalId, status: 'withdrawn', by: by.trim(), at: row.withdrawn_at };
 }
@@ -293,17 +297,7 @@ export async function proposalDetail(pool: pg.Pool, rules: Rules, id: number, al
   const captured = capturedNames(rows.map((r) => r.action));
   const steps = rows.map((r) => {
     const m = r.measures as Measures;
-    const ignored: { measure: string; value: string; asCompared: string; rules: string[] }[] = [];
-    const note = (measure: string, value: string) => {
-      const masked = mask(value, measure, writtenIn(value, r.action, variables, captured) ? noRules : rules, variables, captured);
-      const vars = variablesIn(value, measure, variables, captured).map((k) => '${' + k + '}');
-      if (masked.rules.length || vars.length) ignored.push({ measure, value, asCompared: masked.masked, rules: [...vars, ...masked.rules] });
-    };
-    note('url', m.url);
-    m.aria.forEach((l) => note('aria', l));
-    m.text.forEach((l) => note('text', l));
-    m.network.forEach((n) => note('network', n.path));
-    bodyEntries(m.http?.body).forEach((e) => note('body', `${e.path}: ${e.value}`));
+    const ignored = treatedValues(m, (value) => (writtenIn(value, r.action, variables, captured) ? noRules : rules), rules, variables, captured);
     if (m.http) return { step: r.ordinal, action: describeAction(r.action), ...httpOfStep(m, r.action), invariants: r.breaches.length ? r.breaches : 'respectés', durationMs: r.duration_ms, traceId: r.trace_id, ignoredAtReplay: ignored };
     return {
       step: r.ordinal,

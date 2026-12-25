@@ -54,6 +54,7 @@ import * as states from '../src/states.ts';
 import * as feedbackRecords from '../src/feedback.ts';
 import * as review from '../src/review.ts';
 import * as description from '../src/journey-description.ts';
+import { proposalScreens } from '../src/proposal-screens.ts';
 import * as concurrency from '../src/concurrency.ts';
 import { fileView } from '../src/concurrency-file.ts';
 import * as manual from '../src/manual-replay.ts';
@@ -1383,9 +1384,29 @@ async function retireCommand() {
 
 const show = (v: unknown) => (v === null || v === undefined ? '(absent)' : typeof v === 'string' ? v : JSON.stringify(v));
 
+const setAside = (i: { measure: string; value: string; asCompared: string; leftOut?: true }) => (i.leftOut ? `${i.measure} « ${i.value.trim()} » écartée de la comparaison` : `${i.measure} « ${i.value.trim()} » comparé comme « ${i.asCompared.trim()} »`);
+
+/** Écrans d'une proposition, avant sa décision : un pas (--screen), ou tous dans un dossier (--screens). */
+async function proposalScreensCommand(id: number, wanted: { screen?: string; screens?: string; out?: string; json?: boolean }) {
+  if (!id) throw new UsageError('Usage : ctb proposal <id> --screen <pas> [--out <fichier.jpg>] | ctb proposal <id> --screens <dossier>');
+  const { screens, ...head } = await withReader((db) => proposalScreens(db, id));
+  const kept = wanted.screen === undefined ? screens : screens.filter((shot) => shot.step === Number(wanted.screen));
+  if (!kept.length) throw new UsageError(`--screen <pas> : un pas parmi ${screens.map((shot) => shot.step).join(', ')}, reçu ${wanted.screen}.`);
+  if (wanted.screens !== undefined) fs.mkdirSync(path.resolve(wanted.screens), { recursive: true });
+  const files = kept.map(({ jpeg, ...shot }) => {
+    const name = `ctb-proposition-${id}-pas-${shot.step}.jpg`;
+    const file = path.resolve(wanted.screens === undefined ? (wanted.out ?? path.join(os.tmpdir(), name)) : path.join(wanted.screens, name));
+    fs.writeFileSync(file, jpeg);
+    return { ...shot, file };
+  });
+  if (wanted.json) return print({ ...head, screens: files });
+  for (const shot of files) console.log(`${shot.file} · proposition ${id} · ${head.journey} · pas ${shot.step} · ${shot.label} · ${shot.width}×${shot.height}`);
+}
+
 async function proposal() {
-  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' }, full: { type: 'boolean' }, wait: { type: 'string' }, after: { type: 'string' } } });
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' }, full: { type: 'boolean' }, wait: { type: 'string' }, after: { type: 'string' }, screen: { type: 'string' }, screens: { type: 'string' }, out: { type: 'string' } } });
   const id = Number(positionals[0]);
+  if (values.screen !== undefined || values.screens !== undefined) return proposalScreensCommand(id, values);
   const waitMs = values.wait !== undefined ? Number(values.wait) : undefined;
   if (waitMs !== undefined && !(waitMs >= 0)) throw new UsageError('--wait <ms> : attente maximale en millisecondes');
   if (!id && waitMs !== undefined) {
@@ -1452,7 +1473,7 @@ async function proposal() {
       console.log(`\n  ${s.step}. ${s.action}  (${s.durationMs} ms, trace ${s.traceId})`);
       printExchange(s);
       console.log(`     invariants globaux : ${typeof s.invariants === 'string' ? s.invariants : JSON.stringify(s.invariants)}`);
-      for (const i of s.ignoredAtReplay) console.log(`     ignoré au rejeu : ${i.measure} « ${i.value.trim()} » comparé comme « ${i.asCompared.trim()} » (${i.rules.join(', ')})`);
+      for (const i of s.ignoredAtReplay) console.log(`     ignoré au rejeu : ${setAside(i)} (${i.rules.join(', ')})`);
       continue;
     }
     console.log(`\n  ${s.step}. ${s.action}  (${s.durationMs} ms, hauteur ${s.pageHeight}, trace ${s.traceId})`);
@@ -1462,8 +1483,8 @@ async function proposal() {
     console.log(`     console : ${s.console.length ? s.console.join(' ; ') : 'aucune erreur'}`);
     console.log(`     invariants globaux : ${typeof s.invariants === 'string' ? s.invariants : JSON.stringify(s.invariants)}`);
     if (s.ignoredAtReplay.length) {
-      console.log('     ignoré au rejeu (valeur remplacée avant comparaison, présence vérifiée) :');
-      for (const i of s.ignoredAtReplay) console.log(`       ${i.measure} « ${i.value.trim()} » comparé comme « ${i.asCompared.trim()} » (${i.rules.join(', ')})`);
+      console.log('     ignoré au rejeu (valeur remplacée avant comparaison, ou ligne écartée) :');
+      for (const i of s.ignoredAtReplay) console.log(`       ${setAside(i)} (${i.rules.join(', ')})`);
     }
   }
   if (detail.validation) console.log(`\nDécision : ${JSON.stringify(detail.validation)}`);
@@ -1542,9 +1563,10 @@ function printProposalView(v: any) {
     console.log(`\nComparaison pas à pas avec la référence ${a.reference}, comme au rejeu : ${a.deviationCount} écart${a.deviationCount > 1 ? 's' : ''}`);
     for (const e of a.deviations) for (const d of e.deviations) printZone(d, '  ');
   }
+  for (const warning of v.ruleWarnings ?? []) console.log(`ATTENTION : ${warning}`);
   if (v.ignoredAtReplay.length) {
-    console.log('\nIgnoré au rejeu (valeur remplacée avant comparaison, présence vérifiée) :');
-    for (const i of v.ignoredAtReplay) console.log(`  ${i.rule} : ${i.count} fois, pas ${i.steps.join(', ')} ; par exemple ${i.example.measure} « ${i.example.value} » comparé comme « ${i.example.asCompared} »`);
+    console.log('\nIgnoré au rejeu (valeur remplacée avant comparaison, ou ligne écartée) :');
+    for (const i of v.ignoredAtReplay) console.log(`  ${i.rule} : ${i.count} fois, pas ${i.steps.join(', ')} ; par exemple ${setAside(i.example)}`);
   }
   if (v.text) {
     console.log(`\nParcours en texte Hurl, tel qu'il se rejoue :\n\n${v.text}`);
@@ -2194,7 +2216,7 @@ ctb state <projet> [état [autre état]] [--json]   état courant, fichiers d'un
 ctb app restart <projet> [--force]   relit le contrat, annonce la relance, attend les rejeux et sessions du projet (sauf --force), relance l'application lancée par le banc et attend qu'elle réponde
 ctb restart-bench [--force] relance le banc et l'écran (base et application restent en marche) ; attend d'abord la fin des sessions d'enregistrement actives (action depuis moins de 5 min) sans en laisser s'ouvrir, les rejeux continuant, puis la fin des rejeux en cours sans en laisser démarrer, sauf --force ; un rejeu coupé joue sa remise en état avant l'arrêt du banc ; une application mesurée dès son démarrage reste en marche quand son porteur de mesure tient sa session
 ctb screen                  écran de suivi en premier plan (lancé aussi par ctb up)
-ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>]
+ctb proposals [--json] [--wait <ms> [--after <id>]] | proposal <id> [--json] [--full] [--wait <ms>] | proposal <id> --screen <pas> [--out <fichier.jpg>] | proposal <id> --screens <dossier>
 ctb validate <id> --by "<nom>" --reason "<raison>" [--nature nominal|other] [--intent "…"] [--step "<n>=<libellé>"]…
 ctb reject <id> --by "<nom>" --reason "<raison>"
 ctb withdraw <id> --by "<nom>"   retire une proposition en attente (son proposant seulement)
