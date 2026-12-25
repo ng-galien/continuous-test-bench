@@ -17,7 +17,7 @@ import { event, publishState } from './state.ts';
 import { placeOf } from './live.ts';
 import { checkSessionOpen } from './limits.ts';
 import { initScriptsOf, loadDisplay, runTimeoutMs, sessionRestartWaitMs } from './config.ts';
-import { concurrencyOf, locksOf, parallel, placeText, type Place } from './concurrency.ts';
+import { concurrencyOf, locksOf, parallel, placeIn, placeText, type Place } from './concurrency.ts';
 import { httpStepView, plumbing, plumbingShare, responseOf, serverFunctions } from './thread.ts';
 import { accountOf, accountSession, accountVariableNames, accountVariables, coupleName, splitCouple, withAccount, type AccountSession } from './accounts.ts';
 import { accountOfText } from './hurl.ts';
@@ -238,7 +238,7 @@ async function openWithinCaps(b: Project, input: OpenSessionInput) {
   // La session prend la place de concurrence de son parcours, comme un rejeu : elle attend les rejeux et sessions en
   // conflit au plus la durée d'un rejeu, puis est refusée en les nommant ; tant qu'elle est ouverte, ils l'attendent.
   const id = crypto.randomBytes(6).toString('hex');
-  const want = sessionPlace(existing as { exclusive?: boolean; state_group?: string | null } | undefined, account ?? null);
+  const want = placeIn(b.contract, sessionPlace(existing as { exclusive?: boolean; state_group?: string | null } | undefined, account ?? null));
   const releasePlace = await locksOf(b).take(want, `session ${id} (${input.journey}, ${input.agent})`, runTimeoutMs());
   try {
     return await openHeld(b, input, { id, title, variables, values, account: account ?? null, existing, releasePlace, want });

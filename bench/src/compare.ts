@@ -1,6 +1,8 @@
 import { diffArrays } from 'diff';
 import type { Invariants, Rules, Tolerance } from './config.ts';
 import type { BinaryBody } from './hurl.ts';
+import type { Vitals } from './site/vitals.ts';
+import { leftOut, livingRule, withoutLiving } from './living.ts';
 
 export type NetworkEntry = {
   method: string;
@@ -12,6 +14,8 @@ export type NetworkEntry = {
   failure?: string;
   /** Requête partie avec sa page (keepalive, sendBeacon au départ du document) : poursuivie par le navigateur, sans réponse lue par la page. */
   departed?: true;
+  /** Requête vivante (règle volatile `whole`) : ni comparée, ni comptée par les invariants, ni attendue. */
+  living?: true;
 };
 
 /**
@@ -36,6 +40,8 @@ export type Measures = {
   settle?: SettleTime;
   /** Fichiers déposés par une action `upload` : chemin relatif au dossier bench/, taille en octets, type. */
   uploaded?: { file: string; size: number; type: string }[];
+  /** Chargement et réactivité de la page d'un site externe, cumulés depuis son ouverture. */
+  vitals?: Vitals;
   /** Texte de chaque notification apparue pendant le pas dans une zone passagère déclarée, dans l'ordre d'apparition. */
   transient?: string[];
   /** Échange d'un pas HTTP : les mesures de page restent vides. */
@@ -97,7 +103,7 @@ export function mask(value: string, measure: string, rules: Rules, variables: Va
   }
   const applied: string[] = [];
   for (const rule of rules.volatile) {
-    if (!rule.measures.includes(measure)) continue;
+    if (rule.whole || !rule.measures.includes(measure)) continue;
     const re = new RegExp(rule.pattern, 'g');
     if (re.test(masked)) {
       applied.push(rule.name);
@@ -133,6 +139,10 @@ function compareLines(
   out: StepComparison,
   captured: string[] = [],
 ) {
+  const living = { reference: withoutLiving(ref, measure, rules), observed: withoutLiving(obs, measure, rules) };
+  out.volatileIgnored.push(...leftOut(measure, living.reference, living.observed));
+  ref = living.reference.kept;
+  obs = living.observed.kept;
   const refMasked = ref.map((l) => mask(l, measure, rules, refVars, captured));
   const obsMasked = obs.map((l) => mask(l, measure, rules, obsVars, captured));
   const parts = diffArrays(
@@ -277,6 +287,9 @@ function sameOutcome(a: string, b: string): boolean {
 export function isBrowserIconRequest(e: Pick<NetworkEntry, 'method' | 'path'>): boolean {
   return e.method === 'GET' && /^\/(?:favicon\.ico|icon\.svg|apple-touch-icon[^/]*)(?:[?#]|$)/i.test(e.path);
 }
+
+/** Requêtes à comparer : celles qu'aucune règle ne dit vivantes. */
+const comparable = (entries: NetworkEntry[], rules: Rules) => entries.filter((e) => !e.living && livingRule(e.path, 'network', rules) === null);
 
 function compareNetwork(ref: NetworkEntry[], obs: NetworkEntry[], rules: Rules, refVars: Variables, obsVars: Variables, out: StepComparison) {
   const pending = obs.filter((e) => !isBrowserIconRequest(e)).map((e) => signature(e, rules, obsVars));
@@ -457,8 +470,9 @@ export function compareStep(ref: Measures, obs: Measures, rules: Rules, refVars:
   compareLines('console', ref.console, obs.console, rules, refVars, obsVars, out);
   // Une référence enregistrée sans zone passagère déclarée n'a rien relevé : rien à comparer.
   if (ref.transient) compareLines('transient', ref.transient, obs.transient ?? [], rules, refVars, obsVars, out);
-  compareNetwork(ref.network, obs.network, rules, refVars, obsVars, out);
-  budget('requests', ref.network.length, obs.network.length, rules.budgets.requests, out);
+  const network = { ref: comparable(ref.network, rules), obs: comparable(obs.network, rules) };
+  compareNetwork(network.ref, network.obs, rules, refVars, obsVars, out);
+  budget('requests', network.ref.length, network.obs.length, rules.budgets.requests, out);
   budget('latencyMs', ref.durationMs, obs.durationMs, rules.budgets.latencyMs, out);
   budget('pageHeight', ref.pageHeight, obs.pageHeight, rules.budgets.pageHeight, out);
   return out;
@@ -489,7 +503,8 @@ export function checkInvariants(m: Measures, inv: Invariants, action?: unknown):
     breaches.push({ measure: 'console', class: 'invariant', kind: 'console-error', reference: `au plus ${inv.consoleErrors.max}`, observed: m.console });
   }
   const expected = m.http ? statedStatus(action) : undefined;
-  const failed = m.network.filter((e) => e.failure || (e.status >= inv.failedRequests.minStatus && e.status !== expected));
+  const network = m.network.filter((e) => !e.living);
+  const failed = network.filter((e) => e.failure || (e.status >= inv.failedRequests.minStatus && e.status !== expected));
   if (failed.length) {
     breaches.push({
       measure: 'network',
@@ -499,8 +514,8 @@ export function checkInvariants(m: Measures, inv: Invariants, action?: unknown):
       observed: failed.map((e) => `${e.method} ${e.path} → ${e.failure || e.status}`),
     });
   }
-  if (m.network.length > inv.requestsPerStep.max) {
-    breaches.push({ measure: 'requests', class: 'invariant', kind: 'budget', reference: `au plus ${inv.requestsPerStep.max}`, observed: m.network.length });
+  if (network.length > inv.requestsPerStep.max) {
+    breaches.push({ measure: 'requests', class: 'invariant', kind: 'budget', reference: `au plus ${inv.requestsPerStep.max}`, observed: network.length });
   }
   if (m.durationMs > inv.latencyPerStepMs.max) {
     breaches.push({ measure: 'latencyMs', class: 'invariant', kind: 'budget', reference: `au plus ${inv.latencyPerStepMs.max}`, observed: m.durationMs });

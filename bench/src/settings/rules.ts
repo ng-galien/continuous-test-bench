@@ -23,6 +23,10 @@ export const rulesSchema = z
         description: z.string().optional(),
         pattern,
         measures: z.array(z.string().min(1)).min(1),
+        whole: z
+          .boolean()
+          .optional()
+          .describe("true : la ligne, le message ou la requête où le motif se trouve est vivant ; il n'est ni comparé, ni attendu, ni compté par les invariants ; dans l'arbre, ses descendants non plus"),
       }),
     ),
     budgets: z.strictObject({ requests: tolerance, latencyMs: tolerance, pageHeight: tolerance }),

@@ -100,7 +100,7 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function volatileName(name: string, rules: Pick<Rules, 'volatile'> | undefined): RegExp | null {
   const spans: { from: number; to: number; pattern: string }[] = [];
   for (const rule of rules?.volatile ?? []) {
-    if (!rule.measures.includes('aria')) continue;
+    if (rule.whole || !rule.measures.includes('aria')) continue;
     for (const m of name.matchAll(new RegExp(rule.pattern, 'g'))) {
       if (!m[0]) continue;
       const from = m.index!;

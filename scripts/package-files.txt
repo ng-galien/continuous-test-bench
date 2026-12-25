@@ -175,6 +175,7 @@ dist/src/journey-search.js
 dist/src/launch-kit.js
 dist/src/limits.js
 dist/src/live.js
+dist/src/living.js
 dist/src/manual-replay.js
 dist/src/mcp.js
 dist/src/mission-tools.js
@@ -228,8 +229,15 @@ dist/src/settings/ports.js
 dist/src/settings/rules.js
 dist/src/settings/schemas.js
 dist/src/settings/secrets.js
+dist/src/settings/site.js
 dist/src/settings/versions.js
 dist/src/settle-stats.js
+dist/src/site/guard.js
+dist/src/site/pace.js
+dist/src/site/policy.js
+dist/src/site/presence.js
+dist/src/site/robots.js
+dist/src/site/vitals.js
 dist/src/source-coverage.js
 dist/src/source-provider.js
 dist/src/sourcemap.js

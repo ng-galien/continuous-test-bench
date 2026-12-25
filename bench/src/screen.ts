@@ -18,6 +18,7 @@ import { enqueueJob } from './job-queue.ts';
 import { coverageMap, projectSelections } from './readings.ts';
 import { products } from './products.ts';
 import { decide, proposalDetail } from './review.ts';
+import { notePresence, presenceDue } from './site/presence.ts';
 import { ownName } from './sources.ts';
 import { coverageTree, fileCoverage, type CoverageMapView } from './source-coverage.ts';
 import { BenchSourceProvider, type SourceFile, type SourceProvider } from './source-provider.ts';
@@ -140,10 +141,10 @@ function pidAlive(name: string): boolean {
   }
 }
 
-async function probe(url: string, init: RequestInit | undefined, pidName: string): Promise<Probe> {
+async function probe(url: string, init: RequestInit | undefined, pidName: string, timeoutMs = 1500): Promise<Probe> {
   const checkedAt = new Date().toISOString();
   try {
-    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(1500) });
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     const state = res.status < 500 ? 'en marche' : 'ne répond pas';
     return { process: state, state, checkedAt };
   } catch {
@@ -244,9 +245,18 @@ export class Screen {
     await this.refreshProjects().catch(() => {});
     const [bench, ...apps] = await Promise.all([
       probe(`http://${hostOf(listen)}:${ports.mcp}/mcp`, { method: 'GET' }, 'bench'),
-      ...this.projects.map((p) => probe(p.contract.baseUrl + p.contract.health, undefined, appRunName(p.name)).then((x) => ({ ...x, url: p.contract.baseUrl }))),
+      ...this.projects.map((p) => this.probeApp(p)),
     ]);
     this.probes = { bench, apps: Object.fromEntries(this.projects.map((p, i) => [p.name, apps[i]])) };
+  }
+
+  /** État d'une application ; un site externe n'est relu qu'à la cadence de sa présence. */
+  private async probeApp({ name, contract }: ScreenProject): Promise<Probe> {
+    const known = this.probes.apps[name];
+    if (contract.site && known && !presenceDue(name)) return known;
+    const read = await probe(contract.baseUrl + contract.health, undefined, appRunName(name), contract.site ? 10_000 : undefined);
+    if (contract.site) notePresence(name, read.state === 'en marche');
+    return { ...read, url: contract.baseUrl };
   }
 
   private async currentSignature(): Promise<string> {

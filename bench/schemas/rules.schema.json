@@ -33,6 +33,10 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          "whole": {
+            "description": "true : la ligne, le message ou la requête où le motif se trouve est vivant ; il n'est ni comparé, ni attendu, ni compté par les invariants ; dans l'arbre, ses descendants non plus",
+            "type": "boolean"
           }
         },
         "required": [

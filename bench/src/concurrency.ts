@@ -12,6 +12,10 @@ export const parallel: Concurrency = { exclusive: false, group: null };
 
 /** Place d'un rejeu : sa déclaration, et le compte de son parcours (« parcours@compte ») ; deux rejeux d'un même compte ne se chevauchent pas. */
 export type Place = Concurrency & { account?: string | null };
+
+/** Place d'un parcours dans son projet : un site externe n'est visité que par une page à la fois. */
+export const placeIn = (contract: { site?: unknown }, declared: Place): Place => (contract.site ? { ...declared, exclusive: true, group: null } : declared);
+
 const groupName = /^[a-z0-9][a-z0-9-]*$/;
 
 /** Deux parcours ne peuvent pas tourner en même temps. */

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as z from 'zod';
+import { siteFaults, siteSchema } from './site.ts';
 import { readJson, schemaField, versionField, zodFaults, type Fault } from './versions.ts';
 
 /** Contrat d'un projet, bench/contract.json : chemins relatifs au dossier du projet. */
@@ -63,6 +64,7 @@ export const contractSchema = z
       })
       .optional(),
     database: slug.optional(),
+    site: siteSchema.optional(),
     traces: z.strictObject({
       protocol: z.string().min(1),
       propagation: z.string().min(1),
@@ -71,12 +73,12 @@ export const contractSchema = z
         .array(z.string().regex(/^https?:\/\/[^/\s]+$/, { error: 'origine http(s)://hôte:port sans chemin attendue' }))
         .optional()
         .describe('Autres origines de l\'application (API, service) qui reçoivent traceparent, en plus de baseUrl'),
-    }),
+    }).optional().describe("Traces de l'application ; facultatif pour un site externe seulement"),
     coverage: z.strictObject({
       server: z.strictObject({ adapter: z.string().min(1), address: z.string().regex(/^[^\s:]+:\d+$/, { error: 'hôte:port attendu' }) }).optional(),
       browser: z.strictObject({ adapter: z.string().min(1) }).optional(),
     }),
-    sources: z.array(source).min(1),
+    sources: z.array(source).describe('Dossiers de sources ; vide pour un site externe seulement'),
     browser: z
       .strictObject({
         initScripts: z
@@ -102,7 +104,7 @@ export function isExternalTarget(c: Pick<ContractSettings, 'start'>): boolean {
 
 /** Nom de service OTLP d'un projet : `traces.serviceName`, sinon `start.env.OTEL_SERVICE_NAME`, sinon `name`. */
 export function otelServiceName(c: Pick<ContractSettings, 'name' | 'traces' | 'start'>): string {
-  return c.traces.serviceName || c.start?.env.OTEL_SERVICE_NAME || c.name;
+  return c.traces?.serviceName || c.start?.env.OTEL_SERVICE_NAME || c.name;
 }
 
 /** Noms que le banc fournit aux gabarits ${NOM} de start.env. */
@@ -180,6 +182,20 @@ export function contractPorts(c: ContractSettings, file: string): { uses: PortUs
   return { uses, faults };
 }
 
+/** Un site externe n'a ni processus, ni base, ni comptes, ni sources ; tout autre projet a des sources et des traces. */
+function siteContractFaults(c: ContractSettings): { key: string; message: string }[] {
+  if (!c.site) {
+    return [
+      ...(c.sources.length ? [] : [{ key: 'sources', message: 'au moins une source attendue' }]),
+      ...(c.traces ? [] : [{ key: 'traces', message: 'clé attendue' }]),
+    ];
+  }
+  const without = [
+    ['start', c.start], ['database', c.database], ['accounts', c.accounts], ['secrets', c.secrets], ['coverage.server', c.coverage.server], ['coverage.browser', c.coverage.browser], ['sources', c.sources.length ? c.sources : undefined],
+  ] as const;
+  return [...without.filter(([, value]) => value !== undefined).map(([key]) => ({ key, message: 'sans objet pour un site externe (clé site)' })), ...siteFaults(c.site)];
+}
+
 export type ContractCheck = {
   /** Contrat lu, quand son schéma passe. */
   contract: ContractSettings | null;
@@ -206,6 +222,7 @@ export function checkContract(dir: string, shown = path.basename(dir)): Contract
     if (!stat) faults.push({ file, key, message: `${kind === 'dir' ? 'dossier' : 'fichier'} absent : ${rel}` });
     else if (kind === 'dir' ? !stat.isDirectory() : !stat.isFile()) faults.push({ file, key, message: `${kind === 'dir' ? 'dossier' : 'fichier'} attendu : ${rel}` });
   };
+  faults.push(...siteContractFaults(c).map((fault) => ({ file, ...fault })));
   if (c.start) named('start.cwd', c.start.cwd, 'dir');
   c.sources.forEach((s, i) => named(`sources[${i}].dir`, s.dir, 'dir'));
   named('rules', c.rules, 'file');

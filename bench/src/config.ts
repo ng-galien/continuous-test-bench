@@ -14,7 +14,9 @@ import {
 } from './settings/bench-config.ts';
 import { checkContract } from './settings/contract.ts';
 import { invariantsSchema, rulesSchema } from './settings/rules.ts';
+import type { SiteSettings } from './settings/site.ts';
 import { zodFaults } from './settings/versions.ts';
+import { vitalsScript } from './site/vitals.ts';
 
 /** Dossier du paquet du banc (le checkout, ou le paquet installé). */
 export const packageDir = findPackageDir(path.dirname(fileURLToPath(import.meta.url)));
@@ -98,7 +100,9 @@ export type ContractFile = {
   start?: { cwd: string; command: string[]; env: Record<string, string>; state?: 'process' };
   /** Base de l'application dans la grappe du banc ; aucune sans elle. */
   database?: string;
-  traces: { protocol: string; propagation: string; serviceName?: string; origins?: string[] };
+  /** Site public externe, observé en lecture seule. */
+  site?: SiteSettings;
+  traces?: { protocol: string; propagation: string; serviceName?: string; origins?: string[] };
   coverage: { server?: { adapter: string; address: string }; browser?: { adapter: string } };
   sources: SourceDir[];
   /** Scripts installés dans chaque page avant les siens ; chemins relatifs au dossier du projet, gardés tels quels. */
@@ -125,7 +129,7 @@ export type Tolerance = { ratio: number; absolute: number };
 
 export type Rules = {
   version: number;
-  volatile: { name: string; description?: string; pattern: string; measures: string[] }[];
+  volatile: { name: string; description?: string; pattern: string; measures: string[]; whole?: boolean }[];
   budgets: { requests: Tolerance; latencyMs: Tolerance; pageHeight: Tolerance };
 };
 
@@ -278,8 +282,9 @@ export const initScriptPaths = (contract: Pick<Contract, 'name' | 'browser'>): s
   (contract.browser?.initScripts ?? []).map((rel) => `${contract.name}/${path.posix.normalize(rel)}`);
 
 /** Textes des scripts initiaux du navigateur, lus à chaque ouverture de contexte. */
-export function initScriptsOf(contract: Pick<Contract, 'dir' | 'browser'>): string[] {
-  return (contract.browser?.initScripts ?? []).map((rel) => fs.readFileSync(path.join(contract.dir, rel), 'utf8'));
+export function initScriptsOf(contract: Pick<Contract, 'dir' | 'browser' | 'site'>): string[] {
+  const declared = (contract.browser?.initScripts ?? []).map((rel) => fs.readFileSync(path.join(contract.dir, rel), 'utf8'));
+  return contract.site ? [vitalsScript, ...declared] : declared;
 }
 
 export function loadDisplay(contract: Contract): DisplayConfig | null {

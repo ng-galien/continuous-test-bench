@@ -65,7 +65,93 @@
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9-]*$"
     },
+    "site": {
+      "type": "object",
+      "properties": {
+        "sitemap": {
+          "description": "Plan du site ; sinon celui que nomme robots.txt, sinon /sitemap.xml",
+          "type": "string",
+          "pattern": "^\\/\\S*$"
+        },
+        "pages": {
+          "description": "Pages à contrôler en plus de celles du plan du site : adresses à paramètres, pages qu'il ne liste pas",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^\\/\\S*$"
+          }
+        },
+        "maxPages": {
+          "description": "Pages contrôlées au plus ; 50 par défaut",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "pageDelayMs": {
+          "description": "Écart minimal entre deux pages demandées au site ; 2000 ms par défaut",
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 60000
+        },
+        "allowWrites": {
+          "description": "Seules requêtes d’écriture admises vers le site ; toute autre est refusée avant de partir",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "enum": [
+                  "POST",
+                  "PUT",
+                  "PATCH",
+                  "DELETE"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^\\/\\S*$"
+              }
+            },
+            "required": [
+              "method",
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "controls": {
+          "description": "Familles de commandes comptées pour une seule dans la couverture fonctionnelle : les cartes d’une liste, par leur nom accessible",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "role": {
+                "type": "string",
+                "minLength": 1
+              },
+              "pattern": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "name",
+              "pattern"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false,
+      "description": "Site public externe : lecture seule, une page à la fois, robots.txt respecté"
+    },
     "traces": {
+      "description": "Traces de l'application ; facultatif pour un site externe seulement",
       "type": "object",
       "properties": {
         "protocol": {
@@ -133,7 +219,6 @@
       "additionalProperties": false
     },
     "sources": {
-      "minItems": 1,
       "type": "array",
       "items": {
         "type": "object",
@@ -173,7 +258,8 @@
           "side"
         ],
         "additionalProperties": false
-      }
+      },
+      "description": "Dossiers de sources ; vide pour un site externe seulement"
     },
     "browser": {
       "type": "object",
@@ -224,7 +310,6 @@
     "name",
     "baseUrl",
     "health",
-    "traces",
     "coverage",
     "sources",
     "rules",

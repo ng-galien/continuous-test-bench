@@ -66,12 +66,12 @@ test('AC-01.1 : contrat externe sans start validé et chargé avec traces.servic
   assert.deepEqual(checked.faults, []);
   assert.ok(checked.contract);
   assert.equal(checked.contract.start, undefined);
-  assert.equal(checked.contract.traces.serviceName, 'svc-ext');
+  assert.equal(checked.contract.traces?.serviceName, 'svc-ext');
   assert.equal(isExternalTarget(checked.contract), true);
 
   const loaded = loadProject(dir);
   assert.equal(loaded.start, undefined);
-  assert.equal(loaded.traces.serviceName, 'svc-ext');
+  assert.equal(loaded.traces?.serviceName, 'svc-ext');
 });
 
 test('AC-01.2 : un contrat avec start conserve sa validation stricte', () => {

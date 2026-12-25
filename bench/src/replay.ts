@@ -22,8 +22,9 @@ import { event, publishState, publishStateThrottled, setPhase } from './state.ts
 import { session } from './sessions.ts';
 import { placeOf } from './live.ts';
 import { accountSession, accountVariables, splitCouple, type AccountSession } from './accounts.ts';
+import { notePresence, presenceDue } from './site/presence.ts';
 import { hex } from './step-trace.ts';
-import { concurrencyOf, locksOf, parallel, placeText, type Place } from './concurrency.ts';
+import { concurrencyOf, locksOf, parallel, placeIn, placeText, type Place } from './concurrency.ts';
 import * as states from './states.ts';
 import { replaceSelection } from './selection-capture.ts';
 import { recordDeclaredSources } from './declared-sources.ts';
@@ -227,7 +228,7 @@ export async function replay(b: Project, journeyName: string, trigger: 'change' 
   options = { ...options, shouldAbort: () => b.stopping ?? asked?.() ?? null };
   const row = await journeyByName(b.pool, journeyName, b.id);
   // Les rejeux d'un même compte ne se chevauchent pas, d'où qu'ils viennent (boucle de changement, ligne de commande, API).
-  const want: Place = { ...(row ? concurrencyOf(row as { exclusive?: boolean; state_group?: string | null }) : parallel), account: splitCouple(journeyName).account };
+  const want: Place = placeIn(b.contract, { ...(row ? concurrencyOf(row as { exclusive?: boolean; state_group?: string | null }) : parallel), account: splitCouple(journeyName).account });
   const locks = locksOf(b);
   if (locks.blocked(want)) await event(b, 'replay-waiting', { journey: journeyName, actor: options.by, detail: { concurrency: placeText(want), ...locks.state } }).catch(() => {});
   const release = await locks.take(want, `rejeu de ${journeyName}`);
@@ -790,18 +791,20 @@ export function appDownError(b: Pick<Project, 'app' | 'contract'>, when: string)
 export const brokenWaitMs = () => Number(process.env.CTB_BROKEN_WAIT_MS) || 60000;
 
 export async function monitorApp(b: Project): Promise<void> {
+  if (b.contract.site && !presenceDue(b.name)) return;
   let reachable = false;
   let broken: string | undefined;
   try {
     const res = await fetch(b.contract.baseUrl + b.contract.health, {
-      headers: { traceparent: `00-${hex(16)}-${hex(8)}-00` },
-      signal: AbortSignal.timeout(1500),
+      headers: b.contract.site ? {} : { traceparent: `00-${hex(16)}-${hex(8)}-00` },
+      signal: AbortSignal.timeout(b.contract.site ? 10_000 : 1500),
     });
     reachable = res.ok;
     if (!res.ok) broken = brokenCause(res.status, await res.text().catch(() => ''), b.contract.dir, b.name);
   } catch {
     reachable = false;
   }
+  if (b.contract.site) notePresence(b.name, reachable);
   if (!reachable) b.lastDownAt = Date.now();
   if (broken) {
     b.lastBrokenAt = Date.now();
@@ -887,6 +890,10 @@ export async function waitReachable(b: Project, ms: number): Promise<boolean> {
 }
 
 export async function healthy(b: Project): Promise<boolean> {
+  if (b.contract.site) {
+    await monitorApp(b);
+    return b.app.reachable;
+  }
   try {
     const res = await fetch(b.contract.baseUrl + b.contract.health, { signal: AbortSignal.timeout(1000) });
     return res.ok;

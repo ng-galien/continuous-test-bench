@@ -107,6 +107,44 @@ Pour une exécution locale déterministe sans dépendance réseau externe, les s
 sont bouchonnés par l'application ou un serveur local dédié ; la base de l'application n'est jamais réinitialisée entre
 deux parcours.
 
+### Site public externe
+
+La clé `site` fait du projet un site public observé par son adresse : ni commande, ni base, ni comptes, ni sources
+(`"sources": []`, `"coverage": {}`), `traces` facultatif. Sa couverture est fonctionnelle, décrite dans
+[les rapports](rapports.md#site-public-externe).
+
+```
+ctb project init <dossier> --url https://site.example/accueil.htm
+ctb project add <dossier>
+```
+
+| Clé de `site` | Effet |
+|---|---|
+| `sitemap` | plan du site ; sinon celui que nomme `robots.txt`, sinon `/sitemap.xml` |
+| `pages` | pages à contrôler en plus du plan, adresses à paramètres comprises |
+| `maxPages` | pages contrôlées au plus ; 50 par défaut |
+| `pageDelayMs` | écart minimal entre deux pages demandées au site ; 2000 par défaut, 1000 au moins |
+| `allowWrites` | seules écritures admises, `{ "method": "POST", "path": "/…" }` ; vide par défaut |
+| `controls` | familles de commandes comptées pour une seule : `{ "name", "role"?, "pattern" }` sur le nom accessible |
+
+Ce que le banc garantit dans la page, avant qu'une requête parte vers l'origine du site :
+
+- toute méthode autre que `GET`, `HEAD` et `OPTIONS` est refusée hors de `allowWrites`, de même qu'un envoi de formulaire ;
+- une page que `robots.txt` ferme à tous n'est pas demandée ; un `robots.txt` illisible ferme tout ;
+- un seul parcours ou une seule session à la fois, une seule page : une fenêtre ouverte par la page est refermée ;
+- le navigateur garde son identité de Chromium et ses requêtes ne portent aucun en-tête du banc.
+
+Un refus est écrit dans les avertissements du pas. La santé du site (`health`, `/robots.txt` par défaut) est lue toutes les
+dix minutes, chaque minute tant qu'il ne répond pas ; `ctb status` et `ctb doctor` disent s'il est joignable, et un site
+injoignable n'empêche pas le banc de démarrer. La garde couvre l'origine de `baseUrl`, pas les autres hôtes que la page appelle.
+
+### Contenu vivant
+
+Une règle de `bench/rules.json` avec `"whole": true` dit vivante la ligne entière (`aria`, `text`), le message (`console`)
+ou la requête (`network`) où son motif se trouve : navires d'une carte, tuiles, flux. Ce contenu n'est ni comparé, ni
+attendu avant la mesure, ni compté par les invariants ; dans l'arbre, ses descendants non plus. Chaque comparaison nomme la règle et ce
+qu'elle a écarté, et un pas dont des requêtes vivantes échouent en porte le nombre en avertissement.
+
 ## Affichage (`bench/display.json`)
 
 Le fichier désigné par `display` définit les largeurs vérifiées, les seuils `@media` (`thresholds`), le seuil tactile
@@ -226,11 +264,12 @@ Vérifie les projets donnés et une déclaration de produit, banc arrêté ou en
 1 sur faute ; `--json` rend le même verdict en JSON.
 
 ```
-ctb project init <dossier> [--name <nom>] [--port <port>]
+ctb project init <dossier> [--name <nom>] [--port <port> | --url <adresse>]
 ```
 
 Écrit `bench/contract.json`, `bench/rules.json` et `bench/invariants.json` conformes, avec `$schema` ; un fichier déjà
-présent est gardé. Le nom vient du dossier, le port par défaut est 4460.
+présent est gardé. Le nom vient du dossier, le port par défaut est 4460. Avec `--url`, écrit ceux d'un site public externe et
+son `bench/display.json`.
 
 Les deux commandes se lancent aussi directement : `node bench/bin/config-check.ts`, `node bench/bin/project-init.ts`.
 

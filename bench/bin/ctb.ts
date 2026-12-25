@@ -34,7 +34,8 @@ import { splitCouple } from '../src/accounts.ts';
 import { resolveJourneyName, type JourneyDefinition } from '../src/common.ts';
 import { runByAccount } from '../src/selection.ts';
 import { accountLine } from '../src/account-view.ts';
-import { doctor } from '../src/doctor.ts';
+import { doctor, type Check } from '../src/doctor.ts';
+import { lastPresence, notePresence, presenceDue } from '../src/site/presence.ts';
 import { probeBench } from '../src/health.ts';
 import { describeConfig, flatConfig, isLoopback, urlHost } from '../src/settings/bench-config.ts';
 import { portCollisions } from '../src/settings/ports.ts';
@@ -267,6 +268,10 @@ export async function startApp(contract: Contract, deps: StartAppDeps = {}) {
   const wait = deps.waitFor ?? waitFor;
   // Une application gérée se construit au démarrage (paquet du navigateur, inspecteur attendu) : même attente qu'après un changement.
   const timeoutMs = deps.startTimeoutMs ?? (contract.start ? Math.max(limits.startTimeoutMs, restartWaitMs()) : limits.startTimeoutMs);
+  if (contract.site) {
+    if (!(await appAnswers(contract))) console.error(`${contract.name} (site externe) ne répond pas sur ${contract.baseUrl + contract.health}`);
+    return;
+  }
   if (!contract.start) {
     if (!(await wait(contract.baseUrl + contract.health, undefined, timeoutMs))) {
       throw new Error(`${contract.name} (cible externe) ne répond pas sur ${contract.baseUrl + contract.health}`);
@@ -374,12 +379,13 @@ export function appCutLines(runs: { id: number; journey: string; project: string
 
 /** Formate la ligne d'état d'un projet pour `ctb status` et indique s'il est en défaut. */
 export function projectStatus(
-  contract: Pick<Contract, 'name' | 'baseUrl' | 'health' | 'start'>,
+  contract: Pick<Contract, 'name' | 'baseUrl' | 'health' | 'start' | 'site'>,
   appUp: boolean,
   appResponds: boolean,
 ): { line: string; unhealthy: boolean } {
   if (!contract.start) {
-    const state = appResponds ? 'externe, en marche' : `externe, injoignable (${contract.health})`;
+    const kind = contract.site ? 'site externe' : 'externe';
+    const state = appResponds ? `${kind}, en marche` : `${kind}, injoignable (${contract.health})`;
     return { line: `${contract.name.padEnd(12)} ${state}, ${contract.baseUrl}`, unhealthy: !appResponds };
   }
   const state = !appUp ? 'arrêté' : appResponds ? 'en marche' : `processus présent, ${contract.health} ne répond pas`;
@@ -528,7 +534,7 @@ async function project() {
     }
     return;
   }
-  throw new UsageError('Usage : ctb project add <dossier> | ctb project remove <nom> | ctb project init <dossier> [--name <nom>] [--port <port>]');
+  throw new UsageError('Usage : ctb project add <dossier> | ctb project remove <nom> | ctb project init <dossier> [--name <nom>] [--port <port> | --url <adresse>]');
 }
 
 /** Sessions d'enregistrement actives (action depuis moins de sessionIdleMs, ou ouvertes depuis moins longtemps). */
@@ -682,12 +688,23 @@ export function measuredFromStart(contract: Pick<Contract, 'start' | 'coverage'>
 
 async function responds(url: string, init?: RequestInit): Promise<boolean> {
   try {
-    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(1500) });
+    const res = await fetch(url, { signal: AbortSignal.timeout(1500), ...init });
     return res.status < 500;
   } catch {
     return false;
   }
 }
+
+/** Réponse d'une application ; un site externe n'est relu qu'à la cadence de sa présence. */
+async function appAnswers(contract: Contract): Promise<boolean> {
+  const url = contract.baseUrl + contract.health;
+  if (!contract.site) return responds(url);
+  if (presenceDue(contract.name)) notePresence(contract.name, await responds(url, { signal: AbortSignal.timeout(siteAnswerMs) }));
+  return lastPresence(contract.name);
+}
+
+/** Attente de la réponse d'un site externe, en ms. */
+const siteAnswerMs = 10_000;
 
 /** Ce qui manque pour que le banc et les applications soient prêts ; vide quand tout répond. */
 async function notReady(): Promise<string[]> {
@@ -697,7 +714,7 @@ async function notReady(): Promise<string[]> {
   if (probe.state === 'down') out.push('banc sans réponse');
   else if (probe.state === 'up' && !probe.readiness.ready) out.push(`banc pas prêt : ${probe.readiness.reason}`);
   for (const p of await registered()) {
-    if (p.contract && !(await responds(p.contract.baseUrl + p.contract.health))) out.push(`${p.name} ne répond pas sur ${p.contract.health}`);
+    if (p.contract && !(await appAnswers(p.contract))) out.push(`${p.name} ne répond pas sur ${p.contract.health}`);
   }
   // Une application qui répond encore peut être en plein redémarrage côté banc : l'état publié par le banc le dit.
   if (probe.state === 'up') out.push(...appsNotReady(await publishedProjects()).filter((line) => !out.some((o) => o.startsWith(line.split(' : ')[0] + ' '))));
@@ -859,9 +876,15 @@ async function configCommand() {
   if (apiOffMachine()) console.log(apiOffMachineNote);
 }
 
+/** Sites externes inscrits, joignables ou non. */
+async function siteChecks(): Promise<Check[]> {
+  const sites = (await registered()).flatMap((p) => (p.contract?.site ? [p.contract] : []));
+  return Promise.all(sites.map(async (site) => ({ name: `site externe ${site.name}`, ok: await appAnswers(site), required: false, detail: site.baseUrl + site.health })));
+}
+
 /** ctb doctor : prérequis présents et absents. */
 async function doctorCommand() {
-  const checks = await doctor();
+  const checks = [...(await doctor()), ...(await siteChecks())];
   for (const c of checks) console.log(`${c.ok ? 'présent' : c.required ? 'ABSENT ' : 'absent '}  ${c.name.padEnd(42)} ${c.detail}${!c.ok && !c.required ? ' (facultatif)' : ''}`);
   if (checks.some((c) => c.required && !c.ok)) process.exitCode = 1;
 }
@@ -2147,7 +2170,7 @@ ctb --version | config | doctor   version du banc et du schéma ; configuration 
 ctb config check <dossier de projet>… [--product <fichier>] [--json]   vérifie les fichiers de projets et d'un produit
 ctb project add <dossier>   inscrit le projet du dossier (bench/contract.json) et lance son application
 ctb project remove <nom>    retire le projet ; son historique reste en base
-ctb project init <dossier> [--name <nom>] [--port <port>]   écrit un contrat, des règles et des invariants conformes
+ctb project init <dossier> [--name <nom>] [--port <port> | --url <adresse>]   écrit un contrat, des règles et des invariants conformes ; --url : site public externe
 ctb mission create | list | show | stop | kit …   missions d'agents (ctb mission pour l'aide)
 ctb api create --label <nom> [--scopes …] | list | revoke <id>   jetons de l'API d'intégration
 ctb ws connect <ws://…|wss://…> [--token-env <VAR>] [--scopes …]   connecteur WebSocket JSON-RPC 2.0 sortant (uplink)

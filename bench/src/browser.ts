@@ -2,6 +2,7 @@ import type pg from 'pg';
 import type { Browser, BrowserContext, CDPSession, Frame, Locator, Page, Request, Response, WebSocketRoute } from 'playwright';
 import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserRenderingWaitMs, browserScreenWaitMs, headlessSessions, traceLateMs, loadDisplay, stepTimeoutMs, type Contract, type Rules } from './config.ts';
 import { mask, signature, type Measures, type NetworkEntry, type SettleTime, type Variables } from './compare.ts';
+import { livingRule, withoutLiving } from './living.ts';
 import type { V8Script } from './coverage.ts';
 import type { ScriptWithSource, ServerCoverage, TakenCoverage } from './inspector.ts';
 import type { Runner, StepOptions, StepResult } from './driver.ts';
@@ -28,12 +29,17 @@ import type { DisplayConfig } from './display/config.ts';
 import { correlate, rewrite, type IdPairs } from './ws-correlation.ts';
 import { hrNs } from './clock.ts';
 import { nearestTargets, nearestText, parseTargets, volatileName } from './targets.ts';
+import { isSite, policyOf, SiteGuard, type SiteContract } from './site/guard.ts';
+import { awaitVisit } from './site/pace.ts';
+import { readVitals } from './site/vitals.ts';
 import { describeUploads, readUploads, uploadDirOf, type UploadedFile } from './upload.ts';
 
 /** Playwright, chargé au premier lancement d'un navigateur : un module qui importe ce pilote se charge sans lui. */
 const chromiumOf = async () => (await import('playwright')).chromium;
 
 /** Pilote de navigateur : Chromium par Playwright, seul module du banc qui l'importe. */
+
+export type { CDPSession };
 
 export type BrowserAction =
   | { goto: string }
@@ -360,6 +366,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const quietMs = browserQuietMs();
 const minWaitMs = browserMinWaitMs();
 export const actionTimeoutDefaultMs = 5000;
+/** Geste sur un site externe : sa page vient d'internet. */
+const siteActionTimeoutMs = 12000;
 /** Durée sans changement d'écran qui clôt un pas enregistré. */
 const stableScreenMs = 400;
 export const actionTimeoutAfterCauseMs = actionTimeoutAfterCauseSetting();
@@ -621,6 +629,8 @@ class AppRequests {
   private current: Holder = { traceId: null, spanId: null, keep: false, scripts: [] };
   /** Spans des requêtes parties sous un traceparent, repris à l'écriture de la trace du pas. */
   readonly sent = new SentSpans();
+  /** Garde en lecture seule d'un site externe, à la place de la retenue d'une application observée. */
+  private guard: SiteGuard | null = null;
 
   constructor(cdp: CDPSession) {
     this.cdp = cdp;
@@ -633,6 +643,10 @@ class AppRequests {
     this.keepSource = (url) => Boolean(urlToSource(contract, url));
     if (this.started) return;
     this.started = true;
+    if (isSite(contract)) {
+      this.guard = await SiteGuard.on(this.cdp, await policyOf(contract));
+      return;
+    }
     const appOrigin = new URL(contract.baseUrl).origin;
     const origins = [appOrigin, ...(contract.traces?.origins ?? []).map((o) => new URL(o).origin).filter((o) => o !== appOrigin)];
     this.cdp.on('Fetch.requestPaused', (e: { requestId: string; networkId?: string; request: { url: string; method: string; headers: Record<string, string> } }) => {
@@ -659,6 +673,11 @@ class AppRequests {
     this.cdp.on('Network.loadingFailed', done(false));
     await this.cdp.send('Network.enable');
     await this.cdp.send('Fetch.enable', { patterns: origins.map((o) => ({ urlPattern: `${o}/*`, requestStage: 'Request' as const })) });
+  }
+
+  /** Requêtes du pas que la garde d'un site externe a refusées. */
+  refused(): string[] {
+    return this.guard?.take() ?? [];
   }
 
   private async admit(requestId: string, networkId: string, request: { url: string; method: string; headers: Record<string, string> }): Promise<void> {
@@ -1028,6 +1047,9 @@ export class Tab implements Runner {
   private wsSentAt = 0;
   private wsReceivedAt = 0;
   private consoleErrors: string[] = [];
+  /** Page unique d'un site externe : fenêtres ouvertes par la page, refermées. */
+  private alone = false;
+  private readonly closedWindows: string[] = [];
   private initScripts: string[] = [];
   private cookies: SessionCookie[] = [];
   /** Gestes joués sur la page du parcours depuis son ouverture ou son dernier rechargement par `restore`. */
@@ -1097,11 +1119,14 @@ export class Tab implements Runner {
       });
     });
     page.on('request', (request) => {
-      tab.inflight++;
-      tab.lastActivity = Date.now();
+      const living = tab.isLiving(request);
+      if (!living) {
+        tab.inflight++;
+        tab.lastActivity = Date.now();
+      }
       const url = new URL(request.url());
       tab.tracked.push({
-        entry: { method: request.method(), origin: url.origin, path: url.pathname + url.search, status: 0, type: request.resourceType(), durationMs: 0 },
+        entry: { method: request.method(), origin: url.origin, path: url.pathname + url.search, status: 0, type: request.resourceType(), durationMs: 0, ...(living ? { living } : {}) },
         started: Date.now(),
         startedNs: hrNs(),
         request,
@@ -1114,6 +1139,7 @@ export class Tab implements Runner {
       t.settled = true;
       t.entry.durationMs = Date.now() - t.started;
       t.endedNs = hrNs();
+      if (t.entry.living) return;
       tab.inflight = Math.max(0, tab.inflight - 1);
       tab.lastActivity = Date.now();
     });
@@ -1138,6 +1164,7 @@ export class Tab implements Runner {
         else if (failure) t.entry.failure = failure;
         else t.entry.status = (await request.response().catch(() => null))?.status() ?? 0;
       }
+      if (t?.entry.living) return;
       tab.inflight = Math.max(0, tab.inflight - 1);
       tab.lastActivity = Date.now();
     };
@@ -1320,11 +1347,13 @@ export class Tab implements Runner {
         lastActivity: Date.now(),
         measured: false,
       };
-      page.on('request', () => {
+      page.on('request', (request) => {
+        if (this.isLiving(request)) return;
         mirror.inflight++;
         mirror.lastActivity = Date.now();
       });
-      const done = () => {
+      const done = (request: Request) => {
+        if (this.isLiving(request)) return;
         mirror.inflight = Math.max(0, mirror.inflight - 1);
         mirror.lastActivity = Date.now();
       };
@@ -1583,7 +1612,32 @@ export class Tab implements Runner {
   /** Attend, au plus `ms`, la réponse des requêtes du pas encore sans réponse. */
   private async finishRequests(ms: number): Promise<void> {
     const deadline = Date.now() + ms;
-    while (this.tracked.some((t) => !t.answered) && Date.now() < deadline) await sleep(10);
+    while (this.tracked.some((t) => !t.answered && !t.entry.living) && Date.now() < deadline) await sleep(10);
+  }
+
+  /** Pas sur un site externe : la page précédente est assez ancienne, et une fenêtre que la page ouvre est refermée. */
+  private async visitSite(contract: SiteContract): Promise<void> {
+    if (!this.alone) {
+      this.alone = true;
+      this.page.on('popup', (popup) => {
+        this.closedWindows.push(`fenêtre refermée, une page à la fois : ${popup.url()}`);
+        void popup.close().catch(() => undefined);
+      });
+    }
+    const { origin, pageDelayMs } = await policyOf(contract);
+    await awaitVisit(origin, pageDelayMs);
+  }
+
+  /** Ce qu'un pas sur un site externe a refusé, refermé, ou laissé hors de la comparaison en échec. */
+  private siteWarnings(entries: NetworkEntry[]): string[] {
+    const failed = entries.filter((e) => e.living && (e.failure || e.status >= 400)).length;
+    return [...this.requests.refused(), ...this.closedWindows.splice(0), ...(failed ? [`${failed} requête(s) vivante(s) en échec, hors de la comparaison et des invariants`] : [])];
+  }
+
+  /** Requête vivante du projet (flux, tuiles) : elle n'est pas attendue. */
+  private isLiving(request: Request): boolean {
+    const url = new URL(request.url());
+    return livingRule(url.pathname + url.search, 'network', this.nameRules) !== null;
   }
 
   private sources = new Map<string, string>();
@@ -1680,7 +1734,7 @@ export class Tab implements Runner {
    * l'état du parcours. Dans tous les cas l'arbre d'accessibilité de la page du parcours doit être celui d'avant la mesure.
    */
   async display(config: DisplayConfig, rules?: Rules): Promise<DisplayResult> {
-    this.sameAria = rules ? (lines) => lines.map((line) => mask(line, 'aria', rules, {}).masked) : (lines) => lines;
+    this.sameAria = rules ? (lines) => withoutLiving(lines, 'aria', rules).kept.map((line) => mask(line, 'aria', rules, {}).masked) : (lines) => lines;
     const zones = config.transientSelectors ?? [];
     if (zones.length) {
       this.transient.selectors = zones;
@@ -1697,7 +1751,7 @@ export class Tab implements Runner {
       return result;
     };
     let result: DisplayResult;
-    if ((this.apart || config.measure === 'apart') && this.journey.length) {
+    if ((this.apart || config.measure === 'apart') && !this.alone && this.journey.length) {
       const t0 = performance.now();
       const stats: { replayed: number; opened: number; rebuiltFor?: string } = { replayed: 0, opened: 0 };
       const difference = await this.follow(before, stats).catch((e) => `page de mesure : ${String((e as Error).message || e).split('\n')[0]}`);
@@ -1862,7 +1916,8 @@ export class Tab implements Runner {
    */
   private async awaitStableScreen(waitMs: number): Promise<Omit<Measures, 'network' | 'console' | 'durationMs'>> {
     const deadline = Date.now() + waitMs;
-    const key = (m: { url: string; aria: string[]; text: string[] }) => JSON.stringify([m.url, m.aria, m.text]);
+    const still = (lines: string[], measure: string) => withoutLiving(lines, measure, this.nameRules).kept;
+    const key = (m: { url: string; aria: string[]; text: string[] }) => JSON.stringify([m.url, still(m.aria, 'aria'), still(m.text, 'text')]);
     let measured = await this.measure();
     let last = key(measured);
     let since = Date.now();
@@ -1914,9 +1969,10 @@ export class Tab implements Runner {
   }
 
   async step(options: StepOptions): Promise<StepResult> {
-    const { action: anyAction, contract, pool, server, actionTimeoutMs = actionTimeoutDefaultMs, visited = [], onTrace, expectScreen, screenWaitMs = browserScreenWaitMs() } = options;
+    const { action: anyAction, contract, pool, server, actionTimeoutMs = contract.site ? siteActionTimeoutMs : actionTimeoutDefaultMs, visited = [], onTrace, expectScreen, screenWaitMs = browserScreenWaitMs() } = options;
     const action = anyAction as BrowserAction;
     await this.requests.use(server, pool, contract);
+    if (isSite(contract)) await this.visitSite(contract);
     const traceId = trackTrace(hex(16));
     onTrace?.(traceId);
     const actionSpanId = hex(8);
@@ -1980,6 +2036,7 @@ export class Tab implements Runner {
     const staticOrInternal = /(?:^\/__ctb\/|^\/(?:favicon\.ico|icon\.svg|apple-touch-icon)|\.(?:css|m?js|map|png|jpe?g|webp|svg|woff2?|ttf|ico)(?:[?#]|$))/i;
     const expectedServer = fresh.filter(
       (t) =>
+        !contract.site &&
         t.request.url().startsWith(appOrigin) &&
         !t.entry.failure &&
         t.entry.method !== 'OPTIONS' &&
@@ -1994,6 +2051,8 @@ export class Tab implements Runner {
       await waitForRemoteCoverage(traceId).catch(() => 0);
     }
     const warnings = received < expectedServer ? [`traces serveur : ${received} reçue(s) sur ${expectedServer} requête(s) vers l'application après ${spanWaitMs} ms`] : [];
+    if (contract.site) warnings.push(...this.siteWarnings(fresh.map((t) => t.entry)));
+    const vitals = contract.site ? await this.page.evaluate(readVitals).catch(() => null) : null;
     const baseMeasure = lastMeasure && lastMeasure.url === this.page.url() ? lastMeasure : await this.measure();
     // Une notification encore affichée disparaîtrait pendant la mesure d'affichage ou entre deux pas : le pas attend qu'elle parte.
     const gone = await this.transientGone(this.page);
@@ -2008,6 +2067,7 @@ export class Tab implements Runner {
       durationMs,
       settle: { ...this.settleTime },
       ...(uploaded ? { uploaded } : {}),
+      ...(vitals ? { vitals } : {}),
       ...(gone ? { transient: [...this.transientSeen] } : {}),
     };
     const browserScripts = await this.takeBrowserCoverage(contract);
