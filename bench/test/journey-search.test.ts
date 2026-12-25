@@ -26,15 +26,15 @@ function reading() {
       return { rows: [http, browser] };
     },
   };
-  return { id: 12, pool, contract: { name: 'app', baseUrl: 'http://127.0.0.1:4466' } as any, queries };
+  return { id: 12, pool, contract: { name: 'app', baseUrl: 'http://127.0.0.1:4460' } as any, queries };
 }
 
 test('la recherche rend parcours, pas et ligne, dans les requêtes, corps, assertions et actions de navigateur', async () => {
   const b = reading();
   const path = await searchJourneys(b, '/API/apps');
   assert.deepEqual(path.found, [
-    { journey: 'api-catalogue', step: 1, line: 'GET http://127.0.0.1:4466/api/apps' },
-    { journey: 'api-catalogue', step: 2, line: 'POST http://127.0.0.1:4466/api/apps' },
+    { journey: 'api-catalogue', step: 1, line: 'GET http://127.0.0.1:4460/api/apps' },
+    { journey: 'api-catalogue', step: 2, line: 'POST http://127.0.0.1:4460/api/apps' },
   ]);
   assert.deepEqual([path.searched, path.journeys], [2, 1]);
   assert.deepEqual(b.queries[0], [12]);
@@ -47,6 +47,6 @@ test('la recherche rend parcours, pas et ligne, dans les requêtes, corps, asser
 test('le texte de tous les parcours actifs : Hurl pour HTTP, un pas décrit par ligne pour le navigateur', async () => {
   const { journeys } = await journeyTexts(reading());
   assert.deepEqual(journeys.map((j) => [j.journey, j.kind]), [['api-catalogue', 'http'], ['galerie@membre', 'browser']]);
-  assert.match(journeys[0].text, /^# Lister les applications\nGET http:\/\/127\.0\.0\.1:4466\/api\/apps\nHTTP 200\n\[Asserts\]\njsonpath "\$\.apps" isList\n\n# Créer\nPOST /);
+  assert.match(journeys[0].text, /^# Lister les applications\nGET http:\/\/127\.0\.0\.1:4460\/api\/apps\nHTTP 200\n\[Asserts\]\njsonpath "\$\.apps" isList\n\n# Créer\nPOST /);
   assert.equal(journeys[1].text, '1. aller à /galerie\n2. cliquer sur button « Enregistrer »\n');
 });

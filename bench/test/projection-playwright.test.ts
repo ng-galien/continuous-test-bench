@@ -104,10 +104,10 @@ function fakePage(snapshot: () => { url: string; aria: string; text: string }) {
 }
 
 test('le runtime projeté attend qu’un rendu client différé atteigne l’écran attendu', async () => {
-  let state = { url: 'http://127.0.0.1:4465/demo.html', aria: '- text: label / price-labels', text: 'label / price-labels' };
+  let state = { url: 'http://127.0.0.1:4460/demo.html', aria: '- text: label / price-labels', text: 'label / price-labels' };
   const { page, emit } = fakePage(() => state);
   const runner = await browserProjection(page, {} as never, { variables: {}, rules: [], screenWaitMs: 1500 });
-  const req = { url: () => 'http://127.0.0.1:4465/assets/font.woff2', method: () => 'GET' };
+  const req = { url: () => 'http://127.0.0.1:4460/assets/font.woff2', method: () => 'GET' };
 
   await runner.step(
     4,
@@ -117,23 +117,23 @@ test('le runtime projeté attend qu’un rendu client différé atteigne l’éc
         setTimeout(() => {
           emit('response', { request: () => req, status: () => 200 });
           emit('requestfinished', req);
-          state = { url: 'http://127.0.0.1:4465/demo.html', aria: '- text: price-labels', text: 'price-labels' };
+          state = { url: 'http://127.0.0.1:4460/demo.html', aria: '- text: price-labels', text: 'price-labels' };
         }, 40);
       }, 120);
     },
     {
-      url: 'http://127.0.0.1:4465/demo.html',
+      url: 'http://127.0.0.1:4460/demo.html',
       aria: ['- text: price-labels'],
       text: ['price-labels'],
       network: ['GET /assets/font.woff2 → 200'],
     },
   );
-  assert.equal(runner.visited(1), 'http://127.0.0.1:4465/demo.html');
+  assert.equal(runner.visited(1), 'http://127.0.0.1:4460/demo.html');
 });
 
 test('le runtime projeté échoue après le délai d’attente sans exposer le contenu de la page', async () => {
   const { page } = fakePage(() => ({
-    url: 'http://127.0.0.1:4465/demo.html',
+    url: 'http://127.0.0.1:4460/demo.html',
     aria: '- text: contenu-confidentiel-inattendu',
     text: 'contenu-confidentiel-inattendu',
   }));
@@ -144,7 +144,7 @@ test('le runtime projeté échoue après le délai d’attente sans exposer le c
       2,
       async () => {},
       {
-        url: 'http://127.0.0.1:4465/demo.html',
+        url: 'http://127.0.0.1:4460/demo.html',
         aria: ['- text: attendu'],
         text: ['attendu'],
         network: [],

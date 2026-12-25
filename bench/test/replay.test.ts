@@ -614,7 +614,7 @@ test('une relance annoncée entre le contrôle d entrée et l inscription du rej
 
 test('une connexion refusée vaut application injoignable', async () => {
   const { connectionRefused } = await import('../src/replay.ts');
-  assert.equal(connectionRefused('Connexion compte carole : fournisseur injoignable (http://127.0.0.1:4466/__ctb/login) : ECONNREFUSED'), true);
+  assert.equal(connectionRefused('Connexion compte carole : fournisseur injoignable (http://127.0.0.1:4460/__ctb/login) : ECONNREFUSED'), true);
   assert.equal(connectionRefused('Connexion compte carole : mot de passe refusé (401)'), false);
   assert.equal(connectionRefused(null), false);
 });

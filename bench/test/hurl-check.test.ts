@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { hurlCheck, checkRefusal } from '../src/hurl-check.ts';
 import { aliasTooLong, entryTexts, hurlFaults, literalBraces } from '../src/hurl.ts';
 
-const base = 'http://127.0.0.1:4466';
+const base = 'http://127.0.0.1:4460';
 const long = 'Créer une étiquette pour la collection partagée';
 
 const text = [
