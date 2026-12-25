@@ -7,6 +7,7 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 ### Ajouté
 
 - Site public externe : clé `site` du contrat, `ctb project init --url` ; lecture seule, `robots.txt` et rythme tenus par une garde dans la page.
+- Site public externe : `ctb site audit` et `ctb site report`, relevé des pages (affichage, vitesse, accessibilité, liens, balises, sécurité passive), couverture fonctionnelle et rapport HTML autonome ; constats à la vue d'ensemble de l'écran.
 - Règles volatiles : `whole`, contenu vivant laissé hors de la comparaison.
 - Iframes : l'arbre d'accessibilité d'un pas, `session_observe`, l'attente d'écran et la projection Playwright imbriquent le contenu des iframes de la page (sandboxée d'origine opaque, autre origine ; 3 niveaux) ; `click`, `fill`, `select` et `press` cherchent leur cible dans la page et tous ses cadres, refusent une cible présente dans plusieurs cadres et acceptent `frame` (titre, nom ou rang) ; la couverture du navigateur compte aussi les iframes que Chromium exécute dans un autre processus.
 - Contrôle d'affichage : une mesure interrompue par une erreur devient le défaut `display-measure` du pas, jamais un contrôle propre ; le retour de l'émulation tactile à la souris n'échoue plus (« Touch points must be between 1 and 16 »).

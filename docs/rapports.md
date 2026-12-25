@@ -86,6 +86,33 @@ Chaque ligne significative d'un script entre dans une des trois classes suivante
 | Écart | adresse de son exécution suivie de `?ecart=<id>` |
 | Fichier | `<publicUrl>/#/<projet>/couverture/<chemin sans le projet>` |
 
+## Site public externe
+
+```
+ctb site audit <projet>     relève le site, puis écrit le rapport
+ctb site report <projet>    réécrit le rapport depuis le dernier relevé et les derniers rejeux, sans appeler le site
+```
+
+`ctb site audit` ouvre une à une les pages du plan du site, celles de `site.pages`, puis les liens internes qu'elles portent, au
+rythme de `site.pageDelayMs`, sans un geste ; il vérifie chaque lien une fois. Il attend la fin du parcours ou de la session
+en cours sur le site, et aucun autre ne part avant sa fin. Une page est prête quand son contenu ne change plus, jamais quand son réseau se tait.
+
+Le rapport est rangé dans l'état local du banc, `sites/<projet>/` : `rapport.html` (une page autonome, images comprises),
+`rapport.txt`, `resume.json` (lu par la vue d'ensemble de l'écran) et `releve.json`. Il porte des captures du site : il reste sur la machine et n'entre dans
+aucun dépôt.
+
+| Partie | Contenu |
+|---|---|
+| Constats | tous, `bloquant`, `majeur` puis `mineur`, avec leurs endroits et leurs détails |
+| Parcours | verdict, pas, écrans, écarts et défauts d'affichage de la dernière exécution |
+| Couverture fonctionnelle | pages visitées, commandes actionnées par page, liens vérifiés, états atteints (fenêtres, titres, onglets, commandes enfoncées) |
+| Affichage | défauts encadrés sur la capture de chaque largeur de `bench/display.json` |
+| Vitesse et poids | TTFB, FCP, LCP, CLS et poids par page, INP des gestes des parcours ; seuils « bon » des Web Vitals |
+| Accessibilité | toutes les règles d'axe-core, niveau WCAG de chacune, éléments en défaut |
+| Liens, Sécurité passive | liens morts ou à vérifier à la main ; en-têtes, contenu mixte, cookies, hôtes tiers, lus dans les réponses reçues |
+| Tolérances | chaque règle volatile ou exception, son motif, et les constats qu'elle couvre |
+| Non couvert | pages et commandes sans parcours, points non concluants, limites de la mesure |
+
 ## Lire un rapport
 
 Le même rapport se lit de trois façons, en lecture sur la base du banc :

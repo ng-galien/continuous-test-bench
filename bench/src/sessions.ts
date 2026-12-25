@@ -1,4 +1,4 @@
-import { draining, restartFile } from './drain.ts';
+import { appDrainFile, draining, restartFile } from './drain.ts';
 import crypto from 'node:crypto';
 import { filterTargets, parseTargets } from './targets.ts';
 import { checkInvariants, lineChanges, type Deviation, type Variables } from './compare.ts';
@@ -188,6 +188,7 @@ export async function openSession(b: Project, input: OpenSessionInput) {
   if (!input.agent?.trim()) throw new BenchError('Le nom de l\'agent est obligatoire.');
   if (draining(restartFile()) || draining())
     throw new BenchError("Relance du banc annoncée : aucune session ne s'ouvre avant elle, pour qu'aucun enregistrement ne soit coupé ; rejeux et lectures restent ouverts, ctb status dit quand le banc est revenu.");
+  if (b.contract.site && draining(appDrainFile(b.name))) throw new BenchError(`Relevé de ${b.name} en cours (ctb site audit) : une seule page à la fois sur un site externe ; la session s'ouvre après lui.`);
   const release = await checkSessionOpen(b.shared, input.agent, input.mission ?? null);
   try {
     return await openWithinCaps(b, input);

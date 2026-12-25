@@ -125,7 +125,7 @@ ctb project add <dossier>
 | `maxPages` | pages contrôlées au plus ; 50 par défaut |
 | `pageDelayMs` | écart minimal entre deux pages demandées au site ; 2000 par défaut, 1000 au moins |
 | `allowWrites` | seules écritures admises, `{ "method": "POST", "path": "/…" }` ; vide par défaut |
-| `controls` | familles de commandes comptées pour une seule : `{ "name", "role"?, "pattern" }` sur le nom accessible |
+| `controls` | familles de commandes comptées pour une seule : `{ "name", "role"?, "pattern", "leftOut"? }` sur le nom accessible ; `leftOut` : motif pour lequel aucun parcours ne les actionne, écrit dans le rapport |
 
 Ce que le banc garantit dans la page, avant qu'une requête parte vers l'origine du site :
 

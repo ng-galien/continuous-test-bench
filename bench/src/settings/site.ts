@@ -18,9 +18,9 @@ export const siteSchema = z
       .optional()
       .describe('Seules requêtes d’écriture admises vers le site ; toute autre est refusée avant de partir'),
     controls: z
-      .array(z.strictObject({ name: z.string().min(1), role: z.string().min(1).optional(), pattern: z.string().min(1) }))
+      .array(z.strictObject({ name: z.string().min(1), role: z.string().min(1).optional(), pattern: z.string().min(1), leftOut: z.string().min(10).optional() }))
       .optional()
-      .describe('Familles de commandes comptées pour une seule dans la couverture fonctionnelle : les cartes d’une liste, par leur nom accessible'),
+      .describe('Familles de commandes comptées pour une seule dans la couverture fonctionnelle : les cartes d’une liste, par leur nom accessible ; leftOut : motif pour lequel aucun parcours ne les actionne, écrit dans le rapport'),
   })
   .describe('Site public externe : lecture seule, une page à la fois, robots.txt respecté');
 

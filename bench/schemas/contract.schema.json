@@ -121,7 +121,7 @@
           }
         },
         "controls": {
-          "description": "Familles de commandes comptées pour une seule dans la couverture fonctionnelle : les cartes d’une liste, par leur nom accessible",
+          "description": "Familles de commandes comptées pour une seule dans la couverture fonctionnelle : les cartes d’une liste, par leur nom accessible ; leftOut : motif pour lequel aucun parcours ne les actionne, écrit dans le rapport",
           "type": "array",
           "items": {
             "type": "object",
@@ -137,6 +137,10 @@
               "pattern": {
                 "type": "string",
                 "minLength": 1
+              },
+              "leftOut": {
+                "type": "string",
+                "minLength": 10
               }
             },
             "required": [

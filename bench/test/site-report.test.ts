@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { loadRules, type Contract } from '../src/config.ts';
+import { auditSite } from '../src/site/audit.ts';
+import type { SiteAudit } from '../src/site/audit-model.ts';
+import { isSite } from '../src/site/guard.ts';
+import { failureVerdict, statusVerdict } from '../src/site/links.ts';
+import { siteHtml } from '../src/site/report-html.ts';
+import { siteReport, siteSummary, siteText } from '../src/site/report.ts';
+import type { SiteJourney, SiteStep } from '../src/site/runs.ts';
+
+/** Site d'essai : une page à défauts connus, une page juste, un lien mort et un flux qui ne se ferme jamais. */
+const faulty = `<!doctype html><html><head><title>Accueil</title><link rel="stylesheet" href="/absent.css"></head><body>
+<h1>Accueil</h1><img src="/point.png"><a href="/fiche">Fiche</a><a href="/perdue">Perdue</a><button>Ouvrir</button><button>Partager</button>
+<script>new EventSource('/flux'); console.error('panne d’essai');</script></body></html>`;
+const sound = '<!doctype html><html lang="fr"><head><title>Fiche</title><meta name="viewport" content="width=device-width"></head><body><main><h1>Fiche</h1><a href="/">Accueil</a></main></body></html>';
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-site-'));
+let server: http.Server;
+let origin = '';
+let audit: SiteAudit;
+const received: string[] = [];
+const none = { ratio: 0, absolute: 0 };
+
+before(async () => {
+  fs.mkdirSync(path.join(dir, 'bench'));
+  fs.writeFileSync(path.join(dir, 'bench/rules.json'), JSON.stringify({ version: 1, volatile: [], budgets: { requests: none, latencyMs: none, pageHeight: none } }));
+  server = http.createServer((req, res) => {
+    received.push(`${req.method} ${req.url}`);
+    if (req.url === '/robots.txt') return res.end('User-agent: *\nDisallow:\n');
+    if (req.url === '/sitemap.xml') return res.end(`<urlset><url><loc>${origin}/</loc></url></urlset>`);
+    if (req.url === '/flux') return void res.writeHead(200, { 'content-type': 'text/event-stream' }).write(': ouvert\n\n');
+    const body = req.url === '/' ? faulty : req.url === '/fiche' ? sound : null;
+    res.writeHead(body ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', ...(body ? { 'set-cookie': 'suivi=1' } : {}) });
+    res.end(body ?? 'absent');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  origin = `http://127.0.0.1:${address.port}`;
+  const contract = contractOf();
+  assert.ok(isSite(contract));
+  audit = await auditSite(contract, { userLinks: new Map(), progress: () => {} });
+});
+
+after(() => {
+  fs.rmSync(dir, { recursive: true });
+  server.closeAllConnections();
+  server.close();
+});
+
+const contractOf = (): Contract => ({ name: 'essai', dir, file: 'bench/contract.json', baseUrl: origin, health: '/robots.txt', coverage: {}, sources: [], site: { pageDelayMs: 1000, controls: [{ name: 'Partage', pattern: '^Partager$', leftOut: 'ouvre une application du visiteur' }] }, rules: path.join(dir, 'bench/rules.json'), invariants: '' });
+
+const stepOf = (ordinal: number, path: string, action: SiteStep['action'], aria: string[]): SiteStep => ({ ordinal, label: `pas ${ordinal}`, action, outcome: 'done', error: null, measures: { url: origin + path, aria, network: [], console: [] } as never, breaches: [], deviations: [], tolerated: [], warnings: [], defects: [], screen: null });
+const journey = (): SiteJourney => ({
+  name: 'ouvrir', title: 'Ouvrir la fiche', nature: 'nominal', intent: 'Pour lire, le visiteur ouvre la fiche', run: 1, outcome: 'clean', error: null, at: new Date(0).toISOString(), history: ['clean'],
+  steps: [stepOf(1, '/', { goto: '/' } as never, ['- button "Ouvrir"', '- button "Partager"']), stepOf(2, '/', { click: { role: 'button', name: 'Ouvrir' } } as never, ['- button "Ouvrir"', '- button "Partager"'])],
+});
+
+function built() {
+  const contract = contractOf();
+  assert.ok(isSite(contract));
+  return siteReport({ contract, rules: loadRules(contract), display: null }, audit, [journey()]);
+}
+
+test('le relevé suit le plan du site puis les liens internes, par lectures seules, malgré un flux ouvert', () => {
+  assert.deepEqual(audit.skipped, [{ path: '/perdue', reason: 'réponse 404 ; le lien qui y mène est dit mort' }]);
+  assert.deepEqual(audit.pages.map((page) => page.path), ['/', '/fiche']);
+  assert.ok(received.every((line) => /^(GET|HEAD) /.test(line)), received.join('\n'));
+  assert.equal(audit.links.find((link) => link.url === `${origin}/perdue`)?.verdict, 'dead');
+  assert.equal(audit.links.find((link) => link.url === `${origin}/fiche`)?.verdict, 'ok');
+});
+
+test('chaque famille de défauts du site d’essai est au rapport', () => {
+  const { findings } = built();
+  const has = (family: string, text: RegExp) => assert.ok(findings.some((finding) => finding.family === family && text.test(finding.title)), `${family} ${text} : ${findings.map((finding) => finding.title).join('\n')}`);
+  has('Ressources', /statut 404.*absent\.css/);
+  has('Console', /panne d’essai/);
+  has('Accessibilité', /image-alt/);
+  has('Liens', /Lien mort.*perdue/);
+  has('Référencement', /Langue de la page absente/);
+  has('Sécurité passive', /content-security-policy/);
+  has('Vie privée', /suivi/);
+  has('Couverture', /aucun parcours ne visite/);
+});
+
+test('la couverture nomme les pages manquantes et le motif des commandes laissées de côté', () => {
+  const { coverage } = built();
+  assert.deepEqual(coverage.pages.missing.map((page) => page.label), ['/fiche']);
+  assert.ok(coverage.controls.covered.some((control) => control.label.includes('Ouvrir')));
+  assert.match(coverage.controls.leftOut[0]?.detail ?? '', /application du visiteur/);
+});
+
+test('page HTML autonome et résumé en texte portent tous les constats', () => {
+  const report = built();
+  const html = siteHtml(report, new Map());
+  const text = siteText(report);
+  assert.doesNotMatch(html, /<script|<link|src="http/);
+  for (const finding of report.findings) assert.ok(text.includes(finding.title), finding.title);
+  assert.equal(html.match(/<article class="(bloquant|majeur|mineur)"/g)?.length, report.findings.length);
+  assert.deepEqual(siteSummary(report).journeys, { total: 1, clean: 1 });
+  assert.match(text, /Non couvert/);
+});
+
+test('verdict d’un lien : absent, refusé à la vérification, hôte inexistant, délai', () => {
+  assert.equal(statusVerdict(204).verdict, 'ok');
+  assert.equal(statusVerdict(410).verdict, 'dead');
+  assert.equal(statusVerdict(403).verdict, 'unsure');
+  assert.equal(failureVerdict(new Error('x', { cause: Object.assign(new Error(), { code: 'ENOTFOUND' }) })).verdict, 'dead');
+  assert.equal(failureVerdict(new DOMException('', 'TimeoutError')).verdict, 'unsure');
+});

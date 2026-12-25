@@ -2177,6 +2177,7 @@ ctb ws connect <ws://…|wss://…> [--token-env <VAR>] [--scopes …]   connect
 ctb ws attach <projet> --url <http://…> --token <jeton> --dir <dossier> [--state <S>] [--read-only] [--once]   dossier POSIX local synchronisé (ou :ro)
 ctb ws sh <projet> --url <http://…> --token <jeton> [--state <S>] -- <commande>   commande shell réelle à distance sur le pod CTB
 ctb report …                rapports d'exécution (ctb report pour l'aide)
+ctb site audit|report <projet>   site public externe : relevé des pages et des liens, puis rapport complet ; rapport seul, sans appeler le site
 ctb perf …                  performance de la base, purge de rétention, maintenance (ctb perf --help)
 ctb product add <fichier> | remove <nom>
 ctb journeys [--product <nom>] [--project <nom>] [--json]   parcours par unité : nominaux (action de l'utilisateur, pas lisibles), puis autres
@@ -2224,7 +2225,7 @@ Un parcours se nomme sans son @compte quand un seul parcours porte ce nom ; sino
 export const commandNames = [
   'accept', 'api', 'app', 'baseline', 'commit', 'concurrency', 'config', 'coverage', 'describe', 'display-check', 'display-rules', 'doctor', 'down', 'feedback-withdraw', 'feedbacks',
   'follow-up', 'hurl', 'journey', 'journeys', 'mcp', 'mission', 'perf', 'product', 'project', 'proposal', 'proposals', 'query', 'query-compare', 'reject', 'replay', 'report', 'restart-bench', 'restore', 'retire', 'run', 'screen',
-  'search', 'sql', 'state', 'status', 'texts', 'up', 'validate', 'version', 'watch', 'withdraw', 'ws',
+  'search', 'site', 'sql', 'state', 'status', 'texts', 'up', 'validate', 'version', 'watch', 'withdraw', 'ws',
 ] as const;
 
 /** Refus d'une commande inconnue : son nom et les commandes proches. */
@@ -2243,6 +2244,7 @@ if (import.meta.main) {
     else if (command === 'api') await delegate('api-token', rest);
     else if (command === 'ws') await delegate('ws', rest);
     else if (command === 'report') await delegate('report', rest);
+    else if (command === 'site') await delegate('site', rest);
     else if (command === 'perf') await delegate('perf', rest);
     else if (command === 'doctor') await doctorCommand();
     else if (command === 'up') await up();
