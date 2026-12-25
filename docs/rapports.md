@@ -90,6 +90,7 @@ Chaque ligne significative d'un script entre dans une des trois classes suivante
 
 ```
 ctb site audit <projet>     relève le site, puis écrit le rapport
+ctb site checks <projet>    joue les contrôles mesurés du projet, ou ceux de --only <id,id>, et réécrit le rapport
 ctb site report <projet>    réécrit le rapport depuis le dernier relevé et les derniers rejeux, sans appeler le site
 ```
 
@@ -112,6 +113,21 @@ aucun dépôt.
 | Liens, Sécurité passive | liens morts ou à vérifier à la main ; en-têtes, contenu mixte, cookies, hôtes tiers, lus dans les réponses reçues |
 | Tolérances | chaque règle volatile ou exception, son motif, et les constats qu'elle couvre |
 | Non couvert | pages et commandes sans parcours, points non concluants, limites de la mesure |
+
+### Contrôles mesurés
+
+`site.checks` nomme un fichier TypeScript du projet, `.mts`, qui exporte par défaut une `CheckSheet` (`bench/src/site/checks/model.ts`) :
+
+| Clé | Contenu |
+|---|---|
+| `checks` | un défaut guetté : priorité 1 à 3, écran, ce qu'on voit, pourquoi c'est un défaut, attendu, et un seuil `min` ou `max` |
+| `manual` | un défaut qu'aucune mesure ne juge, avec la raison |
+| `scenes` | une visite du site à un format d'écran, et les contrôles qu'elle mesure ou photographie |
+| `layers` | couches que le site superpose par construction : leur recouvrement mutuel est admis, celui de tout autre élément reste un défaut |
+
+Une scène passe par `Stage` : ouvrir, cliquer, doubler une réponse, ralentir ou couper le réseau, changer la date, mesurer
+(`contrast`, `inset`, `clipped`, `textSize`, `targetSide`, `whole`, `crossed`, `matches`). Un contrôle est « tenu », « en défaut » ou
+« non mesuré » ; une scène qui échoue laisse ses contrôles « non mesurés », avec la raison. La commande refuse un contrôle qu'aucune scène ne mesure.
 
 ## Lire un rapport
 

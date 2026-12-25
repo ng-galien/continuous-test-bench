@@ -45,7 +45,7 @@ before(async () => {
   origin = `http://127.0.0.1:${address.port}`;
   const contract = contractOf();
   assert.ok(isSite(contract));
-  audit = await auditSite(contract, { userLinks: new Map(), progress: () => {} });
+  audit = await auditSite(contract, { userLinks: new Map(), sheet: null, progress: () => {} });
 });
 
 after(() => {

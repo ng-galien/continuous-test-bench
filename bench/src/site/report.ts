@@ -4,11 +4,12 @@ import type { SiteAudit } from './audit-model.ts';
 import { functionalCoverage, share, type FunctionalCoverage } from './coverage.ts';
 import { severities, siteFindings, verdictText, type SiteFinding, type SiteSeverity } from './findings.ts';
 import type { SiteContract } from './guard.ts';
+import type { Layers } from './layers.ts';
 import type { SiteJourney } from './runs.ts';
 
 /** Rapport d'un site externe : le relevé, les parcours, ce qu'ils couvrent, tous les constats, les tolérances et ce qui n'est pas couvert. */
 
-export type Tolerance = { name: string; kind: 'règle volatile' | 'règle vivante' | 'exception d’affichage' | 'règle d’affichage inactive'; reason: string; used: number };
+export type Tolerance = { name: string; kind: 'règle volatile' | 'règle vivante' | 'couches superposées' | 'exception d’affichage' | 'règle d’affichage inactive'; reason: string; used: number };
 export type SiteReport = {
   site: { name: string; origin: string };
   audit: SiteAudit;
@@ -19,12 +20,13 @@ export type SiteReport = {
   uncovered: string[];
 };
 
-type Settings = { contract: SiteContract; rules: Rules; display: DisplayConfig | null };
+type Settings = { contract: SiteContract; rules: Rules; display: DisplayConfig | null; layers?: Layers | undefined };
 
-function tolerancesOf({ rules, display }: Settings, journeys: readonly SiteJourney[]): Tolerance[] {
+function tolerancesOf({ layers, rules, display }: Settings, journeys: readonly SiteJourney[]): Tolerance[] {
   const used = journeys.flatMap((journey) => journey.steps.flatMap((step) => step.tolerated.flatMap((entry) => entry.rules)));
   return [
     ...rules.volatile.map((rule): Tolerance => ({ name: rule.name, kind: rule.whole ? 'règle vivante' : 'règle volatile', reason: rule.description ?? 'sans motif écrit', used: used.filter((name) => name === rule.name).length })),
+    ...(layers ? [{ name: layers.name, kind: 'couches superposées' as const, reason: `${layers.reason} Couches : ${layers.elements.join(', ')}.`, used: 0 }] : []),
     ...(display?.exceptions ?? []).map((exception): Tolerance => ({ name: `${exception.rule} sur ${exception.selector}`, kind: 'exception d’affichage', reason: exception.reason, used: 0 })),
     ...Object.entries(display?.rules ?? {}).filter(([, rule]) => rule.enabled === false).map(([name]): Tolerance => ({ name, kind: 'règle d’affichage inactive', reason: 'désactivée dans bench/display.json', used: 0 })),
   ];
@@ -60,7 +62,7 @@ export function siteReport(settings: Settings, audit: SiteAudit, journeys: SiteJ
     audit,
     journeys,
     coverage,
-    findings: siteFindings(audit, journeys, coverage),
+    findings: siteFindings(audit, journeys, coverage, settings.layers),
     tolerances: tolerancesOf(settings, journeys),
     uncovered: uncoveredOf(audit, coverage),
   };

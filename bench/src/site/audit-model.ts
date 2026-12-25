@@ -1,3 +1,4 @@
+import type { ChecksReading } from './checks/model.ts';
 import type { ShownFinding } from './display-reading.ts';
 import type { Vitals } from './vitals.ts';
 
@@ -68,4 +69,5 @@ export type SiteAudit = {
   pages: PageAudit[];
   skipped: { path: string; reason: string; failed?: true }[];
   links: LinkAudit[];
+  checks?: ChecksReading;
 };

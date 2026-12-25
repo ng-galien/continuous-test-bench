@@ -2,6 +2,7 @@ import { share, type FunctionalCoverage } from './coverage.ts';
 import type { AccessibilityIssue, PageAudit, SiteAudit } from './audit-model.ts';
 import type { SiteJourney, StepDefect } from './runs.ts';
 import type { ShownFinding } from './display-reading.ts';
+import { layerRule, type Layers } from './layers.ts';
 
 /** Constats d'un site, tous, classés du plus grave au moins grave ; une tolérance reste un constat, avec la règle qui l'admet. */
 
@@ -31,7 +32,7 @@ function merged(findings: readonly SiteFinding[]): SiteFinding[] {
 }
 
 /** Rejeu conforme à sa référence, que seuls des défauts d'affichage tiennent en écart : chacun est un constat d'affichage. */
-const onlyDisplay = ({ outcome, error, steps }: SiteJourney): boolean => outcome === 'deviations' && !error && steps.some((step) => step.defects.length) && steps.every((step) => step.outcome === 'done' && !step.deviations.length);
+export const onlyDisplay = ({ outcome, error, steps }: SiteJourney): boolean => outcome === 'deviations' && !error && steps.some((step) => step.defects.length) && steps.every((step) => step.outcome === 'done' && !step.deviations.length);
 
 export const verdictText = (journey: SiteJourney): string => (onlyDisplay(journey) ? "conforme, avec défauts d'affichage" : outcomeText(journey.outcome));
 
@@ -96,7 +97,7 @@ function consoleFindings(audit: SiteAudit, journeys: readonly SiteJourney[]): Si
 
 const severeDisplay = new Set(['off-screen', 'horizontal-scroll', 'covered-target', 'overlap', 'clipped-content']);
 
-function displayFinding(defect: ShownFinding | StepDefect, at: string): SiteFinding {
+function displayFinding(defect: ShownFinding | StepDefect, at: string, tolerated?: string): SiteFinding {
   return {
     family: 'Affichage',
     severity: defect.severity !== 'indicator' && severeDisplay.has(defect.rule) ? 'majeur' : 'mineur',
@@ -104,16 +105,18 @@ function displayFinding(defect: ShownFinding | StepDefect, at: string): SiteFind
     expected: defect.expected,
     where: [at],
     details: [`${at}, ${defect.width} px, ${defect.element} : ${defect.value}${defect.detail ? ` (${defect.detail})` : ''}`],
+    ...(tolerated ? { tolerated } : {}),
   };
 }
 
-function displayFindings(audit: SiteAudit, journeys: readonly SiteJourney[]): SiteFinding[] {
+function displayFindings(audit: SiteAudit, journeys: readonly SiteJourney[], layers: Layers | undefined): SiteFinding[] {
+  const read = (defects: readonly (ShownFinding | StepDefect)[], at: string): SiteFinding[] => defects.map((defect) => displayFinding(defect, at, layerRule(defect, defects, layers)));
   return [
     ...audit.pages.flatMap((page) => [
-      ...page.display.findings.map((finding) => displayFinding(finding, page.path)),
+      ...read(page.display.findings, page.path),
       ...(page.display.error ? [{ family: 'Affichage' as const, severity: 'majeur' as const, title: `Contrôle d’affichage non abouti : ${page.display.error}`, expected: 'toutes les largeurs mesurées', where: [page.path], details: [] }] : []),
     ]),
-    ...journeys.flatMap((journey) => journey.steps.flatMap((step) => step.defects.map((defect) => displayFinding(defect, `parcours ${journey.name}, pas ${step.ordinal}`)))),
+    ...journeys.flatMap((journey) => journey.steps.flatMap((step) => read(step.defects, `parcours ${journey.name}, pas ${step.ordinal}`))),
   ];
 }
 
@@ -257,14 +260,14 @@ function coverageFindings(coverage: FunctionalCoverage): SiteFinding[] {
   });
 }
 
-export function siteFindings(audit: SiteAudit, journeys: readonly SiteJourney[], coverage: FunctionalCoverage): SiteFinding[] {
+export function siteFindings(audit: SiteAudit, journeys: readonly SiteJourney[], coverage: FunctionalCoverage, layers?: Layers): SiteFinding[] {
   const unread = audit.skipped.filter((page) => page.failed).map(({ path, reason }): SiteFinding => ({ family: 'Ressources', severity: 'bloquant', title: `Page impossible à relever : ${path}`, expected: 'une page chargée et mesurée', where: [path], details: [reason] }));
   const all = [
     ...unread,
     ...journeyFindings(journeys),
     ...resourceFindings(audit, journeys),
     ...consoleFindings(audit, journeys),
-    ...displayFindings(audit, journeys),
+    ...displayFindings(audit, journeys, layers),
     ...accessibilityFindings(audit),
     ...performanceFindings(audit, journeys),
     ...linkFindings(audit),

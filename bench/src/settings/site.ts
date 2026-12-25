@@ -20,7 +20,7 @@ export const siteSchema = z
       })
       .optional()
       .describe('Signal « scène prête », à la place du silence du réseau : un flux ouvert ne se tait jamais'),
-    checks: z.string().min(1).optional().describe('Contrôles mesurés du site, chacun avec son seuil, joués par ctb site audit'),
+    checks: z.string().min(1).optional().describe('Fichier TypeScript des contrôles mesurés du site, chacun avec son seuil, joués par ctb site audit et ctb site checks'),
     allowWrites: z
       .array(z.strictObject({ method: z.enum(['POST', 'PUT', 'PATCH', 'DELETE']), path: sitePath }))
       .optional()
