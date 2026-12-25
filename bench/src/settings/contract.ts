@@ -83,7 +83,9 @@ export const contractSchema = z
       .strictObject({
         initScripts: z
           .array(z.string().regex(/\.js$/, { error: 'fichier JavaScript .js attendu' }))
-          .describe('Scripts du projet installés dans chaque page avant ses propres scripts (addInitScript), chemins relatifs au dossier du projet'),
+          .describe('Scripts du projet installés dans chaque page avant ses propres scripts (addInitScript), chemins relatifs au dossier du projet')
+          .optional(),
+        doubles: relPath.optional().describe('Réponses doublées, que nomme un pas { "double": "<nom>" } pour la suite de son seul parcours'),
       })
       .optional(),
     rules: relPath,
@@ -229,7 +231,9 @@ export function checkContract(dir: string, shown = path.basename(dir)): Contract
   named('invariants', c.invariants, 'file');
   if (c.display) named('display', c.display, 'file');
   if (c.accounts) named('accounts', c.accounts, 'file');
-  c.browser?.initScripts.forEach((rel, i) => named(`browser.initScripts[${i}]`, rel, 'file'));
+  c.browser?.initScripts?.forEach((rel, i) => named(`browser.initScripts[${i}]`, rel, 'file'));
+  if (c.browser?.doubles) named('browser.doubles', c.browser.doubles, 'file');
+  if (c.site?.checks) named('site.checks', c.site.checks, 'file');
   if (c.secrets) named('secrets', c.secrets, 'any');
   if (c.start) {
     for (const [k, v] of Object.entries(c.start.env)) {

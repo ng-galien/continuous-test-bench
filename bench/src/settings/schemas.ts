@@ -7,6 +7,7 @@ import { displayRules } from '../display/rules.ts';
 import { productSpecSchema } from '../product-spec.ts';
 import { contractSchema } from './contract.ts';
 import { invariantsSchema, rulesSchema } from './rules.ts';
+import { doublesSchema } from './doubles.ts';
 import { schemaField, settingVersions } from './versions.ts';
 
 /**
@@ -180,6 +181,7 @@ export function publishedShapes(): Record<string, z.ZodType> {
     'contract.schema.json': contractSchema,
     'rules.schema.json': rulesSchema,
     'invariants.schema.json': invariantsSchema,
+    'doubles.schema.json': doublesSchema,
     'display.schema.json': displayShape,
     'accounts.schema.json': accountsShape,
     'product.schema.json': productSpecSchema,

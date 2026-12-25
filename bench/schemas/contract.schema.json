@@ -93,6 +93,36 @@
           "minimum": 1000,
           "maximum": 60000
         },
+        "ready": {
+          "description": "Signal « scène prête », à la place du silence du réseau : un flux ouvert ne se tait jamais",
+          "type": "object",
+          "properties": {
+            "gone": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "Témoins d'attente de la page, en sélecteurs CSS : la scène est prête quand aucun n'est visible"
+            },
+            "maxMs": {
+              "description": "Attente au plus, en ms ; 10000 par défaut",
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 45000
+            }
+          },
+          "required": [
+            "gone"
+          ],
+          "additionalProperties": false
+        },
+        "checks": {
+          "description": "Contrôles mesurés du site, chacun avec son seuil, joués par ctb site audit",
+          "type": "string",
+          "minLength": 1
+        },
         "allowWrites": {
           "description": "Seules requêtes d’écriture admises vers le site ; toute autre est refusée avant de partir",
           "type": "array",
@@ -275,11 +305,13 @@
             "pattern": "\\.js$"
           },
           "description": "Scripts du projet installés dans chaque page avant ses propres scripts (addInitScript), chemins relatifs au dossier du projet"
+        },
+        "doubles": {
+          "description": "Réponses doublées, que nomme un pas { \"double\": \"<nom>\" } pour la suite de son seul parcours",
+          "type": "string",
+          "minLength": 1
         }
       },
-      "required": [
-        "initScripts"
-      ],
       "additionalProperties": false
     },
     "rules": {

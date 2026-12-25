@@ -213,7 +213,9 @@ Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s
 - Une image composée dans la page (`blob:`) porte son origine dans son chemin (`https://site.example/<uuid>`) : le motif `network` la prévoit.
 - Écrivez la règle avant de rejouer. Après coup, `ctb site report <projet>` recompare les mesures gardées, sans appeler le site.
 - Un autre que le proposant valide la référence : `ctb proposal <id> --full`, puis `ctb validate <id> --by "<nom>" --reason "<raison>"`.
-- Le banc ne clique pas par coordonnées, ne rejoue pas de réponses enregistrées et ne fixe pas la date de la page ; `browser.clock: "stepped"` tient seulement le rythme du temps. Un script de `browser.initScripts` peut doubler `fetch`, `EventSource` ou `Date` dans la page, avec des données inventées, jamais copiées du site.
+- Une carte ou une scène se touche au point : `{"pointer": {"at": [0.5, 0.4]}}`, en parts de la plus grande surface dessinée ; `to` fait glisser, `count: 2` double-clique, `on: {role, name}` désigne une autre surface. Un point que recouvre une commande est refusé.
+- Un parcours joue une situation que le site ne montre pas sur demande : `{"double": "mer en panne"}` pose un jeu de `browser.doubles` pour la suite de ce seul parcours, `{"double": null}` rend les vraies réponses. Les données sont inventées, jamais copiées du site.
+- `{"date": "2026-07-14T10:00:00+02:00"}` place la page à cette date, d'où le temps avance ; le pas se met avant la première adresse.
 
 ## Rappel — Pas HTTP sous un autre compte dans un parcours de navigateur
 

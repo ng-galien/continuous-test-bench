@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "doubles.schema.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "doubles": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 80
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Situation jouée"
+          },
+          "responses": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Expression régulière cherchée dans l'adresse entière de la requête"
+                },
+                "method": {
+                  "description": "Méthode ; toutes par défaut",
+                  "type": "string",
+                  "pattern": "^[A-Z]+$"
+                },
+                "status": {
+                  "description": "Statut rendu ; 200 par défaut",
+                  "type": "integer",
+                  "minimum": 200,
+                  "maximum": 599
+                },
+                "json": {
+                  "description": "Corps rendu, en JSON",
+                  "$ref": "#/$defs/__schema0"
+                },
+                "text": {
+                  "description": "Corps rendu, en texte",
+                  "type": "string"
+                },
+                "contentType": {
+                  "description": "Type du corps ; application/json pour json, text/plain pour text",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "failure": {
+                  "description": "À la place d’une réponse : connexion refusée, réseau coupé, délai dépassé, ou réponse qui ne vient jamais",
+                  "type": "string",
+                  "enum": [
+                    "refused",
+                    "offline",
+                    "timeout",
+                    "pending"
+                  ]
+                }
+              },
+              "required": [
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            "description": "Réponses rendues à la place de celles du service ; la première qui convient est prise"
+          }
+        },
+        "required": [
+          "description",
+          "responses"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "version",
+    "doubles"
+  ],
+  "additionalProperties": false,
+  "title": "Réponses doublées d'un projet",
+  "description": "réponses inventées qu’un pas { \"double\": \"<nom>\" } pose pour la suite de son parcours",
+  "$defs": {
+    "__schema0": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema0"
+          }
+        }
+      ]
+    }
+  }
+}

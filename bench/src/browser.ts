@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import type { Browser, BrowserContext, CDPSession, Frame, Locator, Page, Request, Response, WebSocketRoute } from 'playwright';
-import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, browserMinWaitMs, browserQuietMs, browserRenderingWaitMs, browserScreenWaitMs, headlessSessions, traceLateMs, loadDisplay, stepTimeoutMs, type Contract, type Rules } from './config.ts';
+import { actionTimeoutAfterCauseMs as actionTimeoutAfterCauseSetting, doubledResponses, browserMinWaitMs, browserQuietMs, browserRenderingWaitMs, browserScreenWaitMs, headlessSessions, traceLateMs, loadDisplay, stepTimeoutMs, type Contract, type Rules } from './config.ts';
 import { mask, signature, type Measures, type NetworkEntry, type SettleTime, type Variables } from './compare.ts';
 import { livingRule, withoutLiving } from './living.ts';
 import type { V8Script } from './coverage.ts';
@@ -28,7 +28,10 @@ import { displayMeasureRule, measureDisplay, type DisplayResult, type DisplaySur
 import type { DisplayConfig } from './display/config.ts';
 import { correlate, rewrite, type IdPairs } from './ws-correlation.ts';
 import { hrNs } from './clock.ts';
+import { sceneReady, useDate, useDoubles } from './page-conditions.ts';
+import { describePointer, playPointer, pointerSchema, type PointerGesture } from './pointer.ts';
 import { nearestTargets, nearestText, parseTargets, volatileName } from './targets.ts';
+import type { SiteSettings } from './settings/site.ts';
 import { isSite, policyOf, SiteGuard, type SiteContract } from './site/guard.ts';
 import { awaitVisit } from './site/pace.ts';
 import { readVitals } from './site/vitals.ts';
@@ -39,7 +42,7 @@ const chromiumOf = async () => (await import('playwright')).chromium;
 
 /** Pilote de navigateur : Chromium par Playwright, seul module du banc qui l'importe. */
 
-export type { CDPSession };
+export type { CDPSession, Locator, Page };
 
 export type BrowserAction =
   | { goto: string }
@@ -53,6 +56,9 @@ export type BrowserAction =
   | { back: true }
   | { forward: true }
   | { revisit: number }
+  | { pointer: PointerGesture }
+  | { double: string | null }
+  | { date: string }
   | { wait: WaitFor };
 
 /** Élément attendu : par rôle et nom exact, ou par texte affiché (contenu, sans tenir compte de la casse) ; cadre facultatif. */
@@ -191,6 +197,9 @@ export const browserActionSchema = {
     { required: ['reload'], properties: { reload: { const: true } }, additionalProperties: false },
     { required: ['back'], properties: { back: { const: true } }, additionalProperties: false },
     { required: ['forward'], properties: { forward: { const: true } }, additionalProperties: false },
+    { required: ['pointer'], properties: { pointer: pointerSchema }, additionalProperties: false },
+    { required: ['double'], properties: { double: { oneOf: [{ type: 'string', minLength: 3, maxLength: 80 }, { type: 'null' }] } }, additionalProperties: false },
+    { required: ['date'], properties: { date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(Z|[+-]\\d{2}:\\d{2})$' } }, additionalProperties: false },
     { required: ['revisit'], properties: { revisit: { type: 'integer', minimum: 1 } }, additionalProperties: false },
     {
       required: ['wait'],
@@ -235,6 +244,9 @@ export function describeBrowserAction(action: BrowserAction): string {
   if ('back' in action) return 'revenir en arrière (navigateur)';
   if ('forward' in action) return 'avancer (navigateur)';
   if ('revisit' in action) return `revenir à l'adresse du pas ${action.revisit}`;
+  if ('pointer' in action) return describePointer(action.pointer);
+  if ('double' in action) return action.double === null ? 'rendre les vraies réponses' : `doubler les réponses : « ${action.double} »`;
+  if ('date' in action) return `placer la page au ${action.date}`;
   if ('wait' in action) return describeWait(action.wait);
   return `appuyer sur ${action.press.key}${action.press.label ? ` dans « ${action.press.label} »` : ''}${inFrame(action.press.frame)}`;
 }
@@ -786,9 +798,9 @@ async function chosen(locator: Locator, p: TargetPick): Promise<Locator> {
 }
 
 /** Action d'un pas ; une cible introuvable est dite avec les trois cibles de la page aux noms les plus proches. */
-async function perform(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir = '', rules?: Pick<Rules, 'volatile'>, answered?: (r: NonNullable<WaitFor['request']>) => boolean): Promise<void> {
+async function perform(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir = '', rules?: Pick<Rules, 'volatile'>, answered?: (r: NonNullable<WaitFor['request']>) => boolean, contract?: Contract): Promise<void> {
   try {
-    await performAction(page, action, baseUrl, timeout, visited, uploadDir, rules, answered);
+    await performAction(page, action, baseUrl, timeout, visited, uploadDir, rules, answered, contract);
   } catch (e) {
     const message = String((e as Error).message || e);
     const wanted = wantedOf(action);
@@ -812,8 +824,14 @@ function wantedOf(action: BrowserAction): { role?: string; name: string } | null
   return null;
 }
 
-async function performAction(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir: string, rules: Pick<Rules, 'volatile'> | undefined, answered?: (r: NonNullable<WaitFor['request']>) => boolean): Promise<void> {
+async function performAction(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir: string, rules: Pick<Rules, 'volatile'> | undefined, answered?: (r: NonNullable<WaitFor['request']>) => boolean, contract?: Contract): Promise<void> {
   if ('wait' in action) return waitState(page, action.wait, waitCapMs(action.wait), rules, answered);
+  if ('pointer' in action) return playPointer(page, action.pointer, ({ role, name }) => byRole(page.mainFrame(), role, name, rules), timeout);
+  if ('double' in action) {
+    if (!contract) throw new Error('réponses doublées : sans projet');
+    return useDoubles(page, action.double === null ? [] : doubledResponses(contract, action.double));
+  }
+  if ('date' in action) return useDate(page, action.date);
   if ('goto' in action) await page.goto(baseUrl + action.goto, { timeout });
   else if ('reload' in action) await page.reload({ timeout });
   else if ('back' in action) {
@@ -1572,11 +1590,24 @@ export class Tab implements Runner {
   /** Temps d'attente de stabilisation du pas en cours, sommé sur ses appels à settle(). */
   private settleTime: SettleTime = { networkMs: 0, renderingMs: 0, capped: false };
 
+  /** Signal « scène prête » du site, qui remplace le silence du réseau. */
+  private ready: SiteSettings['ready'];
+
+  /** Rien n'est plus attendu : la scène est prête quand le site dit à quoi cela se voit, sinon le réseau s'est tu. */
+  private async calm(actionEnd: number): Promise<boolean> {
+    if (this.requests.waiting || Date.now() - actionEnd < minWaitMs) return false;
+    if (this.ready) return this.page.evaluate(sceneReady, this.ready.gone).catch(() => false);
+    const quiet = Date.now() - Math.max(this.lastActivity, this.requests.admittedAt);
+    // Une trame envoyée sans trame reçue depuis attend sa réponse, au plus wsReplyMs.
+    const awaitingReply = this.wsSentAt > this.wsReceivedAt && Date.now() - this.wsSentAt < wsReplyMs;
+    return this.inflight === 0 && !awaitingReply && quiet >= quietMs;
+  }
+
   private async settle(): Promise<void> {
     const started = Date.now();
     let rendering = 0;
     try {
-      await this.settleWithin(started + 10000, (ms, capped) => {
+      await this.settleWithin(started + (this.ready?.maxMs ?? 10000), (ms, capped) => {
         rendering += ms;
         if (capped) this.settleTime.capped = true;
       });
@@ -1590,10 +1621,7 @@ export class Tab implements Runner {
     const actionEnd = Date.now();
     await this.page.waitForLoadState('load', { timeout: 10000 }).catch(() => {});
     while (Date.now() < deadline) {
-      const quiet = Date.now() - Math.max(this.lastActivity, this.requests.admittedAt);
-      // Une trame envoyée sans trame reçue depuis attend sa réponse, au plus wsReplyMs.
-      const awaitingReply = this.wsSentAt > this.wsReceivedAt && Date.now() - this.wsSentAt < wsReplyMs;
-      if (this.inflight === 0 && this.requests.waiting === 0 && !awaitingReply && quiet >= quietMs && Date.now() - actionEnd >= minWaitMs) {
+      if (await this.calm(actionEnd)) {
         // Le calme du réseau ne suffit pas : une tâche encore en file dans la page (minuterie, rendu, page occupée) peut
         // lancer une requête, une transition peut montrer un élément qui s'en va. Calme seulement si rien n'a bougé depuis.
         const activity = Math.max(this.lastActivity, this.requests.admittedAt);
@@ -1601,7 +1629,7 @@ export class Tab implements Runner {
         const renderStart = Date.now();
         const { capped } = await settleRendering(this.page, limit);
         rendered(Date.now() - renderStart, capped);
-        if (this.inflight === 0 && this.requests.waiting === 0 && Math.max(this.lastActivity, this.requests.admittedAt) === activity) return;
+        if (this.ready || (this.inflight === 0 && this.requests.waiting === 0 && Math.max(this.lastActivity, this.requests.admittedAt) === activity)) return;
         continue;
       }
       await sleep(10);
@@ -1972,6 +2000,7 @@ export class Tab implements Runner {
     const { action: anyAction, contract, pool, server, actionTimeoutMs = contract.site ? siteActionTimeoutMs : actionTimeoutDefaultMs, visited = [], onTrace, expectScreen, screenWaitMs = browserScreenWaitMs() } = options;
     const action = anyAction as BrowserAction;
     await this.requests.use(server, pool, contract);
+    this.ready = contract.site?.ready;
     if (isSite(contract)) await this.visitSite(contract);
     const traceId = trackTrace(hex(16));
     onTrace?.(traceId);
@@ -2006,7 +2035,7 @@ export class Tab implements Runner {
     try {
       if ('upload' in action) uploaded = describeUploads(uploadDir, action.upload.files);
       this.acting = action;
-      await perform(this.page, action, contract.baseUrl, actionTimeoutMs, visited, uploadDir, this.nameRules, (want) => this.answeredDuringStep(want));
+      await perform(this.page, action, contract.baseUrl, actionTimeoutMs, visited, uploadDir, this.nameRules, (want) => this.answeredDuringStep(want), contract);
     } catch (e) {
       error = String((e as Error).message || e).split('\n')[0];
       entry.failed = true;

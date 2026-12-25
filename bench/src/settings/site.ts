@@ -13,6 +13,14 @@ export const siteSchema = z
     pages: z.array(sitePath).optional().describe("Pages à contrôler en plus de celles du plan du site : adresses à paramètres, pages qu'il ne liste pas"),
     maxPages: z.number().int().min(1).max(500).optional().describe('Pages contrôlées au plus ; 50 par défaut'),
     pageDelayMs: z.number().int().min(1000).max(60000).optional().describe(`Écart minimal entre deux pages demandées au site ; ${pageDelayDefaultMs} ms par défaut`),
+    ready: z
+      .strictObject({
+        gone: z.array(z.string().min(1)).min(1).describe("Témoins d'attente de la page, en sélecteurs CSS : la scène est prête quand aucun n'est visible"),
+        maxMs: z.number().int().min(1000).max(45000).optional().describe('Attente au plus, en ms ; 10000 par défaut'),
+      })
+      .optional()
+      .describe('Signal « scène prête », à la place du silence du réseau : un flux ouvert ne se tait jamais'),
+    checks: z.string().min(1).optional().describe('Contrôles mesurés du site, chacun avec son seuil, joués par ctb site audit'),
     allowWrites: z
       .array(z.strictObject({ method: z.enum(['POST', 'PUT', 'PATCH', 'DELETE']), path: sitePath }))
       .optional()

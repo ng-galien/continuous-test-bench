@@ -57,6 +57,16 @@ pas le contenu du script : le comportement d'une doublure se choisit dans le par
 d'adresse, valeur de la page). `ctb config check` refuse un fichier absent, un chemin hors du projet, un fichier non
 `.js` et une entrée qui n'est pas une liste de chemins.
 
+`browser.doubles` nomme le fichier des réponses doublées du projet (schéma `doubles`) : des jeux nommés, chacun avec sa situation et ses réponses, reconnues par une expression régulière sur l'adresse. Un jeu ne vaut que pour le parcours qui le pose.
+
+```json
+{ "version": 1, "doubles": { "mer en panne": { "description": "service de mer coupé", "responses": [{ "url": "/mer$", "status": 503 }] } } }
+```
+
+`failure` (`refused`, `offline`, `timeout`, `pending`) remplace la réponse par une panne.
+
+`site.ready` dit à quoi se voit une scène prête : `{ "gone": ["#attente"], "maxMs": 20000 }`. Le banc n'attend plus le silence du réseau, qu'un flux ouvert ne donne jamais.
+
 ### Cible gérée et cible externe
 
 Le bloc `start` est facultatif :

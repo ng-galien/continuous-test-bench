@@ -32,6 +32,7 @@ dist/collectors/node/matcher.mjs
 dist/schemas/accounts.schema.json
 dist/schemas/contract.schema.json
 dist/schemas/display.schema.json
+dist/schemas/doubles.schema.json
 dist/schemas/invariants.schema.json
 dist/schemas/product.schema.json
 dist/schemas/rules.schema.json
@@ -184,9 +185,11 @@ dist/src/mission-tools.js
 dist/src/missions.js
 dist/src/observed-search.js
 dist/src/otlp.js
+dist/src/page-conditions.js
 dist/src/perf-metrics.js
 dist/src/perf.js
 dist/src/playwright-projection.js
+dist/src/pointer.js
 dist/src/product-spec.js
 dist/src/products.js
 dist/src/project-status.js
@@ -225,6 +228,7 @@ dist/src/sessions.js
 dist/src/settings/bench-config.js
 dist/src/settings/check.js
 dist/src/settings/contract.js
+dist/src/settings/doubles.js
 dist/src/settings/init.js
 dist/src/settings/journey-accounts.js
 dist/src/settings/ports.js

@@ -5,6 +5,7 @@ import { parseAccounts } from '../accounts.ts';
 import { parseDisplayConfig } from '../display/config.ts';
 import { loadProductSpec } from '../product-spec.ts';
 import { checkContract, insideProject, type PortUse } from './contract.ts';
+import { doublesSchema } from './doubles.ts';
 import { benchPorts, collisionsOf } from './ports.ts';
 import { invariantsSchema, rulesSchema } from './rules.ts';
 import { hurlCaptures, readSecrets, secretNamesIn, secretsInventory, type SecretsInventory } from './secrets.ts';
@@ -59,7 +60,8 @@ function checkProject(dir: string, env: NodeJS.ProcessEnv): ProjectReport {
   if (!c) return report;
   const at = (rel: string) => insideProject(dir, rel);
   const shownOf = (rel: string) => `${shown}/${path.posix.normalize(rel)}`;
-  for (const [rel, shape] of [[c.rules, rulesSchema], [c.invariants, invariantsSchema]] as const) {
+  for (const [rel, shape] of [[c.rules, rulesSchema], [c.invariants, invariantsSchema], [c.browser?.doubles, doublesSchema]] as const) {
+    if (rel === undefined) continue;
     const abs = at(rel);
     if (abs && fs.existsSync(abs)) files.push(zodFile(abs, shownOf(rel), shape));
   }

@@ -16,6 +16,7 @@ import { checkContract } from './settings/contract.ts';
 import { invariantsSchema, rulesSchema } from './settings/rules.ts';
 import type { SiteSettings } from './settings/site.ts';
 import { zodFaults } from './settings/versions.ts';
+import { doublesSchema, type DoubledResponse, type DoublesSettings } from './settings/doubles.ts';
 import { vitalsScript } from './site/vitals.ts';
 
 /** Dossier du paquet du banc (le checkout, ou le paquet installé). */
@@ -106,7 +107,7 @@ export type ContractFile = {
   coverage: { server?: { adapter: string; address: string }; browser?: { adapter: string } };
   sources: SourceDir[];
   /** Scripts installés dans chaque page avant les siens ; chemins relatifs au dossier du projet, gardés tels quels. */
-  browser?: { initScripts: string[] };
+  browser?: { initScripts?: string[]; doubles?: string };
   rules: string;
   invariants: string;
   /** Configuration d'affichage du projet ; sans elle, l'affichage n'est pas mesuré. */
@@ -285,6 +286,16 @@ export const initScriptPaths = (contract: Pick<Contract, 'name' | 'browser'>): s
 export function initScriptsOf(contract: Pick<Contract, 'dir' | 'browser' | 'site'>): string[] {
   const declared = (contract.browser?.initScripts ?? []).map((rel) => fs.readFileSync(path.join(contract.dir, rel), 'utf8'));
   return contract.site ? [vitalsScript, ...declared] : declared;
+}
+
+/** Réponses d'un jeu déclaré dans `browser.doubles` ; un nom inconnu est refusé avec la liste des jeux. */
+export function doubledResponses(contract: Contract, name: string): DoubledResponse[] {
+  const rel = contract.browser?.doubles;
+  if (!rel) throw new Error(`réponses « ${name} » : le contrat ne déclare aucune réponse doublée (browser.doubles)`);
+  const { doubles } = validated<DoublesSettings>(contract, path.join(contract.dir, rel), doublesSchema, 'Réponses doublées fautives');
+  const double = doubles[name];
+  if (!double) throw new Error(`réponses « ${name} » non déclarées ; jeux de ${rel} : ${Object.keys(doubles).join(', ') || 'aucun'}`);
+  return double.responses;
 }
 
 export function loadDisplay(contract: Contract): DisplayConfig | null {
