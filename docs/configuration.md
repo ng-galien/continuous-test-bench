@@ -138,6 +138,9 @@ Un refus est écrit dans les avertissements du pas. La santé du site (`health`,
 dix minutes, chaque minute tant qu'il ne répond pas ; `ctb status` et `ctb doctor` disent s'il est joignable, et un site
 injoignable n'empêche pas le banc de démarrer. La garde couvre l'origine de `baseUrl`, pas les autres hôtes que la page appelle.
 
+Un `bench/display.json` de site mesure aussi le petit téléphone (320) et le téléphone couché (568 × 320, 844 × 390) :
+`heights.at` donne sa hauteur à une largeur précise de `widths`.
+
 ### Contenu vivant
 
 Une règle de `bench/rules.json` avec `"whole": true` dit vivante la ligne entière (`aria`, `text`), le message (`console`)

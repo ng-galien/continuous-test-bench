@@ -41,7 +41,7 @@ export const displayShape = z
     version: z.literal(settingVersions.display),
     description: z.string().optional(),
     widths: z.array(z.number().int().min(200).max(4000)).min(1),
-    heights: z.strictObject({ touch: z.number().int(), pointer: z.number().int() }),
+    heights: z.strictObject({ touch: z.number().int(), pointer: z.number().int(), at: z.record(z.string().regex(/^\d+$/), z.number().int().min(200)).optional().meta({ description: 'Hauteur d’une largeur précise de widths : téléphone couché, { "844": 390 }' }) }),
     touchBelow: z.number().int(),
     phoneBelow: z.number().int().optional(),
     measure: z.literal('apart').optional(),

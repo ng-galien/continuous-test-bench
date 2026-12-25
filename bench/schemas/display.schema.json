@@ -34,6 +34,19 @@
           "type": "integer",
           "minimum": -9007199254740991,
           "maximum": 9007199254740991
+        },
+        "at": {
+          "description": "Hauteur d’une largeur précise de widths : téléphone couché, { \"844\": 390 }",
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^\\d+$"
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 9007199254740991
+          }
         }
       },
       "required": [

@@ -92,7 +92,7 @@ const siteFiles = (name: string, url: URL, ref: SchemaRef): Files => ({
     requestsPerStep: { max: 500 },
     latencyPerStepMs: { max: 30000 },
   },
-  'display.json': { $schema: ref('display.schema.json'), version: settingVersions.display, widths: [320, 390, 768, 1024, 1440], heights: { touch: 844, pointer: 900 }, touchBelow: 1024 },
+  'display.json': { $schema: ref('display.schema.json'), version: settingVersions.display, widths: [320, 390, 568, 768, 844, 1024, 1440], heights: { touch: 844, pointer: 900, at: { 568: 320, 844: 390 } }, touchBelow: 1024 },
 });
 
 export function initProject(dir: string, options: InitOptions = {}): InitLine[] {

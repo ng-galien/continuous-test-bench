@@ -7,6 +7,7 @@ import { after, test } from 'node:test';
 import { projectStatus, startApp } from '../bin/ctb.ts';
 import { loadProject } from '../src/config.ts';
 import { placeIn, parallel } from '../src/concurrency.ts';
+import { heightOf, parseDisplayConfig } from '../src/display/config.ts';
 import { checkContract } from '../src/settings/contract.ts';
 import { checkSettings } from '../src/settings/check.ts';
 import { initProject } from '../src/settings/init.ts';
@@ -73,4 +74,11 @@ test('chaque parcours d’un site externe prend la place entière du projet', ()
   const declared = { ...parallel, account: null };
   assert.equal(placeIn({ site: {} }, declared).exclusive, true);
   assert.equal(placeIn({}, declared), declared);
+});
+
+test('une largeur porte sa propre hauteur : téléphone couché', () => {
+  const base = { version: 1, widths: [390, 844], heights: { touch: 844, pointer: 900, at: { 844: 390 } }, touchBelow: 1024 };
+  const config = parseDisplayConfig(base);
+  assert.deepEqual([heightOf(config, 390), heightOf(config, 844), heightOf(config, 1440)], [844, 390, 900]);
+  assert.throws(() => parseDisplayConfig({ ...base, heights: { ...base.heights, at: { 500: 390 } } }), /largeur absente de widths/);
 });

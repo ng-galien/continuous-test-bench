@@ -37,8 +37,8 @@ export type DisplayConfig = {
   version: 1;
   /** Largeurs mesurées à chaque pas. */
   widths: number[];
-  /** Hauteur de la fenêtre au doigt et à la souris. */
-  heights: { touch: number; pointer: number };
+  /** Hauteur de la fenêtre au doigt et à la souris ; `at` : hauteur d'une largeur précise (téléphone couché). */
+  heights: { touch: number; pointer: number; at?: Record<string, number> };
   /** Une largeur inférieure se mesure au doigt. */
   touchBelow: number;
   /** Une largeur inférieure se mesure en mode téléphone (défaut : touchBelow). */
@@ -152,6 +152,11 @@ export function parseDisplayConfig(raw: unknown): DisplayConfig {
   }
   const heights = isObject(raw.heights) ? raw.heights : fail('heights : { touch, pointer } attendu');
   for (const k of ['touch', 'pointer']) if (!Number.isInteger(heights[k])) fail(`heights.${k} : entier attendu`);
+  const heightAt = heights.at === undefined ? {} : isObject(heights.at) ? heights.at : fail('heights.at : { largeur: hauteur } attendu');
+  for (const [width, height] of Object.entries(heightAt)) {
+    if (!widths.includes(Number(width))) fail(`heights.at.${width} : largeur absente de widths`);
+    if (!Number.isInteger(height) || (height as number) < 200) fail(`heights.at.${width} : entier d'au moins 200 attendu`);
+  }
   if (!Number.isInteger(raw.touchBelow)) fail('touchBelow : entier attendu');
   if (raw.phoneBelow !== undefined && !Number.isInteger(raw.phoneBelow)) fail('phoneBelow : entier attendu');
   if (raw.measure !== undefined && raw.measure !== 'apart') fail('measure : "apart" attendu');
@@ -313,7 +318,7 @@ export function parseDisplayConfig(raw: unknown): DisplayConfig {
   return {
     version: 1,
     widths: [...new Set(widths as number[])].sort((a, b) => a - b),
-    heights: { touch: heights.touch as number, pointer: heights.pointer as number },
+    heights: { touch: heights.touch as number, pointer: heights.pointer as number, ...(Object.keys(heightAt).length ? { at: heightAt as Record<string, number> } : {}) },
     touchBelow: raw.touchBelow as number,
     ...(raw.phoneBelow !== undefined ? { phoneBelow: raw.phoneBelow as number } : {}),
     ...(raw.measure === 'apart' ? { measure: 'apart' as const } : {}),
@@ -428,6 +433,10 @@ export function resolveRules(config: DisplayConfig): ResolvedRule[] {
 
 export const applies = (input: Input, touch: boolean) => input === 'all' || (input === 'touch') === touch;
 
+/** Hauteur de la fenêtre à une largeur : celle déclarée pour elle, sinon celle de sa saisie. */
+export const heightOf = ({ heights, touchBelow }: Pick<DisplayConfig, 'heights' | 'touchBelow'>, width: number): number =>
+  heights.at?.[String(width)] ?? (width < touchBelow ? heights.touch : heights.pointer);
+
 /** Largeurs à mesurer : celles déclarées, et les deux largeurs qui encadrent chaque seuil compris entre elles. */
 export function planWidths(config: DisplayConfig, thresholds: number[]): number[] {
   const low = config.widths[0];
@@ -442,7 +451,7 @@ const INPUT: Record<Input, string> = { all: 'doigt et souris', touch: 'doigt', p
 /** Règles en vigueur pour le projet : la seule lecture des règles, des valeurs et des exceptions. */
 export function rulesInForce(config: DisplayConfig) {
   return {
-    widths: config.widths.map((w) => ({ width: w, input: w < config.touchBelow ? 'doigt' : 'souris', height: w < config.touchBelow ? config.heights.touch : config.heights.pointer })),
+    widths: config.widths.map((w) => ({ width: w, input: w < config.touchBelow ? 'doigt' : 'souris', height: heightOf(config, w) })),
     thresholds: config.thresholds ? `seuils CSS de ${config.widths[0]} à ${config.widths[config.widths.length - 1]} px encadrés` : 'non lus',
     rules: resolveRules(config).map((r) => {
       const setting = config.rules[r.rule.id]?.params ?? {};

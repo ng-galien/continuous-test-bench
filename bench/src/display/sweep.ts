@@ -1,4 +1,4 @@
-import { applies, planWidths, resolveRules, type DisplayConfig } from './config.ts';
+import { applies, heightOf, planWidths, resolveRules, type DisplayConfig } from './config.ts';
 import { evaluateConformancePage, evaluateFormFieldsPage } from './conformance.ts';
 import { designRuleId, type ConformancePageOptions, type FormFieldPageOptions, type Hit, type PageFinding, type Severity } from './rules.ts';
 import {
@@ -268,7 +268,7 @@ export async function measureDisplay(
         touching = touch;
       }
       if (width !== start.width) {
-        await surface.resize(width, touch ? config.heights.touch : config.heights.pointer);
+        await surface.resize(width, heightOf(config, width));
         resized = true;
       }
       if (width !== start.width || touch) {
