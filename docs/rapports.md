@@ -104,7 +104,7 @@ aucun dépôt.
 | Partie | Contenu |
 |---|---|
 | Constats | tous, `bloquant`, `majeur` puis `mineur`, avec leurs endroits et leurs détails |
-| Parcours | verdict, pas, écrans, écarts et défauts d'affichage de la dernière exécution |
+| Parcours | verdict, pas, écrans, écarts et défauts d'affichage de la dernière exécution ; une exécution en écart est recomparée avec les règles en vigueur sur ses mesures gardées, et le rapport le dit |
 | Couverture fonctionnelle | pages visitées, commandes actionnées par page, liens vérifiés, états atteints (fenêtres, titres, onglets, commandes enfoncées) |
 | Affichage | défauts encadrés sur la capture de chaque largeur de `bench/display.json` |
 | Vitesse et poids | TTFB, FCP, LCP, CLS et poids par page, INP des gestes des parcours ; seuils « bon » des Web Vitals |

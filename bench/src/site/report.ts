@@ -110,7 +110,7 @@ export function siteText(report: SiteReport): string {
     `États atteints : ${summary.states}`,
     '',
     'Parcours',
-    ...list(report.journeys.map((journey) => `${journey.title} (${journey.name}) : ${verdictText(journey)}${journey.run ? `, rejeu ${journey.run}` : ''}, ${journey.steps.length} pas`), 'aucun parcours'),
+    ...list(report.journeys.map((journey) => `${journey.title} (${journey.name}) : ${verdictText(journey)}${journey.run ? `, rejeu ${journey.run}` : ''}${journey.reread ? ' recomparé avec les règles en vigueur' : ''}, ${journey.steps.length} pas`), 'aucun parcours'),
     '',
     'Constats, du plus grave au moins grave',
     ...list(openFindings(report).map(finding), 'aucun constat'),

@@ -47,7 +47,7 @@ async function audit(pool: Pool, contract: SiteContract): Promise<void> {
   startDrain(process.pid, hold);
   try {
     await untilQuiet(pool, contract.name);
-    const userLinks = linksShown(await siteJourneys(pool, contract.name), contract.baseUrl);
+    const userLinks = linksShown(await siteJourneys(pool, contract.name, loadRules(contract)), contract.baseUrl);
     keepAudit(contract.name, await auditSite(contract, { userLinks, progress: (line) => console.error(line) }));
   } finally {
     endDrain(hold);
@@ -57,8 +57,9 @@ async function audit(pool: Pool, contract: SiteContract): Promise<void> {
 async function report(pool: Pool, contract: SiteContract): Promise<void> {
   const kept = keptAudit(contract.name);
   if (!kept) throw new BenchError(`${contract.name} : aucun relevé ; ctb site audit ${contract.name}`);
-  const journeys = await siteJourneys(pool, contract.name);
-  const built = siteReport({ contract, rules: loadRules(contract), display: loadDisplay(contract) }, kept, journeys);
+  const rules = loadRules(contract);
+  const journeys = await siteJourneys(pool, contract.name, rules);
+  const built = siteReport({ contract, rules, display: loadDisplay(contract) }, kept, journeys);
   const text = siteText(built);
   keepReport(contract.name, { html: siteHtml(built, await defectImages(pool, journeys)), text, summary: siteSummary(built) });
   console.log(text.split('\n\nParcours\n')[0]);

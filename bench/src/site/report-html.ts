@@ -63,7 +63,7 @@ function stepHtml(step: SiteJourney['steps'][number], images: ReadonlyMap<number
 
 function journeyHtml(journey: SiteJourney, images: ReadonlyMap<number, string>): string {
   const steps = journey.steps.map((step) => stepHtml(step, images));
-  return `<article class="journey"><h3><span class="mark ${journey.outcome === 'clean' ? 'good' : 'wrong'}">${escaped(verdictText(journey))}</span>${escaped(journey.title)}</h3><p>${escaped(journey.intent ?? '')}</p><p class="meta"><code>${escaped(journey.name)}</code> ${journey.run ? `rejeu ${journey.run} du ${new Date(journey.at ?? 0).toLocaleString('fr-FR')}` : 'jamais rejoué'} ; dernières issues : ${escaped(journey.history.map(outcomeText).join(', ') || 'aucune')}</p>${fold(plural(steps.length, 'pas', 'pas'), `<ol class="steps">${steps.join('')}</ol>`)}</article>`;
+  return `<article class="journey"><h3><span class="mark ${journey.outcome === 'clean' ? 'good' : 'wrong'}">${escaped(verdictText(journey))}</span>${escaped(journey.title)}</h3><p>${escaped(journey.intent ?? '')}</p><p class="meta"><code>${escaped(journey.name)}</code> ${journey.run ? `rejeu ${journey.run} du ${new Date(journey.at ?? 0).toLocaleString('fr-FR')}` : 'jamais rejoué'}${journey.reread ? ', recomparé avec les règles en vigueur' : ''} ; dernières issues : ${escaped(journey.history.map(outcomeText).join(', ') || 'aucune')}</p>${fold(plural(steps.length, 'pas', 'pas'), `<ol class="steps">${steps.join('')}</ol>`)}</article>`;
 }
 
 const entries = (lines: Measure['covered']): string => items(lines.map((entry) => [entry.label, entry.detail, entry.by.join(', ')].filter(Boolean).join(' ; ')));

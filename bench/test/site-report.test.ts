@@ -12,7 +12,7 @@ import { decide, pendingReason } from '../src/review.ts';
 import { failureVerdict, statusVerdict } from '../src/site/links.ts';
 import { siteHtml } from '../src/site/report-html.ts';
 import { siteReport, siteSummary, siteText } from '../src/site/report.ts';
-import type { SiteJourney, SiteStep } from '../src/site/runs.ts';
+import { reread, type SiteJourney, type SiteStep } from '../src/site/runs.ts';
 
 /** Site d'essai : une page à défauts connus, une page juste, un lien mort et un flux qui ne se ferme jamais. */
 const faulty = `<!doctype html><html><head><title>Accueil</title><link rel="stylesheet" href="/absent.css"></head><body>
@@ -131,4 +131,16 @@ test('référence d’un site aux écrans en défaut : validée par un autre que
   assert.match(pending.reason, /3 défauts d'affichage du site.*autre que auteur/);
   await assert.rejects(decide(pool, 1, 'validated', 'auteur', 'vu'), /autre que son proposant/);
   await assert.rejects(decide(pool, 1, 'validated', 'relecteur', 'vu'), (error: Error) => !/autre que son proposant/.test(error.message));
+});
+
+test('exécution recomparée : la règle écrite depuis vaut, l’écart réel et l’invariant restent', () => {
+  const taken = (aria: string[]) => [{ ordinal: 1, measures: { url: '/', aria, text: [], network: [], console: [], pageHeight: 1, durationMs: 1 }, variables: {} }];
+  const step = { ...stepOf(1, '/', { goto: '/' } as never, []), deviations: [{ measure: 'aria', class: 'strict', kind: 'changed', reference: 'vent 11', observed: 'vent 10' }] };
+  const played: SiteJourney = { ...journey(), outcome: 'deviations', steps: [step] };
+  const rules = { ...loadRules(contractOf()), volatile: [{ name: 'vent', pattern: 'vent \\d+', measures: ['aria'] }] };
+  const calm = reread(played, taken(['- text: vent 11']), taken(['- text: vent 10']), rules);
+  assert.deepEqual([calm.outcome, calm.reread, calm.steps[0]?.deviations.length], ['clean', true, 0]);
+  assert.equal(reread(played, taken(['- text: Belle-Île']), taken(['- text: Groix']), rules).outcome, 'deviations');
+  const broken = { ...played, steps: [{ ...step, deviations: [...step.deviations, { measure: 'console', class: 'invariant', kind: 'console', reference: 'aucune erreur', observed: ['panne'] }] }] };
+  assert.equal(reread(broken, taken(['- text: vent 11']), taken(['- text: vent 10']), rules).outcome, 'deviations');
 });

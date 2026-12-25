@@ -1,5 +1,7 @@
 import type pg from 'pg';
-import type { Deviation, Measures } from '../compare.ts';
+import { capturedNames } from '../common.ts';
+import { compareStep, type Deviation, type Measures, type Variables } from '../compare.ts';
+import type { Rules } from '../config.ts';
 import type { DisplayFinding } from '../display/sweep.ts';
 import { describeAction, type Action } from '../driver.ts';
 
@@ -14,7 +16,7 @@ export type SiteStep = {
   error: string | null;
   measures: Measures;
   breaches: Deviation[];
-  deviations: { measure: string; kind: string; reference: unknown; observed: unknown }[];
+  deviations: { measure: string; class?: string; kind: string; reference: unknown; observed: unknown }[];
   tolerated: { measure: string; rules: string[]; reference: string; observed: string }[];
   warnings: string[];
   defects: StepDefect[];
@@ -32,6 +34,8 @@ export type SiteJourney = {
   /** Issues des dernières exécutions, de la plus récente à la plus ancienne. */
   history: string[];
   steps: SiteStep[];
+  /** Vrai quand les règles en vigueur changent les écarts de cette exécution, dont les mesures gardées sont recomparées. */
+  reread?: true;
 };
 
 type Head = { id: number; name: string; title: string | null; nature: string; intent: string | null; step_labels: (string | null)[] | null; run: number | null; outcome: string | null; error: string | null; at: Date | null; capture: number | null; history: string[] | null };
@@ -48,7 +52,7 @@ const headsSql = `
 
 const stepsSql = `
   select c.ordinal, c.action, c.outcome, c.error, c.measures, c.breaches, c.warnings, c.display, s.volatile_ignored as tolerated, w.jpeg,
-         (select jsonb_agg(jsonb_build_object('measure', d.measure, 'kind', d.kind, 'reference', d.reference, 'observed', d.observed) order by d.id) from deviation d where d.run_id = $2 and d.ordinal = c.ordinal) as deviations
+         (select jsonb_agg(jsonb_build_object('measure', d.measure, 'class', d.class, 'kind', d.kind, 'reference', d.reference, 'observed', d.observed) order by d.id) from deviation d where d.run_id = $2 and d.ordinal = c.ordinal) as deviations
     from capture_step c
     left join run_step s on s.run_id = $2 and s.ordinal = c.ordinal
     left join step_screen w on w.capture_id = c.capture_id and w.ordinal = c.ordinal
@@ -69,10 +73,39 @@ async function stepsOf(db: Pick<pg.Pool, 'query'>, head: Head): Promise<SiteStep
   }));
 }
 
-export async function siteJourneys(db: Pick<pg.Pool, 'query'>, project: string): Promise<SiteJourney[]> {
+type Taken = { ordinal: number; measures: Measures; variables: Variables };
+
+const takenSql = `
+  select s.ordinal, s.measures, c.variables from run r join reference f on f.id = r.reference_id
+    join capture c on c.id = case when $2 then f.capture_id else r.capture_id end
+    join capture_step s on s.capture_id = c.id and s.ordinal > 0 where r.id = $1 order by s.ordinal`;
+
+/** Exécution en écart relue avec les règles en vigueur : une règle écrite depuis vaut pour ses mesures gardées ; invariants et défauts d'affichage restent. */
+export function reread(journey: SiteJourney, reference: readonly Taken[], observed: readonly Taken[], rules: Rules): SiteJourney {
+  if (journey.outcome !== 'deviations') return journey;
+  const captured = capturedNames(journey.steps.map((step) => step.action));
+  const steps = journey.steps.map((step): SiteStep => {
+    const [wanted, seen] = [reference, observed].map((taken) => taken.find((entry) => entry.ordinal === step.ordinal));
+    if (!wanted || !seen) return step;
+    const { deviations, volatileIgnored } = compareStep(wanted.measures, seen.measures, rules, wanted.variables, seen.variables, captured);
+    return { ...step, deviations: [...deviations, ...step.deviations.filter((deviation) => deviation.class === 'invariant')], tolerated: volatileIgnored };
+  });
+  const count = (list: readonly SiteStep[]): number => list.reduce((total, step) => total + step.deviations.length, 0);
+  if (count(steps) === count(journey.steps)) return journey;
+  const clean = !count(steps) && steps.every((step) => !step.defects.length);
+  return { ...journey, steps, outcome: clean ? 'clean' : journey.outcome, reread: true };
+}
+
+async function withRules(db: Pick<pg.Pool, 'query'>, journey: SiteJourney, rules: Rules): Promise<SiteJourney> {
+  if (journey.run === null) return journey;
+  const [reference, observed] = await Promise.all([true, false].map((wanted) => db.query<Taken>(takenSql, [journey.run, wanted])));
+  return reread(journey, reference?.rows ?? [], observed?.rows ?? [], rules);
+}
+
+export async function siteJourneys(db: Pick<pg.Pool, 'query'>, project: string, rules: Rules): Promise<SiteJourney[]> {
   const { rows } = await db.query<Head>(headsSql, [project]);
   return Promise.all(
-    rows.map(async (head) => ({
+    rows.map(async (head) => withRules(db, {
       name: head.name,
       title: head.title ?? head.name,
       nature: head.nature,
@@ -83,7 +116,7 @@ export async function siteJourneys(db: Pick<pg.Pool, 'query'>, project: string):
       at: head.at?.toISOString() ?? null,
       history: head.history ?? [],
       steps: await stepsOf(db, head),
-    })),
+    }, rules)),
   );
 }
 
