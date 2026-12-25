@@ -8,6 +8,7 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 
 - Site public externe : clé `site` du contrat, `ctb project init --url` ; lecture seule, `robots.txt` et rythme tenus par une garde dans la page.
 - Site public externe : `ctb site audit` et `ctb site report`, relevé des pages (affichage, vitesse, accessibilité, liens, balises, sécurité passive), couverture fonctionnelle et rapport HTML autonome ; constats à la vue d'ensemble de l'écran.
+- Pas de navigateur `viewport` : format d'écran du parcours, au doigt ou à la souris, à l'enregistrement et au rejeu.
 - Pas de navigateur `pointer` (clic et glisser au point d'une carte), `double` (réponses doublées du seul parcours, `browser.doubles`, schéma `doubles`) et `date` (date de la page).
 - Site externe : `site.ready`, signal de scène prête à la place du silence du réseau.
 - `npm run build` construit à côté de `dist/`, puis échange les deux dossiers.

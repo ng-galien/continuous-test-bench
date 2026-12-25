@@ -28,7 +28,7 @@ const filesSource = (files: UploadPayload[]) =>
 
 /** Source d'un geste ; `resolver` est `value` pour un pas du parcours, `secret` pour la connexion ; `uploads` : fichiers lus d'un pas upload. */
 export function sourceOfAction(action: BrowserAction, baseUrl: string, resolver: 'value' | 'secret', uploads: UploadPayload[] = []) {
-  if ('pointer' in action || 'double' in action || 'date' in action) throw new Error('Geste au pointeur, réponse doublée ou date non projetés');
+  if ('viewport' in action || 'pointer' in action || 'double' in action || 'date' in action) throw new Error('Format d’écran, geste au pointeur, réponse doublée ou date non projetés');
   const value = (input: string) => 'runner.' + resolver + '(' + JSON.stringify(input) + ')';
   // Comme au banc : la cible est cherchée dans la page et ses cadres, ou dans le cadre désigné.
   const found = (locator: string, frame: string | number | undefined) =>
@@ -150,7 +150,7 @@ export async function projectBrowser(
   }
   function stepSource(action: BrowserAction, priorSteps: number) {
     if (!validateAction(action)) fail('Geste navigateur inconnu');
-    if ('pointer' in action || 'double' in action || 'date' in action) fail('Geste au pointeur, réponse doublée ou date non projetés');
+    if ('viewport' in action || 'pointer' in action || 'double' in action || 'date' in action) fail('Format d’écran, geste au pointeur, réponse doublée ou date non projetés');
     if ('revisit' in action && action.revisit > priorSteps) fail('Adresse d’un pas précédent indisponible');
     for (const [, name] of JSON.stringify(action).matchAll(/\$\{(\w+)\}/g)) if (!Object.hasOwn(spec, name)) fail('Variable inconnue · ' + name);
     return sourceOfAction(action, contract.baseUrl, 'value', 'upload' in action ? uploadsOf(action.upload.files) : []);

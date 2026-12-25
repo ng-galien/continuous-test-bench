@@ -7,6 +7,7 @@ import path from 'node:path';
 import { Browsers, describeBrowserAction, Tab, type BrowserAction } from '../src/browser.ts';
 import { validateAction } from '../src/common.ts';
 import type { Contract } from '../src/config.ts';
+import { parseDisplayConfig } from '../src/display/config.ts';
 import type { ServerCoverage } from '../src/inspector.ts';
 
 /** Conditions d'un parcours : geste au point d'une carte, réponses doublées et date de sa seule page, signal « scène prête ». */
@@ -85,6 +86,29 @@ test('réponses doublées, date, geste sur la carte et scène prête', async () 
     await step({ double: null });
     assert.ok((await step({ reload: true })).measures.text.includes('vagues 1'));
     assert.ok(asked.includes('/mer'));
+  } finally {
+    await tab.close();
+  }
+});
+
+test('un parcours se joue à son format, que la mesure d’affichage lui rend', async () => {
+  assert.equal(validateAction({ viewport: { width: 390, height: 844, touch: true } }), true);
+  assert.equal(validateAction({ viewport: { width: 100, height: 844 } }), false);
+  assert.equal(describeBrowserAction({ viewport: { width: 844, height: 390, touch: true } }), "passer à l'écran 844 × 390, au doigt");
+  const tab = await Tab.open(await browsers.get(false));
+  const step = (action: BrowserAction) => tab.step({ action, contract, pool, server: coverage, screenWaitMs: 0 });
+  const format = () => tab.page.evaluate(() => [innerWidth, innerHeight, matchMedia('(pointer: coarse)').matches]);
+  try {
+    assert.equal((await step({ viewport: { width: 390, height: 844, touch: true } })).outcome, 'done');
+    await step({ goto: '/' });
+    assert.deepEqual(await format(), [390, 844, true]);
+    const { widths, error } = await tab.display(parseDisplayConfig({ version: 1, widths: [390, 1440], heights: { touch: 844, pointer: 900 }, touchBelow: 1024 }));
+    assert.equal(error, undefined);
+    assert.deepEqual(widths.map(({ width, touch }) => [width, touch]).sort(), [[1440, false], [390, true]]);
+    assert.deepEqual(await format(), [390, 844, true]);
+    assert.equal((await tab.shot()).width, 390);
+    await step({ viewport: { width: 1440, height: 900 } });
+    assert.deepEqual(await format(), [1440, 900, false]);
   } finally {
     await tab.close();
   }

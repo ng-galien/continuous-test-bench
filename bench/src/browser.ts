@@ -29,6 +29,7 @@ import type { DisplayConfig } from './display/config.ts';
 import { correlate, rewrite, type IdPairs } from './ws-correlation.ts';
 import { hrNs } from './clock.ts';
 import { sceneReady, useDate, useDoubles } from './page-conditions.ts';
+import { describeScreen, screenSchema, type Screen } from './screen-format.ts';
 import { describePointer, playPointer, pointerSchema, type PointerGesture } from './pointer.ts';
 import { nearestTargets, nearestText, parseTargets, volatileName } from './targets.ts';
 import type { SiteSettings } from './settings/site.ts';
@@ -56,6 +57,7 @@ export type BrowserAction =
   | { back: true }
   | { forward: true }
   | { revisit: number }
+  | { viewport: Screen }
   | { pointer: PointerGesture }
   | { double: string | null }
   | { date: string }
@@ -197,6 +199,7 @@ export const browserActionSchema = {
     { required: ['reload'], properties: { reload: { const: true } }, additionalProperties: false },
     { required: ['back'], properties: { back: { const: true } }, additionalProperties: false },
     { required: ['forward'], properties: { forward: { const: true } }, additionalProperties: false },
+    { required: ['viewport'], properties: { viewport: screenSchema }, additionalProperties: false },
     { required: ['pointer'], properties: { pointer: pointerSchema }, additionalProperties: false },
     { required: ['double'], properties: { double: { oneOf: [{ type: 'string', minLength: 3, maxLength: 80 }, { type: 'null' }] } }, additionalProperties: false },
     { required: ['date'], properties: { date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(Z|[+-]\\d{2}:\\d{2})$' } }, additionalProperties: false },
@@ -244,6 +247,7 @@ export function describeBrowserAction(action: BrowserAction): string {
   if ('back' in action) return 'revenir en arrière (navigateur)';
   if ('forward' in action) return 'avancer (navigateur)';
   if ('revisit' in action) return `revenir à l'adresse du pas ${action.revisit}`;
+  if ('viewport' in action) return describeScreen(action.viewport);
   if ('pointer' in action) return describePointer(action.pointer);
   if ('double' in action) return action.double === null ? 'rendre les vraies réponses' : `doubler les réponses : « ${action.double} »`;
   if ('date' in action) return `placer la page au ${action.date}`;
@@ -797,6 +801,32 @@ async function chosen(locator: Locator, p: TargetPick): Promise<Locator> {
   throw new Error(`${n} cibles de ce nom : précisez "nth" (1 à ${n}, ordre du document) ou "within" {"role", "name"} du conteneur ; session_targets donne le rang de chacune`);
 }
 
+/** Écran tactile (pointer: coarse, hover: none), ou souris. */
+export async function emulateTouch(cdp: CDPSession, on: boolean): Promise<void> {
+  // Chromium refuse 0 point de contact, même pour couper l'émulation : 1 hors tactile.
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: on, maxTouchPoints: on ? 5 : 1 });
+  const [pointer, hover] = on ? ['coarse', 'none'] : ['fine', 'hover'];
+  await cdp.send('Emulation.setEmulatedMedia', {
+    features: [
+      { name: 'pointer', value: pointer },
+      { name: 'any-pointer', value: pointer },
+      { name: 'hover', value: hover },
+      { name: 'any-hover', value: hover },
+    ],
+  });
+}
+
+/** Pages qu'un parcours a mises au doigt : la mesure d'affichage les y ramène. */
+const touchScreens = new WeakSet<Page>();
+
+/** Met la page au format d'écran du parcours, au doigt ou à la souris. */
+async function setScreen(page: Page, cdp: CDPSession, { width, height, touch = false }: Screen): Promise<void> {
+  await page.setViewportSize({ width, height });
+  if (touch !== touchScreens.has(page)) await emulateTouch(cdp, touch);
+  if (touch) touchScreens.add(page);
+  else touchScreens.delete(page);
+}
+
 /** Action d'un pas ; une cible introuvable est dite avec les trois cibles de la page aux noms les plus proches. */
 async function perform(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir = '', rules?: Pick<Rules, 'volatile'>, answered?: (r: NonNullable<WaitFor['request']>) => boolean, contract?: Contract): Promise<void> {
   try {
@@ -826,6 +856,7 @@ function wantedOf(action: BrowserAction): { role?: string; name: string } | null
 
 async function performAction(page: Page, action: BrowserAction, baseUrl: string, timeout: number, visited: string[], uploadDir: string, rules: Pick<Rules, 'volatile'> | undefined, answered?: (r: NonNullable<WaitFor['request']>) => boolean, contract?: Contract): Promise<void> {
   if ('wait' in action) return waitState(page, action.wait, waitCapMs(action.wait), rules, answered);
+  if ('viewport' in action) throw new Error("format d'écran : un pas de parcours seulement, pas une connexion");
   if ('pointer' in action) return playPointer(page, action.pointer, ({ role, name }) => byRole(page.mainFrame(), role, name, rules), timeout);
   if ('double' in action) {
     if (!contract) throw new Error('réponses doublées : sans projet');
@@ -1447,6 +1478,7 @@ export class Tab implements Runner {
       const entry = this.journey[mirror.done]!;
       try {
         if ('restore' in entry) await mirror.page.goto(entry.restore ?? 'about:blank', { timeout: 5000 });
+        else if ('viewport' in entry.action) await setScreen(mirror.page, mirror.cdp, entry.action.viewport);
         else await perform(mirror.page, entry.action, entry.baseUrl, actionTimeoutDefaultMs, entry.visited, entry.uploadDir, this.nameRules);
       } catch (e) {
         if (!('restore' in entry) && !entry.failed) {
@@ -1865,6 +1897,7 @@ export class Tab implements Runner {
   surface(page: Page = this.page, cdp: CDPSession = this.cdp): DisplaySurface {
     return {
       viewport: () => page.viewportSize() ?? { width: 1100, height: 800 },
+      touching: () => touchScreens.has(page),
       resize: async (width, height) => {
         // Une fenêtre en plein écran ne se redimensionne pas : la page en sort, et y revient après la mesure (backToFullscreen).
         await leaveFullscreen(page, cdp);
@@ -1892,27 +1925,8 @@ export class Tab implements Runner {
       },
       settle: () => settleRendering(page, renderingWaitMs),
       touch: async (on) => {
-        // Chromium refuse 0 point de contact, même pour couper l'émulation : 1 hors tactile.
-        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: on, maxTouchPoints: on ? 5 : 1 });
-        if (on) {
-          const features = [
-            { name: 'pointer', value: 'coarse' },
-            { name: 'any-pointer', value: 'coarse' },
-            { name: 'hover', value: 'none' },
-            { name: 'any-hover', value: 'none' },
-          ];
-          await cdp.send('Emulation.setEmulatedMedia', { features });
-        } else {
-          await page.emulateMedia({});
-          await cdp.send('Emulation.setEmulatedMedia', {
-            features: [
-              { name: 'pointer', value: 'fine' },
-              { name: 'any-pointer', value: 'fine' },
-              { name: 'hover', value: 'hover' },
-              { name: 'any-hover', value: 'hover' },
-            ],
-          });
-        }
+        if (!on) await page.emulateMedia({});
+        await emulateTouch(cdp, on);
       },
     };
   }
@@ -2035,7 +2049,8 @@ export class Tab implements Runner {
     try {
       if ('upload' in action) uploaded = describeUploads(uploadDir, action.upload.files);
       this.acting = action;
-      await perform(this.page, action, contract.baseUrl, actionTimeoutMs, visited, uploadDir, this.nameRules, (want) => this.answeredDuringStep(want), contract);
+      if ('viewport' in action) await setScreen(this.page, this.cdp, action.viewport);
+      else await perform(this.page, action, contract.baseUrl, actionTimeoutMs, visited, uploadDir, this.nameRules, (want) => this.answeredDuringStep(want), contract);
     } catch (e) {
       error = String((e as Error).message || e).split('\n')[0];
       entry.failed = true;

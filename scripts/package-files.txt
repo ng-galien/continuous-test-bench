@@ -223,6 +223,7 @@ dist/src/review.js
 dist/src/roles.js
 dist/src/run-reading.js
 dist/src/run-trace.js
+dist/src/screen-format.js
 dist/src/screen.js
 dist/src/selection-capture.js
 dist/src/selection.js

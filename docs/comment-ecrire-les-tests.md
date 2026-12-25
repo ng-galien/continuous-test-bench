@@ -213,6 +213,7 @@ Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s
 - Une image composée dans la page (`blob:`) porte son origine dans son chemin (`https://site.example/<uuid>`) : le motif `network` la prévoit.
 - Écrivez la règle avant de rejouer. Après coup, `ctb site report <projet>` recompare les mesures gardées, sans appeler le site.
 - Un autre que le proposant valide la référence : `ctb proposal <id> --full`, puis `ctb validate <id> --by "<nom>" --reason "<raison>"`.
+- Un parcours de téléphone commence par son format : `{"viewport": {"width": 390, "height": 844, "touch": true}}`, avant la première adresse ; un second pas `viewport` couche l'appareil. Sans lui, la page fait 1100 × 800, à la souris.
 - Une carte ou une scène se touche au point : `{"pointer": {"at": [0.5, 0.4]}}`, en parts de la plus grande surface dessinée ; `to` fait glisser, `count: 2` double-clique, `on: {role, name}` désigne une autre surface. Un point que recouvre une commande est refusé.
 - Un parcours joue une situation que le site ne montre pas sur demande : `{"double": "mer en panne"}` pose un jeu de `browser.doubles` pour la suite de ce seul parcours, `{"double": null}` rend les vraies réponses. Les données sont inventées, jamais copiées du site.
 - `{"date": "2026-07-14T10:00:00+02:00"}` place la page à cette date, d'où le temps avance ; le pas se met avant la première adresse.

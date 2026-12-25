@@ -20,6 +20,8 @@ import { evaluateComponentUnity, readComponentUnityPage, type UnityMeasure } fro
 /** Page vue par le moteur : le pilote de navigateur la fournit, le moteur ne connaît pas le navigateur. */
 export type DisplaySurface = {
   viewport(): { width: number; height: number };
+  /** Vrai quand la page est déjà à un format tactile, où la mesure la ramène. */
+  touching?(): boolean;
   resize(width: number, height: number): Promise<void>;
   evaluate<A, R>(fn: (arg: A) => R | Promise<R>, arg: A): Promise<R>;
   /** Image JPEG de la page entière, coupée à maxHeight. */
@@ -220,8 +222,9 @@ export async function measureDisplay(
   const start = surface.viewport();
   const result: DisplayResult = { widths: [], findings: [], images: [], durationMs: 0 };
   let resized = false;
-  let touching = false;
-  let current = { width: start.width, touch: false };
+  const startTouch = surface.touching?.() ?? false;
+  let touching = startTouch;
+  let current = { width: start.width, touch: startTouch };
   const settled = { renderingMs: 0, capped: false };
   const settle = async () => {
     const s0 = performance.now();
@@ -427,11 +430,12 @@ export async function measureDisplay(
       expected: `les ${config.widths.length} largeurs du projet mesurées`,
     });
   } finally {
-    if (touching) await surface.touch(false).catch(() => {});
+    const moved = resized || touching !== startTouch;
+    if (touching !== startTouch) await surface.touch(startTouch).catch(() => {});
     if (resized) await surface.resize(start.width, start.height).catch(() => {});
-    if (resized || touching) await surface.evaluate(settleLayout, undefined).catch(() => {});
-    if (resized || touching) await settle().catch(() => {});
-    if (resized || touching) await surface.checkpoint?.({ width: start.width, touch: false, step: 0, of: 0, restored: true }).catch(() => {});
+    if (moved) await surface.evaluate(settleLayout, undefined).catch(() => {});
+    if (moved) await settle().catch(() => {});
+    if (moved) await surface.checkpoint?.({ width: start.width, touch: startTouch, step: 0, of: 0, restored: true }).catch(() => {});
     result.durationMs = Math.round(performance.now() - t0);
     result.settle = settled;
   }

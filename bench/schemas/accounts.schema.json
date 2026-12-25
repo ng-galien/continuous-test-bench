@@ -516,6 +516,37 @@
                 },
                 {
                   "required": [
+                    "viewport"
+                  ],
+                  "properties": {
+                    "viewport": {
+                      "type": "object",
+                      "required": [
+                        "width",
+                        "height"
+                      ],
+                      "properties": {
+                        "width": {
+                          "type": "integer",
+                          "minimum": 280,
+                          "maximum": 2560
+                        },
+                        "height": {
+                          "type": "integer",
+                          "minimum": 280,
+                          "maximum": 1600
+                        },
+                        "touch": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "required": [
                     "pointer"
                   ],
                   "properties": {
