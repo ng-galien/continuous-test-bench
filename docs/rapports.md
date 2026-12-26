@@ -136,6 +136,8 @@ Chaque contrôle garde, à chaque format d'écran, trois au plus, sa mesure et s
 deux rapports les montrent : un contrôle « tenu » qui mesure à côté de son sujet se reconnaît à l'image. Un relevé fait avant
 cette version se rejoue par `ctb site checks <projet>` pour recevoir les captures des contrôles tenus.
 
+Les mots propres au site viennent du projet, par `story` et par la fiche ; les phrases que le banc écrit valent pour tout site.
+
 Avec une `story`, le banc écrit aussi `<projet>-rapport-complet.html` : le rapport d'un lecteur qui n'a rien suivi, en un seul fichier,
 toutes les captures en pleine taille, sans appel au réseau.
 

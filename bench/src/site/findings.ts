@@ -17,7 +17,7 @@ export const budgets = { ttfbMs: 800, fcpMs: 1800, lcpMs: 2500, cls: 0.1, inpMs:
 
 const unique = (values: readonly string[]): string[] => [...new Set(values)];
 const plainPath = (url: string, origin: string): string => (url.startsWith(origin) ? url.slice(origin.length) : url);
-/** Adresses d'une même série (tuiles, stations) réunies : leurs nombres et identifiants ne les séparent pas. */
+/** Adresses d'une même série (images numérotées, fiches) réunies : leurs nombres et identifiants ne les séparent pas. */
 const series = (url: string): string => (url.split('?')[0] ?? url).replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, 'N').replace(/\d+/g, 'N');
 
 /** Réunit les constats de même titre et de même gravité : leurs endroits et leurs détails s'ajoutent. */

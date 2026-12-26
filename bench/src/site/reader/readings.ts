@@ -36,7 +36,7 @@ export function journeysHtml({ journeys: played }: SiteReport, images: ReadonlyM
     }));
     return `<h3>${escaped(journey.title)}</h3><p>${escaped(journey.intent)}</p>${fold(`${plural(screens.length, 'écran', 'écrans')} du scénario`, `<div class="gallery">${screens.join('')}</div>`)}${wrong.length ? fold(`${plural(wrong.length, 'capture', 'captures')} des défauts d’affichage`, wrong.join('')) : ''}`;
   });
-  return `<p>Un scénario est joué une première fois et relu, puis rejoué ; son contenu doit rester le même, hors données vivantes.</p>${summary}${details.join('')}`;
+  return `<p>Un scénario est joué une première fois et relu, puis rejoué ; son contenu doit rester le même, hors données déclarées changeantes.</p>${summary}${details.join('')}`;
 }
 
 /** Taille d'une image JPEG, lue dans son en-tête. */
@@ -91,11 +91,11 @@ export function speedHtml({ audit }: SiteReport): string {
     const weight = on === 'desktop' ? `${rated(Math.round(weightOf(page) / 1000), budgets.bytes / 1000, ' ko')}, ${page.requests.length} requêtes` : '';
     return vitals ? [[`<code>${escaped(page.path)}</code>`, device[on], rated(vitals.ttfbMs, budgets.ttfbMs, ' ms'), rated(vitals.fcpMs, budgets.fcpMs, ' ms'), rated(vitals.lcpMs, budgets.lcpMs, ' ms'), rated(vitals.cls, budgets.cls), weight]] : [];
   };
-  return `<p>Mesuré sur une connexion rapide, une fois par page. Les mesures en réseau lent sont avec les défauts de vitesse. Seuils : premier octet ${budgets.ttfbMs} ms, premier affichage ${budgets.fcpMs} ms, élément principal ${budgets.lcpMs} ms, saut de mise en page ${budgets.cls.toLocaleString('fr-FR')}, poids ${budgets.bytes / 1_000_000} Mo.</p>${table(['Page', 'Écran', 'Premier octet', 'Premier affichage', 'Élément principal', 'Saut de mise en page', 'Poids'], audit.pages.flatMap((page) => [...row(page, 'desktop'), ...row(page, 'phone')]))}`;
+  return `<p>Mesuré une fois par page, sans ralentir le réseau. Seuils : premier octet ${budgets.ttfbMs} ms, premier affichage ${budgets.fcpMs} ms, élément principal ${budgets.lcpMs} ms, saut de mise en page ${budgets.cls.toLocaleString('fr-FR')}, poids ${budgets.bytes / 1_000_000} Mo.</p>${table(['Page', 'Écran', 'Premier octet', 'Premier affichage', 'Élément principal', 'Saut de mise en page', 'Poids'], audit.pages.flatMap((page) => [...row(page, 'desktop'), ...row(page, 'phone')]))}`;
 }
 
 export function accessibilityHtml({ audit }: SiteReport): string {
-  return `<p>Lecture par un moteur automatique, axe-core, qui applique les règles du référentiel WCAG. Il ne remplace ni un lecteur d’écran, ni un jugement humain ; les défauts d’accessibilité jugés les plus gênants figurent plus haut.</p>${audit.pages.map(({ path, accessibility }) => `<h3><code>${escaped(path)}</code> : ${plural(accessibility.violations.length, 'règle enfreinte', 'règles enfreintes')}, ${accessibility.passes} respectées</h3>${accessibility.violations.map((issue) => fold(`${issue.help} (${accessibilityLevel(issue)}), ${plural(issue.nodes.length, 'élément', 'éléments')}`, table(['Élément', 'Constat'], issue.nodes.map((node) => [`<code>${escaped(node.target)}</code>`, escaped(node.failure)])))).join('')}`).join('')}`;
+  return `<p>Lecture par un moteur automatique, axe-core, qui applique les règles du référentiel WCAG. Il ne remplace ni un lecteur d’écran, ni un jugement humain.</p>${audit.pages.map(({ path, accessibility }) => `<h3><code>${escaped(path)}</code> : ${plural(accessibility.violations.length, 'règle enfreinte', 'règles enfreintes')}, ${accessibility.passes} respectées</h3>${accessibility.violations.map((issue) => fold(`${issue.help} (${accessibilityLevel(issue)}), ${plural(issue.nodes.length, 'élément', 'éléments')}`, table(['Élément', 'Constat'], issue.nodes.map((node) => [`<code>${escaped(node.target)}</code>`, escaped(node.failure)])))).join('')}`).join('')}`;
 }
 
 const linkWords = { ok: 'valide', dead: 'mort', unsure: 'à vérifier', unchecked: 'non suivi' } as const;

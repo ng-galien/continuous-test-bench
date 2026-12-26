@@ -9,7 +9,7 @@ import { markVisit, visitWaitMs } from '../src/site/pace.ts';
 import { refusalOf, sitePolicy } from '../src/site/policy.ts';
 import { allowsPath, openRobots, parseRobots } from '../src/site/robots.ts';
 
-const page = `<!doctype html><html lang="fr"><title>Îles</title><body><h1>Îles</h1>
+const page = `<!doctype html><html lang="fr"><title>Essai</title><body><h1>Essai</h1>
 <button id="write">Écrire</button><button id="like">Aimer</button><a href="/prive/x">Privé</a><a href="/libre" target="_blank">Libre</a>
 <form action="/envoi"><input name="q" aria-label="Recherche"><button>Envoyer</button></form><p id="out"></p><script>
 const post = (path) => () => fetch(path, { method: 'POST' }).then((r) => out.textContent = 'reçu ' + r.status, () => out.textContent = 'refusé');
@@ -46,7 +46,7 @@ after(async () => {
   server.close();
 });
 
-const contractOf = (): Contract => ({ name: 'iles', dir: '/tmp', file: 'bench/contract.json', baseUrl: origin, health: '/robots.txt', coverage: {}, sources: [], site: { pageDelayMs: 1000, allowWrites: [{ method: 'POST', path: '/api/aime' }] }, rules: '', invariants: '' });
+const contractOf = (): Contract => ({ name: 'essai', dir: '/tmp', file: 'bench/contract.json', baseUrl: origin, health: '/robots.txt', coverage: {}, sources: [], site: { pageDelayMs: 1000, allowWrites: [{ method: 'POST', path: '/api/aime' }] }, rules: '', invariants: '' });
 
 test('robots.txt : consignes de tous, règle la plus longue, plans du site', () => {
   const robots = parseRobots('User-agent: autre\nDisallow: /\n\nUser-agent: *\nDisallow: /prive\nAllow: /prive/ouvert$\nSitemap: https://site.test/plan.xml');
