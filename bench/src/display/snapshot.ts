@@ -1,4 +1,6 @@
-import { withColors, type ColorReader } from './color.ts';
+import { carrying } from './carried.ts';
+import { parseColor, type ColorReader } from './color.ts';
+import { answersAt, touchZone, type AnswersAt, type TouchBox } from './touch-zone.ts';
 
 /** Relevé d'une page à une largeur : données simples lues dans le navigateur, sur lesquelles les règles s'évaluent. */
 
@@ -135,6 +137,8 @@ export type CollectOptions = {
   hiddenNameSelector?: string;
   hiddenNameExcludeSelector?: string;
   rowSelector?: string;
+  /** Taille minimale d'une cible au doigt : une commande dessinée plus petite se mesure par essai de pointage. */
+  touchMinimum?: number;
 };
 
 export type Threshold = {
@@ -162,11 +166,16 @@ export type StressTextOptions = {
 };
 
 /**
- * Relevé de la page. Passée à l'évaluation dans la page avec le lecteur de couleur : elle n'emploie rien d'autre hors de son corps. Un débordement masqué
+ * Relevé de la page. Passée à l'évaluation dans la page avec le lecteur de couleur et l'essai de pointage : elle n'emploie rien d'autre hors de son corps. Un débordement masqué
  * coupe son contenu ; une zone défilante n'en laisse voir qu'une partie, seule relevée ; une fenêtre modale ouverte rend le reste inerte, seule
  * elle est relevée.
  */
-export const collectSnapshot = withColors(function collectSnapshot(options: CollectOptions, parseColor: ColorReader): Snapshot {
+export const collectSnapshot = carrying(function collectSnapshot(
+  options: CollectOptions,
+  parseColor: ColorReader,
+  touchZone: (element: Element, reach: number, answers: AnswersAt) => TouchBox | null,
+  answersAt: AnswersAt,
+): Snapshot {
   const viewportWidth = document.documentElement.clientWidth;
   const viewportHeight = window.innerHeight;
   const interactiveSelector =
@@ -350,6 +359,13 @@ export const collectSnapshot = withColors(function collectSnapshot(options: Coll
     if (element.getAttribute('aria-selected') === 'true' || element.getAttribute('aria-pressed') === 'true') return true;
     return element.getAttribute('data-active') === 'true' || element.getAttribute('data-state') === 'active';
   };
+  /** Zone qui répond au doigt ; la boîte dessinée quand elle suffit déjà, ou quand le centre ne répond pas. */
+  const touchRectOf = (element: Element, drawn: Box): Box => {
+    const reach = options.touchMinimum ?? 0;
+    if (Math.min(drawn.w, drawn.h) >= reach) return drawn;
+    const zone = touchZone(element, reach, answersAt);
+    return zone ? box(zone) : drawn;
+  };
   const coverOf = (element: Element, visible: Box): string => {
     const shown = intersect(visible, { x: 0, y: 0, w: viewportWidth, h: viewportHeight });
     if (shown.w < 6 || shown.h < 6) return '';
@@ -463,7 +479,7 @@ export const collectSnapshot = withColors(function collectSnapshot(options: Coll
         role: element.getAttribute('role') ?? '',
         rect: geometry,
         visibleRect: box(visibleBox),
-        touchRect: label ? box(label.getBoundingClientRect()) : geometry,
+        touchRect: interactive && !interactiveAncestor ? touchRectOf(element, label ? box(label.getBoundingClientRect()) : geometry) : geometry,
         interactive,
         inSentence: interactive && inSentence(element),
         insideInteractive: interactiveAncestor,
@@ -646,7 +662,7 @@ export const collectSnapshot = withColors(function collectSnapshot(options: Coll
     mainScroller,
     ...(rowSelector ? { rowSelector } : {}),
   };
-});
+}, parseColor, touchZone, answersAt);
 
 /**
  * Seuils de largeur des feuilles de style chargées (requêtes `@media` et `@container` sur la largeur).

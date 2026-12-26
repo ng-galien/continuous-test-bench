@@ -42,9 +42,9 @@ const measure = z.discriminatedUnion('kind', [
     .strictObject({
       kind: z.literal('box'),
       target: ref,
-      read: z.enum(['side', 'height', 'height-share', 'aside', 'above', 'outside', 'cover', 'gap', 'stretch', 'alpha']),
+      read: z.enum(['side', 'touch', 'height', 'height-share', 'aside', 'above', 'outside', 'cover', 'gap', 'stretch', 'alpha']),
     })
-    .describe('Place des éléments visibles, au pire d’entre eux : petit côté, hauteur, marge des bords, débord, part de l’écran, écart entre voisins, déformation d’un canvas, opacité du fond'),
+    .describe('Place des éléments visibles, au pire d’entre eux : petit côté, petit côté de la zone qui répond au doigt, hauteur, marge des bords, débord, part de l’écran, écart entre voisins, déformation d’un canvas, opacité du fond'),
   z.strictObject({ kind: z.literal('scroll') }).describe('Pixels du document hors de la fenêtre'),
   z.strictObject({ kind: z.literal('number'), target: ref, minus: name.optional() }).describe('Nombre écrit dans un élément, ou son écart avec une valeur notée ; une durée en secondes'),
   z.strictObject({ kind: z.literal('moves'), target: ref, during: ms }).describe('Changements du texte affiché pendant cette durée'),

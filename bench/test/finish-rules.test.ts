@@ -16,7 +16,7 @@ import { loadGame } from '../src/finish/rules.ts';
 const page = (faulty: boolean): string => `<!doctype html><html><head><meta name="viewport" content="width=device-width"><style>
 html,body{margin:0;height:100%;overflow:${faulty ? 'visible' : 'hidden'};overscroll-behavior:${faulty ? 'auto' : 'none'}} body{background:#fff;${faulty ? 'min-height:140%' : ''}}
 canvas{position:absolute;inset:0;width:${faulty ? '50%' : '100%'};height:100%;touch-action:none} button{position:absolute;width:${faulty ? 20 : 60}px;height:60px;padding:0;border-radius:20px}
-#go{left:120px;top:100px} #left{left:${faulty ? 2 : 30}px;bottom:30px} #right{left:${faulty ? 10 : 120}px;bottom:30px} b{position:absolute;left:10px;top:10px;color:${faulty ? '#ccc' : '#000'}}
+#go{left:120px;top:100px;width:20px} #go::after{content:'';position:absolute;inset:0 ${faulty ? 0 : -15}px} #left{left:${faulty ? 2 : 30}px;bottom:30px} #right{left:${faulty ? 10 : 120}px;bottom:30px} b{position:absolute;left:10px;top:10px;color:${faulty ? '#ccc' : '#000'}}
 </style></head><body><canvas></canvas><b id="clock">0</b><button id="go">Go</button><button id="left"${faulty ? '' : ' aria-label="Gauche"'}></button><button id="right" aria-label="Droite"></button><div id="drawer" style="position:absolute;left:10px;top:200px;width:120px;height:24px;overflow:auto"><p style="margin:0;height:24px;color:${faulty ? '#ccc' : '#000'}">Son</p><p style="margin:0;height:24px">Langue</p></div><i style="position:absolute;left:10px;top:224px;width:120px;height:24px;background:#000"></i><script>
 let playing = false, ticks = 0; const faulty = ${faulty}, clock = document.getElementById('clock'), canvas = document.querySelector('canvas');
 const fit = () => { canvas.width = innerWidth; canvas.height = innerHeight; }; fit(); if (!faulty) addEventListener('resize', fit);
@@ -50,6 +50,7 @@ const checks: Record<string, object> = {
   overscroll: { scene: 'play', measure: { kind: 'style', target: 'root', property: 'overscroll-behavior-x', pattern: '^none$' }, expected: { atMost: 0 } },
   cover: { scene: 'play', measure: { kind: 'box', target: 'canvas', read: 'cover' }, expected: { atLeast: 0.99 } },
   side: { scene: 'play', measure: { kind: 'box', target: 'pads', read: 'side' }, expected: { atLeast: 44 } },
+  touch: { scene: 'play', measure: { kind: 'box', target: 'go', read: 'touch' }, expected: { atLeast: 44 } },
   gap: { scene: 'play', measure: { kind: 'box', target: 'pads', read: 'gap' }, expected: { atLeast: 8 } },
   aside: { scene: 'play', measure: { kind: 'box', target: 'pads', read: 'aside' }, expected: { atLeast: 24 } },
   scroll: { scene: 'play', measure: { kind: 'scroll' }, expected: { atMost: 1 } },

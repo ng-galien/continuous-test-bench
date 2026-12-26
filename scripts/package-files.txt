@@ -172,6 +172,7 @@ dist/src/designation.js
 dist/src/display-defects.js
 dist/src/display-summary.js
 dist/src/display/balance.js
+dist/src/display/carried.js
 dist/src/display/color.js
 dist/src/display/config.js
 dist/src/display/conformance.js

@@ -7,7 +7,7 @@ import { measureDisplay } from '../display/sweep.ts';
 import { carries, type HostedPage, type PageFault } from './hosted.ts';
 import { crop } from './picture.ts';
 import { meanLight, textContrast, type Outline, type Picture } from './pixels.ts';
-import { readAnimated, readElements, readMoves, readOverflow, readStorage, readVisibleParts, readWords, type SeenElement, type SeenPage, type VisiblePart } from './reading.ts';
+import { readAnimated, readElements, readMoves, readOverflow, readStorage, readVisibleParts, readWords, touchReach, type SeenElement, type SeenPage, type VisiblePart } from './reading.ts';
 import type { Ref, RuleMeasure } from './rules.ts';
 import { listenMs, soundValue } from './sound.ts';
 
@@ -40,6 +40,7 @@ function gapBetween(a: SeenElement, b: SeenElement): number {
 /** Valeur d'un élément, et le pire des éléments : le plus petit, ou le plus grand. */
 const boxReads: Record<Exclude<BoxRead, 'gap'>, { worst: 'least' | 'most'; of: (box: SeenElement, page: SeenPage) => number }> = {
   side: { worst: 'least', of: (box) => px(Math.min(box.width, box.height)) },
+  touch: { worst: 'least', of: (box) => box.touch ?? 0 },
   height: { worst: 'most', of: (box) => px(box.height) },
   'height-share': { worst: 'most', of: (box, page) => box.height / page.height },
   aside: { worst: 'least', of: (box, page) => px(Math.min(box.x, page.width - box.x - box.width)) },
@@ -106,8 +107,8 @@ export function sameWords(now: readonly string[], before: readonly string[]): Re
 const outlineOf = ({ x, y, width, height }: Omit<VisiblePart, 'share'>, scale: number): Outline =>
   [[x, y], [x + width, y], [x + width, y + height], [x, y + height]].map(([left = 0, top = 0]) => [left * scale, top * scale] as const);
 
-async function seen({ hosted, selector }: Stage, target: Ref, property = ''): Promise<SeenPage> {
-  return hosted.frame.evaluate(readElements, { selector: selector(target), property });
+async function seen({ hosted, selector }: Stage, target: Ref, property = '', reach = 0): Promise<SeenPage> {
+  return hosted.frame.evaluate(readElements, { selector: selector(target), property, reach });
 }
 
 async function shownOf(stage: Stage, target: Ref): Promise<SeenElement[]> {
@@ -165,7 +166,7 @@ export async function readMeasure(stage: Stage, asked: SceneMeasure): Promise<Re
       return counted(elements.filter((element) => !wanted.test(element.style)).map((element) => `${element.name} ${asked.property}: ${element.style}`));
     }
     case 'box':
-      return boxReading(await seen(stage, asked.target), asked.read);
+      return boxReading(await seen(stage, asked.target, '', asked.read === 'touch' ? touchReach : 0), asked.read);
     case 'scroll':
       return { value: await frame.evaluate(readOverflow) };
     case 'number': {

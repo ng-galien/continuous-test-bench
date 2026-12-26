@@ -561,6 +561,7 @@
                           "type": "string",
                           "enum": [
                             "side",
+                            "touch",
                             "height",
                             "height-share",
                             "aside",
@@ -579,7 +580,7 @@
                         "read"
                       ],
                       "additionalProperties": false,
-                      "description": "Place des éléments visibles, au pire d’entre eux : petit côté, hauteur, marge des bords, débord, part de l’écran, écart entre voisins, déformation d’un canvas, opacité du fond"
+                      "description": "Place des éléments visibles, au pire d’entre eux : petit côté, petit côté de la zone qui répond au doigt, hauteur, marge des bords, débord, part de l’écran, écart entre voisins, déformation d’un canvas, opacité du fond"
                     },
                     {
                       "type": "object",
@@ -1720,6 +1721,7 @@
                               "type": "string",
                               "enum": [
                                 "side",
+                                "touch",
                                 "height",
                                 "height-share",
                                 "aside",
@@ -1738,7 +1740,7 @@
                             "read"
                           ],
                           "additionalProperties": false,
-                          "description": "Place des éléments visibles, au pire d’entre eux : petit côté, hauteur, marge des bords, débord, part de l’écran, écart entre voisins, déformation d’un canvas, opacité du fond"
+                          "description": "Place des éléments visibles, au pire d’entre eux : petit côté, petit côté de la zone qui répond au doigt, hauteur, marge des bords, débord, part de l’écran, écart entre voisins, déformation d’un canvas, opacité du fond"
                         },
                         {
                           "type": "object",
@@ -2659,6 +2661,7 @@
                               "type": "string",
                               "enum": [
                                 "side",
+                                "touch",
                                 "height",
                                 "height-share",
                                 "aside",
@@ -2677,7 +2680,7 @@
                             "read"
                           ],
                           "additionalProperties": false,
-                          "description": "Place des éléments visibles, au pire d’entre eux : petit côté, hauteur, marge des bords, débord, part de l’écran, écart entre voisins, déformation d’un canvas, opacité du fond"
+                          "description": "Place des éléments visibles, au pire d’entre eux : petit côté, petit côté de la zone qui répond au doigt, hauteur, marge des bords, débord, part de l’écran, écart entre voisins, déformation d’un canvas, opacité du fond"
                         },
                         {
                           "type": "object",

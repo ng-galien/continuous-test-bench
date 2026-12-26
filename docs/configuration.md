@@ -262,6 +262,12 @@ un texte rogné par son propre `overflow: hidden` ou `clip` (points de suspensio
 boîte visible, pas pour l'étendue de son texte entier. Un texte tronqué voisin d'un bouton n'est donc pas un
 chevauchement ; un texte qui déborde réellement sur un bouton en reste un.
 
+`touch-target` mesure la zone qui répond au doigt, par essai de pointage autour du centre de la commande : un pseudo-élément
+(`::after` à marge négative) ou une étiquette qui l'élargit compte, une commande voisine qui en prend une part la réduit. Une
+commande hors de la fenêtre est amenée dans la vue le temps de l'essai, puis la page revient à sa place. Une commande
+dessinée à la taille minimale n'est pas essayée ; une commande dont le centre ne répond pas garde sa boîte dessinée, et
+relève de `covered-target`.
+
 Les règles qui jugent une couleur (`warm-tint`, `button-form`, `state-pill`, `form-field`, `design`…) lisent toute notation CSS :
 nom, hexadécimal, `rgb`, `hsl`, `hwb`, `lab`, `lch`, `oklab`, `oklch` et `color()`, ramenée à la couleur sRGB que l'écran peint.
 Une valeur de référence (`design`, `form-field`) s'écrit toujours en `#RRGGBB`.
@@ -403,7 +409,7 @@ Un point dont une situation n'est pas établie, ou dont une mesure manque, est �
 | Mesure | Valeur |
 | --- | --- |
 | `count`, `present` | éléments visibles, éléments de la page ; `pattern` filtre leur texte |
-| `box` | place au pire des éléments visibles : `side`, `height`, `height-share`, `aside`, `above`, `outside`, `cover`, `gap`, `stretch` (déformation d'un canvas), `alpha` |
+| `box` | place au pire des éléments visibles : `side`, `touch` (petit côté de la zone qui répond au doigt, élargie ou non), `height`, `height-share`, `aside`, `above`, `outside`, `cover`, `gap`, `stretch` (déformation d'un canvas), `alpha` |
 | `style` | éléments dont le style calculé s'écarte du motif |
 | `scroll` | pixels du document hors de la fenêtre |
 | `number`, `moves` | nombre affiché ou son écart avec une valeur notée ; changements du texte pendant une durée |

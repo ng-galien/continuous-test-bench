@@ -316,7 +316,7 @@ const clippedContent: DisplayRule = {
 const touchTarget: DisplayRule = {
   id: 'touch-target',
   title: 'Cible au doigt',
-  statement: "Au doigt, une commande offre une zone d'appui de la taille minimale ; un lien dans une phrase en est exempté.",
+  statement: "Au doigt, la zone qui répond à l'appui sur une commande, même plus grande que son dessin, atteint la taille minimale ; un lien dans une phrase en est exempté.",
   input: 'touch',
   family: 'sizing',
   params: { minimum: 44 },

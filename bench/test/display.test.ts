@@ -432,3 +432,30 @@ test('une fenêtre fermée encore marquée modale laisse mesurer la page et se s
   assert.deepEqual(await measured('opacity:0" aria-hidden="true'), { tiny: true, told: [] });
   assert.deepEqual(await measured(''), { tiny: false, told: [] });
 });
+
+test('la cible au doigt se mesure à la zone qui répond, pas à la boîte dessinée', async (t) => {
+  const browser = await new Browsers().get(false);
+  t.after(() => browser.close());
+  const tab = await Tab.open(browser);
+  await tab.page.setContent(`<style>
+    body{margin:0;font-size:16px;height:3000px} button{position:absolute;width:24px;height:24px;padding:0;border:0;background:#246}
+    .wide::after{content:'';position:absolute;inset:-10px} .cut{overflow:hidden}
+    #list{position:absolute;left:200px;top:300px;width:150px;height:100px;overflow:auto} #list div{position:relative;height:400px}
+  </style>
+  <button id="wide" class="wide" style="left:60px;top:60px" aria-label="Aide"></button>
+  <button id="small" style="left:160px;top:60px" aria-label="Fermer"></button>
+  <button id="cut" class="wide cut" style="left:260px;top:60px" aria-label="Couper"></button>
+  <button id="eaten" class="wide" style="left:60px;top:200px" aria-label="Avant"></button>
+  <button id="eater" class="wide" style="left:90px;top:200px" aria-label="Après"></button>
+  <div id="list"><div><button id="scrolled" class="wide" style="left:60px;top:300px" aria-label="Ligne"></button></div></div>
+  <label style="position:absolute;left:60px;top:400px;padding:16px 14px;display:block"><input id="box" type="checkbox"> Son</label>
+  <button id="below" class="wide" style="left:60px;top:2500px" aria-label="Bas"></button>`);
+  const { findings, error } = await measureDisplay(tab.surface(), parseDisplayConfig({ ...base, widths: [390, 1100] }));
+  assert.equal(error, undefined);
+  assert.deepEqual(findings.filter((f) => f.rule === 'touch-target').map((f) => [f.element, f.value]), [
+    ['#small', '24 × 24 px'],
+    ['#cut', '24 × 24 px'],
+    ['#eaten', '30 × 44 px'],
+  ]);
+  assert.equal(await tab.page.evaluate(() => scrollY + (document.querySelector('#list')?.scrollTop ?? NaN)), 0);
+});

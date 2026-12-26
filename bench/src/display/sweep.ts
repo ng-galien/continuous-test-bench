@@ -279,7 +279,8 @@ export async function measureDisplay(
         // Un changement de largeur ou de saisie peut lancer des transitions : la largeur est relevée une fois posée.
         await settle();
       }
-      const snapshot = await surface.evaluate(collectSnapshot, options);
+      const touchMinimum = Number(ruleById.get('touch-target')?.params(touch).minimum) || 0;
+      const snapshot = await surface.evaluate(collectSnapshot, touch && touchMinimum ? { ...options, touchMinimum } : options);
       if (sizeRule) snapshots.push({ width, touch, snapshot });
       const found = findingsOf(snapshot, config, width, touch);
       for (const element of snapshot.closedModals ?? []) {

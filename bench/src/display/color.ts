@@ -1,3 +1,5 @@
+import { carrying } from './carried.ts';
+
 /** Lecture d'une couleur CSS, la seule du banc : employée telle quelle par les règles et envoyée dans la page mesurée. */
 
 export type RgbColor = { r: number; g: number; b: number; a: number };
@@ -114,13 +116,5 @@ export function parseColor(value: string | undefined): RgbColor | null {
   }
 }
 
-/**
- * Fonction de page qui reçoit `parseColor` : seul le texte d'une fonction est envoyé dans la page, le lecteur de couleur y
- * part donc avec elle. Le nom de la fonction reste le sien, sous lequel la page la garde.
- */
-export function withColors<A, R>(read: (arg: A, parse: ColorReader) => R): (arg: A) => R {
-  const whole = (arg: A): R => read(arg, parseColor);
-  Object.defineProperty(whole, 'name', { value: read.name });
-  whole.toString = () => `(arg) => (${read.toString()})(arg, ${parseColor.toString()})`;
-  return whole;
-}
+/** Fonction de page qui reçoit `parseColor`. */
+export const withColors = <A, R>(read: (arg: A, parse: ColorReader) => R): ((arg: A) => R) => carrying(read, parseColor);

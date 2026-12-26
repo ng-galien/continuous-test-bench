@@ -1,6 +1,8 @@
-import { withColors } from '../display/color.ts';
+import { carrying } from '../display/carried.ts';
+import { parseColor, type ColorReader } from '../display/color.ts';
+import { answersAt, touchZone, type AnswersAt, type TouchBox } from '../display/touch-zone.ts';
 
-/** Relevés faits dans la page d'un jeu ; chaque fonction s'exécute dans la page, seule ou avec le lecteur de couleur. */
+/** Relevés faits dans la page d'un jeu ; chaque fonction s'exécute dans la page, seule ou avec les aides qu'elle reçoit. */
 
 export type SeenElement = {
   name: string;
@@ -11,6 +13,8 @@ export type SeenElement = {
   y: number;
   width: number;
   height: number;
+  /** Petit côté de la zone qui répond au doigt, quand il est demandé ; 0 quand le centre ne répond pas. */
+  touch?: number;
   /** Opacité du fond, de 0 à 1 ; un fond en image compte 1. */
   alpha: number;
   style: string;
@@ -19,13 +23,22 @@ export type SeenElement = {
 };
 export type SeenPage = { width: number; height: number; elements: SeenElement[] };
 
-export const readElements = withColors(function readElements({ selector, property }: { selector: string; property: string }, parseColor): SeenPage {
+/** Portée de l'essai de pointage au-delà d'un élément, en pixels. */
+export const touchReach = 64;
+
+export const readElements = carrying(function readElements(
+  { selector, property, reach = 0 }: { selector: string; property: string; reach?: number },
+  parseColor: ColorReader,
+  touchZone: (element: Element, reach: number, answers: AnswersAt) => TouchBox | null,
+  answersAt: AnswersAt,
+): SeenPage {
   const elements = [...document.querySelectorAll(selector)].map((element) => {
     const box = element.getBoundingClientRect();
     const words = element.textContent.trim();
     const style = getComputedStyle(element);
     let opacity = 1;
     for (let up: Element | null = element; up; up = up.parentElement) opacity *= Number(getComputedStyle(up).opacity);
+    const zone = reach ? touchZone(element, reach, answersAt) : null;
     const inside = box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;
     return {
       name: element.id ? `#${element.id}` : element.getAttribute('aria-label') || (words && words.length < 32 ? words : `${element.tagName.toLowerCase()}.${element.classList[0] ?? ''}`),
@@ -35,13 +48,14 @@ export const readElements = withColors(function readElements({ selector, propert
       y: box.top,
       width: box.width,
       height: box.height,
+      ...(reach ? { touch: zone ? Math.min(zone.w, zone.h) : 0 } : {}),
       alpha: opacity * (style.backgroundImage !== 'none' ? 1 : (parseColor(style.backgroundColor)?.a ?? 0)),
       style: property ? style.getPropertyValue(property) : '',
       ratio: element instanceof HTMLCanvasElement && element.height ? element.width / element.height : 0,
     };
   });
   return { width: innerWidth, height: innerHeight, elements };
-});
+}, parseColor, touchZone, answersAt);
 
 export type VisiblePart = { x: number; y: number; width: number; height: number; share: number };
 
