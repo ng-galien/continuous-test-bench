@@ -20,7 +20,7 @@ export type BenchConfig = {
   };
   missions: { required: boolean };
   replay: { parallel: number; runTimeoutMs: number; stepTimeoutMs: number; restartWaitMs: number };
-  sessions: { restartWaitMs: number; headless: boolean };
+  sessions: { restartWaitMs: number; outageRetries: number; headless: boolean };
   browser: { quietMs: number; minWaitMs: number; actionTimeoutAfterCauseMs: number; screenWaitMs: number; renderingWaitMs: number };
   otlp: { listen: string };
   api: {
@@ -114,6 +114,7 @@ const keys: KeySpec[] = [
   { key: 'replay.stepTimeoutMs', env: 'CTB_STEP_TIMEOUT_MS', kind: 'ms', def: 20000 },
   { key: 'replay.restartWaitMs', env: 'CTB_RESTART_WAIT_MS', kind: 'ms', def: 60000 },
   { key: 'sessions.restartWaitMs', env: 'CTB_SESSION_RESTART_WAIT_MS', kind: 'ms', def: 15000 },
+  { key: 'sessions.outageRetries', env: 'CTB_SESSION_OUTAGE_RETRIES', kind: 'count0', def: 2 },
   { key: 'sessions.headless', env: 'CTB_HEADLESS_SESSIONS', kind: 'bool', def: false },
   { key: 'browser.quietMs', env: 'CTB_QUIET_MS', kind: 'ms0', def: 60 },
   { key: 'browser.minWaitMs', env: 'CTB_MIN_WAIT_MS', kind: 'ms0', def: 40 },

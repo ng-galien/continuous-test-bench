@@ -65,6 +65,8 @@ export const waitLimitMs = (contract: Pick<Contract, 'steps'>) => contract.steps
 export const stepTimeoutOf = (contract: Pick<Contract, 'steps'>) => Math.max(stepTimeoutMs(), (contract.steps?.waitMs ?? 0) + stepMeasureMs);
 export const restartWaitMs = () => c.replay.restartWaitMs;
 export const sessionRestartWaitMs = () => c.sessions.restartWaitMs;
+/** Fois où un pas d'enregistrement sans second effet est rejoué après une indisponibilité brève ; 0 : jamais. */
+export const sessionOutageRetries = () => c.sessions.outageRetries;
 export const headlessSessions = () => c.sessions.headless;
 export const browserQuietMs = () => c.browser.quietMs;
 export const browserMinWaitMs = () => c.browser.minWaitMs;

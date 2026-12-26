@@ -182,6 +182,12 @@ Une application injoignable au début d'un rejeu (redémarrage, relance du banc)
 refusée faute de réponse, est attendue de la même façon ; au-delà, le rejeu sort en erreur « application injoignable … au
 début du rejeu », sans écart imputé au parcours.
 
+Pendant un enregistrement, une application qui cesse de répondre puis revient avant `sessions.restartWaitMs` (reconstruction,
+redémarrage) est une indisponibilité brève, non une panne. Un pas qui a reçu toutes ses réponses est gardé, avec un
+avertissement. Un pas coupé est rejoué de lui-même quand il est sans second effet (`goto`, `reload`, `GET`, `HEAD`), au plus
+`sessions.outageRetries` fois ; un autre pas est refusé, page remise à l'adresse du pas précédent, à renvoyer. Sans retour
+dans le délai, la réponse dit l'application en panne.
+
 Un port n'est employé que par un projet et jamais par le banc (base 5470, MCP 4470, OTLP 4471, écran 4472, API 4473, ou les
 ports de la configuration du banc).
 

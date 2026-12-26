@@ -18,9 +18,10 @@ import { activeRestore, restorePlan, writesOf, type Restored } from './restore.t
 import { resumePendingChanges } from './selection.ts';
 import type { Project } from './project.ts';
 import { event, publishState } from './state.ts';
+import { answered, playThrough, repeatable } from './interruption.ts';
 import { placeOf } from './live.ts';
 import { checkSessionOpen } from './limits.ts';
-import { drawsOnGpu, pageScriptsOf, loadDisplay, runTimeoutMs, sessionRestartWaitMs } from './config.ts';
+import { drawsOnGpu, pageScriptsOf, loadDisplay, runTimeoutMs, sessionOutageRetries, sessionRestartWaitMs } from './config.ts';
 import { concurrencyOf, locksOf, parallel, placeIn, placeText, type Place } from './concurrency.ts';
 import { httpStepView, plumbing, plumbingShare, responseOf, serverFunctions } from './thread.ts';
 import { accountOf, accountSession, accountVariableNames, accountVariables, withAccount, type AccountSession } from './accounts.ts';
@@ -363,12 +364,11 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     s.accountAt = acc.session.obtainedAt;
   }
   const runner = asAccount ? s.aside! : s.tab!;
-  const stepStart = Date.now();
   const ordinal = s.steps.length + 1;
   const httpAction = kind === 'http' ? (recorded as HttpAction) : null;
   const sensitive = httpAction ? sensitiveNames([...s.steps.map((st) => st.action), recorded], loadSecrets(b.contract)) : [];
   b.live.stepStart(s.live, ordinal, describeAction(recorded), httpAction ? httpStepView(httpAction, null) : undefined);
-  const step = await runner.step({
+  const play = () => runner.step({
     action: substitute(recorded, s.values),
     contract: b.contract,
     pool: b.pool,
@@ -379,6 +379,17 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     hidden: { ...hiddenValues(sensitive, s.values), ...acc.vars },
     onTrace: (traceId) => b.live.trace(s.live, ordinal, traceId),
   });
+  const { pid } = b.server;
+  const played = await playThrough({
+    play,
+    lost: (tried) => unreachableIn(tried.measures, tried.error),
+    flagged: (since) => b.lastDownAt >= since,
+    intact: (tried) => tried.outcome === 'done' && answered(tried.measures) && b.server.pid === pid,
+    back: () => waitReachable(b, restartWaitMs),
+    reset: () => runner.restore(restorable(s)),
+    retries: repeatable(recorded) ? sessionOutageRetries() : 0,
+  });
+  const { step } = played;
   step.action = recorded;
   if (kind === 'browser') {
     const notice = ordinal === 1 ? apartNotice(b.contract, loadDisplay(b.contract)) : null;
@@ -390,11 +401,11 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     step.outcome = 'failed';
     step.error = `assertion non tenue : ${unmet.map((f) => `${f.expected}, observé ${f.actual}`).join(' ; ')} ; ${receivedText(step.measures.http!.status, step.measures.http!.body)}`;
   }
-  const unreachable = unreachableIn(step.measures, step.error) || (b.lastDownAt >= stepStart ? 'application signalée injoignable pendant le pas' : null);
-  if (unreachable) {
-    b.live.stepEnd(s.live, ordinal, { state: 'non enregistré', error: unreachable, durationMs: step.durationMs });
-    return refuseDuringRestart(b, s, step, unreachable);
+  if ('signal' in played) {
+    b.live.stepEnd(s.live, ordinal, { state: 'non enregistré', error: played.signal, durationMs: step.durationMs });
+    return refuseInterrupted(b, s, step, played);
   }
+  if (played.notice) step.warnings = [...(step.warnings ?? []), played.notice];
   const breaches = checkInvariants(step.measures, stepInvariants(b.invariants, b.contract, recorded), httpAction);
   b.live.stepEnd(s.live, ordinal, {
     state: step.outcome === 'failed' ? 'impossible' : breaches.length ? 'écarts' : 'fait',
@@ -511,21 +522,23 @@ export async function recordingVersions(pool: pg.Pool, captureId: number) {
   };
 }
 
-async function refuseDuringRestart(b: Project, s: Session, step: StepResult, signal: string) {
-  const back = await waitReachable(b, restartWaitMs);
+/** Adresse du dernier pas enregistré, où remettre la page après une indisponibilité. */
+function restorable(s: Session): string | null {
   const previous = s.steps.at(-1)?.measures.url;
-  let restored: string | null = null;
-  if (back) {
-    const target = previous && !previous.startsWith('chrome-error://') ? previous : null;
-    restored = await s.tab!.restore(target);
-  }
+  return previous && !previous.startsWith('chrome-error://') ? previous : null;
+}
+
+async function refuseInterrupted(b: Project, s: Session, step: StepResult, { signal, back, tried }: { signal: string; back: boolean; tried: number }) {
+  const restored = back ? ((await s.tab?.restore(restorable(s))) ?? null) : null;
   s.lastActionAt = new Date();
   await event(b, 'session-step-refused', { journey: s.journey, actor: s.agent, detail: { session: s.id, action: describeAction(step.action), signal } });
   await publishState(b);
   return {
     step: null,
     recorded: false,
-    refused: `application injoignable pendant le pas (redémarrage probable) : ${signal}`,
+    refused: back
+      ? `indisponibilité brève de l'application pendant le pas (reconstruction ou redémarrage)${tried ? `, encore là après ${tried + 1} essais` : ''} : ${signal}`
+      : `application en panne : aucune réponse ${restartWaitMs / 1000} s après le pas : ${signal}`,
     action: describeAction(step.action),
     note: back
       ? `Pas non enregistré. L'application répond de nouveau ; ${

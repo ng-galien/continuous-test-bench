@@ -212,6 +212,7 @@ dist/src/hurl-check.js
 dist/src/hurl.js
 dist/src/image-size.js
 dist/src/inspector.js
+dist/src/interruption.js
 dist/src/job-queue.js
 dist/src/jobs.js
 dist/src/journey-description.js
