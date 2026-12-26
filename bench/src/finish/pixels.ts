@@ -62,6 +62,28 @@ const linear = (value: number): number => (value / 255 <= 0.04045 ? value / 255 
 const luminance = (picture: Picture, at: number): number =>
   0.2126 * linear(channel(picture, at, 0)) + 0.7152 * linear(channel(picture, at, 1)) + 0.0722 * linear(channel(picture, at, 2));
 
+type Color = { r: number; g: number; b: number };
+
+/** Contraste (WCAG) de deux couleurs opaques, de 1 à 21. */
+export function colorContrast(a: Color, b: Color): number {
+  const [low = 0, high = 0] = [a, b].map(({ r, g, b: blue }) => 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(blue)).sort((x, y) => x - y);
+  return (high + 0.05) / (low + 0.05);
+}
+
+const oklab = ({ r, g, b }: Color): readonly [number, number, number] => {
+  const [red, green, blue] = [linear(r), linear(g), linear(b)];
+  const l = Math.cbrt(0.4122214708 * red + 0.5363325363 * green + 0.0514459929 * blue);
+  const m = Math.cbrt(0.2119034982 * red + 0.6806995451 * green + 0.1073969566 * blue);
+  const s = Math.cbrt(0.0883024619 * red + 0.2817188376 * green + 0.6299787005 * blue);
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+};
+
+/** Écart perçu entre deux couleurs opaques, en centièmes d'oklab : 0 pour la même, 100 du noir au blanc. */
+export function colorDistance(a: Color, b: Color): number {
+  const [[l1, a1, b1], [l2, a2, b2]] = [oklab(a), oklab(b)];
+  return 100 * Math.hypot(l1 - l2, a1 - a2, b1 - b2);
+}
+
 /** Contraste (WCAG) entre les traits d'un texte et ce qu'ils recouvrent ; `bare` est la même image sans le texte. */
 export function textContrast(shown: Picture, bare: Picture): number {
   const pixels = Array.from({ length: shown.width * shown.height }, (_, at) => ({ at, change: farthest(shown, bare, at) }));

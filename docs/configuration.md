@@ -404,7 +404,9 @@ Un point dont une situation n'est pas établie, ou dont une mesure manque, est �
 
 **Page hôte.** Le jeu tourne dans un cadre au `sandbox` déclaré par `host`. L'hôte garde les messages reçus, envoie `onLoad` au chargement du cadre et répond selon `replies` ; `"$saved"` y vaut l'état rendu au jeu. `host.save` désigne le message de sauvegarde et le chemin de l'état. `"framed": false` ouvre la page seule.
 
-**Scène.** Une scène ouvre la page sur un `screen`, avec `query`, `saved` (dernière sauvegarde d'une scène, ou état de la fiche s'il existe), `reducedMotion` et `safeArea` ; avec `after`, elle suit une autre scène sur la même page. Ses commandes : `do` (suite nommée), `tap`, `down` et `up`, `finger` et `lift` (plusieurs doigts), `run`, `until`, `send`, `resize`, `hidden`, `note`, `forget`, `call`. Le jeu tourne en temps réel.
+**Scène.** Une scène ouvre la page sur un `screen`, avec `query`, `saved` (dernière sauvegarde d'une scène, ou état de la fiche s'il existe), `reducedMotion` et `safeArea` ; avec `after`, elle suit une autre scène sur la même page. Ses commandes : `do` (suite nommée), `tap`, `touch`, `down` et `up`, `finger` et `lift` (plusieurs doigts), `run`, `until`, `send`, `resize`, `hidden`, `note`, `keep`, `restyle`, `forget`, `call`. Le jeu tourne en temps réel.
+
+`tap` amène l'élément dans la vue avant de le toucher : un défilement cassé n'y paraît pas. `touch` touche l'élément là où il est, au milieu de sa partie visible, et échoue, en nommant la raison, quand il est hors de la vue ou recouvert. Une liste qui doit défiler au doigt se prouve par un glissement (`finger` en plusieurs points, `lift`), puis `until` sur la mesure `reachable`, puis `touch`. `keep` garde l'image et les couleurs d'un élément pour les mesures `color` et `changed` ; `restyle` impose des propriétés CSS, pour provoquer un défaut.
 
 | Mesure | Valeur |
 | --- | --- |
@@ -418,10 +420,21 @@ Un point dont une situation n'est pas établie, ou dont une mesure manque, est �
 | `message` | messages reçus par l'hôte : nombre, octets du plus gros, valeurs hors d'un motif |
 | `storage` | entrées du stockage local qui suivent un motif |
 | `unblocked`, `reach` | part des glissements laissés au navigateur, écart entre un doigt et un élément |
+| `reachable` | part des éléments affichés qu'un doigt atteint là où ils sont : au moins 24 px visibles, ou l'élément entier, et à découvert ; le détail nomme les autres |
+| `color` | plus petit écart entre la couleur des éléments (`property`, fond par défaut, tel que peint) et celle d'un autre (`to.target`) ou d'un état gardé (`to.kept`) : `distance` perçue (oklab, 0 à 100) ou `contrast` (1 à 21) |
+| `changed` | part de l'image d'un élément qui diffère de son état gardé (`since`) ; 1 quand sa taille a changé |
 | `display` | défauts d'affichage des règles nommées, aux largeurs du fichier `display` du référentiel |
 | `faults` | erreurs, requêtes en échec, requêtes vers une autre origine, sur toutes les scènes ; sans `scene` ; non établi, sauf faute relevée, quand une scène n'a pas pu se jouer |
 | `sound` | son de la page, comme pour la finition ; `peak` garde le plus fort depuis `forget` |
 | `weight`, `source` | octets compressés (gzip 9), passages du texte de `page.file` ; sans `scene` |
+
+**Contre-épreuve.** `inverse` d'une vérification donne la situation où la mesure ne doit plus tenir : `scene`, une autre scène, ou `steps`, des commandes jouées à la suite de la sienne. `ctb finish <jeu>.game.json --inverse` prend la mesure dans les deux situations, sur une page neuve : la contraire doit sortir de `expected`, ou tomber dans `absent` s'il est donné. Seuil aveugle ou situation non établie : code 1. Une mesure sans scène n'en a pas.
+
+```json
+{ "label": "Mode actif visible", "scene": "pressed",
+  "measure": { "kind": "color", "target": "mode", "to": { "kept": "idle" }, "read": "distance" },
+  "expected": { "atLeast": 10 }, "inverse": { "steps": [{ "touch": "mode" }] } }
+```
 
 Une règle est respectée quand toutes ses vérifications tombent dans `expected`, non respectée dès qu'une mesure en sort, non établie quand une scène ou une mesure n'a pas pu se prendre : la raison nomme la commande. `traits` réserve une règle aux jeux de cette nature ; `notApplicable` en écarte une avec sa raison ; `unmeasured` dit pourquoi une règle n'a pas de mesure. La part respectée pèse les niveaux comme la finition, règles sans objet et non mesurées exclues.
 

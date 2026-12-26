@@ -79,6 +79,40 @@ export function readVisibleParts(selector: string): VisiblePart[] {
   });
 }
 
+export type Reach = { name: string; x: number; y: number; reached: boolean; why: string };
+
+/** Où un doigt toucherait chaque élément affiché, là où il est : le milieu de sa partie visible, qui doit lui répondre. */
+export const readReach = carrying(function readReach(selector: string, visibleParts: (selector: string) => VisiblePart[], answersAt: AnswersAt): Reach[] {
+  const named = (element: Element): string => (element.id ? `#${element.id}` : element.getAttribute('aria-label') || `${element.tagName.toLowerCase()}.${element.classList[0] ?? ''}`);
+  /** Côté visible, en pixels, sans lequel un élément entamé n'est pas à portée du doigt. */
+  const least = 24;
+  const parts = visibleParts(selector);
+  return [...document.querySelectorAll(selector)].flatMap((element, i): Reach[] => {
+    const [part, box] = [parts[i], element.getBoundingClientRect()];
+    if (!part || !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return [];
+    const [x, y] = [Math.floor(part.x + part.width / 2), Math.floor(part.y + part.height / 2)];
+    const name = named(element);
+    if (part.width < Math.max(1, Math.min(least, box.width - 1)) || part.height < Math.max(1, Math.min(least, box.height - 1))) return [{ name, x, y, reached: false, why: 'hors de la vue' }];
+    if (answersAt(element, x, y)) return [{ name, x, y, reached: true, why: '' }];
+    const over = document.elementFromPoint(x, y);
+    return [{ name, x, y, reached: false, why: over ? `recouvert par ${named(over)}` : 'sans réponse' }];
+  });
+}, readVisibleParts, answersAt);
+
+export type Paint = { name: string; r: number; g: number; b: number };
+
+/** Couleur des éléments visibles telle que peinte : posée sur les fonds de ses ancêtres quand elle est translucide. */
+export const readPaints = carrying(function readPaints({ selector, property }: { selector: string; property: string }, parseColor: ColorReader): Paint[] {
+  return [...document.querySelectorAll(selector)].flatMap((element) => {
+    const box = element.getBoundingClientRect();
+    if (box.width <= 0 || box.height <= 0 || !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return [];
+    const layers = property === 'background-color' ? [] : [parseColor(getComputedStyle(element).getPropertyValue(property))];
+    for (let up: Element | null = element; up && layers.at(-1)?.a !== 1; up = up.parentElement) layers.push(parseColor(getComputedStyle(up).backgroundColor));
+    const { r, g, b } = layers.reduceRight((under, layer) => (layer ? { r: layer.r * layer.a + under.r * (1 - layer.a), g: layer.g * layer.a + under.g * (1 - layer.a), b: layer.b * layer.a + under.b * (1 - layer.a) } : under), { r: 255, g: 255, b: 255 });
+    return [{ name: element.id ? `#${element.id}` : `${element.tagName.toLowerCase()}.${element.classList[0] ?? ''}`, r, g, b }];
+  });
+}, parseColor);
+
 /** Textes affichés, un par nœud, et noms accessibles donnés par attribut. */
 export function readWords(): string[] {
   const shown = (element: Element | null): boolean => Boolean(element?.checkVisibility({ opacityProperty: true, visibilityProperty: true }));

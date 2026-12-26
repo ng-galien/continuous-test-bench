@@ -8,8 +8,8 @@ import { connect } from '../src/db.ts';
 import type { Judgment } from '../src/judgment.ts';
 import { answerVerdicts, isMeasured, levels, loadFinish, type Answer, type FinishFiles, type Level } from '../src/finish/contract.ts';
 import { changedPrints, filePrint, pagePrint, type Prints } from '../src/finish/prints.ts';
-import { answered, changesSince, finishReport, finishText, inverseText, requiredLevels, unmet, type FinishReport } from '../src/finish/report.ts';
-import { playRules } from '../src/finish/play-rules.ts';
+import { answered, changesSince, finishReport, finishText, inverseText, requiredLevels, unmet, type FinishReport, type InverseResult } from '../src/finish/report.ts';
+import { invertible, playRuleInverses, playRules } from '../src/finish/play-rules.ts';
 import { gameReport, gameText, genreSummary, idleRules, ruleChanges, unmetRules, type GameReport, type GenreSummary } from '../src/finish/rules-report.ts';
 import { isGameSheet, loadGame, type GameFiles } from '../src/finish/rules.ts';
 import { engineOf, hasInverse, playInverses, playPoints } from '../src/finish/run.ts';
@@ -26,8 +26,8 @@ const usage = `Usage :
     --url, --engine : autre adresse ou autre moteur d'image que ceux du contrat ; le rapport rangé ne change pas
   ctb finish <contrat.json> --answer <id> --verdict ${answerVerdicts.join('|')} --reason "<phrase>" --by "<nom>"
     range la réponse à un point jugé, pour les captures du dernier rapport
-  ctb finish <contrat.json> --inverse [--point <id>]… [--url <adresse>] [--json]
-    contre-épreuve : joue la situation inverse des points qui en déclarent une ; dit si leur seuil la sépare
+  ctb finish <contrat.json|fiche.json> --inverse [--point <id>]… [--url <adresse>] [--json]
+    contre-épreuve : joue la situation inverse des points, ou des règles communes, qui en déclarent une ; dit si leur seuil la sépare
   ctb finish <fiche.json> [--only common|genre] [--point <règle>]… [--sheet <dossier>] [--url <adresse>] [--json]
     fiche d'un jeu : règles communes et contrat de son genre, en un rapport rangé à côté de la fiche
     --point : ces règles seules ; une règle de fautes joue toutes les scènes, une règle sans objet ou non mesurée n'est pas tenue
@@ -117,6 +117,23 @@ function conclude(missing: readonly string[], asked: Asked): void {
 
 const printsOf = async (url: string, sheet: string, reference: string): Promise<Prints> => ({ page: await pagePrint(url), sheet: filePrint(sheet), reference: filePrint(reference) });
 
+function sayInverses(head: string, results: readonly InverseResult[], asked: Asked): void {
+  console.log(asked.json ? JSON.stringify(results, null, 2) : `${head}\n${inverseText(results)}`);
+  if (results.some((result) => result.verdict !== 'separates') && !asked['report-only']) process.exitCode = 1;
+}
+
+/** Contre-épreuve des règles communes qui en déclarent une. */
+async function playGameInverse(files: GameFiles, asked: Asked): Promise<void> {
+  if (!invertible(files, asked.point).length) throw new BenchError('aucune de ces règles ne déclare de contre-épreuve (checks[].inverse).');
+  const browser = await launchGameBrowser();
+  try {
+    const results = await playRuleInverses(browser, { files, url: asked.url ?? files.game.page.url, ...(asked.point ? { wanted: asked.point } : {}), told: (rule) => process.stderr.write(`${rule}\n`) });
+    sayInverses(`${files.game.label} : contre-épreuve de ${results.length} vérification(s) commune(s)`, results, asked);
+  } finally {
+    await browser.close();
+  }
+}
+
 /** Contre-épreuve des points qui déclarent une situation inverse. */
 async function playInverse({ contract }: FinishFiles, asked: Asked): Promise<void> {
   const points = contract.points.filter(hasInverse).filter((point) => !asked.point || asked.point.includes(point.id));
@@ -125,8 +142,7 @@ async function playInverse({ contract }: FinishFiles, asked: Asked): Promise<voi
   try {
     await engineOf(game, contract);
     const results = await playInverses(game, points, (id) => process.stderr.write(`${id}\n`));
-    console.log(asked.json ? JSON.stringify(results, null, 2) : `${contract.label} : contre-épreuve de ${results.length} point(s)\n${inverseText(results)}`);
-    if (results.some((result) => result.verdict !== 'separates') && !asked['report-only']) process.exitCode = 1;
+    sayInverses(`${contract.label} : contre-épreuve de ${results.length} point(s)`, results, asked);
   } finally {
     await game.close();
   }
@@ -182,9 +198,11 @@ async function playGame(file: string, asked: Asked): Promise<void> {
   const required = requiredOf(asked);
   const { only, point: wanted, sheet } = asked;
   if (only !== undefined && only !== 'common' && only !== 'genre') throw new BenchError('--only common|genre attendu.');
-  if (asked.answer || asked.engine || asked.inverse) throw new BenchError("--answer, --engine et --inverse s'emploient avec le contrat du genre.");
+  if (asked.answer || asked.engine) throw new BenchError("--answer et --engine s'emploient avec le contrat du genre.");
+  if (asked.inverse && only) throw new BenchError("--inverse sur une fiche joue les règles communes ; celle du genre se demande sur son contrat, sans --only.");
   const unknown = wanted?.find((id) => !rules.entries.some((entry) => entry.id === id));
   if (unknown) throw new BenchError(`Règle inconnue : ${unknown}. Règles : ${rules.entries.map((entry) => entry.id).join(', ')}.`);
+  if (asked.inverse) return playGameInverse(files, asked);
   if (sheet) fs.mkdirSync(sheet, { recursive: true });
   const before = previousGame(reportFile);
   if (only === 'genre' && !before) throw new BenchError('aucun rapport du contrat commun à reprendre ; jouer d\'abord la fiche sans --only genre.');

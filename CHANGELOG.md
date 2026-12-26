@@ -74,6 +74,7 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 
 ### Modifié
 
+- `ctb finish`, référentiel commun : contre-épreuve des vérifications (`inverse`, jouée par `--inverse`), commande `touch` sans défilement automatique, commandes `keep` et `restyle`, mesures `reachable` (atteint au doigt), `color` (deux couleurs) et `changed` (deux états) ; un geste fait dès l'ouverture d'une scène n'est plus perdu avant la première image.
 - `touch-target` mesure la zone qui répond réellement au doigt, par essai de pointage : pseudo-élément élargi et étiquette compris, commande voisine déduite.
 - `ctb finish --point` sur une règle de `faults` joue les scènes du jeu au lieu de répondre « respecté » sans rien jouer ; une règle demandée dont rien ne se joue est dite non tenue, et des fautes relevées sans toutes leurs scènes sont non établies.
 - Contrôle d'affichage : toutes les notations de couleur CSS se lisent, d'un seul lecteur (`oklch`, `oklab`, `lch`, `lab`, `hsl`, `hwb`, `color()`, hexadécimal, noms) ; `warm-tint`, `design`, `form-field` et les mesures de contraste ne lisent plus de travers une couleur `oklch`.

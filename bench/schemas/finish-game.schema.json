@@ -125,7 +125,45 @@
                 "tap"
               ],
               "additionalProperties": false,
-              "description": "Toucher ou clic"
+              "description": "Toucher ou clic, l’élément amené dans la vue au besoin"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "touch": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[a-z][A-Za-z0-9-]*$"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "element": {
+                          "type": "string",
+                          "pattern": "^[a-z][A-Za-z0-9-]*$"
+                        },
+                        "with": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                        }
+                      },
+                      "required": [
+                        "element",
+                        "with"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ],
+                  "description": "Élément nommé par la fiche ou le référentiel"
+                }
+              },
+              "required": [
+                "touch"
+              ],
+              "additionalProperties": false,
+              "description": "Toucher ou clic là où l’élément est, sans défilement ; échoue quand il est hors de la vue ou recouvert"
             },
             {
               "type": "object",
@@ -870,6 +908,241 @@
                       "properties": {
                         "kind": {
                           "type": "string",
+                          "const": "reachable"
+                        },
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-z][A-Za-z0-9-]*$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "element": {
+                                  "type": "string",
+                                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                },
+                                "with": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                                }
+                              },
+                              "required": [
+                                "element",
+                                "with"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "description": "Élément nommé par la fiche ou le référentiel"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "target"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Part des éléments qu’un doigt atteint là où ils sont, sans défilement : dans la vue et à découvert"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "color"
+                        },
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-z][A-Za-z0-9-]*$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "element": {
+                                  "type": "string",
+                                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                },
+                                "with": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                                }
+                              },
+                              "required": [
+                                "element",
+                                "with"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "description": "Élément nommé par la fiche ou le référentiel"
+                        },
+                        "property": {
+                          "description": "background-color par défaut : le fond tel que peint, ancêtres compris",
+                          "type": "string",
+                          "enum": [
+                            "background-color",
+                            "color",
+                            "border-top-color",
+                            "border-right-color",
+                            "border-bottom-color",
+                            "border-left-color",
+                            "outline-color",
+                            "fill",
+                            "stroke"
+                          ]
+                        },
+                        "to": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "target": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "element": {
+                                          "type": "string",
+                                          "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                        },
+                                        "with": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                                        }
+                                      },
+                                      "required": [
+                                        "element",
+                                        "with"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ],
+                                  "description": "Élément nommé par la fiche ou le référentiel"
+                                },
+                                "property": {
+                                  "description": "background-color par défaut : le fond tel que peint, ancêtres compris",
+                                  "type": "string",
+                                  "enum": [
+                                    "background-color",
+                                    "color",
+                                    "border-top-color",
+                                    "border-right-color",
+                                    "border-bottom-color",
+                                    "border-left-color",
+                                    "outline-color",
+                                    "fill",
+                                    "stroke"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "target"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kept": {
+                                  "type": "string",
+                                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                }
+                              },
+                              "required": [
+                                "kept"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "description": "Autre élément, ou état gardé par la commande keep"
+                        },
+                        "read": {
+                          "type": "string",
+                          "enum": [
+                            "distance",
+                            "contrast"
+                          ],
+                          "description": "Écart perçu (oklab, 0 à 100) ou contraste (WCAG, 1 à 21)"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "target",
+                        "to",
+                        "read"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Plus petit écart entre la couleur des éléments et une autre"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "changed"
+                        },
+                        "target": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[a-z][A-Za-z0-9-]*$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "element": {
+                                  "type": "string",
+                                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                                },
+                                "with": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                                }
+                              },
+                              "required": [
+                                "element",
+                                "with"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "description": "Élément nommé par la fiche ou le référentiel"
+                        },
+                        "since": {
+                          "type": "string",
+                          "pattern": "^[a-z][A-Za-z0-9-]*$"
+                        },
+                        "delta": {
+                          "description": "Niveaux d’écart d’un pixel changé ; 16 par défaut",
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 255
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "target",
+                        "since"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Part de l’image de l’élément qui diffère de son état gardé par keep ; 1 quand sa taille a changé"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
                           "const": "sound"
                         },
                         "read": {
@@ -1120,6 +1393,99 @@
               ],
               "additionalProperties": false,
               "description": "Garde le nombre affiché"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "keep": {
+                  "type": "string",
+                  "pattern": "^[a-z][A-Za-z0-9-]*$"
+                },
+                "of": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[a-z][A-Za-z0-9-]*$"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "element": {
+                          "type": "string",
+                          "pattern": "^[a-z][A-Za-z0-9-]*$"
+                        },
+                        "with": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                        }
+                      },
+                      "required": [
+                        "element",
+                        "with"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ],
+                  "description": "Élément nommé par la fiche ou le référentiel"
+                }
+              },
+              "required": [
+                "keep",
+                "of"
+              ],
+              "additionalProperties": false,
+              "description": "Garde l’image et les couleurs de l’élément, pour color et changed"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "restyle": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[a-z][A-Za-z0-9-]*$"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "element": {
+                          "type": "string",
+                          "pattern": "^[a-z][A-Za-z0-9-]*$"
+                        },
+                        "with": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Suite du sélecteur : [aria-expanded=\"true\"]"
+                        }
+                      },
+                      "required": [
+                        "element",
+                        "with"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ],
+                  "description": "Élément nommé par la fiche ou le référentiel"
+                },
+                "css": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "pattern": "^-?[a-z-]+$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "restyle",
+                "css"
+              ],
+              "additionalProperties": false,
+              "description": "Impose ces propriétés aux éléments : défaut provoqué d’une contre-épreuve"
             },
             {
               "type": "object",

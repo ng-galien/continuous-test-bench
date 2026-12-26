@@ -31,6 +31,11 @@ const pattern = z.string().min(1).refine(
   { message: 'expression régulière invalide' },
 );
 
+/** Couleurs calculées qu'une mesure compare. */
+export const colorProperties = ['background-color', 'color', 'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color', 'outline-color', 'fill', 'stroke'] as const;
+export type ColorProperty = (typeof colorProperties)[number];
+const property = z.enum(colorProperties).optional().describe('background-color par défaut : le fond tel que peint, ancêtres compris');
+
 /** Message reconnu quand il porte ces valeurs, à toute profondeur. */
 const match = z.record(z.string(), json);
 
@@ -60,6 +65,19 @@ const measure = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('storage'), pattern }).describe('Entrées du stockage local dont la valeur suit pattern'),
   z.strictObject({ kind: z.literal('unblocked') }).describe('Part des glissements du doigt que la page laisse au navigateur'),
   z.strictObject({ kind: z.literal('reach'), target: ref, finger: z.number().int().min(1).max(5) }).describe('Pixels entre un doigt posé et le centre de l’élément'),
+  z.strictObject({ kind: z.literal('reachable'), target: ref }).describe('Part des éléments qu’un doigt atteint là où ils sont, sans défilement : dans la vue et à découvert'),
+  z
+    .strictObject({
+      kind: z.literal('color'),
+      target: ref,
+      property,
+      to: z.union([z.strictObject({ target: ref, property }), z.strictObject({ kept: name })], { error: 'target ou kept attendu' }).describe('Autre élément, ou état gardé par la commande keep'),
+      read: z.enum(['distance', 'contrast']).describe('Écart perçu (oklab, 0 à 100) ou contraste (WCAG, 1 à 21)'),
+    })
+    .describe('Plus petit écart entre la couleur des éléments et une autre'),
+  z
+    .strictObject({ kind: z.literal('changed'), target: ref, since: name, delta: z.number().int().min(1).max(255).optional().describe('Niveaux d’écart d’un pixel changé ; 16 par défaut') })
+    .describe('Part de l’image de l’élément qui diffère de son état gardé par keep ; 1 quand sa taille a changé'),
   z.strictObject({ kind: z.literal('sound'), ...soundRead }).describe('Son du jeu relevé dans la page ; peak : depuis l’ouverture ou la commande forget'),
   z.strictObject({ kind: z.literal('display'), rules: z.array(text).min(1) }).describe('Défauts d’affichage de ces règles, à toutes les largeurs du projet'),
   z.strictObject({ kind: z.literal('faults'), of: z.enum(['console', 'network', 'foreign']) }).describe('Erreurs, requêtes en échec ou requêtes vers une autre origine, sur toutes les scènes jouées'),
@@ -76,7 +94,8 @@ export type Spot = z.infer<typeof spot>;
 const step = z.union(
   [
     z.strictObject({ do: name }).describe('Suite de commandes nommée'),
-    z.strictObject({ tap: ref }).describe('Toucher ou clic'),
+    z.strictObject({ tap: ref }).describe('Toucher ou clic, l’élément amené dans la vue au besoin'),
+    z.strictObject({ touch: ref }).describe('Toucher ou clic là où l’élément est, sans défilement ; échoue quand il est hors de la vue ou recouvert'),
     z.strictObject({ down: z.array(text).min(1) }).describe('Touches enfoncées'),
     z.strictObject({ up: z.array(text).min(1) }).describe('Touches relâchées'),
     z.strictObject({ finger: z.number().int().min(1).max(5), at: spot }).describe('Doigt posé, ou glissé s’il l’est déjà'),
@@ -87,6 +106,8 @@ const step = z.union(
     z.strictObject({ resize: z.tuple([pixels, pixels]) }),
     z.strictObject({ hidden: z.boolean() }).describe('Onglet masqué, sans image, ou repris'),
     z.strictObject({ note: name, of: ref }).describe('Garde le nombre affiché'),
+    z.strictObject({ keep: name, of: ref }).describe('Garde l’image et les couleurs de l’élément, pour color et changed'),
+    z.strictObject({ restyle: ref, css: z.record(z.string().regex(/^-?[a-z-]+$/, { error: 'propriété CSS attendue' }), text) }).describe('Impose ces propriétés aux éléments : défaut provoqué d’une contre-épreuve'),
     z.strictObject({ forget: z.literal(true) }).describe('Oublie messages et gestes relevés'),
     z.strictObject({ call: z.string().regex(/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/, { error: 'chemin de fonction attendu' }), with: z.array(json).optional() }).describe('Fonction de la page, par son chemin'),
   ],
@@ -110,7 +131,11 @@ const scene = z
   .refine((s) => (s.screen === undefined) !== (s.after === undefined), { message: 'screen ou after attendu' });
 export type Scene = z.infer<typeof scene>;
 
-const check = z.strictObject({ label: text, scene: name.optional(), measure, expected: bounds });
+const inverse = z
+  .union([z.strictObject({ scene: name, absent: bounds.optional() }), z.strictObject({ steps: z.array(step).min(1), absent: bounds.optional() })], { error: 'scene ou steps attendu' })
+  .describe('Contre-épreuve, jouée par --inverse : une autre scène, ou des commandes à la suite de celle-ci, où la mesure doit tomber dans absent ou, à défaut, hors de expected');
+
+const check = z.strictObject({ label: text, scene: name.optional(), measure, expected: bounds, inverse: inverse.optional() });
 export type Check = z.infer<typeof check>;
 
 const ruleBase = { id: slug, label, level, description: text, traits: z.array(slug).optional().describe('Genres de jeu concernés ; tous par défaut') };
@@ -189,12 +214,14 @@ export function scenesFor(rules: Rules, checks: readonly Check[]): string[] {
   return Object.keys(rules.scenes).filter((id) => wanted.has(id));
 }
 
-const measureRefs = (asked: RuleMeasure): Ref[] => ('target' in asked ? [asked.target] : []);
+const measureRefs = (asked: RuleMeasure): Ref[] => [...('target' in asked ? [asked.target] : []), ...(asked.kind === 'color' && 'target' in asked.to ? [asked.to.target] : [])];
 
 function stepRefs(command: Step): Ref[] {
   if ('tap' in command) return [command.tap];
+  if ('touch' in command) return [command.touch];
+  if ('restyle' in command) return [command.restyle];
   if ('until' in command) return measureRefs(command.until);
-  if ('note' in command) return [command.of];
+  if ('note' in command || 'keep' in command) return [command.of];
   return 'finger' in command && !Array.isArray(command.at) ? [command.at.on] : [];
 }
 
@@ -230,9 +257,11 @@ function ruleFaults(rules: Rules, file: string): Fault[] {
   for (const entry of rules.entries) {
     const key = `entries.${entry.id}`;
     for (const trait of entry.traits ?? []) if (!rules.traits[trait]) faults.push({ file, key: `${key}.traits`, message: `nature inconnue : ${trait}` });
-    for (const { scene: at, measure: asked } of checksOf(entry)) {
+    for (const { scene: at, measure: asked, inverse: against } of checksOf(entry)) {
       const whole = wholeKinds.includes(asked.kind);
       if (whole ? at !== undefined : at === undefined || !rules.scenes[at]) faults.push({ file, key: `${key}.checks`, message: whole ? `la mesure ${asked.kind} se prend sans scène` : `scène inconnue : ${at ?? 'aucune'}` });
+      if (against && whole) faults.push({ file, key: `${key}.checks`, message: `la mesure ${asked.kind}, prise sans scène, n’a pas de contre-épreuve` });
+      if (against && 'scene' in against && !rules.scenes[against.scene]) faults.push({ file, key: `${key}.checks`, message: `scène de contre-épreuve inconnue : ${against.scene}` });
       if (asked.kind === 'same-words' && !(at && isBefore(asked.as, at))) faults.push({ file, key: `${key}.checks`, message: `scène attendue avant ${at} : ${asked.as}` });
       if (asked.kind === 'message' && asked.read === 'odd' && !(asked.path && asked.pattern)) faults.push({ file, key: `${key}.checks`, message: 'path et pattern attendus par odd' });
       if (asked.kind === 'sound' && asked.read === 'band' && !asked.band) faults.push({ file, key: `${key}.checks`, message: 'band attendu par la lecture band' });
@@ -266,7 +295,9 @@ function gameFaults(rules: Rules, game: GameSheet, file: string): Fault[] {
   for (const id of Object.keys(game.notApplicable ?? {})) if (!rules.entries.some((entry) => entry.id === id)) missing(`notApplicable.${id}`, 'règle absente du référentiel');
   const checks = applicableChecks(rules, game);
   for (const { label: by, measure: asked } of checks) for (const target of measureRefs(asked)) needElement(target, `« ${by} »`);
-  for (const id of scenesToPlay(rules, game, checks)) {
+  for (const { label: by, inverse: against } of checks) if (against && 'steps' in against) needSteps(against.steps, `la contre-épreuve de « ${by} »`, []);
+  const inverted = checks.flatMap((check) => (check.inverse && 'scene' in check.inverse ? [{ ...check, scene: check.inverse.scene }] : []));
+  for (const id of new Set([...scenesToPlay(rules, game, checks), ...scenesFor(rules, inverted)])) {
     needSteps(rules.scenes[id]?.steps ?? [], `la scène ${id}`, []);
   }
   return faults;

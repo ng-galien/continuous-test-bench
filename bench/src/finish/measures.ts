@@ -6,14 +6,17 @@ import { displayRules } from '../display/rules.ts';
 import { measureDisplay } from '../display/sweep.ts';
 import { carries, type HostedPage, type PageFault } from './hosted.ts';
 import { crop } from './picture.ts';
-import { meanLight, textContrast, type Outline, type Picture } from './pixels.ts';
-import { readAnimated, readElements, readMoves, readOverflow, readStorage, readVisibleParts, readWords, touchReach, type SeenElement, type SeenPage, type VisiblePart } from './reading.ts';
-import type { Ref, RuleMeasure } from './rules.ts';
+import { changedShare, colorContrast, colorDistance, meanLight, textContrast, type Outline, type Picture } from './pixels.ts';
+import { readAnimated, readElements, readMoves, readOverflow, readPaints, readReach, readStorage, readVisibleParts, readWords, touchReach, type Paint, type SeenElement, type SeenPage, type VisiblePart } from './reading.ts';
+import { colorProperties, type ColorProperty, type Ref, type RuleMeasure } from './rules.ts';
 import { listenMs, soundValue } from './sound.ts';
 
 /** Mesures d'une page de jeu : une valeur, et les éléments ou messages qui la donnent. */
 
 export type Reading = { value: number; detail?: string };
+
+/** Élément tel qu'il était quand une commande l'a gardé. */
+export type Kept = { picture: Picture; paints: Readonly<Partial<Record<ColorProperty, Paint>>> };
 
 export type Stage = {
   hosted: HostedPage;
@@ -21,6 +24,7 @@ export type Stage = {
   display: DisplayConfig;
   /** Valeurs notées par les commandes de la scène. */
   notes: ReadonlyMap<string, number>;
+  kept: ReadonlyMap<string, Kept>;
   /** Textes affichés à la fin des scènes déjà jouées. */
   words: ReadonlyMap<string, readonly string[]>;
 };
@@ -139,6 +143,57 @@ async function contrastReading(stage: Stage, target: Ref): Promise<Reading> {
   return faintest;
 }
 
+async function paintsOf({ hosted, selector }: Stage, target: Ref, property: ColorProperty = 'background-color'): Promise<Paint[]> {
+  const paints = await hosted.frame.evaluate(readPaints, { selector: selector(target), property });
+  if (!paints.length) throw new BenchError(`aucun élément visible : ${selector(target)}`);
+  return paints;
+}
+
+async function pictureOf(stage: Stage, target: Ref): Promise<Picture> {
+  const [first] = await shownOf(stage, target);
+  if (!first) throw new BenchError('aucun élément visible');
+  return cut(await stage.hosted.picture(), first, stage.hosted.size.width);
+}
+
+/** État d'un élément, à comparer plus tard : son image et ses couleurs. */
+export async function keptState(stage: Stage, target: Ref): Promise<Kept> {
+  const picture = await pictureOf(stage, target);
+  const paints = await Promise.all(colorProperties.map(async (property) => [property, (await paintsOf(stage, target, property))[0]] as const));
+  return { picture, paints: Object.fromEntries(paints) };
+}
+
+function keptAs({ kept }: Stage, name: string): Kept {
+  const state = kept.get(name);
+  if (!state) throw new BenchError(`état non gardé : ${name}`);
+  return state;
+}
+
+const hexOf = ({ r, g, b }: Paint): string => `#${[r, g, b].map((part) => Math.round(part).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+
+/** Plus petit écart entre la couleur des éléments et celle d'un autre, ou d'un état gardé. */
+async function colorReading(stage: Stage, { target, property = 'background-color', to, read }: Extract<RuleMeasure, { kind: 'color' }>): Promise<Reading> {
+  const other = 'kept' in to ? keptAs(stage, to.kept).paints[property] : (await paintsOf(stage, to.target, to.property ?? property))[0];
+  if (!other) throw new BenchError(`couleur absente : ${property}`);
+  const gap = read === 'contrast' ? colorContrast : colorDistance;
+  const [closest] = (await paintsOf(stage, target, property)).map((paint) => ({ value: gap(paint, other), detail: `${paint.name} ${hexOf(paint)}, ${other.name} ${hexOf(other)}` })).sort((a, b) => a.value - b.value);
+  if (!closest) throw new BenchError('aucun élément visible');
+  return closest;
+}
+
+async function changedReading(stage: Stage, { target, since, delta = 16 }: Extract<RuleMeasure, { kind: 'changed' }>): Promise<Reading> {
+  const { picture: before } = keptAs(stage, since);
+  const now = await pictureOf(stage, target);
+  if (now.width !== before.width || now.height !== before.height) return { value: 1, detail: `taille ${before.width} × ${before.height}, puis ${now.width} × ${now.height}` };
+  return { value: changedShare(now, before, Array.from({ length: now.width * now.height }, (_, i) => i), 'any', delta) };
+}
+
+async function reachableReading({ hosted, selector }: Stage, target: Ref): Promise<Reading> {
+  const seen = await hosted.frame.evaluate(readReach, selector(target));
+  if (!seen.length) throw new BenchError(`aucun élément affiché : ${selector(target)}`);
+  const lost = seen.filter(({ reached }) => !reached);
+  return { value: (seen.length - lost.length) / seen.length, ...(lost.length ? { detail: listed(lost.map(({ name, why }) => `${name} ${why}`)) } : {}) };
+}
+
 async function displayReading({ hosted, display }: Stage, rules: readonly string[]): Promise<Reading> {
   const only = Object.fromEntries(displayRules.map(({ id }) => [id, { ...display.rules[id], enabled: rules.includes(id) }]));
   const surface = hosted.surface();
@@ -217,6 +272,12 @@ export async function readMeasure(stage: Stage, asked: SceneMeasure): Promise<Re
       if (!finger || !first) throw new BenchError(`doigt ${asked.finger} non posé`);
       return { value: px(Math.hypot(first.x + first.width / 2 - finger.x, first.y + first.height / 2 - finger.y)) };
     }
+    case 'reachable':
+      return reachableReading(stage, asked.target);
+    case 'color':
+      return colorReading(stage, asked);
+    case 'changed':
+      return changedReading(stage, asked);
     case 'sound':
       return { value: soundValue(await hosted.hear(asked.during ?? listenMs), asked.read, asked.band) };
     case 'display':
