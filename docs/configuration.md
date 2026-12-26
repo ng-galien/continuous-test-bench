@@ -248,6 +248,10 @@ un texte rogné par son propre `overflow: hidden` ou `clip` (points de suspensio
 boîte visible, pas pour l'étendue de son texte entier. Un texte tronqué voisin d'un bouton n'est donc pas un
 chevauchement ; un texte qui déborde réellement sur un bouton en reste un.
 
+La capture d'un pas est prise avant sa mesure d'affichage : elle montre l'écran au format du parcours, menu ouvert et scène à
+sa taille, avant que le balayage des largeurs ne redimensionne la page. L'image pleine page d'une largeur en défaut fait
+d'abord défiler la page quand un bloc transparent ou une image différée y attend sous l'écran, puis la remet à sa place.
+
 Avant de relever l'état d'un pas (arbre d'accessibilité, texte, mesure d'affichage, capture), le banc attend la fin des
 animations et transitions CSS de durée finie en cours dans la page, ses cadres et ses racines d'ombre ouvertes, et celles
 qu'elles enchaînent : un panneau qui s'ouvre en 300 ms est relevé ouvert. Une animation infinie (indicateur de

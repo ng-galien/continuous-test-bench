@@ -71,7 +71,7 @@ export interface Runner {
    */
   display?(config: DisplayConfig, rules?: Rules): Promise<DisplayResult>;
   /** Copie de la fenêtre pilotée (jpeg) ; absent pour un pilote sans page. */
-  shot?(): Promise<{ jpeg: Uint8Array; width: number; height: number }>;
+  shot?(): Promise<Shot>;
   /** Images de la page pilotée ; null pour un pilote sans page. */
   frames(): FrameSource | null;
   observe(): Promise<unknown>;
@@ -85,6 +85,18 @@ export interface Runner {
   /** Remet le pilote sur l'adresse d'un pas après un redémarrage de l'application ; rend l'adresse rechargée. */
   restore(url: string | null): Promise<string | null>;
   close(): Promise<void>;
+}
+
+/** Copie de la fenêtre d'un pas. */
+export type Shot = { jpeg: Uint8Array; width: number; height: number };
+
+/**
+ * Écran d'un pas puis sa mesure d'affichage, dans cet ordre : le balayage des largeurs redimensionne la page, ce qui referme
+ * un menu ou laisse une scène à une autre taille. La capture montre l'écran que la personne a sous les yeux.
+ */
+export async function shotThenDisplay<D>(shot: () => Promise<Shot | null>, display: () => Promise<D>): Promise<{ shot: Shot | null; display: D }> {
+  const taken = await shot();
+  return { shot: taken, display: await display() };
 }
 
 /**

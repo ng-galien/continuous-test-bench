@@ -7,7 +7,7 @@ import { filterTargets, parseTargets } from './targets.ts';
 import { checkInvariants, lineChanges, stepInvariants, type Deviation, type Variables } from './compare.ts';
 import type pg from 'pg';
 import { all, one } from './db.ts';
-import { asAccountOf, besidePage, describeAction, kindOf, openRunner, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
+import { asAccountOf, besidePage, describeAction, kindOf, openRunner, shotThenDisplay, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
 import { hiddenValues, hideIn, HttpClient, hurlVocabulary, loadSecrets, receivedText, sensitiveNames, type HttpAction } from './http.ts';
 import { checkedPath, HurlError, inferAsserts, literalBraces, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, rereadText, sameShape, type HurlEntry } from './hurl.ts';
 import { ajv, BenchError, generateValues, journeyByName, placeholders, saveDisplay, saveStep, substitute, validateAction, validateVariables, type JourneyDefinition } from './common.ts';
@@ -403,14 +403,13 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     s.steps.push(step);
     s.refused = null;
     await saveStep(b.pool, s.captureId, ordinal, step, breaches, hidden);
-    if (kind === 'browser' && s.tab?.display) {
-      const display = loadDisplay(b.contract);
-      if (display) {
-        const measured = await s.tab.display(display, b.rules);
-        await saveDisplay(b.pool, s.captureId, ordinal, measured);
-      }
-    }
-    const shot = kind === 'browser' ? await s.tab?.shot?.().catch(() => null) : null;
+    const tab = kind === 'browser' ? s.tab : null;
+    const display = tab ? loadDisplay(b.contract) : null;
+    const { shot, display: measured } = await shotThenDisplay(
+      async () => (await tab?.shot?.().catch(() => null)) ?? null,
+      async () => (display ? tab?.display?.(display, b.rules) : undefined),
+    );
+    if (measured) await saveDisplay(b.pool, s.captureId, ordinal, measured);
     if (shot) await saveScreen(b.pool, s.captureId, ordinal, shot);
     if (step.measures.http && Object.keys(step.measures.http.captured).length) {
       Object.assign(s.values, step.measures.http.captured);

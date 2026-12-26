@@ -72,6 +72,7 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 
 ### Modifié
 
+- Capture d'un pas prise avant la mesure d'affichage, au format du parcours ; image pleine page d'une largeur en défaut sans blocs restés cachés faute de défilement.
 - Manifeste des tests générés en version 4 : état des sources de chaque projet de la baseline ; la CI dit avant de rejouer si les sources reçues sont cet état ou nomme les fichiers qui en diffèrent, sans changer son issue. Les versions 1 à 3 restent lues.
 
 - Le workflow des parcours des produits d'exemple s'appelle « Parcours des produits d'exemple » (`.github/workflows/parcours-produits-exemple.yml`).

@@ -30,6 +30,7 @@ import type { DisplayConfig } from './display/config.ts';
 import { correlate, rewrite, type IdPairs } from './ws-correlation.ts';
 import { hrNs } from './clock.ts';
 import { clockScript, PageClock } from './page-clock.ts';
+import { revealBlocks } from './page-reveal.ts';
 import { sceneReady, useDate, useDoubles } from './page-conditions.ts';
 import { describeScreen, screenSchema, type Screen } from './screen-format.ts';
 import { describePointer, playPointer, pointerSchema, type PointerGesture } from './pointer.ts';
@@ -2039,6 +2040,7 @@ export class Tab implements Runner {
         return text === undefined ? (undefined as any) : JSON.parse(text);
       },
       screenshot: async (maxHeight) => {
+        await revealBlocks(page, maxHeight, renderingWaitMs);
         const size = await page.evaluate(() => ({ width: document.documentElement.clientWidth, height: document.documentElement.scrollHeight }));
         const height = Math.min(size.height, maxHeight);
         const jpeg = await page.screenshot({ type: 'jpeg', quality: 60, fullPage: true, clip: { x: 0, y: 0, width: size.width, height } });

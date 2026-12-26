@@ -6,7 +6,7 @@ import { checkInvariants, compareStep, screenMatches, stepInvariants, type Devia
 import { undetailedNote, type StepCoverage } from './coverage.ts';
 import { all, one } from './db.ts';
 import { actionTimeoutAfterCauseMs, handOverToWait } from './browser.ts';
-import { asAccountOf, besidePage, describeAction, journeyKind, kindOf, openRunner, type Action, type Runner, type StepResult } from './driver.ts';
+import { asAccountOf, besidePage, describeAction, journeyKind, kindOf, openRunner, shotThenDisplay, type Action, type Runner, type StepResult } from './driver.ts';
 import { hiddenValues, hideIn, HttpClient, loadSecrets, sensitiveNames, type HttpAction } from './http.ts';
 export { withTimeout } from './common.ts';
 import { keepScreens, saveScreen } from './journey-description.ts';
@@ -485,29 +485,27 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
           break;
         }
         if (step.measures.http) Object.assign(values, step.measures.http.captured);
-        let measured: DisplayResult | undefined;
-        if (display && tab.display && kindOf(ref.action) === 'browser') {
-          const dKey = displayCacheKey(sourceState, b.rulesHash, displayConfigKey, step.measures.url, step.measures.aria, step.measures.pageHeight);
-          const cached = getCachedDisplay(dKey);
-          if (cached) {
-            measured = cached;
-          } else {
-            measured = await tab.display(display, b.rules);
-            if (!measured.error) putCachedDisplay(dKey, measured);
-          }
-        }
+        // Une copie ou une écriture d'écran manquée laisse le rejeu aller à son résultat ; l'INSERT Postgres tourne en pipeline.
+        const missed = (e: Error) => console.error(`${b.name} : écran du pas ${ref.ordinal} non gardé (rejeu ${run!.id}) : ${e.message}`);
+        const { shot, display: measured } = await shotThenDisplay(
+          async () => (kind === 'browser' && tab.shot ? withTimeout(tab.shot(), 8000).catch((e: Error) => (missed(e), null)) : null),
+          async (): Promise<DisplayResult | undefined> => {
+            if (!display || !tab.display || kindOf(ref.action) !== 'browser') return undefined;
+            const dKey = displayCacheKey(sourceState, b.rulesHash, displayConfigKey, step.measures.url, step.measures.aria, step.measures.pageHeight);
+            const cached = getCachedDisplay(dKey);
+            if (cached) return cached;
+            const fresh = await tab.display(display, b.rules);
+            if (!fresh.error) putCachedDisplay(dKey, fresh);
+            return fresh;
+          },
+        );
+        if (shot) pendingScreens.push(saveScreen(b.pool, capture!.id, ref.ordinal, shot).catch(missed));
         const defects = await saveDisplay(b.pool, capture!.id, ref.ordinal, measured);
         if (measured?.unityMeasures?.length) {
           for (const m of measured.unityMeasures) unityMeasures.push({ ...m, view: `pas ${ref.ordinal}` });
         }
         if (measured?.snapshots?.length) {
           for (const sv of measured.snapshots) snapshotViews.push({ view: `pas ${ref.ordinal}`, ...sv });
-        }
-        if (kind === 'browser' && tab.shot) {
-          // Une copie ou une écriture d'écran manquée laisse le rejeu aller à son résultat ; l'INSERT Postgres tourne en pipeline.
-          const missed = (e: Error) => console.error(`${b.name} : écran du pas ${ref.ordinal} non gardé (rejeu ${run!.id}) : ${e.message}`);
-          const shot = await withTimeout(tab.shot(), 8000).catch((e: Error) => (missed(e), null));
-          if (shot) pendingScreens.push(saveScreen(b.pool, capture!.id, ref.ordinal, shot).catch(missed));
         }
         const comparison = compareStep(ref.measures, step.measures, b.rules, refCapture!.variables, values, captured, ref.action as HttpAction);
         compared++;
