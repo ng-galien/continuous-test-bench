@@ -1,6 +1,6 @@
 // Porte du code du banc, la même en local et en CI.
 // node scripts/gate.ts               toutes les étapes
-// node scripts/gate.ts <étape>…      les étapes nommées : typecheck, tests, architecture, build, package
+// node scripts/gate.ts <étape>…      les étapes nommées : typecheck, tests, architecture, public, build, package
 // node scripts/gate.ts --fast        toutes sauf les tests
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -34,6 +34,7 @@ const steps: Step[] = [
   { name: 'typecheck', label: 'Typage', run: () => run(node, [path.join('node_modules', 'typescript', 'bin', 'tsc'), '-p', 'tsconfig.json']) },
   { name: 'tests', label: 'Tests du banc, fichier par fichier', run: tests },
   { name: 'architecture', label: "Règles d'architecture (.code-moniker.toml)", run: () => run('code-moniker', ['check', '.']) },
+  { name: 'public', label: 'Fichiers publiables (chemins de machine, adresses privées, images)', run: () => run(node, [path.join('scripts', 'public-files.ts')]) },
   { name: 'build', label: 'Construction du paquet', run: () => run(node, [path.join('scripts', 'build.ts')]) },
   { name: 'package', label: 'Fichiers du paquet', run: () => run(node, [path.join('scripts', 'package-files.ts')]) },
 ];

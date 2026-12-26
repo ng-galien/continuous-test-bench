@@ -37,6 +37,8 @@ jobs:
         run: node scripts/gate.ts tests
       - name: Règles d'architecture
         run: node scripts/gate.ts architecture
+      - name: Fichiers publiables
+        run: node scripts/gate.ts public
       - name: Construction du paquet
         run: node scripts/gate.ts build
       - name: Fichiers du paquet

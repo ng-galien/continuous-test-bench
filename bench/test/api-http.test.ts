@@ -107,5 +107,5 @@ test('un parcours se désigne par son projet et son nom', async () => {
 
 test('adresses qui n\'écoutent que sur la machine', () => {
   for (const host of ['127.0.0.1', '::1', 'localhost', '127.0.0.2']) assert.ok(isLoopback(host), host);
-  for (const host of ['0.0.0.0', '::', '192.168.1.10']) assert.ok(!isLoopback(host), host);
+  for (const host of ['0.0.0.0', '::', '192.0.2.10']) assert.ok(!isLoopback(host), host);
 });

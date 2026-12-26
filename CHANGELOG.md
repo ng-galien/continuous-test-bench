@@ -6,6 +6,7 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 
 ### Ajouté
 
+- Porte : l'étape `public` refuse un chemin de machine, une adresse de réseau privé et toute image non prévue dans les fichiers du dépôt, reconnus à leur forme.
 - Pas de navigateur `hover` (survol), `wheel` (molette, zoom avec Ctrl), `scroll` (page ou fenêtre) et cible `summary` (titre d'un bloc dépliable) ; `session_targets` rend ces titres.
 - Site public externe : clé `site` du contrat, `ctb project init --url` ; lecture seule, `robots.txt` et rythme tenus par une garde dans la page.
 - Site public externe : `ctb site audit` et `ctb site report`, relevé des pages (affichage, vitesse, accessibilité, liens, balises, sécurité passive), couverture fonctionnelle et rapport HTML autonome ; constats à la vue d'ensemble de l'écran.

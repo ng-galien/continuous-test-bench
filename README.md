@@ -340,7 +340,7 @@ La CI vérifie d'abord la concordance entre les sources reçues et l'état attes
 ```sh
 npm run typecheck                        # vérification TypeScript sans émission
 npm test -- bench/test/<fichier>.test.ts # exécution d'un fichier de test ciblé
-npm run gate                             # porte complète : typecheck, tests, architecture, build, package
+npm run gate                             # porte complète : typecheck, tests, architecture, public, build, package
 npm run gate:fast                        # porte rapide (sans les tests)
 npm run package:files                    # vérifie la liste des fichiers publiés (scripts/package-files.txt)
 ```

@@ -105,7 +105,7 @@ test('variable fautive et ports en double', () => {
 
 test('écoute : boucle locale seulement', () => {
   const pkg = packageIn(scratch(), true);
-  for (const bad of ['0.0.0.0', '::', '192.168.1.4', '128.0.0.1', 'localhost']) {
+  for (const bad of ['0.0.0.0', '::', '192.0.2.4', '128.0.0.1', 'localhost']) {
     const e = fault(() => loadBenchConfig({ env: { CTB_LISTEN: bad }, packageDir: pkg }));
     assert.equal(e.key, 'listen');
     assert.match(e.message, /boucle locale : 127\.0\.0\.0\/8 ou ::1/);
