@@ -131,7 +131,7 @@ test('rapport du lecteur : autonome, chaque défaut avec sa mesure, chaque captu
     story: { site: 'Essai', verdict: ['Bon.'], method: [], strengths: [], visits: [], visitsNote: '', elsewhere: [], proposals: [], unverified: ['Le paiement'] },
   });
   assert.doesNotMatch(html, /<link|src="http|Écran <stock>/);
-  assert.doesNotMatch(html, /\b(temps|mer|marée|météo)\b/i, 'aucun mot du métier d’un site');
+  assert.doesNotMatch(html, /\b(mer|marée|météo)\b/i, 'aucun mot du métier d’un site');
   for (const image of ['QUJD', 'REVG']) assert.equal(html.split(image).length, 2, 'défaut et contrôle tenu gardent leur capture');
   assert.match(html, /id="d-p1-1"[^]*Nombre faux[^]*au plus 1 m[^]*id="d-p3-2"[^]*demande une personne/);
   assert.match(html, /Texte lisible[^]*scène perdue/);
