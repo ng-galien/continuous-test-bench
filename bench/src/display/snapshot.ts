@@ -544,9 +544,11 @@ export const collectSnapshot = carrying(function collectSnapshot(
     if (isSvg) return;
     let nextClip = clip;
     let nextOwner = clipOwner;
-    const scrolls = ['auto', 'scroll'].includes(style.overflowX) || ['auto', 'scroll'].includes(style.overflowY);
+    const [scrollsX, scrollsY] = [['auto', 'scroll'].includes(style.overflowX), ['auto', 'scroll'].includes(style.overflowY)];
+    const scrolls = scrollsX || scrollsY;
     if (cutsX || cutsY) {
-      nextClip = ownClip;
+      // Le sens qui défile découvre son contenu : aucune coupe, la sienne ou celle d'un ancêtre, n'y vaut plus.
+      nextClip = { x: scrollsX ? page.x : ownClip.x, y: scrollsY ? page.y : ownClip.y, w: scrollsX ? page.w : ownClip.w, h: scrollsY ? page.h : ownClip.h };
       nextOwner = visible && index >= 0 && !scrolls ? index : clipOwner;
     } else if (scrolls) {
       nextClip = page;

@@ -459,3 +459,21 @@ test('la cible au doigt se mesure à la zone qui répond, pas à la boîte dessi
   ]);
   assert.equal(await tab.page.evaluate(() => scrollY + (document.querySelector('#list')?.scrollTop ?? NaN)), 0);
 });
+
+test('la dernière ligne entamée d une liste défilante dans une fenêtre modale n est pas un contenu masqué ; un contenu coupé l est', async (t) => {
+  const browser = await new Browsers().get(false);
+  t.after(() => browser.close());
+  const tab = await Tab.open(browser);
+  const rows = Array.from({ length: 8 }, (_, i) => `<li><button style="display:block;width:100%;height:48px;font-size:16px">Choix ${i + 1}</button></li>`).join('');
+  const clipped = async (list: string, inner = '') => {
+    await tab.page.setContent(`<div role="dialog" aria-modal="true" style="position:fixed;left:20px;top:100px;width:300px;height:220px;overflow:hidden;background:#fff;border-radius:12px"><ul id="list" style="margin:0;padding:0;list-style:none;height:220px;${list}">${inner}${rows}</ul></div>`);
+    const { findings, error } = await measureDisplay(tab.surface(), parseDisplayConfig({ ...base, widths: [390, 1100], thresholds: false }));
+    assert.equal(error, undefined);
+    return [...new Set(findings.filter((f) => f.rule === 'clipped-content').map((f) => f.label))];
+  };
+  for (const list of ['overflow:auto', 'overflow:hidden auto', 'overflow-x:clip;overflow-y:scroll']) assert.deepEqual(await clipped(list), [], list);
+  // La fenêtre elle-même coupe sa liste, qui ne défile pas : ce contenu ne se voit jamais.
+  assert.ok((await clipped('overflow:visible')).includes('Choix 5'));
+  // Coupé en largeur par une liste qui ne défile qu'en hauteur.
+  assert.deepEqual(await clipped('overflow:hidden auto', '<li><button style="width:420px;height:48px">Très large</button></li>'), ['Très large']);
+});

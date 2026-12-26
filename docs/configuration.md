@@ -268,6 +268,9 @@ commande hors de la fenêtre est amenée dans la vue le temps de l'essai, puis l
 dessinée à la taille minimale n'est pas essayée ; une commande dont le centre ne répond pas garde sa boîte dessinée, et
 relève de `covered-target`.
 
+`clipped-content` juge chaque sens à part : le sens qui défile n'est jamais une coupe, même dans une fenêtre modale qui masque
+son débordement ; une ligne entamée en bas d'une liste s'atteint en défilant.
+
 Les règles qui jugent une couleur (`warm-tint`, `button-form`, `state-pill`, `form-field`, `design`…) lisent toute notation CSS :
 nom, hexadécimal, `rgb`, `hsl`, `hwb`, `lab`, `lch`, `oklab`, `oklch` et `color()`, ramenée à la couleur sRGB que l'écran peint.
 Une valeur de référence (`design`, `form-field`) s'écrit toujours en `#RRGGBB`.
