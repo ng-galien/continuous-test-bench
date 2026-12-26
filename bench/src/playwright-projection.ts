@@ -5,7 +5,7 @@ import { loadAccounts } from './accounts.ts';
 import { callInPage, type BrowserAction } from './browser.ts';
 import type { StateCall } from './settings/states.ts';
 import { BenchError, validateAction, type JourneyDefinition } from './common.ts';
-import { mask, type Measures, type Variables } from './compare.ts';
+import { isBlobRequest, mask, type Measures, type Variables } from './compare.ts';
 import { initScriptsOf, loadRules, stateCalls, type Contract } from './config.ts';
 import { loadSecrets, requestBody } from './http.ts';
 import { parseHurl, toHurl, type HurlEntry } from './hurl.ts';
@@ -205,7 +205,7 @@ export async function projectBrowser(
       url: normalized(measures.url, 'url'),
       aria: measures.aria.map((line) => normalized(line, 'aria')),
       text: measures.text.map((line) => normalized(line, 'text')),
-      network: measures.network.map(({ method, path, status }) => method + ' ' + normalized(path, 'network') + ' → ' + status).sort(),
+      network: measures.network.filter((entry) => !isBlobRequest(entry)).map(({ method, path, status }) => method + ' ' + normalized(path, 'network') + ' → ' + status).sort(),
     };
     const lines = ['  await runner.step(' + ordinal + ', () => ' + stepSource(action, index) + ',', ...JSON.stringify(observation, null, 2).split('\n').map((line) => '    ' + line)];
     lines[lines.length - 1] += ');';

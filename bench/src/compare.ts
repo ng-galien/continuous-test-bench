@@ -98,8 +98,15 @@ export function variablesIn(value: string, measure: string, variables: Variables
     .map(([name]) => name);
 }
 
+const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+/** Adresse que la page fabrique (`blob:`), tirée au hasard à chaque ouverture ; copie dans bin/browser-projection-runtime.ts. */
+const blobAddress = new RegExp(`blob:(?:https?://[^/\\s"]+|null)/${uuid}`, 'gi');
+/** Une requête `blob:` garde l'origine de sa page dans son chemin : `https://site.example/<uuid>`. */
+const blobPath = new RegExp(`^(?:https?://[^/]+|null)/${uuid}$`, 'i');
+export const isBlobRequest = ({ method, path }: Pick<NetworkEntry, 'method' | 'path'>): boolean => method === 'GET' && blobPath.test(path);
+
 export function mask(value: string, measure: string, rules: Rules, variables: Variables, captured: string[] = []): { masked: string; rules: string[] } {
-  let masked = value;
+  let masked = value.replace(blobAddress, '⟨blob⟩');
   for (const name of variablesIn(value, measure, variables, captured)) {
     const v = variables[name];
     const keyed = measure === 'body' || measure === 'headers';
@@ -292,8 +299,8 @@ export function isBrowserIconRequest(e: Pick<NetworkEntry, 'method' | 'path'>): 
   return e.method === 'GET' && /^\/(?:favicon\.ico|icon\.svg|apple-touch-icon[^/]*)(?:[?#]|$)/i.test(e.path);
 }
 
-/** Requêtes à comparer : celles qu'aucune règle ne dit vivantes. */
-const comparable = (entries: NetworkEntry[], rules: Rules) => entries.filter((e) => !e.living && livingRule(e.path, 'network', rules) === null);
+/** Requêtes à comparer : celles qu'aucune règle ne dit vivantes, sans les adresses que la page fabrique. */
+const comparable = (entries: NetworkEntry[], rules: Rules) => entries.filter((e) => !e.living && !isBlobRequest(e) && livingRule(e.path, 'network', rules) === null);
 
 function compareNetwork(ref: NetworkEntry[], obs: NetworkEntry[], rules: Rules, refVars: Variables, obsVars: Variables, out: StepComparison) {
   const pending = obs.filter((e) => !isBrowserIconRequest(e)).map((e) => signature(e, rules, obsVars));

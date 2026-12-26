@@ -72,6 +72,7 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 
 ### Modifié
 
+- Les adresses `blob:` fabriquées par une page sont écartées de la comparaison et des tests générés, sans règle à écrire.
 - Rapport de site pour le lecteur : les phrases du banc valent pour tout site ; les mots du métier viennent du projet.
 - Une panne simulée par une réponse doublée (4xx, 5xx, réseau coupé) ne compte plus comme une requête en échec du site ; une vraie panne au même pas reste une faute.
 - `"measure": "apart"` sur un site externe, sans effet, est signalé par `ctb config check`, `ctb site` et le premier pas d'une session ; le défaut `display-measure` ne le conseille plus sur un site.

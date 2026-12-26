@@ -199,6 +199,8 @@ export const browserOptions = {
   video: 'off',
 } as const;
 
+/** Adresse que la page fabrique, tirée au hasard à chaque ouverture : ni comparée ni attendue, comme au banc (src/compare.ts). */
+const blobAddress = /blob:(?:https?:\/\/[^/\s"]+|null)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
 const defaultScreenWaitMs = 5000;
 const screenPollMs = 100;
 
@@ -233,6 +235,7 @@ export async function browserProjection(page: Page, browser: Browser, settings: 
     return resolved;
   });
   const masked = (text: string, measure: Measure) => {
+    text = text.replace(blobAddress, '⟨blob⟩');
     for (const [name, generated] of Object.entries(variables)) text = text.split(generated).join('$' + '{' + name + '}');
     for (const rule of settings.rules) {
       if (rule.measures.includes(measure)) text = text.replace(new RegExp(rule.pattern, 'g'), '⟨' + rule.name + '⟩');
@@ -347,7 +350,7 @@ export async function browserProjection(page: Page, browser: Browser, settings: 
       try {
         await settle();
         const screen = await awaitScreen(expected);
-        const network = [...requests].map(([request, entry]) => {
+        const network = [...requests].filter(([request]) => !request.url().startsWith('blob:')).map(([request, entry]) => {
           if (entry.status === undefined) throw new Error('Requête sans réponse.');
           const target = new URL(request.url());
           return request.method() + ' ' + masked(target.pathname + target.search, 'network') + ' → ' + entry.status;

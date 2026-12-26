@@ -1,4 +1,4 @@
-import { bodyEntries, mask, variablesIn, type Measures, type Variables } from './compare.ts';
+import { bodyEntries, isBlobRequest, mask, variablesIn, type Measures, type Variables } from './compare.ts';
 import type { Rules } from './config.ts';
 import { livingRules } from './living.ts';
 
@@ -22,7 +22,8 @@ export function treatedValues(measures: Measures, rulesOf: (value: string) => Ru
     ...treated('url', [measures.url]),
     ...treated('aria', measures.aria),
     ...treated('text', measures.text),
-    ...treated('network', measures.network.map((entry) => entry.path)),
+    ...treated('network', measures.network.filter((entry) => !isBlobRequest(entry)).map((entry) => entry.path)),
+    ...measures.network.filter(isBlobRequest).map((entry): ComparedValue => ({ measure: 'network', value: entry.path, asCompared: '', rules: ['adresse blob: de la page'], leftOut: true })),
     ...(withBody ? treated('body', bodyEntries(measures.http?.body).map((entry) => `${entry.path}: ${entry.value}`)) : []),
   ];
 }

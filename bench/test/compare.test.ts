@@ -192,3 +192,15 @@ test('une requête partie avec la page et la même requête répondue se valent,
   assert.deepEqual(compareStep(departed, answered, rules, {}, {}).deviations, []);
   assert.deepEqual(compareStep(departed, failed, rules, {}, {}).deviations.map((d) => d.kind), ['changed']);
 });
+
+test('une adresse blob: fabriquée par la page n’est pas comparée ; une vraie requête en plus le reste', () => {
+  const [a, b, c] = ['1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed', '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d', '6ec0bd7f-11c0-43da-975e-2a8ad9ebae0b'];
+  const blob = (id: string) => ({ method: 'GET', path: `https://site.test/${id}`, status: 200, type: 'image', durationMs: 1 });
+  const strict = { ...rules, budgets: { ...rules.budgets, requests: { ratio: 0, absolute: 0 } } };
+  const base = measures();
+  const ref = measures({ aria: [`- /url: blob:https://site.test/${a}`], network: [...base.network, blob(a)] });
+  const obs = measures({ aria: [`- /url: blob:https://site.test/${b}`], network: [...base.network, blob(b), blob(c)] });
+  assert.deepEqual(compareStep(ref, obs, strict, {}, {}), { deviations: [], volatileIgnored: [] });
+  const more = compareStep(ref, { ...obs, network: [...obs.network, { ...blob(c), path: `/${c}` }] }, strict, {}, {});
+  assert.ok(more.deviations.some(({ measure, observed }) => measure === 'network' && String(observed).includes(`/${c}`)), JSON.stringify(more.deviations));
+});

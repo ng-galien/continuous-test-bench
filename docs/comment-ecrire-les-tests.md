@@ -253,7 +253,7 @@ Un refus voulu du produit en 5xx (service tiers non configuré, secret absent) s
 
 - Attendez un élément visible (`wait`), jamais le silence du réseau : un flux ouvert ne se tait pas.
 - Partez d'une adresse qui réduit le contenu vivant quand le site en offre ; le reste est une règle nommée et justifiée de `rules.json`, sur `aria` **et** `text`.
-- Une image composée dans la page (`blob:`) porte son origine dans son chemin (`https://site.example/<uuid>`) : le motif `network` la prévoit.
+- Une adresse que la page fabrique (`blob:`) change à chaque ouverture : le banc l'écarte de la comparaison, sans règle à écrire.
 - Écrivez la règle avant de rejouer. Après coup, `ctb site report <projet>` recompare les mesures gardées, sans appeler le site.
 - Un autre que le proposant valide la référence : `ctb proposal <id> --full`, puis `ctb validate <id> --by "<nom>" --reason "<raison>"`.
 - Un parcours de téléphone commence par son format : `{"viewport": {"width": 390, "height": 844, "touch": true}}`, avant la première adresse ; un second pas `viewport` couche l'appareil. Sans lui, la page fait 1100 × 800, à la souris.
