@@ -1,3 +1,4 @@
+import { withColors, type ColorReader } from './color.ts';
 import type { ConformancePageOptions, DisplayRule, ExplanationEntry, FormFieldPageOptions, Input, PageFinding, Params } from './rules.ts';
 
 /**
@@ -434,9 +435,9 @@ export const conformanceDisplayRules: DisplayRule[] = [
 
 /**
  * Évalue dans le navigateur les règles de conformité actives (`options.rules` ne contient que les règles actives).
- * Passée à `surface.evaluate` : strictement autonome dans son corps, aucune référence externe.
+ * Passée à `surface.evaluate` avec le lecteur de couleur : autonome dans son corps, aucune autre référence externe.
  */
-export function evaluateConformancePage(options: ConformancePageOptions): PageFinding[] {
+export const evaluateConformancePage = withColors(function evaluateConformancePage(options: ConformancePageOptions, parseColor: ColorReader): PageFinding[] {
   const findings: PageFinding[] = [];
   const rules = options.rules ?? {};
   const ignoreSelectors = options.ignoreSelectors ?? [];
@@ -548,18 +549,10 @@ export function evaluateConformancePage(options: ConformancePageOptions): PageFi
       ...(rectBox(target) ? { box: rectBox(target) } : {}),
     });
   };
-  const parseColor = (raw: string) => {
-    const trimmed = raw.trim().toLowerCase();
-    if (!trimmed || trimmed === 'transparent') return null;
-    const numbers = (trimmed.match(/[\d.]+/g) ?? []).map(Number);
-    if (numbers.length < 3) return null;
-    let [r, g, b, a = 1] = numbers;
-    if (trimmed.startsWith('color(')) {
-      r *= 255;
-      g *= 255;
-      b *= 255;
-    }
-    return a > 0.1 ? { r, g, b, a } : null;
+  /** Couleur assez opaque pour se voir. */
+  const colorOf = (value: string) => {
+    const color = parseColor(value);
+    return color && color.a > 0.1 ? color : null;
   };
   const hslOf = ({ r, g, b }: { r: number; g: number; b: number }) => {
     const rr = r / 255;
@@ -683,7 +676,7 @@ export function evaluateConformancePage(options: ConformancePageOptions): PageFi
         }
       }
       for (const [where, value] of candidates) {
-        const color = parseColor(value);
+        const color = colorOf(value);
         if (!color) continue;
         const { h, s, l } = hslOf(color);
         if (h >= hueMin && h <= hueMax && s >= saturationMin && l > lightnessMin && l < lightnessMax) {
@@ -770,13 +763,13 @@ export function evaluateConformancePage(options: ConformancePageOptions): PageFi
     for (const button of commands) {
       if (!safeMatches(button, buttonSel) || (exemptSel && safeClosest(button, exemptSel))) continue;
       const style = getComputedStyle(button);
-      const fill = parseColor(style.backgroundColor);
+      const fill = colorOf(style.backgroundColor);
       if (rules['button-form']) {
         const hasBorder = (['Top', 'Right', 'Bottom', 'Left'] as const).some(
           (side) =>
             Number.parseFloat(style[`border${side}Width`]) >= 1 &&
             style[`border${side}Style`] !== 'none' &&
-            Boolean(parseColor(style[`border${side}Color`])) &&
+            Boolean(colorOf(style[`border${side}Color`])) &&
             style[`border${side}Color`] !== style.backgroundColor,
         );
         if (!allowBorder && hasBorder) add('button-form', button, 'bouton à contour', 'sans contour');
@@ -834,14 +827,14 @@ export function evaluateConformancePage(options: ConformancePageOptions): PageFi
             before.content !== 'normal' &&
             before.display !== 'none' &&
             Number.parseFloat(before.width) > 0 &&
-            Boolean(parseColor(before.backgroundColor));
+            Boolean(colorOf(before.backgroundColor));
           if (hasDot) add('state-pill', state, 'point avant le libellé', 'pastille sans rond');
         }
         const style = getComputedStyle(state);
-        const fill = parseColor(style.backgroundColor);
+        const fill = colorOf(style.backgroundColor);
         if (requireFill && !fill) add('state-pill', state, 'sans fond', 'pastille remplie');
         else if (fill && forbiddenHues.length) {
-          const fg = parseColor(style.color);
+          const fg = colorOf(style.color);
           const bad = forbiddenHues.some((range) => inHueRange(fill, range) || (fg ? inHueRange(fg, range) : false));
           if (bad) add('state-pill', state, style.backgroundColor, 'teinte autorisée');
         }
@@ -1238,7 +1231,7 @@ export function evaluateConformancePage(options: ConformancePageOptions): PageFi
     if (selector) {
       for (const glyph of queryAll(selector)) {
         if (isIgnored(glyph) || !shown(glyph)) continue;
-        const fill = parseColor(getComputedStyle(glyph).backgroundColor);
+        const fill = colorOf(getComputedStyle(glyph).backgroundColor);
         if (fill) add('type-icon-pad', glyph, getComputedStyle(glyph).backgroundColor, 'sans fond');
       }
     }
@@ -1328,14 +1321,14 @@ export function evaluateConformancePage(options: ConformancePageOptions): PageFi
   const unique = new Map<string, PageFinding>();
   for (const finding of findings) unique.set(`${finding.rule}|${finding.element}|${finding.value}`, finding);
   return [...unique.values()];
-}
+});
 
 /**
  * Vérifie les champs de formulaire selon `options.field` (fond, filet par état, alignement libellé/valeur, vide)
  * et teste le filet en saisie sur un champ éditable puis restaure le focus dans un bloc `try/finally`.
- * Passée à `surface.evaluate` : strictement autonome dans son corps, aucune référence externe.
+ * Passée à `surface.evaluate` avec le lecteur de couleur : autonome dans son corps, aucune autre référence externe.
  */
-export async function evaluateFormFieldsPage(options: FormFieldPageOptions): Promise<PageFinding[]> {
+export const evaluateFormFieldsPage = withColors(async function evaluateFormFieldsPage(options: FormFieldPageOptions, parseColor: ColorReader): Promise<PageFinding[]> {
   const { field, keyAttribute, ignoreSelectors = [], exceptions = [] } = options;
   const findings: PageFinding[] = [];
   const round = (value: number) => Math.round(value * 10) / 10;
@@ -1356,20 +1349,10 @@ export async function evaluateFormFieldsPage(options: FormFieldPageOptions): Pro
     }
   };
   const hex = (raw: string) => {
-    const trimmed = raw.trim().toLowerCase();
-    if (!trimmed || trimmed === 'transparent') return 'transparent';
-    if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toUpperCase();
-    const numbers = (trimmed.match(/[\d.]+/g) ?? []).map(Number);
-    if (numbers.length < 3) return 'transparent';
-    let [r, g, b, a = 1] = numbers;
-    if (trimmed.startsWith('color(')) {
-      r *= 255;
-      g *= 255;
-      b *= 255;
-    }
-    if (a < 0.05) return 'transparent';
-    const part = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0').toUpperCase();
-    return `#${part(r)}${part(g)}${part(b)}`;
+    const color = parseColor(raw);
+    if (!color || color.a < 0.05) return 'transparent';
+    const part = (n: number) => Math.round(n).toString(16).padStart(2, '0').toUpperCase();
+    return `#${part(color.r)}${part(color.g)}${part(color.b)}`;
   };
   const keyOf = (element: Element) => {
     const owner = keyAttribute ? element.closest(`[${keyAttribute}]`) : null;
@@ -1404,8 +1387,8 @@ export async function evaluateFormFieldsPage(options: FormFieldPageOptions): Pro
     }
     for (const shadow of style.boxShadow.split(/,(?![^(]*\))/)) {
       if (!shadow.includes('inset')) continue;
-      const color = shadow.match(/(?:rgba?|color)\([^)]*\)/)?.[0];
-      const lengths = shadow.replace(/(?:rgba?|color)\([^)]*\)/, '').match(/-?[\d.]+px/g)?.map(Number.parseFloat);
+      const color = shadow.match(/(?:rgba?|color|(?:ok)?(?:lab|lch))\([^)]*\)/)?.[0];
+      const lengths = shadow.replace(/(?:rgba?|color|(?:ok)?(?:lab|lch))\([^)]*\)/, '').match(/-?[\d.]+px/g)?.map(Number.parseFloat);
       if (!color || !lengths || lengths.length < 2 || lengths[1] >= 0 || hex(color) === 'transparent') continue;
       return { color: hex(color), width: round(-lengths[1]) };
     }
@@ -1547,4 +1530,4 @@ export async function evaluateFormFieldsPage(options: FormFieldPageOptions): Pro
     }
   }
   return findings;
-}
+});

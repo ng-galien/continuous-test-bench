@@ -262,6 +262,10 @@ un texte rogné par son propre `overflow: hidden` ou `clip` (points de suspensio
 boîte visible, pas pour l'étendue de son texte entier. Un texte tronqué voisin d'un bouton n'est donc pas un
 chevauchement ; un texte qui déborde réellement sur un bouton en reste un.
 
+Les règles qui jugent une couleur (`warm-tint`, `button-form`, `state-pill`, `form-field`, `design`…) lisent toute notation CSS :
+nom, hexadécimal, `rgb`, `hsl`, `hwb`, `lab`, `lch`, `oklab`, `oklch` et `color()`, ramenée à la couleur sRGB que l'écran peint.
+Une valeur de référence (`design`, `form-field`) s'écrit toujours en `#RRGGBB`.
+
 La capture d'un pas est prise avant sa mesure d'affichage : elle montre l'écran au format du parcours, menu ouvert et scène à
 sa taille, avant que le balayage des largeurs ne redimensionne la page. L'image pleine page d'une largeur en défaut fait
 d'abord défiler la page quand un bloc transparent ou une image différée y attend sous l'écran, puis la remet à sa place.

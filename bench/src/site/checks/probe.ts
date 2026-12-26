@@ -1,3 +1,4 @@
+import { parseColor, type ColorReader } from '../../display/color.ts';
 import type { Box } from './model.ts';
 
 /** Mesures prises dans la page, posées sous `window.ctbProbe` : contraste, marges, texte coupé, tailles, recouvrements, part visible. */
@@ -23,8 +24,8 @@ export type Probe = {
 };
 export type ProbedWindow = Window & { ctbProbe: Probe };
 
-/** Exécutée dans la page, seule : rien n'y vient du module. */
-function installProbe(): void {
+/** Exécutée dans la page avec le lecteur de couleur : rien d'autre n'y vient du module. */
+function installProbe(parseColor: ColorReader): void {
   type Color = [number, number, number, number];
   type Read = { element: Element; value: number };
   const boxOf = ({ x, y, width, height }: DOMRect): Box => ({ x, y, w: width, h: height });
@@ -39,8 +40,8 @@ function installProbe(): void {
   const withText = (root: Element): Element[] => [root, ...root.querySelectorAll('*')].filter((element) => !element.closest('svg') && ownText(element) !== '' && visible(element));
   const textsOf = (selector: string): Element[] => [...new Set(all(selector).flatMap(withText))];
   const color = (css: string): Color => {
-    const [r = 0, g = 0, b = 0, a = 1] = (css.replace(/^color\(srgb/, '').match(/[\d.]+/g) ?? []).map(Number);
-    return css.startsWith('color(srgb') ? [r * 255, g * 255, b * 255, a] : [r, g, b, a];
+    const { r, g, b, a } = parseColor(css) ?? { r: 0, g: 0, b: 0, a: 0 };
+    return [r, g, b, a];
   };
   const over = ([r, g, b, a]: Color, below: Color): Color => [r * a + below[0] * (1 - a), g * a + below[1] * (1 - a), b * a + below[2] * (1 - a), 1];
   const linear = (channel: number): number => (channel / 255 <= 0.03928 ? channel / 255 / 12.92 : ((channel / 255 + 0.055) / 1.055) ** 2.4);
@@ -157,4 +158,4 @@ function installProbe(): void {
   Object.assign(window, { ctbProbe: probe });
 }
 
-export const probeScript = `(${installProbe.toString()})();`;
+export const probeScript = `(${installProbe.toString()})(${parseColor.toString()});`;

@@ -1,4 +1,5 @@
-import { contrast, largestEmptyRectangle, parseColor, raster, viewportLeaves } from './geometry.ts';
+import { parseColor } from './color.ts';
+import { contrast, largestEmptyRectangle, raster, viewportLeaves } from './geometry.ts';
 import type { DisplayRule, Hit, Params } from './rules.ts';
 import type { Box, Snapshot } from './snapshot.ts';
 

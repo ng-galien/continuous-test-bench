@@ -2,7 +2,8 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Browsers, Tab } from '../src/browser.ts';
 import { balanceRules } from '../src/display/balance.ts';
-import { contrast, hsl, largestEmptyRectangle, luminance, parseColor, raster, toHex, viewportLeaves } from '../src/display/geometry.ts';
+import { parseColor } from '../src/display/color.ts';
+import { contrast, hsl, largestEmptyRectangle, luminance, raster, toHex, viewportLeaves } from '../src/display/geometry.ts';
 import { listRules } from '../src/display/lists.ts';
 import { collectSnapshot, type Snapshot, type SnapshotElement } from '../src/display/snapshot.ts';
 

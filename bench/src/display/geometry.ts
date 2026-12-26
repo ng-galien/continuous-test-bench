@@ -1,8 +1,8 @@
+import { parseColor, type RgbColor } from './color.ts';
 import type { Box, Snapshot, SnapshotElement } from './snapshot.ts';
 
 /** Utilitaires géométriques et colorimétriques purs partagés par les règles d'affichage. */
 
-export type RgbColor = { r: number; g: number; b: number; a: number };
 export type HslColor = { h: number; s: number; l: number };
 export type ViewportLeaf = { index: number; entry: SnapshotElement; kind: 'text' | 'action' | 'media'; rect: Box };
 export type RasterGrid = { grid: Uint8Array[]; columns: number; rows: number };
@@ -110,34 +110,6 @@ export function largestEmptyRectangle({ grid, columns }: RasterGrid): EmptyRect 
 export function describe(entry: SnapshotElement): string {
   const label = entry.label || entry.text;
   return label ? `${entry.key} « ${label.slice(0, 60)} »` : entry.key;
-}
-
-/** Lit `rgb(...)`, `rgba(...)`, `color(srgb ...)`, `#rgb` ou `#rrggbb` ; une couleur transparente renvoie `null`. */
-export function parseColor(value: string | undefined): RgbColor | null {
-  if (!value) return null;
-  const trimmed = value.trim().toLowerCase();
-  if (!trimmed || trimmed === 'transparent') return null;
-  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(trimmed);
-  if (hexMatch) {
-    const raw = hexMatch[1];
-    const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw;
-    return {
-      r: Number.parseInt(full.slice(0, 2), 16),
-      g: Number.parseInt(full.slice(2, 4), 16),
-      b: Number.parseInt(full.slice(4, 6), 16),
-      a: 1,
-    };
-  }
-  const numbers = (trimmed.match(/[\d.]+/g) ?? []).map(Number);
-  if (numbers.length < 3) return null;
-  let [r, g, b, a = 1] = numbers;
-  if (trimmed.startsWith('color(')) {
-    r *= 255;
-    g *= 255;
-    b *= 255;
-  }
-  if (a <= 0) return null;
-  return { r, g, b, a };
 }
 
 export function toHex(value: string | undefined): string {

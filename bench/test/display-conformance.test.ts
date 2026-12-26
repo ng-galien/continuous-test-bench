@@ -115,6 +115,10 @@ test('les règles d empreintes icônes vérifient chevron, ajout sans libellé, 
 
 test('les règles de style, texte interdit, police, teinte chaude, tableaux et listes réagissent aux paramètres', async () => {
   assert.equal((await runRule('warm-tint', `<style>.w{background:rgb(253,230,138)}</style><span class="w">Brouillon</span>`, {})).length, 1);
+  for (const warm of ['oklch(0.92 0.1 85)', 'oklab(0.75 0.08 0.12)', 'lab(80 20 60)', 'lch(80 60 70)', 'color(display-p3 0.9 0.6 0.2)', 'color-mix(in oklch, orange 60%, white)']) {
+    assert.equal((await runRule('warm-tint', `<style>.w{background:${warm}}</style><span class="w">Brouillon</span>`, {})).length, 1, warm);
+  }
+  assert.equal((await runRule('warm-tint', `<style>.w{background:oklch(0.92 0.05 250)}</style><span class="w">Brouillon</span>`, {})).length, 0);
   assert.equal((await runRule('warm-tint', `<span class="state" style="background:rgb(253,230,138)">En attente</span>`, {}, { stateLabelSelector: '.state' })).length, 0);
 
   assert.equal((await runRule('forbidden-text', '<p>Ouvrir dans LegacyMail</p>', { patterns: ['legacymail'] })).length, 1);

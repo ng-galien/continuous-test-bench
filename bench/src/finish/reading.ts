@@ -1,4 +1,6 @@
-/** Relevés faits dans la page d'un jeu ; chaque fonction s'exécute seule dans la page. */
+import { withColors } from '../display/color.ts';
+
+/** Relevés faits dans la page d'un jeu ; chaque fonction s'exécute dans la page, seule ou avec le lecteur de couleur. */
 
 export type SeenElement = {
   name: string;
@@ -17,12 +19,11 @@ export type SeenElement = {
 };
 export type SeenPage = { width: number; height: number; elements: SeenElement[] };
 
-export function readElements({ selector, property }: { selector: string; property: string }): SeenPage {
+export const readElements = withColors(function readElements({ selector, property }: { selector: string; property: string }, parseColor): SeenPage {
   const elements = [...document.querySelectorAll(selector)].map((element) => {
     const box = element.getBoundingClientRect();
     const words = element.textContent.trim();
     const style = getComputedStyle(element);
-    const channels = style.backgroundColor.match(/[\d.]+/g) ?? [];
     let opacity = 1;
     for (let up: Element | null = element; up; up = up.parentElement) opacity *= Number(getComputedStyle(up).opacity);
     const inside = box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;
@@ -34,13 +35,13 @@ export function readElements({ selector, property }: { selector: string; propert
       y: box.top,
       width: box.width,
       height: box.height,
-      alpha: opacity * (style.backgroundImage !== 'none' ? 1 : Number(channels[3] ?? 1)),
+      alpha: opacity * (style.backgroundImage !== 'none' ? 1 : (parseColor(style.backgroundColor)?.a ?? 0)),
       style: property ? style.getPropertyValue(property) : '',
       ratio: element instanceof HTMLCanvasElement && element.height ? element.width / element.height : 0,
     };
   });
   return { width: innerWidth, height: innerHeight, elements };
-}
+});
 
 export type VisiblePart = { x: number; y: number; width: number; height: number; share: number };
 

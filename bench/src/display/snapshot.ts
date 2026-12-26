@@ -1,3 +1,5 @@
+import { withColors, type ColorReader } from './color.ts';
+
 /** Relevé d'une page à une largeur : données simples lues dans le navigateur, sur lesquelles les règles s'évaluent. */
 
 export type Box = { x: number; y: number; w: number; h: number };
@@ -160,11 +162,11 @@ export type StressTextOptions = {
 };
 
 /**
- * Relevé de la page. Passée à l'évaluation dans la page : elle n'emploie rien hors de son corps. Un débordement masqué
+ * Relevé de la page. Passée à l'évaluation dans la page avec le lecteur de couleur : elle n'emploie rien d'autre hors de son corps. Un débordement masqué
  * coupe son contenu ; une zone défilante n'en laisse voir qu'une partie, seule relevée ; une fenêtre modale ouverte rend le reste inerte, seule
  * elle est relevée.
  */
-export function collectSnapshot(options: CollectOptions): Snapshot {
+export const collectSnapshot = withColors(function collectSnapshot(options: CollectOptions, parseColor: ColorReader): Snapshot {
   const viewportWidth = document.documentElement.clientWidth;
   const viewportHeight = window.innerHeight;
   const interactiveSelector =
@@ -304,17 +306,13 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
     const block = element.parentElement?.closest('p, li, td, dd, blockquote');
     return Boolean(block && clean(block.textContent ?? '').length > clean(element.textContent ?? '').length + 1);
   };
+  const visibleColor = (color: string) => (parseColor(color)?.a ?? 0) > 0.02;
   const isPainted = (style: CSSStyleDeclaration) => {
-    const bg = style.backgroundColor;
-    const nums = (bg.match(/[\d.]+/g) ?? []).map(Number);
-    const hasBg = bg !== 'transparent' && nums.length >= 3 && (nums[3] ?? 1) > 0.02;
-    if (hasBg) return true;
+    if (visibleColor(style.backgroundColor)) return true;
     const hasBorder = (['Top', 'Right', 'Bottom', 'Left'] as const).some((side) => {
       const w = Number.parseFloat(style[`border${side}Width`]);
       const st = style[`border${side}Style`];
-      const col = style[`border${side}Color`];
-      const cnums = (col.match(/[\d.]+/g) ?? []).map(Number);
-      return w > 0 && st !== 'none' && col !== 'transparent' && (cnums[3] ?? 1) > 0.02;
+      return w > 0 && st !== 'none' && visibleColor(style[`border${side}Color`]);
     });
     if (hasBorder) return true;
     return style.boxShadow !== 'none' && Boolean(style.boxShadow);
@@ -331,8 +329,7 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
     let cur: Element | null = element;
     while (cur) {
       const bg = getComputedStyle(cur).backgroundColor;
-      const nums = (bg.match(/[\d.]+/g) ?? []).map(Number);
-      if (bg && bg !== 'transparent' && nums.length >= 3 && (nums[3] ?? 1) > 0.01) return bg;
+      if ((parseColor(bg)?.a ?? 0) > 0.01) return bg;
       cur = cur.parentElement;
     }
     return 'rgb(255, 255, 255)';
@@ -557,11 +554,9 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
   for (const root of modals.length ? modals : [...document.body.children]) visit(root, -1, page, -1, false, { flow: page, absolute: page, fixed: page });
 
   const hex = (value: string) => {
-    const numbers = (value.match(/[\d.]+/g) ?? []).map(Number);
-    if (value === 'transparent' || numbers.length < 3) return 'transparent';
-    let [r, g, b, a = 1] = numbers;
-    if (value.startsWith('color(')) [r, g, b] = [r * 255, g * 255, b * 255];
-    if (a < 0.05) return 'transparent';
+    const color = parseColor(value);
+    if (!color || color.a < 0.05) return 'transparent';
+    const { r, g, b, a } = color;
     const part = (n: number) => Math.round(n).toString(16).padStart(2, '0').toUpperCase();
     return `#${part(r)}${part(g)}${part(b)}${a < 0.99 ? ` ${Math.round(a * 100)} %` : ''}`;
   };
@@ -602,7 +597,7 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
           Boolean(nextStyle) &&
           Number.parseFloat(nextStyle!.getPropertyValue(`border-${other}-width`)) > 0 &&
           nextStyle!.getPropertyValue(`border-${other}-style`) !== 'none';
-        const inset = style.boxShadow.includes('inset') ? style.boxShadow.match(/(?:rgba?|color)\([^)]*\)/)?.[0] : null;
+        const inset = style.boxShadow.includes('inset') ? style.boxShadow.match(/(?:rgba?|color|(?:ok)?(?:lab|lch))\([^)]*\)/)?.[0] : null;
         if (own) actual = hex(style.getPropertyValue(entry.property));
         else if (shared) actual = hex(nextStyle!.getPropertyValue(`border-${other}-color`));
         else if (inset) actual = hex(inset);
@@ -651,7 +646,7 @@ export function collectSnapshot(options: CollectOptions): Snapshot {
     mainScroller,
     ...(rowSelector ? { rowSelector } : {}),
   };
-}
+});
 
 /**
  * Seuils de largeur des feuilles de style chargées (requêtes `@media` et `@container` sur la largeur).
