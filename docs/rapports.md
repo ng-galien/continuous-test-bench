@@ -132,6 +132,10 @@ Une scène passe par `Stage` : ouvrir, cliquer, doubler une réponse, ralentir o
 (`contrast`, `inset`, `clipped`, `textSize`, `targetSide`, `whole`, `crossed`, `matches`). Un contrôle est « tenu », « en défaut » ou
 « non mesuré » ; une scène qui échoue laisse ses contrôles « non mesurés », avec la raison. La commande refuse un contrôle qu'aucune scène ne mesure.
 
+Chaque contrôle garde, à chaque format d'écran, trois au plus, sa mesure et sa capture, qu'il soit tenu ou en défaut. Les
+deux rapports les montrent : un contrôle « tenu » qui mesure à côté de son sujet se reconnaît à l'image. Un relevé fait avant
+cette version se rejoue par `ctb site checks <projet>` pour recevoir les captures des contrôles tenus.
+
 Avec une `story`, le banc écrit aussi `<projet>-rapport-complet.html` : le rapport d'un lecteur qui n'a rien suivi, en un seul fichier,
 toutes les captures en pleine taille, sans appel au réseau.
 

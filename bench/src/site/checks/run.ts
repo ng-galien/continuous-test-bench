@@ -43,7 +43,10 @@ async function playScene(site: SiteStage, scene: Scene, limits: ReadonlyMap<stri
   for (const id of silent) played.failures.set(id, [...(played.failures.get(id) ?? []), failure || `scène « ${scene.name} » : aucune mesure rendue`]);
 }
 
-/** Garde les seules images qu'une mesure montre : la plus éloignée du seuil de chaque contrôle et de chaque format. */
+/**
+ * Garde les seules images que le rapport montre : à chaque format d'un contrôle, tenu ou en défaut, celle de la mesure la
+ * plus proche d'en sortir ou la plus éloignée du seuil ; un contrôle en défaut ne montre que ses mesures fautives.
+ */
 function shownShots(results: CheckResult[], manual: ManualResult[], shots: readonly Shot[]): Pick<ChecksReading, 'results' | 'manual' | 'shots'> {
   const kept: Shot[] = [];
   const ranks = new Map<number, number>();
@@ -63,7 +66,7 @@ function shownShots(results: CheckResult[], manual: ManualResult[], shots: reado
         ...result,
         readings: worstFirst.map(({ shot, ...reading }) => {
           const format = `${reading.size.width}x${reading.size.height}`;
-          if (shot === undefined || reading.held || seen.has(format) || seen.size >= 3) return reading;
+          if (shot === undefined || (reading.held && result.verdict === 'en défaut') || seen.has(format) || seen.size >= 3) return reading;
           seen.add(format);
           return { ...reading, shot: rank(shot) };
         }),

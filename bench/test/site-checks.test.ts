@@ -17,7 +17,7 @@ body{margin:0;background:#fff;color:#111;font:16px sans-serif}
 #pale{color:#ddd}#cadre{position:absolute;top:100px;left:50px;width:200px;height:40px;background:#eee}
 #coupe{position:absolute;top:160px;width:120px;height:18px;overflow:hidden}
 #liste{position:absolute;top:260px;height:200px;overflow:auto;width:200px}#liste p{margin:0;height:50px}
-</style></head><body><p id="pale">Alerte</p><p id="net">Lisible</p><div id="cadre"><span>1,65 m</span></div>
+</style></head><body><p id="pale">Alerte</p><p id="net">Lisible</p><div id="cadre"><span>Bordure</span></div>
 <div id="coupe">Dernière séance à vingt-trois heures quarante-cinq, complet</div>
 <div id="liste"><p>un</p><p>deux</p><p>trois</p><p>quatre</p><p>cinq</p></div><p id="etat">attente</p>
 <script>fetch('/api').then(r=>r.json()).then(d=>{document.getElementById('etat').textContent='stock '+d.stock}).catch(()=>{document.getElementById('etat').textContent='panne'})</script></body></html>`;
@@ -80,16 +80,14 @@ after(async () => {
   server.close();
 });
 
-test('chaque contrôle a son verdict, sa mesure et l’image de son défaut', async () => {
+test('chaque contrôle a son verdict, sa mesure et son image, tenu ou en défaut', async () => {
   const read = await runChecks(site, sheet, () => {});
   const by = Object.fromEntries(read.results.map((result) => [result.id, result]));
   assert.deepEqual(read.results.map((result) => [result.id, result.verdict]), [['pale', 'en défaut'], ['net', 'tenu'], ['marge', 'en défaut'], ['coupe', 'en défaut'], ['lignes', 'en défaut'], ['panne', 'tenu'], ['perdu', 'non mesuré']]);
   assert.equal(by['marge']?.readings[0]?.value, 0);
   assert.equal(by['lignes']?.readings[0]?.value, 2);
   assert.match(by['perdu']?.reason ?? '', /rien à mesurer sur #absent/);
-  const shot = by['pale']?.readings[0]?.shot;
-  assert.ok(shot !== undefined && read.shots[shot]?.jpeg.length);
-  assert.equal(by['net']?.readings[0]?.shot, undefined);
+  for (const id of ['pale', 'net', 'panne']) assert.ok(read.shots[by[id]?.readings[0]?.shot ?? -1]?.jpeg.length, id);
   assert.equal(read.manual[0]?.reason, 'demande une personne');
   assert.ok(read.shots[read.manual[0]?.shot ?? -1]);
 

@@ -1,5 +1,5 @@
 import { limitText, type CheckResult, type ChecksReading, type Claim, type ManualResult, type Priority, type Reading, type Shot, type Size } from '../checks/model.ts';
-import { escaped, picture, plural, table } from './html.ts';
+import { escaped, fold, picture, plural, table } from './html.ts';
 
 /** Défauts du rapport : chaque contrôle non tenu et chaque point jugé à l'œil, avec sa mesure, son seuil et son écran. */
 
@@ -77,8 +77,13 @@ export function firstFaults(checks: ChecksReading): string {
   return table(['Défaut', 'Où'], rows.map((claim) => [`<a href="#${anchor(claim)}">${escaped(claim.title)}</a>`, escaped(claim.where)]));
 }
 
+/** Contrôles tenus, chacun avec sa mesure et sa capture repliée : un contrôle qui mesure à côté de son sujet se voit à l'image. */
 export function heldHtml(checks: ChecksReading): string {
-  return table(['Contrôle', 'Seuil', 'Mesuré'], heldOf(checks).map((result) => [`${escaped(subject(result))}<br><span class="meta">${escaped(result.where)}</span>`, escaped(thresholdText(result)), escaped(result.readings.map(({ value, note }) => `${figure(value)}${note ? ` (${note})` : ''}`).slice(0, 3).join(' ; '))]));
+  const seen = (result: CheckResult): string => {
+    const images = shotsOf(result.readings, checks.shots, subject(result));
+    return images && fold('Capture', images);
+  };
+  return table(['Contrôle', 'Seuil', 'Mesuré'], heldOf(checks).map((result) => [`${escaped(subject(result))}<br><span class="meta">${escaped(result.where)}</span>`, escaped(thresholdText(result)), escaped(result.readings.map(({ value, note }) => `${figure(value)}${note ? ` (${note})` : ''}`).slice(0, 3).join(' ; ')) + seen(result)]));
 }
 
 export function unmeasuredHtml(checks: ChecksReading): string {

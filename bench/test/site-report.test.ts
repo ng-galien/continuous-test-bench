@@ -8,6 +8,7 @@ import { loadRules, type Contract } from '../src/config.ts';
 import { auditSite } from '../src/site/audit.ts';
 import type { SiteAudit } from '../src/site/audit-model.ts';
 import { isSite } from '../src/site/guard.ts';
+import type { ChecksReading } from '../src/site/checks/model.ts';
 import { decide, pendingReason } from '../src/review.ts';
 import { failureVerdict, statusVerdict } from '../src/site/links.ts';
 import { siteHtml } from '../src/site/report-html.ts';
@@ -112,26 +113,33 @@ test('rapport du lecteur : autonome, chaque défaut avec sa mesure, chaque captu
   const claim = { theme: 'Stock', where: 'Écran <stock>', seen: 'vu', why: 'raison', expected: 'attendu' };
   const size = { width: 390, height: 844, touch: true };
   const reading = { value: 2, note: 'relevé', size, scene: 'stock', held: false, shot: 0, box: { x: 10, y: 10, w: 50, h: 20 } };
+  const checks: ChecksReading = {
+    at: new Date(0).toISOString(),
+    shots: [{ jpeg: 'QUJD', width: 390, height: 844 }, { jpeg: 'REVG', width: 390, height: 844 }],
+    results: [
+      { ...claim, id: 'P1-1', priority: 1, title: 'Nombre faux', limit: { max: 1 }, unit: 'm', verdict: 'en défaut', readings: [reading], reason: '' },
+      { ...claim, id: 'P2-1', priority: 2, title: 'Texte pâle', expected: 'Texte lisible', limit: { min: 1 }, verdict: 'tenu', readings: [{ ...reading, held: true, shot: 1, note: 'relevé juste' }], reason: '' },
+      { ...claim, id: 'P3-1', priority: 3, title: 'Jamais lu', limit: { min: 1 }, verdict: 'non mesuré', readings: [], reason: 'scène perdue' },
+    ],
+    manual: [{ ...claim, id: 'P3-2', priority: 3, title: 'Affaire de goût', reason: 'demande une personne' }],
+  };
+  const report = built();
   const html = readerHtml({
-    report: built(),
+    report,
     images: new Map(),
-    checks: {
-      at: new Date(0).toISOString(),
-      shots: [{ jpeg: 'QUJD', width: 390, height: 844 }],
-      results: [
-        { ...claim, id: 'P1-1', priority: 1, title: 'Vague fausse', limit: { max: 1 }, unit: 'm', verdict: 'en défaut', readings: [reading], reason: '' },
-        { ...claim, id: 'P2-1', priority: 2, title: 'Texte pâle', expected: 'Texte lisible', limit: { min: 1 }, verdict: 'tenu', readings: [{ ...reading, held: true }], reason: '' },
-        { ...claim, id: 'P3-1', priority: 3, title: 'Jamais lu', limit: { min: 1 }, verdict: 'non mesuré', readings: [], reason: 'scène perdue' },
-      ] as never,
-      manual: [{ ...claim, id: 'P3-2', priority: 3, title: 'Affaire de goût', reason: 'demande une personne' }],
-    },
-    story: { site: 'Essai', verdict: ['Bon.'], method: [], strengths: [], visits: [], visitsNote: '', elsewhere: [], proposals: [], unverified: ['Le large'] },
+    checks,
+    story: { site: 'Essai', verdict: ['Bon.'], method: [], strengths: [], visits: [], visitsNote: '', elsewhere: [], proposals: [], unverified: ['Le paiement'] },
   });
   assert.doesNotMatch(html, /<link|src="http|Écran <stock>/);
-  assert.equal(html.split('QUJD').length, 2);
-  assert.match(html, /id="d-p1-1"[^]*Vague fausse[^]*au plus 1 m[^]*id="d-p3-2"[^]*demande une personne/);
+  for (const image of ['QUJD', 'REVG']) assert.equal(html.split(image).length, 2, 'défaut et contrôle tenu gardent leur capture');
+  assert.match(html, /id="d-p1-1"[^]*Nombre faux[^]*au plus 1 m[^]*id="d-p3-2"[^]*demande une personne/);
   assert.match(html, /Texte lisible[^]*scène perdue/);
   assert.doesNotMatch(html, /id="d-p2-1"/);
+
+  const measured = { ...report, audit: { ...report.audit, checks } };
+  const plain = siteHtml(measured, new Map());
+  assert.match(plain, /en défaut<[^]*QUJD[^]*tenu<[^]*relevé juste[^]*REVG[^]*non mesuré<[^]*scène perdue/);
+  assert.match(siteText(measured), /1 tenu\(s\) sur 3[^]*\[tenu\] Texte pâle ; seuil : au moins 1 ; mesuré : 2 \(relevé juste\) à 390 × 844/);
 });
 
 test('verdict d’un lien : absent, refusé à la vérification, hôte inexistant, délai', () => {
@@ -167,7 +175,7 @@ test('exécution recomparée : la règle écrite depuis vaut, l’écart réel e
   const rules = { ...loadRules(contractOf()), volatile: [{ name: 'total', pattern: 'total \\d+', measures: ['aria'] }] };
   const calm = reread(played, taken(['- text: total 11']), taken(['- text: total 10']), rules);
   assert.deepEqual([calm.outcome, calm.reread, calm.steps[0]?.deviations.length], ['clean', true, 0]);
-  assert.equal(reread(played, taken(['- text: Belle-Île']), taken(['- text: Groix']), rules).outcome, 'deviations');
+  assert.equal(reread(played, taken(['- text: Lundi']), taken(['- text: Mardi']), rules).outcome, 'deviations');
   const broken = { ...played, steps: [{ ...step, deviations: [...step.deviations, { measure: 'console', class: 'invariant', kind: 'console', reference: 'aucune erreur', observed: ['panne'] }] }] };
   assert.equal(reread(broken, taken(['- text: total 11']), taken(['- text: total 10']), rules).outcome, 'deviations');
 });

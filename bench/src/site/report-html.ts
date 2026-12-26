@@ -1,6 +1,7 @@
 import type { DisplayReading } from './audit-model.ts';
 import { share, type Measure } from './coverage.ts';
 import { accessibilityLevel, budgets, families, hostsOf, outcomeText, severities, verdictText, weightOf, type SiteFinding } from './findings.ts';
+import { limitText, type CheckResult, type Shot } from './checks/model.ts';
 import { countOf, openFindings, type SiteReport } from './report.ts';
 import type { SiteJourney } from './runs.ts';
 
@@ -113,6 +114,18 @@ function securityHtml({ audit }: SiteReport): string {
   return `<h3>En-têtes reçus, ${escaped(page?.path)}</h3>${headers}<h3>Cookies à la première visite</h3>${cookies}<h3>Hôtes appelés</h3>${hosts}`;
 }
 
+/** Un contrôle : verdict, seuil, chaque mesure et, repliées, ses captures. */
+function checkHtml(result: CheckResult, shots: readonly Shot[]): string {
+  const { title, where, verdict, reason, readings } = result;
+  const wanted = limitText(result);
+  const measured = readings.map(({ size, value, note, held }) => `${size.width} × ${size.height} : ${value.toLocaleString('fr-FR')}${note ? `, ${note}` : ''}${held ? '' : ' (hors seuil)'}`);
+  const images = readings.flatMap(({ shot: rank, size, value, box, scene }) => {
+    const image = rank === undefined ? undefined : shots[rank];
+    return image ? [shot(image.jpeg, image, [{ width: size.width, box, title, element: scene, label: '', value: value.toLocaleString('fr-FR'), expected: wanted }], `${title}, ${size.width} × ${size.height}`)] : [];
+  });
+  return `<article><h3><span class="mark ${verdict === 'tenu' ? 'good' : verdict === 'en défaut' ? 'wrong' : ''}">${verdict}</span>${escaped(title)}</h3><p>${escaped(where)} ; seuil : ${escaped(wanted)}.${reason ? ` ${escaped(reason)}.` : ''}</p>${measured.length ? items(measured) : ''}${images.length ? fold(plural(images.length, 'capture', 'captures'), images.join('')) : ''}</article>`;
+}
+
 const style = `*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;color:#16212e;background:#eef2f6}main,header.top{max-width:1180px;margin:auto;padding:20px}h1{font-size:26px;margin:0}h2{font-size:21px;margin:0 0 12px}h3{font-size:16px;margin:16px 0 6px}h4{font-size:15px;margin:0}
 section{background:#fff;border:1px solid #cdd6e0;padding:18px;margin:0 0 18px}nav{display:flex;flex-wrap:wrap;gap:4px 18px;margin:14px 0}a{color:#1c5fb0}h1,h2,h3,h4,p,summary{overflow-wrap:anywhere}code{font:12.5px/1.4 ui-monospace,monospace;overflow-wrap:anywhere;color:#40506a}
 .figures{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:14px}.figures div{background:#fff;border:1px solid #cdd6e0;padding:10px 12px}.figures strong{display:block;font-size:24px;font-variant-numeric:tabular-nums}
@@ -138,6 +151,7 @@ export function siteHtml(report: SiteReport, images: ReadonlyMap<number, string>
   const parts: [string, string, string][] = [
     ['constats', 'Constats, du plus grave au moins grave', findingsHtml(report)],
     ['parcours', 'Parcours et verdicts', journeys.map((journey) => journeyHtml(journey, images)).join('') || '<p class="none">Aucun parcours.</p>'],
+    ...(audit.checks ? [['controles', 'Contrôles mesurés', audit.checks.results.map((result) => checkHtml(result, audit.checks?.shots ?? [])).join('')] as [string, string, string]] : []),
     ['couverture', 'Couverture fonctionnelle', `${measureHtml('Pages visitées', coverage.pages)}${measureHtml('Commandes actionnées', coverage.controls)}${measureHtml('Liens vérifiés', coverage.links)}<h3>États atteints : ${coverage.states.length}</h3>${fold('Liste', items(coverage.states))}`],
     ['affichage', 'Affichage par largeur', audit.pages.map((page) => `<h3>${escaped(page.path)}</h3>${displayHtml(page.display)}`).join('')],
     ['performance', 'Vitesse et poids', performanceHtml(report)],

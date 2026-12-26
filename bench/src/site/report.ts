@@ -3,6 +3,7 @@ import type { Rules } from '../config.ts';
 import type { SiteAudit } from './audit-model.ts';
 import { functionalCoverage, share, type FunctionalCoverage } from './coverage.ts';
 import { severities, siteFindings, verdictText, type SiteFinding, type SiteSeverity } from './findings.ts';
+import { limitText, type CheckResult } from './checks/model.ts';
 import type { SiteContract } from './guard.ts';
 import type { Layers } from './layers.ts';
 import type { SiteJourney } from './runs.ts';
@@ -98,9 +99,15 @@ export function siteSummary(report: SiteReport): SiteSummary {
 
 const list = (lines: readonly string[], none: string): string[] => (lines.length ? lines.map((line) => `  - ${line}`) : [`  ${none}`]);
 
+const checkText = (result: CheckResult): string => {
+  const measured = result.readings.map(({ value, note, size }) => `${value.toLocaleString('fr-FR')}${note ? ` (${note})` : ''} à ${size.width} × ${size.height}`).join(' ; ');
+  return `[${result.verdict}] ${result.title} ; seuil : ${limitText(result)}${measured ? ` ; mesuré : ${measured}` : ''}${result.reason ? ` ; ${result.reason}` : ''}`;
+};
+
 /** Résumé en texte : chiffres, puis tous les constats, les tolérances et ce qui n'est pas couvert. */
 export function siteText(report: SiteReport): string {
   const summary = siteSummary(report);
+  const checks = report.audit.checks?.results;
   const finding = ({ family, severity, title, expected, where, details }: SiteFinding) => `[${severity}] ${family} : ${title} ; attendu : ${expected} ; ${where.length} endroit(s) : ${where.join(', ')} ; ${details.length} détail(s)`;
   return [
     `${report.site.name}, ${report.site.origin}`,
@@ -110,9 +117,11 @@ export function siteText(report: SiteReport): string {
     `Parcours : ${summary.journeys.clean} propre(s) sur ${summary.journeys.total}`,
     ...summary.coverage.map((line) => `${line.label} : ${line.covered} sur ${line.total}, ${line.share} %`),
     `États atteints : ${summary.states}`,
+    ...(checks ? [`Contrôles mesurés : ${checks.filter(({ verdict }) => verdict === 'tenu').length} tenu(s) sur ${checks.length}`] : []),
     '',
     'Parcours',
     ...list(report.journeys.map((journey) => `${journey.title} (${journey.name}) : ${verdictText(journey)}${journey.run ? `, rejeu ${journey.run}` : ''}${journey.reread ? ' recomparé avec les règles en vigueur' : ''}, ${journey.steps.length} pas`), 'aucun parcours'),
+    ...(checks ? ['', 'Contrôles mesurés', ...list(checks.map(checkText), 'aucun contrôle')] : []),
     '',
     'Constats, du plus grave au moins grave',
     ...list(openFindings(report).map(finding), 'aucun constat'),
