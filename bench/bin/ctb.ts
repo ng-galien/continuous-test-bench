@@ -286,7 +286,7 @@ export async function startApp(contract: Contract, deps: StartAppDeps = {}) {
   if (!(deps.alive ?? alive)(name)) {
     if (!deps.launch) await startHolder(contract);
     const env = (deps.serviceEnv ?? serviceEnv)() as Record<string, string>;
-    const appEnv = Object.fromEntries(Object.entries(contract.start.env).map(([k, v]) => [k, v.replace(/\$\{(\w+)\}/g, (_m: string, n: string) => env[n] ?? '')]));
+    const appEnv = Object.fromEntries(Object.entries(contract.start.env ?? {}).map(([k, v]) => [k, v.replace(/\$\{(\w+)\}/g, (_m: string, n: string) => env[n] ?? '')]));
     const [cmd, ...args] = contract.start.command;
     (deps.launch ?? launch)(name, cmd === 'node' ? process.execPath : cmd, args, contract.start.cwd, appEnv);
   }

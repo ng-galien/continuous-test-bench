@@ -74,6 +74,7 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 
 ### Modifié
 
+- Contrat de projet : `traces` et `start.env` sont facultatifs, comme le dit la documentation ; sans `traces`, aucune trace n'est attendue. Référentiel commun de `ctb finish` : `host` est facultatif quand toutes les scènes sont `"framed": false`.
 - Enregistrement : une indisponibilité brève de l'application (reconstruction) se distingue d'une panne ; un pas sans second effet est rejoué de lui-même (`sessions.outageRetries`, 2 par défaut), un pas qui a reçu toutes ses réponses est gardé avec un avertissement.
 - `clipped-content` ne signale plus la dernière ligne entamée d'une liste défilante dans une fenêtre modale : le sens qui défile n'est pas une coupe.
 - `ctb finish`, référentiel commun : contre-épreuve des vérifications (`inverse`, jouée par `--inverse`), commande `touch` sans défilement automatique, commandes `keep` et `restyle`, mesures `reachable` (atteint au doigt), `color` (deux couleurs) et `changed` (deux états) ; un geste fait dès l'ouverture d'une scène n'est plus perdu avant la première image.

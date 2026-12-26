@@ -5,12 +5,12 @@ import { settleRendering } from '../frames.ts';
 import { pixelsOfPng } from '../game.ts';
 import type { Picture } from './pixels.ts';
 import { pageScript } from './reading.ts';
-import type { Rules } from './rules.ts';
+import type { Host, Rules } from './rules.ts';
 import { hearSound, soundScript, type HeardSound } from './sound.ts';
 
 /** Page d'un jeu dans une page hôte tenue par le banc : messages échangés, doigts, onglet masqué, fautes relevées. */
 
-export type Json = Rules['host']['onLoad'][number][string];
+export type Json = Host['onLoad'][number][string];
 type Message = Record<string, Json>;
 export type PageFault = { of: 'console' | 'network' | 'foreign'; text: string };
 
@@ -18,7 +18,7 @@ export type Opening = {
   url: string;
   screen: Rules['screens'][string];
   /** Page seule, sans page hôte, quand elle manque. */
-  host?: Rules['host'];
+  host?: Host;
   /** État rendu au jeu. */
   saved: Json;
   reducedMotion: boolean;
@@ -39,7 +39,7 @@ export function carries(value: unknown, wanted: unknown): boolean {
 const filled = (message: Message, saved: Json): Message => Object.fromEntries(Object.entries(message).map(([key, value]) => [key, value === '$saved' ? saved : value]));
 
 /** Document de la page hôte : le jeu dans son cadre, les messages gardés, les réponses déclarées. */
-function hostHtml(address: string, { sandbox, onLoad, replies }: Rules['host'], saved: Json): string {
+function hostHtml(address: string, { sandbox, onLoad, replies }: Host, saved: Json): string {
   const talk = JSON.stringify({ onLoad: onLoad.map((message) => filled(message, saved)), replies: replies.map(({ to, send }) => ({ to, send: send.map((message) => filled(message, saved)) })) });
   return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>hôte</title>
 <style>html,body{margin:0;height:100%;overflow:hidden}iframe{position:fixed;inset:0;width:100%;height:100%;border:0}</style>
@@ -136,7 +136,7 @@ export class HostedPage {
   }
 
   /** Valeur de la dernière sauvegarde envoyée à l'hôte ; `null` du langage JSON quand il n'y en a pas eu. */
-  async lastSaved({ match, path }: Rules['host']['save']): Promise<Json> {
+  async lastSaved({ match, path }: Host['save']): Promise<Json> {
     const all: unknown[] = JSON.parse(await this.page.evaluate("JSON.stringify(window.__ctbHost?.all ?? [])"));
     const last = all.findLast((message) => carries(message, match));
     return last === undefined ? null : (Reflect.get(Object(last), path) ?? null);

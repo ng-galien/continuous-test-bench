@@ -96,7 +96,8 @@ test('un pas vers une route du banc n attend aucune trace serveur, un pas local 
   // Aucune trace serveur ne parvient jamais au banc.
   const pool = { query: async () => ({ rows: [{ n: 0 }] }) } as any;
   const coverage = { hold: async () => {}, release: async () => [] } as any;
-  const contract = { baseUrl: origin, sources: [] } as any;
+  const untraced = { baseUrl: origin, sources: [] } as any;
+  const contract = { ...untraced, traces: { protocol: 'otlp-http-json', propagation: 'w3c-traceparent' } };
   const [stub, app] = parseHurl(`# Payer au bouchon\nPOST ${origin}/__ctb/stubs/stripe/complete/s1\nHTTP 200\n\n# Lire\nGET ${origin}/api/x\nHTTP 200\n`, origin);
   try {
     let t = performance.now();
@@ -107,6 +108,8 @@ test('un pas vers une route du banc n attend aucune trace serveur, un pas local 
     const b = await new HttpClient().step({ action: app, contract, pool, server: coverage, variables: {} });
     assert.ok(performance.now() - t < 1000, `application : ${performance.now() - t} ms`);
     assert.ok(b.warnings.includes("traces serveur : 0 reçue(s) sur 1 requête(s) vers l'application après 200 ms"), b.warnings.join(' | '));
+    const c = await new HttpClient().step({ action: app, contract: untraced, pool, server: coverage, variables: {} });
+    assert.deepEqual(c.warnings.filter((w) => w.startsWith('traces serveur')), [], 'projet sans traces déclarées');
   } finally {
     server.close();
   }

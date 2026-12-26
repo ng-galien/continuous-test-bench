@@ -194,6 +194,7 @@ test('une fiche incomplète ou un référentiel fautif est refusé avec sa clé'
   };
   assert.match(faults({ game: { elements: { go: '#go' } } }), /elements\.clock : élément attendu par/);
   assert.match(faults({ game: { traits: ['fast'] } }), /nature inconnue : fast/);
+  assert.match(faults({ rules: { host: undefined } }), /^host : page hôte attendue par la scène play/);
   assert.match(faults({ rules: { scenes: { ...scenes, play: { screen: 'tv' } } } }), /écran inconnu : tv/);
   assert.match(faults({ rules: { scenes: { fingers: scenes.fingers, play: scenes.play, swipe: scenes.swipe } } }), /scenes\.fingers\.after/);
 });

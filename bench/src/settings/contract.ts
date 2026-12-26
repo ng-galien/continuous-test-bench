@@ -63,7 +63,7 @@ export const contractSchema = z
       .strictObject({
         cwd: relPath,
         command: z.array(z.string().min(1)).min(1),
-        env: z.record(z.string(), z.string()),
+        env: z.record(z.string(), z.string()).optional().describe("Variables de l'application ; aucune par défaut"),
         state: z
           .enum(['process'])
           .optional()
@@ -80,7 +80,7 @@ export const contractSchema = z
         .array(z.string().regex(/^https?:\/\/[^/\s]+$/, { error: 'origine http(s)://hôte:port sans chemin attendue' }))
         .optional()
         .describe('Autres origines de l\'application (API, service) qui reçoivent traceparent, en plus de baseUrl'),
-    }).optional().describe("Traces de l'application ; facultatif pour un site externe seulement"),
+    }).optional().describe("Traces OTLP de l'application ; sans elles, le banc n'en attend aucune"),
     coverage: z.strictObject({
       server: z.strictObject({ adapter: z.string().min(1), address: z.string().regex(/^[^\s:]+:\d+$/, { error: 'hôte:port attendu' }) }).optional(),
       browser: z.strictObject({ adapter: z.string().min(1) }).optional(),
@@ -136,7 +136,7 @@ export function isExternalTarget(c: Pick<ContractSettings, 'start'>): boolean {
 
 /** Nom de service OTLP d'un projet : `traces.serviceName`, sinon `start.env.OTEL_SERVICE_NAME`, sinon `name`. */
 export function otelServiceName(c: Pick<ContractSettings, 'name' | 'traces' | 'start'>): string {
-  return c.traces?.serviceName || c.start?.env.OTEL_SERVICE_NAME || c.name;
+  return c.traces?.serviceName || c.start?.env?.OTEL_SERVICE_NAME || c.name;
 }
 
 /** Noms que le banc fournit aux gabarits ${NOM} de start.env. */
@@ -193,7 +193,7 @@ export function contractPorts(c: ContractSettings, file: string): { uses: PortUs
     }
     return { uses, faults };
   }
-  const appPort = c.start.env.APP_PORT;
+  const appPort = c.start.env?.APP_PORT;
   if (appPort !== undefined && !/\$\{/.test(appPort)) {
     if (!/^\d+$/.test(appPort)) faults.push({ file, key: 'start.env.APP_PORT', message: 'numéro de port attendu' });
     else if (Number(appPort) !== app) faults.push({ file, key: 'start.env.APP_PORT', message: `port ${appPort} différent du port de baseUrl ${app}` });
@@ -214,13 +214,10 @@ export function contractPorts(c: ContractSettings, file: string): { uses: PortUs
   return { uses, faults };
 }
 
-/** Un site externe n'a ni processus, ni base, ni comptes, ni sources ; tout autre projet a des sources et des traces. */
+/** Un site externe n'a ni processus, ni base, ni comptes, ni sources ; tout autre projet a des sources. */
 function siteContractFaults(c: ContractSettings): { key: string; message: string }[] {
   if (!c.site) {
-    return [
-      ...(c.sources.length ? [] : [{ key: 'sources', message: 'au moins une source attendue' }]),
-      ...(c.traces ? [] : [{ key: 'traces', message: 'clé attendue' }]),
-    ];
+    return c.sources.length ? [] : [{ key: 'sources', message: 'au moins une source attendue' }];
   }
   const without = [
     ['start', c.start], ['database', c.database], ['accounts', c.accounts], ['secrets', c.secrets], ['coverage.server', c.coverage.server], ['coverage.browser', c.coverage.browser], ['sources', c.sources.length ? c.sources : undefined],
@@ -269,7 +266,7 @@ export function checkContract(dir: string, shown = path.basename(dir)): Contract
   if (c.site?.checks) named('site.checks', c.site.checks, 'file');
   if (c.secrets) named('secrets', c.secrets, 'any');
   if (c.start) {
-    for (const [k, v] of Object.entries(c.start.env)) {
+    for (const [k, v] of Object.entries(c.start.env ?? {})) {
       for (const m of v.matchAll(/\$\{([^}]*)\}/g)) {
         if (!(benchTemplateNames as readonly string[]).includes(m[1])) {
           faults.push({ file, key: `start.env.${k}`, message: `gabarit \${${m[1]}} inconnu ; gabarits du banc : ${benchTemplateNames.join(', ')}` });

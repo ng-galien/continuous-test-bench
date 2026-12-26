@@ -32,6 +32,7 @@
       "description": "Règles d’affichage, chemin relatif au référentiel"
     },
     "host": {
+      "description": "Page hôte des scènes encadrées ; sans objet quand toutes portent \"framed\": false",
       "type": "object",
       "properties": {
         "sandbox": {
@@ -5753,7 +5754,6 @@
     "label",
     "traits",
     "display",
-    "host",
     "screens",
     "elements",
     "moves",

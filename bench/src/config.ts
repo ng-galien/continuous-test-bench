@@ -112,11 +112,12 @@ export type ContractFile = {
   health: string;
   home?: string;
   /** Absent lorsque l'application est gérée hors de CTB (cible externe / sidecar). */
-  start?: { cwd: string; command: string[]; env: Record<string, string>; state?: 'process' };
+  start?: { cwd: string; command: string[]; env?: Record<string, string>; state?: 'process' };
   /** Base de l'application dans la grappe du banc ; aucune sans elle. */
   database?: string;
   /** Site public externe, observé en lecture seule. */
   site?: SiteSettings;
+  /** Traces OTLP de l'application ; sans elles, aucune n'est attendue après un pas. */
   traces?: { protocol: string; propagation: string; serviceName?: string; origins?: string[] };
   coverage: { server?: { adapter: string; address: string }; browser?: { adapter: string } };
   sources: SourceDir[];

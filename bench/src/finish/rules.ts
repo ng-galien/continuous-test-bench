@@ -159,7 +159,7 @@ export const rulesSchema = z
       onLoad: z.array(match).describe('Messages envoyés au chargement du cadre'),
       replies: z.array(z.strictObject({ to: match, send: z.array(match) })),
       save: z.strictObject({ match, path: text }).describe('Message de sauvegarde ; la valeur "$saved" d’un message envoyé vaut le dernier état gardé'),
-    }),
+    }).optional().describe('Page hôte des scènes encadrées ; sans objet quand toutes portent "framed": false'),
     screens: z.record(name, screen),
     elements,
     moves,
@@ -168,6 +168,7 @@ export const rulesSchema = z
   })
   .meta({ title: 'Référentiel commun à tout jeu', description: 'règles, scènes et mesures qui les prouvent sur la seule page du jeu' });
 export type Rules = z.infer<typeof rulesSchema>;
+export type Host = NonNullable<Rules['host']>;
 
 export const gameSchema = z
   .strictObject({
@@ -254,6 +255,8 @@ function ruleFaults(rules: Rules, file: string): Fault[] {
     if (saved && 'scene' in saved && !isBefore(saved.scene, id)) faults.push({ file, key: `${key}.saved`, message: `scène attendue avant celle-ci : ${saved.scene}` });
     page.push(id);
   }
+  const framed = Object.entries(rules.scenes).find(([, { after, framed: inHost }]) => after === undefined && inHost !== false);
+  if (!rules.host && framed) faults.push({ file, key: 'host', message: `page hôte attendue par la scène ${framed[0]}, encadrée ("framed": false ouvre la page seule)` });
   for (const entry of rules.entries) {
     const key = `entries.${entry.id}`;
     for (const trait of entry.traits ?? []) if (!rules.traits[trait]) faults.push({ file, key: `${key}.traits`, message: `nature inconnue : ${trait}` });

@@ -2260,11 +2260,12 @@ export class Tab implements Runner {
     ).length;
     const serverScripts = await this.requests.end(holder);
     const spanWaitMs = defaultSpanWaitMs(contract.baseUrl);
-    const received = await waitForServerSpans(pool, traceId, expectedServer, spanWaitMs);
+    const expectedSpans = contract.traces ? expectedServer : 0;
+    const received = await waitForServerSpans(pool, traceId, expectedSpans, spanWaitMs);
     if (expectedServer > 0 && hasRemoteCoverageCollector()) {
       await waitForRemoteCoverage(traceId).catch(() => 0);
     }
-    const warnings = received < expectedServer ? [`traces serveur : ${received} reçue(s) sur ${expectedServer} requête(s) vers l'application après ${spanWaitMs} ms`] : [];
+    const warnings = received < expectedSpans ? [`traces serveur : ${received} reçue(s) sur ${expectedSpans} requête(s) vers l'application après ${spanWaitMs} ms`] : [];
     if (contract.site) warnings.push(...this.siteWarnings(fresh.map((t) => t.entry)));
     const vitals = contract.site ? await this.page.evaluate(readVitals).catch(() => null) : null;
     const baseMeasure = lastMeasure && lastMeasure.url === this.page.url() ? lastMeasure : await this.measure();

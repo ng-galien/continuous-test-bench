@@ -304,9 +304,9 @@ export class HttpClient implements Runner {
     });
     this.last = exchange;
     const network: NetworkEntry[] = [{ method: r.method, path: shownPath, status, type: 'fetch', durationMs, ...(failure ? { failure } : {}) }];
-    // Une route du banc (/__ctb/…, bouchons compris) n'émet pas de trace serveur : aucune n'est attendue.
+    // Une route du banc (/__ctb/…, bouchons compris) n'émet pas de trace serveur, ni un projet qui n'en déclare pas : aucune n'est attendue.
     const internal = /^\/__ctb\//.test(new URL(path, contract.baseUrl).pathname);
-    const expected = internal ? 0 : failure ? Math.max(0, attempts - 1) : attempts;
+    const expected = internal || !contract.traces ? 0 : failure ? Math.max(0, attempts - 1) : attempts;
     const spanWaitMs = defaultSpanWaitMs(contract.baseUrl);
     const received = await waitForServerSpans(pool, traceId, expected, spanWaitMs).catch(() => 0);
     if (!failure && expected > 0 && hasRemoteCoverageCollector()) {

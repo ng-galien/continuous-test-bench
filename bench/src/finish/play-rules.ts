@@ -63,7 +63,8 @@ class Player {
     const hosted = this.current();
     await this.run(scene.steps);
     this.words.set(id, await hosted.frame.evaluate(readWords));
-    this.saved.set(id, await hosted.lastSaved(this.files.rules.host.save));
+    const { host } = this.files.rules;
+    if (host) this.saved.set(id, await hosted.lastSaved(host.save));
   }
 
   /** Joue ces commandes sur la page ouverte, à la suite. */
@@ -92,7 +93,7 @@ class Player {
       saved: scene.saved ? this.stateFor(scene.saved, game.states ?? {}) : null,
       reducedMotion: scene.reducedMotion ?? false,
       safeArea: scene.safeArea ?? 0,
-      ...(scene.framed === false ? {} : { host: rules.host }),
+      ...(scene.framed === false || !rules.host ? {} : { host: rules.host }),
     };
     const hosted = await HostedPage.open(this.browser, opening, (fault) => this.faults.push({ ...fault, text: `${fault.text} (${id})` }));
     this.open = { hosted, root: id };

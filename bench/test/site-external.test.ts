@@ -37,7 +37,7 @@ test('une adresse qui n’est pas celle d’un site est refusée', () => {
   assert.throws(() => initProject(path.join(root, 'faux'), { url: 'site.test' }), /Adresse de site invalide/);
 });
 
-test('un site externe ne porte ni commande, ni base, ni source ; les autres projets gardent sources et traces', () => {
+test('un site externe ne porte ni commande, ni base, ni source ; les autres projets gardent leurs sources', () => {
   const dir = siteDir('melange');
   const file = path.join(dir, 'bench/contract.json');
   const contract = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -45,7 +45,7 @@ test('un site externe ne porte ni commande, ni base, ni source ; les autres proj
   assert.deepEqual(checkContract(dir).faults.map((f) => f.key), ['database', 'sources']);
   const { site: _site, ...plain } = contract;
   fs.writeFileSync(file, JSON.stringify(plain));
-  assert.deepEqual(checkContract(dir).faults.map((f) => f.key), ['sources', 'traces']);
+  assert.deepEqual(checkContract(dir).faults.map((f) => f.key), ['sources']);
 });
 
 test('la santé d’un site externe est relue toutes les dix minutes, chaque minute tant qu’il ne répond pas', () => {

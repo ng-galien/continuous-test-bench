@@ -44,7 +44,6 @@ const checks: Record<string, { scene: string; measure: object; expected: object;
   contrast: { scene: 'open', measure: { kind: 'color', target: 'mode', to: { target: 'page' }, read: 'contrast' }, expected: { atLeast: 3 }, inverse: { steps: [{ restyle: 'mode', css: { background: '#eee' } }] } },
   blind: { scene: 'open', measure: { kind: 'box', target: 'mode', read: 'touch' }, expected: { atLeast: 10 }, inverse: { steps: [{ restyle: 'mode', css: { width: '30px' } }], absent: { atMost: 24 } } },
 };
-const host = { sandbox: 'allow-scripts', onLoad: [], replies: [], save: { match: {}, path: 'state' } };
 const elements = { last: '#row11', mode: '#mode', under: '#under', page: 'body', both: '#mode, #under' };
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-inverse-'));
@@ -55,7 +54,7 @@ let browser: Browser;
 function sheet(name: string, asked = checks): string {
   const entries = Object.entries(asked).map(([id, check]) => ({ id, label: 'Règle témoin', level: 'essential', description: 'Règle.', checks: [{ label: id, ...check }] }));
   fs.writeFileSync(path.join(dir, 'display.json'), JSON.stringify({ version: 1, widths: [360], heights: { touch: 640, pointer: 640 }, touchBelow: 768, thresholds: false, rules: {} }));
-  fs.writeFileSync(path.join(dir, `${name}.rules.json`), JSON.stringify({ version: 1, label: 'Témoins', traits: {}, display: 'display.json', host, screens: { phone: { width: 360, height: 640, touch: true } }, elements: {}, moves: {}, scenes, entries }));
+  fs.writeFileSync(path.join(dir, `${name}.rules.json`), JSON.stringify({ version: 1, label: 'Témoins', traits: {}, display: 'display.json', screens: { phone: { width: 360, height: 640, touch: true } }, elements: {}, moves: {}, scenes, entries }));
   const file = path.join(dir, `${name}.json`);
   fs.writeFileSync(file, JSON.stringify({ version: 1, game: 'toy', label: 'Jeu témoin', rules: `${name}.rules.json`, page: { url: `${origin}/${name}` }, traits: [], elements, moves: {} }));
   return file;

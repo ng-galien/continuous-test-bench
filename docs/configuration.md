@@ -150,7 +150,7 @@ d'autant. `budgetMs` ne vaut que pour `wait`, `hold` et `state` : les autres pas
 
 ### Cible gérée et cible externe
 
-Le bloc `start` est facultatif :
+Le bloc `start` est facultatif, ainsi que ses variables `start.env` :
 
 - **Avec `start` (cible gérée)** : `ctb up`, `ctb project add` et `bench/bin/ci.ts` lancent et arrêtent le processus
   applicatif localement. Le port de `baseUrl` doit concorder avec `start.env.APP_PORT` quand il est donné, et le port de
@@ -191,6 +191,7 @@ dans le délai, la réponse dit l'application en panne.
 Un port n'est employé que par un projet et jamais par le banc (base 5470, MCP 4470, OTLP 4471, écran 4472, API 4473, ou les
 ports de la configuration du banc).
 
+`traces` est facultatif : sans lui, le banc n'attend aucune trace de l'application après un pas et n'en signale pas le manque.
 `traces.serviceName` (facultatif) nomme le service OTLP utilisé pour la corrélation inter-projets (ordre de priorité :
 `traces.serviceName`, sinon `start.env.OTEL_SERVICE_NAME`, sinon `name`). `traces.protocol`, `traces.propagation` et
 `coverage.browser.adapter` (`chromium-v8`) sont déclarés dans le contrat ; côté navigateur, les sourcemaps inline ou liés
@@ -207,7 +208,7 @@ deux parcours.
 ### Site public externe
 
 La clé `site` fait du projet un site public observé par son adresse : ni commande, ni base, ni comptes, ni sources
-(`"sources": []`, `"coverage": {}`), `traces` facultatif. Sa couverture est fonctionnelle, décrite dans
+(`"sources": []`, `"coverage": {}`). Sa couverture est fonctionnelle, décrite dans
 [les rapports](rapports.md#site-public-externe).
 
 ```
@@ -411,7 +412,7 @@ Un point dont une situation n'est pas établie, ou dont une mesure manque, est �
 
 `ctb finish <jeu>.game.json` juge le jeu sur les deux contrats. Le référentiel commun ne demande que la page : aucune prise de mise au point. `--only common` ou `--only genre` joue une part et reprend l'autre du dernier rapport ; `--point <règle>` ne joue que les scènes de cette règle et n'écrit pas de rapport : une règle de `faults` joue toutes les scènes des règles qui concernent le jeu, et une règle sans objet ou non mesurée, dont rien ne se joue, est dite non tenue (code 1) ; `--sheet <dossier>` garde une image par scène.
 
-**Page hôte.** Le jeu tourne dans un cadre au `sandbox` déclaré par `host`. L'hôte garde les messages reçus, envoie `onLoad` au chargement du cadre et répond selon `replies` ; `"$saved"` y vaut l'état rendu au jeu. `host.save` désigne le message de sauvegarde et le chemin de l'état. `"framed": false` ouvre la page seule.
+**Page hôte.** Le jeu tourne dans un cadre au `sandbox` déclaré par `host`. L'hôte garde les messages reçus, envoie `onLoad` au chargement du cadre et répond selon `replies` ; `"$saved"` y vaut l'état rendu au jeu. `host.save` désigne le message de sauvegarde et le chemin de l'état. `"framed": false` ouvre la page seule ; `host` est facultatif quand toutes les scènes le portent.
 
 **Scène.** Une scène ouvre la page sur un `screen`, avec `query`, `saved` (dernière sauvegarde d'une scène, ou état de la fiche s'il existe), `reducedMotion` et `safeArea` ; avec `after`, elle suit une autre scène sur la même page. Ses commandes : `do` (suite nommée), `tap`, `touch`, `down` et `up`, `finger` et `lift` (plusieurs doigts), `run`, `until`, `send`, `resize`, `hidden`, `note`, `keep`, `restyle`, `forget`, `call`. Le jeu tourne en temps réel.
 

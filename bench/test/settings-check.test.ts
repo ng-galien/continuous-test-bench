@@ -5,6 +5,8 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { benchPorts, checkSettings, reportText } from '../src/settings/check.ts';
+import { loadProject } from '../src/config.ts';
+import { otelServiceName } from '../src/settings/contract.ts';
 import { initProject } from '../src/settings/init.ts';
 import { staleSchemas } from '../src/settings/schemas.ts';
 
@@ -44,6 +46,16 @@ test('un projet amorcé passe la vérification, $schema compris ; relancé, l’
   fs.writeFileSync(path.join(dir, 'bench/rules.json'), '{"gardé": true}');
   assert.deepEqual(initProject(dir).map((l) => l.state), ['gardé', 'gardé', 'gardé', 'gardé']);
   assert.equal(fs.readFileSync(path.join(dir, 'bench/rules.json'), 'utf8'), '{"gardé": true}');
+});
+
+test('traces et start.env, facultatifs, peuvent manquer', () => {
+  const dir = project('sobre');
+  editContract(dir, (c) => {
+    delete c.traces;
+    delete c.start.env;
+  });
+  assert.deepEqual(faults(dir), []);
+  assert.equal(otelServiceName(loadProject(dir)), 'sobre');
 });
 
 test('une faute du contrat nomme le fichier et la clé', () => {

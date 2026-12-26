@@ -48,6 +48,7 @@
           }
         },
         "env": {
+          "description": "Variables de l'application ; aucune par défaut",
           "type": "object",
           "propertyNames": {
             "type": "string"
@@ -66,8 +67,7 @@
       },
       "required": [
         "cwd",
-        "command",
-        "env"
+        "command"
       ],
       "additionalProperties": false
     },
@@ -195,7 +195,7 @@
       "description": "Site public externe : lecture seule, une page à la fois, robots.txt respecté"
     },
     "traces": {
-      "description": "Traces de l'application ; facultatif pour un site externe seulement",
+      "description": "Traces OTLP de l'application ; sans elles, le banc n'en attend aucune",
       "type": "object",
       "properties": {
         "protocol": {

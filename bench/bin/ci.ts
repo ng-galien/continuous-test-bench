@@ -345,7 +345,7 @@ export async function runCi(productFile: string, options: RunCiOptions = {}) {
       for (const contract of contracts) {
         const [command, ...args] = contract.start!.command;
         if (command !== 'node') throw new Error(`Démarrage Node requis · ${contract.name}`);
-        const declared = Object.fromEntries(Object.entries(contract.start!.env).map(([key, value]) =>
+        const declared = Object.fromEntries(Object.entries(contract.start!.env ?? {}).map(([key, value]) =>
           [key, value.replace(/\$\{(\w+)\}/g, (_, variable: string) => postgres!.env[variable] ?? '')],
         ));
         const app = spawn(process.execPath, [
