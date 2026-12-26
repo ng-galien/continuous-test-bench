@@ -37,6 +37,13 @@ test('une image non prévue est refusée, groupée par dossier de la racine', ()
   ]);
 });
 
+test('les vues ouvertes par le banc dans son dossier d’état restent hors du dépôt', () => {
+  const root = path.resolve(import.meta.dirname, '..', '..');
+  const git = (...args: string[]) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  assert.equal(git('ls-files', 'views').stdout, '');
+  assert.equal(git('check-ignore', '-q', 'views/projet/vue/assets/logo.png').status, 0);
+});
+
 test('le contrôle lit les fichiers suivis et nouveaux d’un dépôt, sans ceux de .gitignore', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-public-'));
   try {

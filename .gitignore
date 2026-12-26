@@ -4,6 +4,7 @@ node_modules/
 dist/
 .data/
 .run/
+/views/
 test-results/
 playwright-report/
 */bench/secrets.json

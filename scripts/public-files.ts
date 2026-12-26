@@ -27,7 +27,7 @@ export function faultsOfText(file: string, text: string): PublicFault[] {
 const image = /\.(?:png|jpe?g|webp|gif|avif|bmp|tiff?|heic|mp4|webm|mov)$/i;
 
 /** Images admises, une par une : une capture ajoutée au dépôt est refusée tant que son chemin n'est pas ici. */
-const admittedImages: ReadonlySet<string> = new Set(['views/real-node/5ce556bbc36a-9b102e557b6c/assets/logo.png']);
+const admittedImages: ReadonlySet<string> = new Set();
 
 /** Images et vidéos non prévues, groupées par dossier de la racine. */
 export function imageFaults(files: readonly string[], admitted: ReadonlySet<string> = admittedImages): PublicFault[] {

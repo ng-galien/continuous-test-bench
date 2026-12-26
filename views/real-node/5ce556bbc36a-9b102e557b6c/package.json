@@ -1,7 +1,0 @@
-{
-  "name": "real-node-app",
-  "type": "module",
-  "scripts": {
-    "test": "node --test"
-  }
-}
