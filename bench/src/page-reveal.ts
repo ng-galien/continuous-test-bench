@@ -1,4 +1,4 @@
-import type { Page } from 'playwright';
+import type { Page } from './browser.ts';
 import { settleRendering } from './frames.ts';
 
 /** Page entière photographiée sans vides : les blocs qui n'apparaissent qu'au défilement sont amenés à l'écran avant l'image. */

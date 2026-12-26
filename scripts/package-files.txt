@@ -229,6 +229,7 @@ dist/src/observed-search.js
 dist/src/otlp.js
 dist/src/page-clock.js
 dist/src/page-conditions.js
+dist/src/page-reveal.js
 dist/src/perf-metrics.js
 dist/src/perf.js
 dist/src/playwright-projection.js
