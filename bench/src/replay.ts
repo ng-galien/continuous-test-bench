@@ -444,7 +444,7 @@ async function replayHeld(b: Project, journeyName: string, trigger: 'change' | '
           break;
         }
         // Une réponse 5xx ou un pas impossible relit la santé : une construction cassée n'est ni un écart ni un échec du parcours.
-        if (step !== 'down' && b.app.reachable && (step.outcome === 'failed' || step.measures.network.some((n) => n.status >= 500))) await monitorApp(b).catch(() => {});
+        if (step !== 'down' && b.app.reachable && (step.outcome === 'failed' || step.measures.network.some((n) => n.status >= 500 && !n.doubled))) await monitorApp(b).catch(() => {});
         if (step === 'down' || !b.app.reachable || b.lastDownAt >= stepStart || unreachableIn(step.measures, step.error)) {
           brokenBuild = Boolean(b.app.broken) || b.lastBrokenAt >= stepStart;
           outcome = brokenBuild ? 'interrupted' : 'error';
@@ -858,8 +858,10 @@ export function screenWaitBudget(perStep = browserScreenWaitMs()) {
 }
 
 export function unreachableIn(measures: Pick<Measures, 'url' | 'network'>, error: string | null): string | null {
-  const failed = measures.network.find((n) => n.failure && unreachableErrors.test(n.failure));
+  const failed = measures.network.find((n) => n.failure && !n.doubled && unreachableErrors.test(n.failure));
   if (failed) return `${failed.method} ${failed.path} → ${failed.failure}`;
+  // Panne simulée par un double du parcours : ni l'erreur du geste ni la page d'erreur ne disent l'application tombée.
+  if (measures.network.some((n) => n.doubled && n.failure)) return null;
   if (measures.url.startsWith('chrome-error://')) return `page d'erreur du navigateur (${measures.url})`;
   if (error && unreachableErrors.test(error)) return error;
   return null;

@@ -1,4 +1,4 @@
-import type { Page } from './browser.ts';
+import type { Page, Request } from './browser.ts';
 import type { DoubledResponse } from './settings/doubles.ts';
 
 /** Conditions qu'un parcours pose sur sa seule page : réponses doublées, date. Le service réel ne reçoit pas les requêtes doublées. */
@@ -10,6 +10,10 @@ export const doubleOf = (responses: readonly DoubledResponse[], asked: { method:
 
 const bodyOf = ({ json, text }: DoubledResponse): string => (json === undefined ? (text ?? '') : JSON.stringify(json));
 
+/** Requêtes auxquelles un double a répondu : leur échec est voulu par le parcours. */
+const answeredByDouble = new WeakSet<Request>();
+export const isDoubled = (request: Request): boolean => answeredByDouble.has(request);
+
 /** Remplace les réponses doublées de la page ; une liste vide rend les vraies réponses. */
 export async function useDoubles(page: Page, responses: readonly DoubledResponse[]): Promise<void> {
   await page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -20,6 +24,7 @@ export async function useDoubles(page: Page, responses: readonly DoubledResponse
       const request = route.request();
       const double = doubleOf(responses, { method: request.method(), url: request.url() });
       if (!double) return route.fallback();
+      answeredByDouble.add(request);
       if (double.failure === 'pending') return undefined;
       if (double.failure) return route.abort(failures[double.failure]);
       const origin = (await request.headerValue('origin')) ?? '*';

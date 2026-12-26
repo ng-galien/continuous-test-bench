@@ -16,6 +16,8 @@ export type NetworkEntry = {
   departed?: true;
   /** Requête vivante (règle volatile `whole`) : ni comparée, ni comptée par les invariants, ni attendue. */
   living?: true;
+  /** Réponse posée par un double du parcours : son échec est voulu, il n'est pas celui du site. */
+  doubled?: true;
 };
 
 /**
@@ -504,7 +506,8 @@ export function stepInvariants(inv: Invariants, contract: { steps?: { budgetMs?:
 
 /**
  * Invariants globaux d'un pas. Le statut d'un pas HTTP que l'auteur écrit (HTTP 503) est attendu : la réponse de ce
- * statut ne viole pas l'invariant de requête en échec ; tout autre statut au-delà du seuil le viole.
+ * statut ne viole pas l'invariant de requête en échec ; tout autre statut au-delà du seuil le viole. Une réponse doublée par
+ * le parcours ne le viole jamais.
  */
 export function checkInvariants(m: Measures, inv: Invariants, action?: unknown): Deviation[] {
   const breaches: Deviation[] = [];
@@ -513,7 +516,7 @@ export function checkInvariants(m: Measures, inv: Invariants, action?: unknown):
   }
   const expected = m.http ? statedStatus(action) : undefined;
   const network = m.network.filter((e) => !e.living);
-  const failed = network.filter((e) => e.failure || (e.status >= inv.failedRequests.minStatus && e.status !== expected));
+  const failed = network.filter((e) => !e.doubled && (e.failure || (e.status >= inv.failedRequests.minStatus && e.status !== expected)));
   if (failed.length) {
     breaches.push({
       measure: 'network',

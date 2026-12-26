@@ -65,7 +65,7 @@ function resourceFindings(audit: SiteAudit, journeys: readonly SiteJourney[]): S
     ...journeys.flatMap((journey) =>
       journey.steps.flatMap((step) => {
         const rules = unique(step.tolerated.filter((entry) => entry.measure === 'network').flatMap((entry) => entry.rules));
-        return step.measures.network.map(({ origin, path, status, failure, living }) => ({ url: `${origin ?? audit.origin}${path}`, status, at: `parcours ${journey.name}, pas ${step.ordinal}`, ...(failure ? { failure } : {}), ...(living ? { living: rules.join(', ') || 'règle vivante' } : {}) }));
+        return step.measures.network.filter(({ doubled }) => !doubled).map(({ origin, path, status, failure, living }) => ({ url: `${origin ?? audit.origin}${path}`, status, at: `parcours ${journey.name}, pas ${step.ordinal}`, ...(failure ? { failure } : {}), ...(living ? { living: rules.join(', ') || 'règle vivante' } : {}) }));
       }),
     ),
   ];

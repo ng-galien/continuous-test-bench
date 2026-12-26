@@ -31,7 +31,7 @@ import { correlate, rewrite, type IdPairs } from './ws-correlation.ts';
 import { hrNs } from './clock.ts';
 import { clockScript, PageClock } from './page-clock.ts';
 import { revealBlocks } from './page-reveal.ts';
-import { sceneReady, useDate, useDoubles } from './page-conditions.ts';
+import { isDoubled, sceneReady, useDate, useDoubles } from './page-conditions.ts';
 import { describeScreen, screenSchema, type Screen } from './screen-format.ts';
 import { describePointer, playPointer, pointerSchema, type PointerGesture } from './pointer.ts';
 import { nearestTargets, nearestText, parseTargets, volatileName } from './targets.ts';
@@ -1008,7 +1008,7 @@ export async function emulateTouch(cdp: CDPSession, on: boolean): Promise<void> 
 }
 
 /** Types du pilote, pour les modules qui conduisent une page sans dépendre de playwright. */
-export type { Browser, BrowserContext, CDPSession, Frame, Locator, Page } from 'playwright';
+export type { Browser, BrowserContext, CDPSession, Frame, Locator, Page, Request } from 'playwright';
 
 /** Navigateur d'un jeu, sans fenêtre ni son. */
 export const launchGameBrowser = async (): Promise<Browser> => (await chromiumOf()).launch({ headless: true, args: gpuChromiumArgs });
@@ -2211,7 +2211,7 @@ export class Tab implements Runner {
     // Une requête reprise d'un pas précédent a déjà son span et sa trace serveur dans ce pas-là.
     const fresh = finished.filter((t) => !t.measured);
     for (const t of finished) t.measured = true;
-    const network = finished.map((t) => ({ ...t.entry }));
+    const network = finished.map((t) => ({ ...t.entry, ...(isDoubled(t.request) ? { doubled: true as const } : {}) }));
     this.measuredEntries = new Map(network.map((e, i) => [e, finished[i]!]));
     const appOrigin = new URL(contract.baseUrl).origin;
     const staticOrInternal = /(?:^\/__ctb\/|^\/(?:favicon\.ico|icon\.svg|apple-touch-icon)|\.(?:css|m?js|map|png|jpe?g|webp|svg|woff2?|ttf|ico)(?:[?#]|$))/i;

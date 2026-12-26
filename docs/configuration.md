@@ -111,7 +111,7 @@ Le pas `{"state": "près de l'arrivée"}` appelle ces fonctions de la page dans 
 fonction absente de la page arrêtent le pas. Le parcours ne garde que le nom : une modification du fichier s'applique au
 rejeu suivant.
 
-`browser.doubles` nomme le fichier des réponses doublées du projet (schéma `doubles`) : des jeux nommés, chacun avec sa situation et ses réponses, reconnues par une expression régulière sur l'adresse. Un jeu ne vaut que pour le parcours qui le pose.
+`browser.doubles` nomme le fichier des réponses doublées du projet (schéma `doubles`) : des jeux nommés, chacun avec sa situation et ses réponses, reconnues par une expression régulière sur l'adresse. Un jeu ne vaut que pour le parcours qui le pose. Une réponse doublée en 4xx, en 5xx ou en panne de réseau est voulue par le parcours : elle ne viole pas `failedRequests`, ne fait pas dire l'application injoignable et n'est pas un constat du site ; une requête qui échoue sans double reste une faute, et ce que la page affiche ou écrit à la console face à la panne reste jugé.
 
 ```json
 { "version": 1, "doubles": { "stock en panne": { "description": "service de stock coupé", "responses": [{ "url": "/stock$", "status": 503 }] } } }

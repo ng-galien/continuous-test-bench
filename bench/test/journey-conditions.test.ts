@@ -6,8 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { Browsers, describeBrowserAction, Tab, type BrowserAction } from '../src/browser.ts';
 import { validateAction } from '../src/common.ts';
+import { checkInvariants } from '../src/compare.ts';
 import { drawsOnGpu, type Contract } from '../src/config.ts';
 import { parseDisplayConfig } from '../src/display/config.ts';
+import { unreachableIn } from '../src/replay.ts';
 import type { ServerCoverage } from '../src/inspector.ts';
 
 /** Conditions d'un parcours : geste au point d'une carte, réponses doublées et date de sa seule page, signal « scène prête ». */
@@ -37,12 +39,13 @@ before(async () => {
   server = http.createServer((request, response) => {
     asked.push(request.url ?? '');
     if (request.url === '/stock') return response.setHeader('content-type', 'application/json').end('{"h":1}');
+    if (request.url === '/casse') return response.writeHead(503).end();
     if (request.url === '/flux') return response.writeHead(200, { 'content-type': 'text/event-stream' }).write(': ouvert\n\n');
     return response.setHeader('content-type', 'text/html; charset=utf-8').end(html);
   });
   await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
   const { port } = server.address() as { port: number };
-  fs.writeFileSync(path.join(dir, 'doubles.json'), JSON.stringify({ version: 1, doubles: { 'stock en panne': { description: 'service de stock coupé', responses: [{ url: '/stock$', status: 503 }] }, rupture: { description: 'stock presque vide', responses: [{ url: '/stock$', json: { h: 9 } }] } } }));
+  fs.writeFileSync(path.join(dir, 'doubles.json'), JSON.stringify({ version: 1, doubles: { 'stock en panne': { description: 'service de stock coupé', responses: [{ url: '/stock$', status: 503 }] }, 'réseau coupé': { description: 'stock injoignable', responses: [{ url: '/stock$', failure: 'refused' }] }, rupture: { description: 'stock presque vide', responses: [{ url: '/stock$', json: { h: 9 } }] } } }));
   contract = { name: 'essai', dir, baseUrl: `http://127.0.0.1:${port}`, health: '/', sources: [], coverage: {}, browser: { doubles: 'doubles.json' }, site: { pageDelayMs: 1000, ready: { gone: ['#attente'], maxMs: 5000 } } } as unknown as Contract;
 });
 
@@ -86,7 +89,7 @@ test('réponses doublées, date, geste sur la carte et scène prête', async () 
     const drag = await step({ pointer: { at: [0.25, 0.5], to: [0.5, 0.75] } });
     assert.ok(drag.measures.text.includes('de 0.25 0.50 à 0.50 0.75'), drag.measures.text.join('|'));
     assert.match((await step({ pointer: { at: [0.85, 0.08] } })).error ?? '', /recouvert : button « Zoom »/);
-    assert.match((await step({ double: 'inconnu' })).error ?? '', /non déclarées ; jeux de doubles.json : stock en panne, rupture/);
+    assert.match((await step({ double: 'inconnu' })).error ?? '', /non déclarées ; jeux de doubles.json : stock en panne, réseau coupé, rupture/);
     await step({ double: 'rupture' });
     assert.ok((await step({ reload: true })).measures.text.includes('reste 9'));
     await step({ double: null });
@@ -115,6 +118,27 @@ test('un parcours se joue à son format, que la mesure d’affichage lui rend', 
     assert.equal((await tab.shot()).width, 390);
     await step({ viewport: { width: 1440, height: 900 } });
     assert.deepEqual(await format(), [1440, 900, false]);
+  } finally {
+    await tab.close();
+  }
+});
+
+test('une panne simulée n’est pas un échec du site ; une vraie panne au même pas le reste', async () => {
+  const limits = { version: 1, consoleErrors: { max: 0 }, failedRequests: { minStatus: 400 }, requestsPerStep: { max: 100 }, latencyPerStepMs: { max: 60000 } } as const;
+  const tab = await Tab.open(await browsers.get(false));
+  const step = (action: BrowserAction) => tab.step({ action, contract, pool, server: coverage, screenWaitMs: 0 });
+  try {
+    for (const [double, shown] of [['stock en panne', 'panne 503'], ['réseau coupé', /^panne /]] as const) {
+      await step({ double });
+      const { measures, error } = await step({ goto: '/' });
+      assert.ok(measures.text.some((line) => (typeof shown === 'string' ? line === shown : shown.test(line))), measures.text.join('|'));
+      assert.equal(measures.network.find(({ path }) => path === '/stock')?.doubled, true);
+      assert.deepEqual(checkInvariants(measures, limits), []);
+      assert.equal(unreachableIn(measures, error), null);
+    }
+    await tab.page.evaluate(() => void setTimeout(() => void fetch('/casse'), 50));
+    const broken = await step({ wait: { request: { method: 'GET', path: '/casse' } } });
+    assert.deepEqual(checkInvariants(broken.measures, limits).map(({ kind, observed }) => [kind, observed]), [['failed-request', ['GET /casse → 503']]]);
   } finally {
     await tab.close();
   }

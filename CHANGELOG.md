@@ -72,6 +72,7 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 
 ### Modifié
 
+- Une panne simulée par une réponse doublée (4xx, 5xx, réseau coupé) ne compte plus comme une requête en échec du site ; une vraie panne au même pas reste une faute.
 - `"measure": "apart"` sur un site externe, sans effet, est signalé par `ctb config check`, `ctb site` et le premier pas d'une session ; le défaut `display-measure` ne le conseille plus sur un site.
 - Site public externe : un contrôle mesuré tenu garde sa mesure et sa capture comme un contrôle en défaut ; le rapport ordinaire et son résumé en texte montrent aussi les contrôles.
 - Capture d'un pas prise avant la mesure d'affichage, au format du parcours ; image pleine page d'une largeur en défaut sans blocs restés cachés faute de défilement.

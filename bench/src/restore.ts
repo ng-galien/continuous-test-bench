@@ -107,14 +107,14 @@ export function restorePlan(played: readonly Action[], reached: number, active: 
 }
 
 /** Écritures d'un pas joué : requête HTTP d'écriture, ou requêtes d'écriture abouties de la page. */
-export function writesOf(step: { action: Action; measures?: { network?: { method: string; path: string; status: number; failure?: string }[] } }): string[] {
+export function writesOf(step: { action: Action; measures?: { network?: { method: string; path: string; status: number; failure?: string; doubled?: true }[] } }): string[] {
   const reads = ['GET', 'HEAD', 'OPTIONS'];
   const action = step.action as { request?: { method: string; path: string } };
   if (action.request && typeof action.request.method === 'string') {
     const method = action.request.method.toUpperCase();
     return reads.includes(method) ? [] : [`${method} ${action.request.path}`];
   }
-  return [...new Set((step.measures?.network ?? []).filter((n) => !reads.includes(n.method) && !n.failure).map((n) => `${n.method} ${n.path.split('?')[0]} → ${n.status}`))];
+  return [...new Set((step.measures?.network ?? []).filter((n) => !reads.includes(n.method) && !n.failure && !n.doubled).map((n) => `${n.method} ${n.path.split('?')[0]} → ${n.status}`))];
 }
 
 /** Gestes de remise en état joués après une exécution, un par pas. */
