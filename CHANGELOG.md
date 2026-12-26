@@ -74,6 +74,7 @@ Ce journal suit le format [Keep a Changelog](https://keepachangelog.com/fr/1.1.0
 
 ### Modifié
 
+- `ctb finish --point` sur une règle de `faults` joue les scènes du jeu au lieu de répondre « respecté » sans rien jouer ; une règle demandée dont rien ne se joue est dite non tenue, et des fautes relevées sans toutes leurs scènes sont non établies.
 - Contrôle d'affichage : toutes les notations de couleur CSS se lisent, d'un seul lecteur (`oklch`, `oklab`, `lch`, `lab`, `hsl`, `hwb`, `color()`, hexadécimal, noms) ; `warm-tint`, `design`, `form-field` et les mesures de contraste ne lisent plus de travers une couleur `oklch`.
 - Site public externe : un parcours HTTP se valide par un autre que son proposant, comme un parcours de navigateur dont l'affichage est en défaut ; son dépôt le laisse en attente.
 - Les adresses `blob:` fabriquées par une page sont écartées de la comparaison et des tests générés, sans règle à écrire.

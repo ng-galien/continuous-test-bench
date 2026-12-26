@@ -9,7 +9,7 @@ import { carries } from '../src/finish/hosted.ts';
 import { boxReading, messageReading, numberIn, sameWords } from '../src/finish/measures.ts';
 import { playRules } from '../src/finish/play-rules.ts';
 import type { SeenElement } from '../src/finish/reading.ts';
-import { gameReport, type RuleResult } from '../src/finish/rules-report.ts';
+import { gameReport, idleRules, type RuleResult } from '../src/finish/rules-report.ts';
 import { loadGame } from '../src/finish/rules.ts';
 
 /** Jeu témoin : un chronomètre, deux commandes au doigt, une sauvegarde ; la même page, fautive, viole chaque règle. */
@@ -152,6 +152,29 @@ test('une page conforme respecte chaque règle, la même page fautive les viole 
   const same = (verdict: string) => ({ ...Object.fromEntries(Object.keys(checks).map((id) => [id, verdict])), spoken: 'not-applicable', sound: 'unmeasured' });
   assert.deepEqual(verdicts(sound), same('respected'), JSON.stringify(sound, null, 1));
   assert.deepEqual(verdicts(faulty), same('broken'), JSON.stringify(faulty, null, 1));
+});
+
+test('une règle de fautes demandée seule joue les scènes, et ne se dit pas respectée sans elles', async () => {
+  const alone = async (name: string, elementsOf: object = {}) => {
+    const files = loadGame(sheet(name, { game: { elements: { ...elements, ...elementsOf } } }));
+    assert.ok(!('faults' in files));
+    const told: string[] = [];
+    const [rule] = await playRules(browser, { files, url: files.game.page.url, entries: files.rules.entries.filter(({ id }) => id === 'console'), told: (scene) => told.push(scene) });
+    return { verdict: rule?.verdict, detail: rule?.checks[0]?.detail ?? '', told };
+  };
+  const [sound, faulty, unseen] = [await alone('sound'), await alone('faulty'), await alone('sound', { go: '#absent' })];
+  assert.deepEqual(sound.told, Object.keys(scenes));
+  assert.equal(sound.verdict, 'respected');
+  assert.equal(faulty.verdict, 'broken');
+  assert.equal(unseen.verdict, 'unproven');
+  assert.match(unseen.detail, /scène non établie, play : commande 1, tap/);
+});
+
+test('une règle demandée par son nom dont rien ne se joue est nommée non tenue', async () => {
+  const files = loadGame(sheet('sound'));
+  assert.ok(!('faults' in files));
+  const results = await playRules(browser, { files, url: files.game.page.url, entries: files.rules.entries.filter(({ id }) => id === 'sound' || id === 'spoken'), told: () => {} });
+  assert.deepEqual(idleRules(results), ['spoken (rien joué : sans objet)', 'sound (rien joué : non mesuré)']);
 });
 
 test('une scène non établie laisse la règle non établie, avec sa raison', async () => {

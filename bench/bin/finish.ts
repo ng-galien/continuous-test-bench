@@ -10,7 +10,7 @@ import { answerVerdicts, isMeasured, levels, loadFinish, type Answer, type Finis
 import { changedPrints, filePrint, pagePrint, type Prints } from '../src/finish/prints.ts';
 import { answered, changesSince, finishReport, finishText, inverseText, requiredLevels, unmet, type FinishReport } from '../src/finish/report.ts';
 import { playRules } from '../src/finish/play-rules.ts';
-import { gameReport, gameText, genreSummary, ruleChanges, unmetRules, type GameReport, type GenreSummary } from '../src/finish/rules-report.ts';
+import { gameReport, gameText, genreSummary, idleRules, ruleChanges, unmetRules, type GameReport, type GenreSummary } from '../src/finish/rules-report.ts';
 import { isGameSheet, loadGame, type GameFiles } from '../src/finish/rules.ts';
 import { engineOf, hasInverse, playInverses, playPoints } from '../src/finish/run.ts';
 import { sheetHtml } from '../src/finish/sheet.ts';
@@ -30,6 +30,7 @@ const usage = `Usage :
     contre-épreuve : joue la situation inverse des points qui en déclarent une ; dit si leur seuil la sépare
   ctb finish <fiche.json> [--only common|genre] [--point <règle>]… [--sheet <dossier>] [--url <adresse>] [--json]
     fiche d'un jeu : règles communes et contrat de son genre, en un rapport rangé à côté de la fiche
+    --point : ces règles seules ; une règle de fautes joue toutes les scènes, une règle sans objet ou non mesurée n'est pas tenue
     --only : une seule des deux parts ; l'autre est reprise du dernier rapport
     --sheet : une image par scène, et la planche du genre
   Avec chaque forme :
@@ -211,7 +212,7 @@ async function playGame(file: string, asked: Asked): Promise<void> {
     if (changes.length) console.log(`\nDepuis le rapport précédent :\n  ${changes.join('\n  ')}`);
   }
   const old = only === 'genre' ? changedPrints(before?.prints, prints) : [];
-  conclude([...unmetRules(report, required), ...(old.length ? [`règles communes (rapport périmé : ${old.join(', ')})`] : [])], asked);
+  conclude([...unmetRules(report, required), ...(wanted ? idleRules(results) : []), ...(old.length ? [`règles communes (rapport périmé : ${old.join(', ')})`] : [])], asked);
 }
 
 async function main(): Promise<void> {

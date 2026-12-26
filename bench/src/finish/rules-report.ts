@@ -96,6 +96,10 @@ export function gameText({ label, common, genre }: GameReport): string {
   return [`${label} : contrat commun respecté à ${common.respected} sur 100`, ...parts, ...(genre ? [genreText(genre)] : [])].join('\n\n');
 }
 
+/** Règles demandées par leur nom dont rien n'a été joué : ni respectées, ni enfreintes. */
+export const idleRules = (rules: readonly RuleResult[]): string[] =>
+  rules.filter(({ verdict }) => verdict === 'not-applicable' || verdict === 'unmeasured').map(({ id, verdict }) => `${id} (rien joué : ${ruleVerdictLabels[verdict]})`);
+
 /** Ce qui empêche de dire le jeu conforme, à ces niveaux ; une règle que le référentiel dit non mesurée n'y compte pas. */
 export const unmetRules = ({ common, genre }: GameReport, required: readonly Level[]): string[] => [
   ...common.rules.filter(({ level, verdict }) => required.includes(level) && (verdict === 'broken' || verdict === 'unproven')).map(({ id, verdict }) => `${id} (${ruleVerdictLabels[verdict]})`),

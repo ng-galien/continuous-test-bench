@@ -7,7 +7,7 @@ import { readWords } from './reading.ts';
 import { boundsText, valueText } from './report.ts';
 import type { CheckResult, RuleResult } from './rules-report.ts';
 import { ruleResult } from './rules-report.ts';
-import { excused, refName, scenesFor, type Check, type GameFiles, type Ref, type Rule, type Scene, type Step } from './rules.ts';
+import { excused, refName, scenesToPlay, type Check, type GameFiles, type Ref, type Rule, type Scene, type Step } from './rules.ts';
 
 /** Joue les scènes d'un référentiel commun sur la page d'un jeu et prend chaque mesure à la fin de sa scène. */
 
@@ -175,12 +175,16 @@ export async function playRules(browser: Browser, { files, url, entries, told, p
   const checks = entries.filter((entry) => !excused(entry, game)).flatMap((entry) => ('checks' in entry ? entry.checks : []));
   const results = new Map<Check, CheckResult>();
   const player = new Player(browser, files, url);
+  const missed: string[] = [];
+  let established = 0;
   try {
-    for (const id of scenesFor(rules, checks)) {
+    for (const id of scenesToPlay(rules, game, checks)) {
       const scene = rules.scenes[id];
       if (!scene) continue;
       told(id);
       const failure = await player.play(id, scene);
+      if (failure) missed.push(`${id} : ${failure}`);
+      else established++;
       if (pictured) await player.picture().then((png) => pictured(id, png), () => {});
       for (const check of checks) {
         if (check.scene !== id || isWhole(check.measure)) continue;
@@ -191,7 +195,10 @@ export async function playRules(browser: Browser, { files, url, entries, told, p
     await player.close();
   }
   for (const check of checks) {
-    if (isWhole(check.measure)) results.set(check, judged(check, readWhole(check.measure, player.faults, await pageText(url, pageFile))));
+    if (!isWhole(check.measure)) continue;
+    const result = judged(check, readWhole(check.measure, player.faults, await pageText(url, pageFile)));
+    const unseen = check.measure.kind !== 'faults' ? '' : missed.length ? `scène non établie, ${missed[0]}` : established ? '' : 'aucune scène jouée';
+    results.set(check, unseen && result.verdict === 'respected' ? unproven(check, unseen) : result);
   }
   return entries.map((entry) => ruleResult(entry, excused(entry, game), ('checks' in entry ? entry.checks : []).flatMap((check) => results.get(check) ?? [])));
 }

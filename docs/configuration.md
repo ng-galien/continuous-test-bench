@@ -394,7 +394,7 @@ Un point dont une situation n'est pas établie, ou dont une mesure manque, est �
 | `<jeu>.game.json` | fiche : page, éléments et suites de commandes du jeu, natures, contrat de finition du genre (`finish`) | `finish-game.schema.json` |
 | `<jeu>.game.report.json` | rapport : part `common`, part `genre` | |
 
-`ctb finish <jeu>.game.json` juge le jeu sur les deux contrats. Le référentiel commun ne demande que la page : aucune prise de mise au point. `--only common` ou `--only genre` joue une part et reprend l'autre du dernier rapport ; `--point <règle>` ne joue que les scènes de cette règle et n'écrit pas de rapport ; `--sheet <dossier>` garde une image par scène.
+`ctb finish <jeu>.game.json` juge le jeu sur les deux contrats. Le référentiel commun ne demande que la page : aucune prise de mise au point. `--only common` ou `--only genre` joue une part et reprend l'autre du dernier rapport ; `--point <règle>` ne joue que les scènes de cette règle et n'écrit pas de rapport : une règle de `faults` joue toutes les scènes des règles qui concernent le jeu, et une règle sans objet ou non mesurée, dont rien ne se joue, est dite non tenue (code 1) ; `--sheet <dossier>` garde une image par scène.
 
 **Page hôte.** Le jeu tourne dans un cadre au `sandbox` déclaré par `host`. L'hôte garde les messages reçus, envoie `onLoad` au chargement du cadre et répond selon `replies` ; `"$saved"` y vaut l'état rendu au jeu. `host.save` désigne le message de sauvegarde et le chemin de l'état. `"framed": false` ouvre la page seule.
 
@@ -413,7 +413,7 @@ Un point dont une situation n'est pas établie, ou dont une mesure manque, est �
 | `storage` | entrées du stockage local qui suivent un motif |
 | `unblocked`, `reach` | part des glissements laissés au navigateur, écart entre un doigt et un élément |
 | `display` | défauts d'affichage des règles nommées, aux largeurs du fichier `display` du référentiel |
-| `faults` | erreurs, requêtes en échec, requêtes vers une autre origine, sur toutes les scènes ; sans `scene` |
+| `faults` | erreurs, requêtes en échec, requêtes vers une autre origine, sur toutes les scènes ; sans `scene` ; non établi, sauf faute relevée, quand une scène n'a pas pu se jouer |
 | `sound` | son de la page, comme pour la finition ; `peak` garde le plus fort depuis `forget` |
 | `weight`, `source` | octets compressés (gzip 9), passages du texte de `page.file` ; sans `scene` |
 

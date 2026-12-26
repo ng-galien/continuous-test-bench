@@ -202,6 +202,16 @@ const checksOf = (entry: Rule): Check[] => ('checks' in entry ? entry.checks : [
 
 export const applicableChecks = (rules: Rules, game: GameSheet): Check[] => rules.entries.filter((entry) => !excused(entry, game)).flatMap(checksOf);
 
+/**
+ * Scènes qu'il faut jouer pour ces vérifications. Les fautes se relèvent sur toutes les scènes des règles qui concernent le
+ * jeu, même demandées seules ; sans autre règle, sur toutes celles du référentiel.
+ */
+export function scenesToPlay(rules: Rules, game: GameSheet, checks: readonly Check[]): string[] {
+  if (!checks.some((check) => check.measure.kind === 'faults')) return scenesFor(rules, checks);
+  const used = scenesFor(rules, applicableChecks(rules, game));
+  return used.length ? used : Object.keys(rules.scenes);
+}
+
 /** Fautes du référentiel seul : noms inconnus, scène placée avant celle dont elle dépend, mesure sans scène. */
 function ruleFaults(rules: Rules, file: string): Fault[] {
   const faults: Fault[] = repeated(rules.entries.map((entry) => entry.id)).map((id) => ({ file, key: 'entries', message: `identifiant en double : ${id}` }));
@@ -256,7 +266,7 @@ function gameFaults(rules: Rules, game: GameSheet, file: string): Fault[] {
   for (const id of Object.keys(game.notApplicable ?? {})) if (!rules.entries.some((entry) => entry.id === id)) missing(`notApplicable.${id}`, 'règle absente du référentiel');
   const checks = applicableChecks(rules, game);
   for (const { label: by, measure: asked } of checks) for (const target of measureRefs(asked)) needElement(target, `« ${by} »`);
-  for (const id of scenesFor(rules, checks)) {
+  for (const id of scenesToPlay(rules, game, checks)) {
     needSteps(rules.scenes[id]?.steps ?? [], `la scène ${id}`, []);
   }
   return faults;
