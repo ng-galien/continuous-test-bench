@@ -7,6 +7,7 @@ import { filterTargets, parseTargets } from './targets.ts';
 import { checkInvariants, lineChanges, stepInvariants, type Deviation, type Variables } from './compare.ts';
 import type pg from 'pg';
 import { all, one } from './db.ts';
+import { apartNotice } from './display/config.ts';
 import { asAccountOf, besidePage, describeAction, kindOf, openRunner, shotThenDisplay, type Action, type DriverKind, type Runner, type StepResult } from './driver.ts';
 import { hiddenValues, hideIn, HttpClient, hurlVocabulary, loadSecrets, receivedText, sensitiveNames, type HttpAction } from './http.ts';
 import { checkedPath, HurlError, inferAsserts, literalBraces, jsonPathNodes, jsonPathOf, parseHurl, renderHurl, rereadText, sameShape, type HurlEntry } from './hurl.ts';
@@ -375,7 +376,10 @@ export async function act(b: Project, sessionId: string, rawAction: unknown, fro
     onTrace: (traceId) => b.live.trace(s.live, ordinal, traceId),
   });
   step.action = recorded;
-  if (kind === 'browser') step.warnings = [...(step.warnings ?? []), ...halfWrittenRules(step.measures, b.rules).map(halfWrittenText)];
+  if (kind === 'browser') {
+    const notice = ordinal === 1 ? apartNotice(b.contract, loadDisplay(b.contract)) : null;
+    step.warnings = [...(step.warnings ?? []), ...(notice ? [`display.json : ${notice}`] : []), ...halfWrittenRules(step.measures, b.rules).map(halfWrittenText)];
+  }
   const hidden = { ...hiddenValues(sensitive, { ...s.values, ...(step.measures.http?.captured ?? {}) }), ...acc.vars };
   const unmet = step.measures.http?.failed;
   if (step.outcome === 'done' && unmet?.length) {

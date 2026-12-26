@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as z from 'zod';
 import { parseAccounts } from '../accounts.ts';
-import { parseDisplayConfig } from '../display/config.ts';
+import { apartNotice, parseDisplayConfig } from '../display/config.ts';
 import { loadProductSpec } from '../product-spec.ts';
 import { checkContract, insideProject, type PortUse } from './contract.ts';
 import { benchPorts, collisionsOf } from './ports.ts';
@@ -15,7 +15,7 @@ import { readJson, SettingsError, zodFaults, type Fault } from './versions.ts';
 
 /** Vérification des fichiers d'un ou plusieurs projets et d'une déclaration de produit, sans le banc ni sa base. */
 
-export type FileVerdict = { file: string; faults: Fault[] };
+export type FileVerdict = { file: string; faults: Fault[]; /** Réglage admis mais sans effet. */ warnings?: string[] };
 
 export type ProjectReport = {
   dir: string;
@@ -73,8 +73,8 @@ function checkProject(dir: string, env: NodeJS.ProcessEnv): ProjectReport {
     if ('fault' in r) files.push({ file, faults: [r.fault] });
     else {
       try {
-        parseDisplayConfig(r.raw);
-        files.push({ file, faults: [] });
+        const notice = apartNotice(c, parseDisplayConfig(r.raw));
+        files.push({ file, faults: [], ...(notice ? { warnings: [notice] } : {}) });
       } catch (e) {
         files.push({ file, faults: [handFault(file, (e as Error).message.replace(/^configuration d'affichage : /, ''))] });
       }
@@ -152,6 +152,7 @@ export function reportText(report: CheckReport): string {
     for (const f of p.files) {
       if (!f.faults.length) lines.push(`${f.file} : conforme`);
       else for (const fault of f.faults) lines.push(faultLine(fault));
+      for (const warning of f.warnings ?? []) lines.push(`${f.file} : avertissement : ${warning}`);
     }
     if (p.secrets) {
       const s = p.secrets;

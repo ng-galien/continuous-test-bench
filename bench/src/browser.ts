@@ -2002,7 +2002,7 @@ export class Tab implements Runner {
         result,
         'Mesure d’affichage qui change la page du parcours',
         changed,
-        config.measure === 'apart' ? 'la page du parcours inchangée par la mesure' : 'la page du parcours inchangée par la mesure ; déclarez "measure": "apart" dans display.json',
+        config.measure === 'apart' || this.alone ? 'la page du parcours inchangée par la mesure' : 'la page du parcours inchangée par la mesure ; déclarez "measure": "apart" dans display.json',
       );
       const finding = result.findings[result.findings.length - 1];
       finding.detail = at ? at.text : 'pas de la mesure où l’état a changé non déterminé (adresse, titre, focus, états ARIA et champs inchangés à chaque largeur)';

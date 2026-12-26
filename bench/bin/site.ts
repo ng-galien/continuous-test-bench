@@ -2,6 +2,7 @@
 import { parseArgs } from 'node:util';
 import { BenchError } from '../src/common.ts';
 import { loadDisplay, loadProject, loadRules } from '../src/config.ts';
+import { apartNotice } from '../src/display/config.ts';
 import { connect, one } from '../src/db.ts';
 import { appDrainFile, draining, endDrain, startDrain } from '../src/drain.ts';
 import { auditChecks, auditSite } from '../src/site/audit.ts';
@@ -60,6 +61,12 @@ async function alone(pool: Pool, contract: SiteContract, work: () => Promise<voi
 
 const progress = (line: string): void => console.error(line);
 
+/** Dit un réglage d'affichage du projet que le banc n'applique pas à un site. */
+function noticeSettings(contract: SiteContract): void {
+  const notice = apartNotice(contract, loadDisplay(contract));
+  if (notice) progress(`${contract.name} : display.json : ${notice}`);
+}
+
 async function audit(pool: Pool, contract: SiteContract): Promise<void> {
   const sheet = await checkSheet(contract);
   await alone(pool, contract, async () => {
@@ -107,6 +114,7 @@ async function main(): Promise<void> {
   const pool = connect('bench_reader', 2);
   try {
     const contract = await siteOf(pool, name);
+    noticeSettings(contract);
     if (verb === 'audit') await audit(pool, contract);
     if (verb === 'checks') await checks(pool, contract, only);
     await report(pool, contract);

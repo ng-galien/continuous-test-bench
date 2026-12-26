@@ -277,6 +277,10 @@ zone passagère est masquée pendant la mesure au lieu d'être attendue. `displa
 temps pour amener la page de mesure à l'état du parcours (`followMs`), les pas rejoués, les pages ouvertes et, le cas
 échéant, la différence qui a fait reconstruire la page de mesure (`rebuiltFor`).
 
+Sur un site public externe (`site`), `"measure": "apart"` est sans effet : le banc n'y ouvre qu'une page à la fois, et la page
+de mesure le chargerait une seconde fois. `ctb config check`, `ctb site` et le premier pas d'une session le disent ; les
+largeurs se mesurent sur la page du parcours, et un site que la mesure change porte le défaut `display-measure`.
+
 Une notification qui se retire seule (toast) se déclare comme zone passagère :
 `"transientSelectors": ["#atelier-toast-region"]`, et au besoin `"transientWaitMs": 5000` (attente au plus, défaut
 5000 ms). Pour chaque zone déclarée :

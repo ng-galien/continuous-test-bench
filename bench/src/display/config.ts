@@ -505,3 +505,7 @@ export function rulesText(config: DisplayConfig): string {
   }
   return lines.join('\n');
 }
+
+/** Un site externe ne s'ouvre que dans une page à la fois : la page de mesure à part, qui le chargerait une seconde fois, n'y est pas ouverte. */
+export const apartRefusedOnSite = '"measure": "apart" sans effet sur un site externe, dont le banc n’ouvre qu’une page à la fois ; les largeurs se mesurent sur la page du parcours';
+export const apartNotice = (contract: { site?: unknown }, display: Pick<DisplayConfig, 'measure'> | null): string | null => (contract.site !== undefined && display?.measure === 'apart' ? apartRefusedOnSite : null);

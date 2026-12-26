@@ -11,7 +11,7 @@ import type { ServerCoverage } from '../src/inspector.ts';
 
 const menuPage = `<!doctype html><html lang="fr"><body style="margin:0"><main><h1 style="margin:0;height:50px">Menu</h1>
 <button aria-expanded="false" style="height:50px" onclick="menu.hidden = false">Ouvrir</button>
-<div id="menu" hidden style="position:absolute;left:0;top:100px;width:300px;height:300px;background:#000"></div></main>
+<div id="menu" hidden style="position:absolute;left:0;top:100px;width:300px;height:300px;background:#000"><p>Choix</p></div></main>
 <script>const menu = document.getElementById('menu'); addEventListener('resize', () => { menu.hidden = true; });</script></body></html>`;
 
 const revealPage = `<!doctype html><html lang="fr"><body style="margin:0"><main><h1 style="margin:0;height:1000px">Haut</h1>
@@ -39,9 +39,9 @@ after(async () => {
   server.close();
 });
 
-const open = async (actions: BrowserAction[]) => {
+const open = async (actions: BrowserAction[], on = contract) => {
   const tab = await Tab.open(await browsers.get(false));
-  for (const action of actions) assert.equal((await tab.step({ action, contract, pool, server: coverage, screenWaitMs: 0 })).error, null);
+  for (const action of actions) assert.equal((await tab.step({ action, contract: on, pool, server: coverage, screenWaitMs: 0 })).error, null);
   return tab;
 };
 
@@ -83,6 +83,20 @@ test('l’image pleine page montre les blocs qui apparaissent au défilement, et
     assert.equal(picture.height, 3000);
     for (const y of [1500, 2500]) assert.ok((await brightness(picture.jpeg, 500, y)) < 20, `bloc à ${y} px`);
     assert.equal(await tab.page.evaluate(() => scrollY), 0);
+  } finally {
+    await tab.close();
+  }
+});
+
+test('sur un site externe, la mesure à part n’est pas ouverte et le défaut ne la conseille pas', async () => {
+  const site: Contract = { ...contract, site: { pageDelayMs: 1000 } };
+  const tab = await open([{ goto: '/menu' }, { click: { role: 'button', name: 'Ouvrir' } }], site);
+  try {
+    const result = await tab.display(parseDisplayConfig({ version: 1, widths: [390, 1280], heights: { touch: 800, pointer: 800 }, touchBelow: 600, measure: 'apart' }));
+    assert.equal(result.apart, undefined);
+    const changed = result.findings.find((finding) => finding.rule === 'display-measure');
+    assert.match(changed?.value ?? '', /disparu : .*Choix/);
+    assert.doesNotMatch(changed?.expected ?? '', /apart/);
   } finally {
     await tab.close();
   }

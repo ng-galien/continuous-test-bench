@@ -87,6 +87,19 @@ test('affichage et comptes : la faute du validateur porte sa clé', () => {
   assert.ok(found.some((f) => f.file === 'vues/bench/accounts.json' && f.key === 'lecteur.token'), JSON.stringify(found));
 });
 
+test('measure: apart sur un site externe : conforme, avec un avertissement', () => {
+  const apart = JSON.stringify({ version: 1, widths: [390, 1280], heights: { touch: 800, pointer: 900 }, touchBelow: 700, measure: 'apart' });
+  const site = path.join(tmp(), 'site-essai');
+  initProject(site, { url: 'https://site.test/' });
+  const app = project('appli');
+  editContract(app, (c) => (c.display = 'bench/display.json'));
+  for (const dir of [site, app]) fs.writeFileSync(path.join(dir, 'bench/display.json'), apart);
+  const report = checkSettings([site], { env: noEnv });
+  assert.equal(report.ok, true, reportText(report));
+  assert.match(reportText(report), /site-essai\/bench\/display\.json : avertissement : "measure": "apart" sans effet sur un site externe/);
+  assert.doesNotMatch(reportText(checkSettings([app], { env: noEnv })), /avertissement/);
+});
+
 test('collisions de ports entre projets et avec le banc', () => {
   const a = project('alpha', 4610);
   const b = project('beta', 4610);
