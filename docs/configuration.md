@@ -218,7 +218,8 @@ injoignable n'empêche pas le banc de démarrer. La garde couvre l'origine de `b
 
 Les défauts d'affichage d'un site sont des constats de son rapport : ils tiennent un rejeu en écart, mais n'empêchent pas une
 référence. `session_propose` la laisse en attente, et un autre que son proposant la valide après lecture des écrans
-(`ctb validate`). Un parcours s'inscrit dans une unité : `ctb product add <product.json>` avant le premier `session_propose`.
+(`ctb validate`). Un parcours HTTP du site suit la même règle, défaut ou non : `session_propose` et `ctb hurl --apply` le
+laissent en attente, et un autre que son proposant le valide après lecture des échanges. Un parcours s'inscrit dans une unité : `ctb product add <product.json>` avant le premier `session_propose`.
 
 Un `bench/display.json` de site mesure aussi le petit téléphone (320) et le téléphone couché (568 × 320, 844 × 390) :
 `heights.at` donne sa hauteur à une largeur précise de `widths`.

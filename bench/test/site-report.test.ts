@@ -9,7 +9,8 @@ import { auditSite } from '../src/site/audit.ts';
 import type { SiteAudit } from '../src/site/audit-model.ts';
 import { isSite } from '../src/site/guard.ts';
 import type { ChecksReading } from '../src/site/checks/model.ts';
-import { decide, pendingReason } from '../src/review.ts';
+import { awaitsOtherReviewer, decide, pendingReason } from '../src/review.ts';
+import { initProject } from '../src/settings/init.ts';
 import { failureVerdict, statusVerdict } from '../src/site/links.ts';
 import { siteHtml } from '../src/site/report-html.ts';
 import { siteReport, siteSummary, siteText } from '../src/site/report.ts';
@@ -167,6 +168,28 @@ test('référence d’un site aux écrans en défaut : validée par un autre que
   assert.match(pending.reason, /3 défauts d'affichage du site.*autre que auteur/);
   await assert.rejects(decide(pool, 1, 'validated', 'auteur', 'vu'), /autre que son proposant/);
   await assert.rejects(decide(pool, 1, 'validated', 'relecteur', 'vu'), (error: Error) => !/autre que son proposant/.test(error.message));
+});
+
+test('référence HTTP d’un site : validée par un autre que son proposant ; ailleurs, ou au navigateur sans défaut, rien ne l’attend', async () => {
+  const [site, app] = [path.join(dir, 'site-http'), path.join(dir, 'appli')];
+  initProject(site, { url: 'https://site.test/' });
+  initProject(app, { port: 4999 });
+  const http = [{ alias: 'Lire la fiche', request: { method: 'GET', path: '/fiche' } }];
+  const poolOf = (actions: unknown[], project = site) => {
+    const query = async (sql: string) => {
+      if (sql.includes('x.proposed_by')) return { rows: [{ dir: project, proposed_by: 'auteur', actions }] };
+      if (sql.startsWith('select * from proposal')) return { rows: [{ id: 1, status: 'pending', kind: 'reference', capture_id: 5, project_id: 1, definition: { name: 'lire', title: 'Lire', actions } }] };
+      return { rows: sql.startsWith('insert into validation') ? [{ id: 1 }] : [] };
+    };
+    return { query, connect: async () => ({ query, release: () => {} }) } as never;
+  };
+  const pending = await pendingReason(poolOf(http), 1, 5);
+  assert.deepEqual([pending.hold, pending.reason], ['validation', 'parcours HTTP du site ; un autre que auteur valide après lecture des échanges']);
+  assert.equal(await awaitsOtherReviewer(poolOf(http), 5), true);
+  assert.equal(await awaitsOtherReviewer(poolOf([{ goto: '/' }]), 5), false);
+  await assert.rejects(decide(poolOf(http), 1, 'validated', 'auteur', 'vu'), /parcours HTTP du site : la référence se valide par un autre que son proposant/);
+  await assert.rejects(decide(poolOf(http), 1, 'validated', 'relecteur', 'vu'), (error: Error) => !/autre que son proposant/.test(error.message));
+  assert.equal(await awaitsOtherReviewer(poolOf(http, app), 5), false);
 });
 
 test('exécution recomparée : la règle écrite depuis vaut, l’écart réel et l’invariant restent', () => {

@@ -5,7 +5,7 @@ import { captureDisplay } from './display-defects.ts';
 import { accountLogin, type AccountLogin } from './account-view.ts';
 import { loadProject, type Rules } from './config.ts';
 import { all, one } from './db.ts';
-import { describeAction } from './driver.ts';
+import { describeAction, journeyKind } from './driver.ts';
 import { inheritedRestoreRefusal } from './restore.ts';
 import type { HttpAction } from './http.ts';
 import { BenchError, capturedNames, insertEvent, type JourneyDefinition } from './common.ts';
@@ -73,17 +73,35 @@ export async function displayDefectsByRule(pool: Pick<pg.Pool, 'query'>, capture
   return rows;
 }
 
-/** Proposant d'une capture d'un site externe ; null pour un autre projet, dont l'affichage se corrige avant toute référence. */
-async function siteProposer(pool: Pick<pg.Pool, 'query'>, captureId: number): Promise<string | null> {
-  const { rows: [found] } = await pool.query<{ dir: string; proposed_by: string }>('select p.dir, x.proposed_by from proposal x join project p on p.id = x.project_id where x.capture_id = $1 and p.dir is not null order by x.id desc limit 1', [captureId]);
-  return found && loadProject(found.dir).site ? found.proposed_by : null;
+/** Proposition d'un site externe qu'un autre que son proposant valide, et ce qu'il doit relire. */
+type SiteReview = { proposer: string; subject: string; reading: string };
+
+/**
+ * Relecture distincte due sur un site externe : écrans en défaut d'affichage, ou parcours HTTP, dont aucune mesure
+ * d'affichage ne parle. Null pour un autre projet, dont l'affichage se corrige avant toute référence.
+ */
+async function siteReview(pool: Pick<pg.Pool, 'query'>, captureId: number, defects: readonly { rule: string; n: number }[]): Promise<SiteReview | null> {
+  const { rows: [found] } = await pool.query<{ dir: string; proposed_by: string; actions: unknown[] | null }>(
+    "select p.dir, x.proposed_by, x.definition->'actions' as actions from proposal x join project p on p.id = x.project_id where x.capture_id = $1 and p.dir is not null order by x.id desc limit 1",
+    [captureId],
+  );
+  if (!found || !loadProject(found.dir).site) return null;
+  const proposer = found.proposed_by;
+  const n = defects.reduce((sum, d) => sum + d.n, 0);
+  if (n) return { proposer, subject: `${n} défaut${n > 1 ? 's' : ''} d'affichage du site, constats du rapport : ${defects.map((d) => `${d.rule} ${d.n}`).join(' ; ')}`, reading: 'lecture des écrans' };
+  return found.actions?.length && journeyKind(found.actions) === 'http' ? { proposer, subject: 'parcours HTTP du site', reading: 'lecture des échanges' } : null;
 }
 
-/** Sur un site externe, une référence dont l'affichage est en défaut ne s'active que par un autre que son proposant. */
+/** Vrai quand la référence d'une capture attend un autre que son proposant : elle ne s'active pas à son dépôt. */
+export async function awaitsOtherReviewer(pool: Pick<pg.Pool, 'query'>, captureId: number): Promise<boolean> {
+  return (await siteReview(pool, captureId, await displayDefectsByRule(pool, captureId))) !== null;
+}
+
+/** Refus opposé au proposant d'une référence qu'un autre doit relire. */
 async function ownReviewRefusal(pool: Pick<pg.Pool, 'query'>, captureId: number, by: string): Promise<string | null> {
-  const defects = await displayDefectsByRule(pool, captureId);
-  if (!defects.length || (await siteProposer(pool, captureId)) !== by.trim()) return null;
-  return `Le site montre des défauts d'affichage (${defects.map((d) => `${d.rule} ${d.n}`).join(', ')}) : la référence se valide par un autre que son proposant, ${by.trim()}, après lecture des écrans.`;
+  const review = await siteReview(pool, captureId, await displayDefectsByRule(pool, captureId));
+  if (review?.proposer.trim() !== by.trim()) return null;
+  return `${review.subject} : la référence se valide par un autre que son proposant, ${by.trim()}, après ${review.reading}.`;
 }
 
 /** Ce qui retient une proposition en attente : invariant global violé, défauts d'affichage, ou validation attendue. */
@@ -98,16 +116,16 @@ export async function pendingReason(pool: Pick<pg.Pool, 'query'>, proposal: numb
   const refused = await activationRefusal(pool, captureId);
   if (refused) return { hold: 'activation', reason: refused, next: `corrigez puis réenregistrez le parcours ; détail : ctb proposal ${proposal}` };
   const defects = await displayDefectsByRule(pool, captureId);
+  const review = await siteReview(pool, captureId, defects);
+  if (review) {
+    return {
+      hold: 'validation',
+      reason: `${review.subject} ; un autre que ${review.proposer} valide après ${review.reading}`,
+      next: `ctb proposal ${proposal}, puis ctb validate ${proposal} --by "<nom>" --reason "<raison>"`,
+    };
+  }
   if (defects.length) {
     const n = defects.reduce((sum, d) => sum + d.n, 0);
-    const proposer = await siteProposer(pool, captureId);
-    if (proposer !== null) {
-      return {
-        hold: 'validation',
-        reason: `${n} défaut${n > 1 ? 's' : ''} d'affichage du site, constats du rapport : ${defects.map((d) => `${d.rule} ${d.n}`).join(' ; ')} ; un autre que ${proposer} valide après lecture des écrans`,
-        next: `ctb proposal ${proposal}, puis ctb validate ${proposal} --by "<nom>" --reason "<raison>"`,
-      };
-    }
     return {
       hold: 'display',
       reason: `${n} défaut${n > 1 ? 's' : ''} d'affichage, aucun admis pour activer : ${defects.map((d) => `${d.rule} ${d.n} (pas ${d.steps.join(', ')})`).join(' ; ')}`,

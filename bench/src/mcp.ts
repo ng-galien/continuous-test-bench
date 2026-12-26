@@ -347,7 +347,7 @@ export function buildServer(bench: Bench, caller: Caller = declared): McpServer 
         const defectCount = propRow ? await proposals.displayDefectCount(owner.pool, propRow.capture_id) : 0;
         const refused = propRow ? await review.activationRefusal(owner.pool, propRow.capture_id) : null;
         if (refused) return held({ ...review.withPending(created, await review.pendingReason(owner.pool, created.proposal, propRow!.capture_id)), notActivated: refused });
-        if (defectCount === 0) {
+        if (defectCount === 0 && !(propRow && (await review.awaitsOtherReviewer(owner.pool, propRow.capture_id)))) {
           const actor = m?.agent || a.agent;
           let applied: Awaited<ReturnType<typeof review.decide>>;
           try {

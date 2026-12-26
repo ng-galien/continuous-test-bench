@@ -16,7 +16,7 @@ import { accountSession, operatorHurl, withAccount } from './accounts.ts';
 import { coupleName, splitCouple } from './couple.ts';
 import { journeyText, textCheck } from './thread.ts';
 import { accountLogin } from './account-view.ts';
-import { activationRefusal, decide, noRules, pendingReason, proposalDescription, writtenIn } from './review.ts';
+import { activationRefusal, awaitsOtherReviewer, decide, noRules, pendingReason, proposalDescription, writtenIn } from './review.ts';
 import { hiddenValues, hideIn, loadSecrets, receivedText, sensitiveNames } from './http.ts';
 export { awaitDecision, awaitProposal, capNote, decisionOf, maxWaitMs, writtenIn } from './review.ts';
 import { urlToSource } from './sources.ts';
@@ -862,7 +862,8 @@ export async function applyHurl(
       },
       input.forceLoss,
     );
-    if (input.proposeOnly) {
+    const deposited = await one<{ capture_id: number }>(b.pool, 'select capture_id from proposal where id = $1', [created.proposal]);
+    if (input.proposeOnly || (deposited && (await awaitsOtherReviewer(b.pool, deposited.capture_id)))) {
       return { ...created, journey: fullJourney, steps: inputEntries.length, text: finalText };
     }
     const applied = await decide(b.pool, created.proposal, 'validated', input.agent, reason, {}, { restoreDeclared: Boolean(input.restoreDeclared) });
