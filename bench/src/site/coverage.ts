@@ -18,8 +18,9 @@ type Known = { label: string; page: string; leftOut?: string; by: Set<string> };
 
 const pageOf = (url: string, origin: string): string => new URL(url || '/', origin).pathname;
 
-/** Cible qu'un geste désigne : rôle et nom, ou libellé d'un champ. */
+/** Commande qu'un geste actionne : rôle et nom, ou libellé d'un champ ; un survol n'actionne rien. */
 function targetOf(action: Action): { role: string | null; name: string } | null {
+  if ('hover' in action) return null;
   const [gesture] = Object.values(action);
   if (typeof gesture !== 'object' || gesture === null) return null;
   if ('name' in gesture && 'role' in gesture) return { role: String(gesture.role), name: String(gesture.name) };

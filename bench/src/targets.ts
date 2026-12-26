@@ -37,7 +37,16 @@ export function parseTargets(aria: string[]): Target[] {
     else if (selectable.has(role)) action = { select: { label: name, option: '…', ...inFrame } };
     if (action) out.push({ role, name, ...inFrame, action });
   }
-  // Même rôle, même nom, même cadre : chacune reçoit son rang (nth), dans l'ordre de la page.
+  return ranked(out);
+}
+
+/** Mot qui désigne le titre d'un bloc dépliable (`<summary>`) dans `click`, `hover` et `hold`. */
+export const summaryRole = 'summary';
+
+export const titleTargets = (names: readonly string[]): Target[] => ranked(names.filter(Boolean).map((name) => ({ role: summaryRole, name, action: { click: { role: summaryRole, name } } })));
+
+/** Même rôle, même nom, même cadre : chacune reçoit son rang (nth), dans l'ordre de la page. */
+function ranked(out: Target[]): Target[] {
   const seen = new Map<string, number>();
   const total = new Map<string, number>();
   const key = (t: Target) => `${t.role}|${t.name}|${t.frame ?? 0}`;

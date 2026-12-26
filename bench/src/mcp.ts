@@ -59,8 +59,8 @@ const action = z
   .record(z.string(), z.any())
   .describe(
     'Une action sémantique, une seule clé : {"goto": "/chemin"}, {"click": {"role": "button", "name": "Enregistrer"}}, ' +
-      '{"fill": {"label": "Titre", "value": "Dune"}}, {"select": {"label": "…", "option": "…"}}, {"press": {"key": "Enter", "label": "…"}}, {"hold": {"role": "button", "name": "…", "ms": 1500}}, ' +
-      '{"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} ou {"upload": {"files": ["…"], "role": "button", "name": "…"}} (fichiers relatifs au dossier bench/ du projet), {"reload": true}, {"back": true}, {"forward": true}, {"revisit": 3}, {"state": "près de l’arrivée"} (état déclaré par le projet), {"wait": {"request": {"method": "GET", "path": "/api/state"}, "visible": {"text": "Enregistré"}, "maxMs": 8000}}. Aucune coordonnée.',
+      '{"fill": {"label": "Titre", "value": "Dune"}}, {"select": {"label": "…", "option": "…"}}, {"press": {"key": "Enter", "label": "…"}}, {"hold": {"role": "button", "name": "…", "ms": 1500}}, {"hover": {"role": "button", "name": "…"}}, {"scroll": {"to": "end", "on": {"role": "dialog", "name": "…"}}}, {"wheel": {"by": 300}}, ' +
+      '{"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} ou {"upload": {"files": ["…"], "role": "button", "name": "…"}} (fichiers relatifs au dossier bench/ du projet), {"reload": true}, {"back": true}, {"forward": true}, {"revisit": 3}, {"state": "près de l’arrivée"} (état déclaré par le projet), {"wait": {"request": {"method": "GET", "path": "/api/state"}, "visible": {"text": "Enregistré"}, "maxMs": 8000}}. Aucune coordonnée en pixels ; vocabulaire complet dans la description de session_act.',
   );
 
 /** Action, ou texte Hurl passé par erreur : refusé par session_act avec la forme qui marche (champ hurl). */

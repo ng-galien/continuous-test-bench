@@ -7,6 +7,7 @@ import type { ServerCoverage } from './inspector.ts';
 import type { FrameSource } from './live.ts';
 import type { DisplayConfig } from './display/config.ts';
 import type { DisplayResult } from './display/sweep.ts';
+import type { Target } from './targets.ts';
 import { browserActionSchema, describeBrowserAction, Tab, type BrowserAction, type Browsers, type SessionCookie } from './browser.ts';
 import { describeHttpAction, httpActionSchema, HttpClient, type HttpAction } from './http.ts';
 
@@ -72,6 +73,8 @@ export interface Runner {
   display?(config: DisplayConfig, rules?: Rules): Promise<DisplayResult>;
   /** Copie de la fenêtre pilotée (jpeg) ; absent pour un pilote sans page. */
   shot?(): Promise<Shot>;
+  /** Titres des blocs dépliables de la page, désignables par un pas ; absent pour un pilote sans page. */
+  summaries?(): Promise<Target[]>;
   /** Images de la page pilotée ; null pour un pilote sans page. */
   frames(): FrameSource | null;
   observe(): Promise<unknown>;

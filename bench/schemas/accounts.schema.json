@@ -182,6 +182,66 @@
                 },
                 {
                   "required": [
+                    "hover"
+                  ],
+                  "properties": {
+                    "hover": {
+                      "type": "object",
+                      "required": [
+                        "role",
+                        "name"
+                      ],
+                      "properties": {
+                        "role": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "frame": {
+                          "oneOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          ]
+                        },
+                        "within": {
+                          "type": "object",
+                          "required": [
+                            "role",
+                            "name"
+                          ],
+                          "properties": {
+                            "role": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "name": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "nth": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "required": [
                     "fill"
                   ],
                   "properties": {
@@ -614,6 +674,141 @@
                         }
                       },
                       "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "required": [
+                    "wheel"
+                  ],
+                  "properties": {
+                    "wheel": {
+                      "type": "object",
+                      "required": [
+                        "by"
+                      ],
+                      "properties": {
+                        "by": {
+                          "type": "integer",
+                          "minimum": -5000,
+                          "maximum": 5000,
+                          "not": {
+                            "const": 0
+                          }
+                        },
+                        "at": {
+                          "type": "array",
+                          "items": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 1
+                          },
+                          "minItems": 2,
+                          "maxItems": 2
+                        },
+                        "zoom": {
+                          "const": true
+                        },
+                        "on": {
+                          "type": "object",
+                          "required": [
+                            "role",
+                            "name"
+                          ],
+                          "properties": {
+                            "role": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "name": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "required": [
+                    "scroll"
+                  ],
+                  "properties": {
+                    "scroll": {
+                      "type": "object",
+                      "oneOf": [
+                        {
+                          "required": [
+                            "to"
+                          ],
+                          "properties": {
+                            "to": {
+                              "enum": [
+                                "start",
+                                "end"
+                              ]
+                            },
+                            "on": {
+                              "type": "object",
+                              "required": [
+                                "role",
+                                "name"
+                              ],
+                              "properties": {
+                                "role": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "name": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        {
+                          "required": [
+                            "by"
+                          ],
+                          "properties": {
+                            "by": {
+                              "type": "integer",
+                              "minimum": -20000,
+                              "maximum": 20000,
+                              "not": {
+                                "const": 0
+                              }
+                            },
+                            "on": {
+                              "type": "object",
+                              "required": [
+                                "role",
+                                "name"
+                              ],
+                              "properties": {
+                                "role": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "name": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      ]
                     }
                   },
                   "additionalProperties": false

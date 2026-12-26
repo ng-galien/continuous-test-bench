@@ -9,6 +9,7 @@ import { isBlobRequest, mask, type Measures, type Variables } from './compare.ts
 import { initScriptsOf, loadRules, stateCalls, type Contract } from './config.ts';
 import { loadSecrets, requestBody } from './http.ts';
 import { parseHurl, toHurl, type HurlEntry } from './hurl.ts';
+import { summaryRole } from './targets.ts';
 import { readUploads, uploadDirOf, type UploadPayload } from './upload.ts';
 
 export function playwrightRuntime(): string {
@@ -27,9 +28,18 @@ export const projectedUploadMaxBytes = 2 * 1024 * 1024;
 const filesSource = (files: UploadPayload[]) =>
   '[' + files.map((f) => '{ name: ' + JSON.stringify(f.name) + ', mimeType: ' + JSON.stringify(f.mimeType) + ', buffer: Buffer.from(' + JSON.stringify(f.buffer.toString('base64')) + ", 'base64') }").join(', ') + ']';
 
+type Unprojected = Extract<BrowserAction, { viewport: unknown } | { pointer: unknown } | { wheel: unknown } | { scroll: unknown } | { double: unknown } | { date: unknown }>;
+const unprojectedText = 'Format d’écran, geste au pointeur, molette, défilement, titre dépliable, réponse doublée ou date non projetés';
+
+/** Pas que le banc joue et que les tests générés ne savent pas jouer. */
+function isUnprojected(action: BrowserAction): action is Unprojected {
+  if (['viewport', 'pointer', 'wheel', 'scroll', 'double', 'date'].some((key) => key in action)) return true;
+  return ('click' in action && action.click.role === summaryRole) || ('hover' in action && action.hover.role === summaryRole) || ('hold' in action && action.hold.role === summaryRole);
+}
+
 /** Source d'un geste ; `resolver` est `value` pour un pas du parcours, `secret` pour la connexion ; `uploads` : fichiers lus d'un pas upload. */
 export function sourceOfAction(action: BrowserAction, baseUrl: string, resolver: 'value' | 'secret', uploads: UploadPayload[] = [], calls: StateCall[] = []) {
-  if ('viewport' in action || 'pointer' in action || 'double' in action || 'date' in action) throw new Error('Format d’écran, geste au pointeur, réponse doublée ou date non projetés');
+  if (isUnprojected(action)) throw new Error(unprojectedText);
   const value = (input: string) => 'runner.' + resolver + '(' + JSON.stringify(input) + ')';
   // Comme au banc : la cible est cherchée dans la page et ses cadres, ou dans le cadre désigné.
   const found = (locator: string, frame: string | number | undefined) =>
@@ -41,6 +51,7 @@ export function sourceOfAction(action: BrowserAction, baseUrl: string, resolver:
   const field = (label: string, frame: string | number | undefined, p: Pick = {}) => found(scoped(p, 'getByLabel(' + value(label) + ', { exact: true })'), frame) + ranked(p);
   if ('goto' in action) return 'page.goto(' + JSON.stringify(baseUrl) + ' + ' + value(action.goto) + ')';
   if ('click' in action) return found(scoped(action.click, 'getByRole(' + JSON.stringify(action.click.role) + ', { name: ' + value(action.click.name) + ', exact: true })'), action.click.frame) + ranked(action.click) + '.then((target) => target.click())';
+  if ('hover' in action) return found(scoped(action.hover, 'getByRole(' + JSON.stringify(action.hover.role) + ', { name: ' + value(action.hover.name) + ', exact: true })'), action.hover.frame) + ranked(action.hover) + '.then((target) => target.hover())';
   if ('fill' in action) return field(action.fill.label, action.fill.frame, action.fill) + '.then((target) => target.fill(' + value(action.fill.value) + '))';
   if ('select' in action) return field(action.select.label, action.select.frame, action.select) + '.then((target) => target.selectOption({ label: ' + value(action.select.option) + ' }))';
   if ('hold' in action) return found(scoped(action.hold, 'getByRole(' + JSON.stringify(action.hold.role) + ', { name: ' + value(action.hold.name) + ', exact: true })'), action.hold.frame) + ranked(action.hold) + '.then((target) => runner.hold(page, target, ' + action.hold.ms + '))';
@@ -153,7 +164,7 @@ export async function projectBrowser(
   }
   function stepSource(action: BrowserAction, priorSteps: number) {
     if (!validateAction(action)) fail('Geste navigateur inconnu');
-    if ('viewport' in action || 'pointer' in action || 'double' in action || 'date' in action) fail('Format d’écran, geste au pointeur, réponse doublée ou date non projetés');
+    if (isUnprojected(action)) return fail(unprojectedText);
     if ('revisit' in action && action.revisit > priorSteps) fail('Adresse d’un pas précédent indisponible');
     for (const [, name] of JSON.stringify(action).matchAll(/\$\{(\w+)\}/g)) if (!Object.hasOwn(spec, name)) fail('Variable inconnue · ' + name);
     return sourceOfAction(action, contract.baseUrl, 'value', 'upload' in action ? uploadsOf(action.upload.files) : [], 'state' in action ? callsOf(action.state) : []);

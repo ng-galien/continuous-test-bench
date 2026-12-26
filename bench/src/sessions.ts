@@ -75,7 +75,11 @@ export const actionVocabulary =
   'hold {"hold": {"role": "button", "name": "Hold to delete", "ms": 1500}} (appui maintenu ms millisecondes, 100 à 10000, puis relâché) ; ' +
   'upload {"upload": {"files": ["fixtures/photo.png"], "label": "Upload images"}} (dépose un ou plusieurs fichiers dans le champ de fichier de ce nom accessible ; ' +
   'ou {"upload": {"files": ["fixtures/a.png", "fixtures/b.jpg"], "role": "button", "name": "Drag or click to import"}} : le bouton qui ouvre le sélecteur ; chemins relatifs au dossier bench/ du projet, sans en sortir ; glisser-déposer non traité) ; ' +
-  'deux cibles de même nom : celle du dialogue modal ouvert, sinon "nth": 2 (rang, ordre du document) ou "within": {"role": "article", "name": "Note de Bob"} dans click, hold, fill, select ; ' +
+  'deux cibles de même nom : celle du dialogue modal ouvert, sinon "nth": 2 (rang, ordre du document) ou "within": {"role": "article", "name": "Note de Bob"} dans click, hover, hold, fill, select ; ' +
+  'titre d\'un bloc dépliable (summary) : {"click": {"role": "summary", "name": "Détails"}} ; hover {"hover": {"role": "button", "name": "Aide"}} (survole, le pointeur y reste) ; ' +
+  'scroll {"scroll": {"to": "end", "on": {"role": "dialog", "name": "Conditions"}}} ou {"scroll": {"by": 400}} (la page sans "on" ; pixels, négatif vers le haut) ; ' +
+  'wheel {"wheel": {"by": -300, "at": [0.5, 0.5], "zoom": true}} (molette sur la plus grande surface dessinée ou sur "on" ; zoom : touche Ctrl tenue) ; ' +
+  'pointer {"pointer": {"at": [0.5, 0.4], "to": [0.2, 0.4]}} (clic ou glisser au point d\'une surface dessinée) ; viewport {"viewport": {"width": 390, "height": 844, "touch": true}} ; double {"double": "stock en panne"} (jeu de browser.doubles, null pour les vraies réponses) ; date {"date": "2026-07-14T10:00:00+02:00"} ; ' +
   'back {"back": true} et forward {"forward": true} (retour et avance du navigateur, popstate compris) ; ' +
   'revisit {"revisit": 3} (revient à l\'adresse du pas 3 de l\'exécution, page créée pendant le parcours comprise) ; ' +
   'state {"state": "près de l\'arrivée"} (met la page dans un état déclaré par le projet, fichier browser.states du contrat, qui dit les fonctions appelées ; un nom inconnu rend la liste) ; ' +
@@ -578,7 +582,7 @@ export async function sessionTargets(b: Project, sessionId: string, filter?: str
   const s = session(b, sessionId);
   if (!s.tab || s.kind !== 'browser') throw new BenchError('session_targets : aucune page ouverte dans cette session (parcours de navigateur, après un premier pas goto).');
   const m = (await s.tab.observe()) as { url?: string; aria?: string[] };
-  const all = parseTargets(m.aria ?? []);
+  const all = [...parseTargets(m.aria ?? []), ...((await s.tab.summaries?.()) ?? [])];
   const targets = filterTargets(all, filter);
   return { url: m.url ?? null, count: targets.length, ...(filter ? { of: all.length } : {}), targets };
 }

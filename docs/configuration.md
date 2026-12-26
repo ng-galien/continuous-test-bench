@@ -121,6 +121,19 @@ rejeu suivant.
 
 `site.ready` dit à quoi se voit une scène prête : `{ "gone": ["#attente"], "maxMs": 20000 }`. Le banc n'attend plus le silence du réseau, qu'un flux ouvert ne donne jamais.
 
+### Gestes de souris et de défilement
+
+| Pas | Effet |
+|---|---|
+| `{"hover": {"role": "button", "name": "Aide"}}` | survole la cible, désignée comme pour `click` (`frame`, `within`, `nth`) ; le pointeur y reste jusqu'au geste suivant |
+| `{"wheel": {"by": -300, "at": [0.5, 0.5], "zoom": true}}` | tourne la molette de `by` pixels, positif vers le bas, cran par cran de 100, sur la plus grande surface dessinée ou sur `on` (`role`, `name`) ; `at`, point en parts de la surface, son milieu par défaut ; `zoom` tient la touche Ctrl, comme un pincement du pavé tactile |
+| `{"scroll": {"to": "end", "on": {"role": "dialog", "name": "Conditions"}}}` | fait défiler la plus grande zone défilante du conteneur `on`, ou la page sans `on` : `to` (`start`, `end`), ou `by` en pixels, négatif vers le haut |
+| `{"click": {"role": "summary", "name": "Détails"}}` | déplie ou replie un bloc `<details>` par son titre, que l'arbre d'accessibilité ne nomme pas comme une commande ; vaut aussi pour `hover` et `hold` |
+
+Une zone qui n'a rien à faire défiler, un défilement `by` déjà au bout et un point que recouvre une commande arrêtent le pas.
+`session_targets` rend les titres dépliables avec leur action. Les tests générés jouent `hover` ; ils refusent un parcours qui
+porte `wheel`, `scroll` ou un titre `summary`, comme `pointer` et `viewport`.
+
 ### Durées d'un pas
 
 ```json

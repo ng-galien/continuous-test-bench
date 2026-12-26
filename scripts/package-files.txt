@@ -269,6 +269,7 @@ dist/src/run-sheet.js
 dist/src/run-trace.js
 dist/src/screen-format.js
 dist/src/screen.js
+dist/src/scroll-gesture.js
 dist/src/selection-capture.js
 dist/src/selection.js
 dist/src/sessions.js

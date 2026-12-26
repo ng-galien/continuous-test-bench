@@ -33,8 +33,9 @@ import { clockScript, PageClock } from './page-clock.ts';
 import { revealBlocks } from './page-reveal.ts';
 import { isDoubled, sceneReady, useDate, useDoubles } from './page-conditions.ts';
 import { describeScreen, screenSchema, type Screen } from './screen-format.ts';
-import { describePointer, playPointer, pointerSchema, type PointerGesture } from './pointer.ts';
-import { nearestTargets, nearestText, parseTargets, volatileName } from './targets.ts';
+import { describePointer, describeWheel, playPointer, playWheel, pointerSchema, wheelSchema, type PointerGesture, type WheelGesture } from './pointer.ts';
+import { describeScroll, playScroll, scrollSchema, type ScrollGesture } from './scroll-gesture.ts';
+import { nearestTargets, nearestText, parseTargets, summaryRole, titleTargets, volatileName, type Target } from './targets.ts';
 import type { SiteSettings } from './settings/site.ts';
 import { isSite, policyOf, SiteGuard, type SiteContract } from './site/guard.ts';
 import { awaitVisit } from './site/pace.ts';
@@ -52,6 +53,7 @@ export type BrowserAction =
   | { fill: { label: string; value: string; frame?: FrameDesignation } & TargetPick }
   | { select: { label: string; option: string; frame?: FrameDesignation } & TargetPick }
   | { press: { key: string; label?: string; frame?: FrameDesignation } }
+  | { hover: { role: string; name: string; frame?: FrameDesignation } & TargetPick }
   | { hold: { role: string; name: string; ms: number; frame?: FrameDesignation } & TargetPick }
   | { upload: UploadTarget }
   | { reload: true }
@@ -61,6 +63,8 @@ export type BrowserAction =
   | { state: string }
   | { viewport: Screen }
   | { pointer: PointerGesture }
+  | { wheel: WheelGesture }
+  | { scroll: ScrollGesture }
   | { double: string | null }
   | { date: string }
   | { wait: WaitFor };
@@ -106,22 +110,19 @@ const waitTargetSchema = {
 export const holdMinMs = 100;
 export const holdMaxMs = 10000;
 
+const namedTargetSchema = {
+  type: 'object',
+  required: ['role', 'name'],
+  properties: { role: { type: 'string', minLength: 1 }, name: { type: 'string', minLength: 1 }, frame: frameSchema, ...pickSchema },
+  additionalProperties: false,
+} as const;
+
 export const browserActionSchema = {
   type: 'object',
   oneOf: [
     { required: ['goto'], properties: { goto: { type: 'string', pattern: '^/' } }, additionalProperties: false },
-    {
-      required: ['click'],
-      properties: {
-        click: {
-          type: 'object',
-          required: ['role', 'name'],
-          properties: { role: { type: 'string', minLength: 1 }, name: { type: 'string', minLength: 1 }, frame: frameSchema, ...pickSchema },
-          additionalProperties: false,
-        },
-      },
-      additionalProperties: false,
-    },
+    { required: ['click'], properties: { click: namedTargetSchema }, additionalProperties: false },
+    { required: ['hover'], properties: { hover: namedTargetSchema }, additionalProperties: false },
     {
       required: ['fill'],
       properties: {
@@ -204,6 +205,8 @@ export const browserActionSchema = {
     { required: ['state'], properties: { state: { type: 'string', minLength: 3, maxLength: 80 } }, additionalProperties: false },
     { required: ['viewport'], properties: { viewport: screenSchema }, additionalProperties: false },
     { required: ['pointer'], properties: { pointer: pointerSchema }, additionalProperties: false },
+    { required: ['wheel'], properties: { wheel: wheelSchema }, additionalProperties: false },
+    { required: ['scroll'], properties: { scroll: scrollSchema }, additionalProperties: false },
     { required: ['double'], properties: { double: { oneOf: [{ type: 'string', minLength: 3, maxLength: 80 }, { type: 'null' }] } }, additionalProperties: false },
     { required: ['date'], properties: { date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(Z|[+-]\\d{2}:\\d{2})$' } }, additionalProperties: false },
     { required: ['revisit'], properties: { revisit: { type: 'integer', minimum: 1 } }, additionalProperties: false },
@@ -239,6 +242,7 @@ const inFrame = (frame: FrameDesignation | undefined) => (frame === undefined ? 
 export function describeBrowserAction(action: BrowserAction): string {
   if ('goto' in action) return `aller à ${action.goto}`;
   if ('click' in action) return `cliquer sur ${action.click.role} « ${action.click.name} »${picked(action.click)}${inFrame(action.click.frame)}`;
+  if ('hover' in action) return `survoler ${action.hover.role} « ${action.hover.name} »${picked(action.hover)}${inFrame(action.hover.frame)}`;
   if ('fill' in action) return `remplir « ${action.fill.label} »${picked(action.fill)} avec « ${action.fill.value} »${inFrame(action.fill.frame)}`;
   if ('select' in action) return `choisir « ${action.select.option} » dans « ${action.select.label} »${picked(action.select)}${inFrame(action.select.frame)}`;
   if ('hold' in action) return `maintenir l'appui ${action.hold.ms} ms sur ${action.hold.role} « ${action.hold.name} »${picked(action.hold)}${inFrame(action.hold.frame)}`;
@@ -253,6 +257,8 @@ export function describeBrowserAction(action: BrowserAction): string {
   if ('state' in action) return `mettre la page dans l'état « ${action.state} »`;
   if ('viewport' in action) return describeScreen(action.viewport);
   if ('pointer' in action) return describePointer(action.pointer);
+  if ('wheel' in action) return describeWheel(action.wheel);
+  if ('scroll' in action) return describeScroll(action.scroll);
   if ('double' in action) return action.double === null ? 'rendre les vraies réponses' : `doubler les réponses : « ${action.double} »`;
   if ('date' in action) return `placer la page au ${action.date}`;
   if ('wait' in action) return describeWait(action.wait);
@@ -774,8 +780,17 @@ class AppRequests {
   }
 }
 
+/** Titre d'un bloc dépliable, sans rôle d'accessibilité que Playwright cherche : désigné par le nom de son élément. */
+function bySummary(root: Frame | Locator, name: string, rules: { volatile: Rules['volatile'] } | undefined): Locator {
+  const titles = root.locator(summaryRole);
+  const variable = volatileName(name, rules)?.source.slice(1, -1);
+  const text = variable ?? name.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  return titles.filter({ hasText: new RegExp(`^\\s*${text}\\s*$`) }).or(titles.and(root.getByLabel(name, { exact: true })));
+}
+
 /** Cible par rôle et nom : nom exact, ou, quand une règle volatile du projet en couvre une partie, toute valeur de cette partie. */
 function byRole(root: Frame | Locator, role: string, name: string, rules: { volatile: Rules['volatile'] } | undefined): Locator {
+  if (role === summaryRole) return bySummary(root, name, rules);
   const exact = root.getByRole(role as Parameters<Frame['getByRole']>[0], { name, exact: true });
   const variable = volatileName(name, rules);
   return variable ? exact.or(root.getByRole(role as Parameters<Frame['getByRole']>[0], { name: variable })) : exact;
@@ -848,7 +863,7 @@ async function perform(page: Page, action: BrowserAction, baseUrl: string, timeo
     const message = String((e as Error).message || e);
     const wanted = wantedOf(action);
     if (!wanted || !/cible introuvable|Timeout \d+ms exceeded/.test(message)) throw e;
-    const targets = parseTargets(await frameAria(page.mainFrame(), 2000).catch(() => []));
+    const targets = [...parseTargets(await frameAria(page.mainFrame(), 2000).catch(() => [])), ...(await summaryTargets(page))];
     // Cible présente sous ce nom exact : le geste a échoué pour une autre raison (masquée, recouverte).
     if (targets.some((t) => t.name === wanted.name && (!wanted.role || t.role === wanted.role))) throw e;
     const near = nearestTargets(targets, wanted);
@@ -856,9 +871,16 @@ async function perform(page: Page, action: BrowserAction, baseUrl: string, timeo
   }
 }
 
+/** Titres des blocs dépliables visibles de la page, que l'arbre d'accessibilité ne dit pas actionnables. */
+async function summaryTargets(page: Page): Promise<Target[]> {
+  const names = await page.locator(`${summaryRole}:visible`).evaluateAll((titles) => titles.map((title) => (title.getAttribute('aria-label') ?? title.textContent ?? '').replace(/\s+/g, ' ').trim())).catch(() => []);
+  return titleTargets(names);
+}
+
 /** Rôle et nom (ou libellé) visés par une action, pour proposer les cibles proches. */
 function wantedOf(action: BrowserAction): { role?: string; name: string } | null {
   if ('click' in action) return { role: action.click.role, name: action.click.name };
+  if ('hover' in action) return { role: action.hover.role, name: action.hover.name };
   if ('hold' in action) return { role: action.hold.role, name: action.hold.name };
   if ('fill' in action) return { role: 'textbox', name: action.fill.label };
   if ('select' in action) return { role: 'combobox', name: action.select.label };
@@ -882,6 +904,8 @@ async function performAction(page: Page, action: BrowserAction, baseUrl: string,
   }
   if ('viewport' in action) throw new Error("format d'écran : un pas de parcours seulement, pas une connexion");
   if ('pointer' in action) return playPointer(page, action.pointer, ({ role, name }) => byRole(page.mainFrame(), role, name, rules), timeout);
+  if ('wheel' in action) return playWheel(page, action.wheel, ({ role, name }) => byRole(page.mainFrame(), role, name, rules), timeout);
+  if ('scroll' in action) return playScroll(page, action.scroll, async ({ role, name }) => (await locate(page, (root) => byRole(root, role, name, rules), undefined, timeout)).locator, timeout);
   if ('double' in action) {
     if (!contract) throw new Error('réponses doublées : sans projet');
     return useDoubles(page, action.double === null ? [] : doubledResponses(contract, action.double));
@@ -906,6 +930,10 @@ async function performAction(page: Page, action: BrowserAction, baseUrl: string,
     const { role, name, frame } = action.click;
     const found = await locate(page, (root) => byRole(scopeOf(root, action.click.within), role, name, rules), frame, timeout);
     await (await chosen(found.locator, action.click)).click({ timeout: found.timeout });
+  } else if ('hover' in action) {
+    const { role, name, frame } = action.hover;
+    const found = await locate(page, (root) => byRole(scopeOf(root, action.hover.within), role, name, rules), frame, timeout);
+    await (await chosen(found.locator, action.hover)).hover({ timeout: found.timeout });
   } else if ('hold' in action) {
     const { role, name, ms, frame } = action.hold;
     const found = await locate(page, (root) => byRole(scopeOf(root, action.hold.within), role, name, rules), frame, timeout);
@@ -2134,6 +2162,11 @@ export class Tab implements Runner {
   /** Requête de la page répondue pendant ce pas (ou restée en vol au pas précédent), de même méthode et chemin. */
   private answeredDuringStep(want: NonNullable<WaitFor['request']>): boolean {
     return this.tracked.some((t) => t.answered && waitRequestMatches(t.entry, want, this.nameRules));
+  }
+
+  /** Titres des blocs dépliables, à la suite des cibles de l'arbre d'accessibilité. */
+  summaries(): Promise<Target[]> {
+    return summaryTargets(this.page);
   }
 
   waitingOn(): string {
